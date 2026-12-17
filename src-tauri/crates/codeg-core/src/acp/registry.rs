@@ -4290,9 +4290,71 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     already restores the parent's mode on the fork
             //     (`ForkExitInfo::inherited_mode_id`), now a no-op where it
             //     matches.
+            //
+            // 0.118.0 (2026-12-15) moves the Claude Agent SDK 0.3.341 →
+            // 0.3.347 (Claude Code 2.1.341 → 2.1.347) and the ACP SDK 2.14.0 →
+            // 2.15.0; `engines.node` stays ">=22". Measured side by side with
+            // 0.117.1 over stdio, codeg's client capabilities (`sessionRewind`
+            // included) and a local fake Anthropic API: a session with two
+            // prompts and a fresh-process `session/load`, and the same
+            // transcript record types, fields and attachment kinds on disk.
+            // Nothing codeg reads changes shape:
+            //   * #1848 adds the standard `session/rewind`, offered only to a
+            //     client that declares `session.rewind` with `session.cursors`
+            //     (codeg declares neither: the schema crate has no cursors). The
+            //     AIR `_session/rewind` codeg sends is unchanged: measured, a cut
+            //     before the second of three prompts answers `rewound: true`, the
+            //     next prompt runs on the cut history, and a fresh process's
+            //     load replays only the kept prompts, as on 0.117.1; a cursor
+            //     before the first prompt is still `-32602`. `rewind.json` keeps
+            //     its shape, so `parsers::claude_rewind` reads it as before.
+            //     #1853 is the standard method's.
+            //   * #1828 adds `resetsAt` (RFC 3339) to the `sessionFailure`
+            //     record of a turn a used-up window refused. Additive and not
+            //     read: the record's title already names the reset.
+            //   * #1831, #1839 and #1850 refine `quota/status_update` (a fresh
+            //     warning wins over an older usage read; every window a
+            //     `rate_limit_event` measured; the plan pool's `url`).
+            //     `usage_limits::observe_claude_quota` reads the windows as
+            //     before and ignores the url.
+            //   * #1840 forks a session that never got a prompt into a new
+            //     session (measured: 0.117.1 answered `-32002`); codeg forks at a
+            //     message, so always from a prompted one. #1826 titles a fork
+            //     from its own prompts; a fork row codeg titled keeps its title.
+            //   * #1836 (discovery probes), #1841 (child-session plans), #1752
+            //     (`CLAUDE_CODE_EXECUTABLE` naming npm's `claude.cmd` on
+            //     Windows) touch nothing codeg sends or reads; the too-old
+            //     `CLAUDE_CODE_EXECUTABLE` floor drops to 2.1.327
+            //     (`connection::claude_executable_too_old` matches either).
+            //   * Claude Code 2.1.342–2.1.347 asks before a read-only Bash
+            //     command with shell syntax in `default` and `acceptEdits`
+            //     (more permission cards), and ends the calls a reply makes
+            //     after `AskUserQuestion` as failed ones
+            //     (`nonExecutionKind: "cancelled"`), which codeg shows as any
+            //     failed call.
+            //
+            // 0.118.1 (2026-12-16) keeps the SDK at 0.3.347 and `engines.node`
+            // at ">=22". Measured against 0.118.0 the same way (smoke, rewind,
+            // fork_new unchanged):
+            //   * #1829 fences a failed tool's text with a run one longer than
+            //     any fence inside it (```` around Bash output that prints
+            //     ```), where 0.118.0 used ``` and let the inner fence close
+            //     it. `fenced-text.ts` already lifts a whole fence of any
+            //     length; the command card's own fence strip (`activity/
+            //     command.ts`) now does too, so such a failure keeps its
+            //     `Exit code N` and shows no stray backticks.
+            //   * #1857/#1859 put the old text of a Write over an existing
+            //     file in its approval for a client without `diffPatch` (codeg,
+            //     for Claude): the permission card's diff now shows the lines
+            //     the Write removes. No code reads it differently.
+            //   * #1860 queues a session's load/resume/close/delete and stops a
+            //     legacy `_meta.claudeCode.options.resume` from starting a
+            //     second Claude Code process; codeg opens each session once.
+            //     #1832 shows the model the CLI runs on a fresh session started
+            //     with an SDK `model` option, which codeg never passes.
             distribution: AgentDistribution::Npx {
-                version: "0.117.1",
-                package: "@agentclientprotocol/claude-agent-acp@0.117.1",
+                version: "0.118.1",
+                package: "@agentclientprotocol/claude-agent-acp@0.118.1",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -6150,9 +6212,80 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // names a window by its length (`window`, unchanged) and localises
             // it, so the label is not read. `/status` itself names a seven-day
             // window "Weekly limit" and any other whole-day one "<n>d limit".
+            //
+            // 2.16.0 (2026-12-15) keeps `@openai/codex` ^0.177.4 (same bundled
+            // catalog) and the Node 20.3.0 floor; the ACP SDK moves to ~2.15.0.
+            // The forty-two live scenarios, plus codeg's fork flow (fork naming
+            // the servers, `session/resume` of the fork naming them again, the
+            // parent closed, a prompt and an MCP call on the fork), replay as
+            // on 2.15.0 bar what (ffff)–(hhhh) say.
+            //
+            // (ffff) **Speed is one select** (#902): `fast-mode` keeps its id
+            // but is named "Speed" with values `off` (Standard), `fast` and,
+            // where the catalog lists the tier, `ultrafast`; the separate
+            // `ultrafast-mode` switch is gone. `on` is `-32602` (measured, as
+            // is an initial `configOptions` entry of `on`, which is dropped
+            // silently), so a saved Fast pick replays as `fast` and a saved
+            // `ultrafast-mode` is dropped (`connection::heal_codex_speed_pick`).
+            // A three-value select is no longer read as a switch, and its
+            // Standard value stays out of the composer's summary
+            // (`session-settings.ts`).
+            //
+            // (gggg) **A reopened thread keeps its settings** (#890, #898):
+            // `session/load` and `session/resume` answer with the thread's own
+            // model, effort and permission mode (measured: read-only / high
+            // after a session set them, where 2.15.0 reported agent / medium),
+            // and prompts on it send no sandbox until a mode is picked. codeg's
+            // replay of a conversation's stored selection is then mostly a
+            // no-op, and `INITIAL_AGENT_MODE` (the sandbox mode in Codex's
+            // settings) still wins over the stored permissions. A thread whose
+            // stored permissions no offered mode represents is refused `-32600`
+            // ("The saved session permissions do not match an available
+            // mode."), which codeg shows as its own banner instead of falling
+            // back to `session/new` (`permissions_mismatch`).
+            //
+            // (hhhh) Inert. #900 reloads a loaded thread whose reopen names MCP
+            // servers; codeg's post-fork resume names the fork's own servers
+            // and was measured to restart none (one codeg-mcp process before
+            // and after, 91 ms) — the fork's prompts and MCP calls run as on
+            // 2.15.0. #899 adds the standard `session/rewind` (needs the
+            // undeclared `session.cursors`); the AIR `_session/rewind` codeg
+            // sends replays as before (rewind, rewind_mid, rewind_load and the
+            // refusals). #874 rejects a terminal provider failure only for a
+            // client without `sessionFailure`; codeg declares it, so the turn
+            // still ends `end_turn` with the record. #896 scopes the skills of
+            // `additionalDirectories`, which codeg never sends.
+            //
+            // 2.16.1 (2026-12-16) moves `@openai/codex` to ^0.178.0 and keeps
+            // the Node 20.3.0 floor and the ACP SDK. The same scenarios against
+            // 2.16.0 differ only in timing, the fake model's call counts and
+            // what (iiii)–(jjjj) say.
+            //
+            // (iiii) **Commands carry their shell wrapper** (#821): a command's
+            // `rawInput.command`, live, replayed and in its approval, is the
+            // command Codex runs (`/bin/zsh -lc 'touch …'`, measured), where
+            // 2.16.0 sent the bare script for one parsed `unknown` action and
+            // in every approval. Titles keep dropping it. The approval card
+            // lifts a wrapper whose script is exactly one quoted word
+            // (`permission-request.ts`, `liftShellWrapper`), and the tool rows
+            // read a double-quoted script as the shell does.
+            //
+            // (jjjj) **A new session keeps the workspace's sandbox** (#903):
+            // `session/new` reports the permissions Codex resolves from the
+            // config (measured: a project `sandbox_mode = "read-only"` now
+            // opens `read-only` where 2.16.0 opened `agent` and wrote), and
+            // `[sandbox_workspace_write]` is honoured when a workspace mode is
+            // picked. `INITIAL_AGENT_MODE` still wins. The (gggg) refusal can
+            // now come from a new session too and drops "saved" ("The session
+            // permissions do not match an available mode."), which
+            // `connection::codex_restored_permissions_unavailable` matches in
+            // both wordings. Inert: #907 replays a pasted image as an ACP
+            // `image` block (codeg renders history from the rollout, not the
+            // replayed user chunks), #886 loads a parent whose subagent record
+            // omits the effort.
             distribution: AgentDistribution::Npx {
-                version: "2.15.0",
-                package: "@agentclientprotocol/codex-acp@2.15.0",
+                version: "2.16.1",
+                package: "@agentclientprotocol/codex-acp@2.16.1",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
@@ -13440,8 +13573,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.117.1",
-            "@agentclientprotocol/claude-agent-acp@0.117.1",
+            "0.118.1",
+            "@agentclientprotocol/claude-agent-acp@0.118.1",
             Some("22.0.0"),
         );
         assert_npx_version(
@@ -13482,8 +13615,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.15.0",
-            "@agentclientprotocol/codex-acp@2.15.0",
+            "2.16.1",
+            "@agentclientprotocol/codex-acp@2.16.1",
             Some("20.3.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.36", "pi-acp@0.0.36", Some("22.0.0"));

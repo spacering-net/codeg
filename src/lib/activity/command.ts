@@ -9,6 +9,7 @@
  */
 
 import { parseCodexCommandEnvelope } from "@/lib/codex-command-action"
+import { unwrapWholeFence } from "@/lib/fenced-text"
 import { tryParseJson } from "./json"
 
 function unwrapQuotedCommand(command: string): string {
@@ -30,16 +31,100 @@ function unwrapQuotedCommand(command: string): string {
   return trimmed
 }
 
+/** Characters a shell word may hold unquoted without meaning anything else. */
+const PLAIN_WORD_CHAR = /[\w@%+=:,./-]/
+
+/**
+ * The value of `text` read as exactly one POSIX shell word — single-quoted,
+ * double-quoted and plain runs side by side, nothing expanded — or null when
+ * it is anything else (two words, an expansion, an unclosed quote).
+ */
+function singleShellWord(text: string): string | null {
+  let out = ""
+  let i = 0
+  while (i < text.length) {
+    const c = text[i]
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1)
+      if (end < 0) return null
+      out += text.slice(i + 1, end)
+      i = end + 1
+    } else if (c === '"') {
+      i += 1
+      for (;;) {
+        if (i >= text.length) return null
+        const d = text[i]
+        if (d === '"') {
+          i += 1
+          break
+        }
+        if (d === "$" || d === "`") return null
+        if (
+          d === "\\" &&
+          i + 1 < text.length &&
+          '$`"\\\n'.includes(text[i + 1])
+        ) {
+          if (text[i + 1] !== "\n") out += text[i + 1]
+          i += 2
+          continue
+        }
+        out += d
+        i += 1
+      }
+    } else if (c === "\\" && i + 1 < text.length) {
+      if (text[i + 1] !== "\n") out += text[i + 1]
+      i += 2
+    } else if (PLAIN_WORD_CHAR.test(c)) {
+      out += c
+      i += 1
+    } else {
+      return null
+    }
+  }
+  return out
+}
+
+/**
+ * A shell named by its absolute path — plain path segments only, so nothing
+ * before it can be another command (`/bin/date;/bin/sh -c …`) — run with
+ * `-lc` or `-c`, and the rest.
+ */
+const ABSOLUTE_SHELL_WRAPPER_RE =
+  /^(?:\/[\w.+@-]+)*\/(?:bash|zsh|sh) -l?c (.+)$/s
+
+/**
+ * The script of a command a shell is asked to run, when the command is exactly
+ * that: a shell by absolute path, `-lc` or `-c`, and the script as ONE shell
+ * word (`/bin/zsh -lc 'cat a; cat b'`). `command` itself otherwise, so what is
+ * shown is never less than what runs.
+ *
+ * codex-acp 2.16.1 (#821) puts the command Codex runs, its shell wrapper
+ * included, in a command approval's `rawInput`, where 2.16.0 sent the script
+ * alone; the adapter's own title still drops the wrapper.
+ */
+export function liftShellWrapper(command: string): string {
+  const match = ABSOLUTE_SHELL_WRAPPER_RE.exec(command.trim())
+  if (!match) return command
+  const script = singleShellWord(match[1])
+  return script && script.trim() ? script : command
+}
+
 export function simplifyShellCommand(command: string): string {
-  let current = command.trim()
+  // Codex's exact wrapper first: the loose pattern below reads one line only.
+  let current = liftShellWrapper(command).trim()
   const wrapperRe =
-    /^(?:\/usr\/bin\/env\s+)?(?:(?:\/[^\s]+\/)?(?:bash|zsh|sh))\s+-(?:l?c)\s+(.+)$/i
+    /^(?:\/usr\/bin\/env\s+)?(?:(?:\/[\w.+@-]+)*\/)?(?:bash|zsh|sh)\s+-(?:l?c)\s+(.+)$/i
 
   // Strip nested shell wrappers like "/bin/zsh -lc bash -lc '<cmd>'".
   for (let i = 0; i < 6; i += 1) {
     const wrapped = current.match(wrapperRe)
     if (!wrapped) break
-    const next = unwrapQuotedCommand(wrapped[1] ?? "").trim()
+    // A script quoted as one shell word reads exactly (codex quotes one that
+    // holds `'` in double quotes, escaping `\` as `\\`); anything else keeps
+    // the loose reading.
+    const next = (
+      singleShellWord(wrapped[1] ?? "") ?? unwrapQuotedCommand(wrapped[1] ?? "")
+    ).trim()
     if (!next || next === current) break
     current = next
   }
@@ -91,6 +176,15 @@ export function commandFromUnknownValue(value: unknown): string | null {
     const parts = value
       .map((item) => (typeof item === "string" ? item : null))
       .filter((item): item is string => item !== null && item.length > 0)
+    // `["/bin/sh", "-c", "<script>"]`: the script as it is — joining first
+    // would read its own quoting as the wrapper's.
+    if (
+      parts.length === 3 &&
+      /^(?:.*\/)?(?:bash|zsh|sh)$/.test(parts[0]) &&
+      /^-l?c$/.test(parts[1])
+    ) {
+      return parts[2]
+    }
     if (parts.length > 0) {
       return parts.join(" ")
     }
@@ -201,6 +295,13 @@ export function commandOutputFromJsonString(output: string): string | null {
 }
 
 export function stripMarkdownCodeFence(text: string): string {
+  // claude-agent-acp ≥0.118.1 (#1829) fences a failed result with a run one
+  // longer than any fence inside it (```` around output that prints ```), so
+  // such a fence, wrapping the whole text, is lifted by its own length.
+  if (/^\s*````/.test(text)) {
+    const whole = unwrapWholeFence(text)
+    if (whole !== text) return whole
+  }
   let result = text
   // Remove leading fenced-code line like ```sh / ```bash / ```
   result = result.replace(/^\s*```[\w-]*\s*\n?/, "")

@@ -8889,8 +8889,10 @@ fn build_client_capabilities(
     // Two more client capabilities are deliberately NOT advertised, because each
     // would change a surface codeg reads today with nothing ready to take it
     // over:
-    // * `session.configOptions.boolean`. Both adapters answer it by turning
-    //   their "Fast mode" option from an On/Off `select` into a `boolean`. The
+    // * `session.configOptions.boolean`. claude-agent-acp answers it by
+    //   turning its "Fast mode" option from an On/Off `select` into a
+    //   `boolean` (codex-acp did too up to 2.15.x; from 2.16.0 its speed is a
+    //   select of three values for every client). The
     //   composer renders boolean toggles (cline sends them unasked), but other
     //   selector surfaces only read selects — the grouped model picker, the
     //   automation and delegation-default editors — and a saved `"on"`
@@ -14207,6 +14209,79 @@ fn heal_retired_model_picks(
         .collect()
 }
 
+/// codex-acp's speed option id, the same through every release.
+const CODEX_SPEED_CONFIG_ID: &str = "fast-mode";
+/// The separate Ultrafast switch codex-acp 2.13.0–2.15.x advertised next to
+/// [`CODEX_SPEED_CONFIG_ID`]; 2.16.0 folded it into that select.
+const CODEX_LEGACY_ULTRAFAST_CONFIG_ID: &str = "ultrafast-mode";
+
+/// A Codex speed pick saved in the shape codex-acp 2.15.x and older used,
+/// replayed in the shape the running adapter advertises.
+///
+/// codex-acp 2.16.0 (#902) keeps the option id `fast-mode` but turns its
+/// `off`/`on` pair into one select of speeds: `off` (Standard), `fast`, and
+/// `ultrafast` where the model's catalog lists that tier. It answers `on` with
+/// `-32602`, so a conversation or a new-conversation default saved with Fast
+/// on would be screened out by [`config_option_rejects_value`] and land on
+/// Standard on every connect, without a word. Measured live on 2.16.0: the
+/// `set_config_option` of `on` fails, of `fast` takes. The separate
+/// `ultrafast-mode` switch is gone too, and an id the adapter does not know
+/// is `-32602` as well, so a saved one is dropped instead of being sent (and
+/// failing) on every connect.
+///
+/// A saved `ultrafast-mode: on` is NOT carried over to `fast-mode:
+/// ultrafast`: a new-conversation default keeps every key ever picked, so an
+/// old `ultrafast-mode: on` can sit next to a `fast-mode: off` picked since,
+/// and the two are indistinguishable from the 2.15 state where Ultrafast was
+/// on. Landing on Standard is the cheaper miss; a conversation's own row is
+/// rewritten from the agent's state on its first connect either way.
+///
+/// Decided from the agent's own answer, like every other heal: only when the
+/// advertised speed select lists `fast` and not `on`, so an older adapter on
+/// PATH keeps both picks as saved. And decided per entry against the list the
+/// replay holds when it reaches that entry, not the initial one: the speed
+/// select is offered only for a model with a speed tier, so it can first
+/// appear in the answer to the saved model's replay (model goes first, see
+/// `order_preferred_config_values`).
+///
+/// `Some` is the value to replay for `config_id` (the saved one unless healed),
+/// `None` drops the entry.
+fn heal_codex_speed_pick(
+    agent_type: AgentType,
+    options: &[SessionConfigOption],
+    config_id: &str,
+    value_id: &str,
+) -> Option<String> {
+    let new_speed_select = agent_type == AgentType::Codex
+        && options.iter().any(|o| {
+            o.id.to_string() == CODEX_SPEED_CONFIG_ID
+                && select_offers_value(o, "fast")
+                && !select_offers_value(o, "on")
+        });
+    if !new_speed_select {
+        return Some(value_id.to_string());
+    }
+    if config_id == CODEX_LEGACY_ULTRAFAST_CONFIG_ID
+        && !options
+            .iter()
+            .any(|o| o.id.to_string() == CODEX_LEGACY_ULTRAFAST_CONFIG_ID)
+    {
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] dropping preferred config '{config_id}'='{value_id}': \
+             the agent folded it into '{CODEX_SPEED_CONFIG_ID}'"
+        );
+        return None;
+    }
+    if config_id == CODEX_SPEED_CONFIG_ID && value_id == "on" {
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] preferred config '{config_id}'='on' is no longer offered; \
+             replaying 'fast', the speed the agent lists for it now"
+        );
+        return Some("fast".to_string());
+    }
+    Some(value_id.to_string())
+}
+
 /// The model ids a session-establishing answer lists in its raw top-level
 /// `models` (`availableModels[].modelId`), the session-model state that predates
 /// config options. Empty when the answer carries no such list; an entry without
@@ -14572,11 +14647,23 @@ async fn apply_preferred_session_options(
     // from, so the replay, the screen and the ledger all see one value.
     let preferred_config_values =
         &heal_retired_model_picks(agent_type, &options, preferred_config_values);
+    // What the replay asserts per id, after the per-entry heals below; the
+    // ledger is built from it, so a healed value is the one defended.
+    let mut effective = preferred_config_values.clone();
     // Model first — see `order_preferred_config_values`. Ordered once against
     // the INITIAL list: every later list is the same agent's answer to a set,
     // so the model selector cannot move between ids mid-replay.
     let ordered = order_preferred_config_values(&options, preferred_config_values);
     for (config_id, value_id) in ordered {
+        // A Codex speed pick saved as the 2.15 `on` replays as the 2.16 `fast`,
+        // decided against the CURRENT list (see `heal_codex_speed_pick`).
+        let Some(value_id) = heal_codex_speed_pick(agent_type, &options, config_id, value_id)
+        else {
+            effective.remove(config_id);
+            continue;
+        };
+        effective.insert(config_id.clone(), value_id.clone());
+        let value_id = &value_id;
         if never_replayed(config_id) {
             tracing::info!(target: "codeg_lib::acp::connection", 
                 "[ACP] skipping preferred config '{config_id}'='{value_id}' on connect: \
@@ -14648,10 +14735,9 @@ async fn apply_preferred_session_options(
     // the previous session left behind would defend values this session never
     // asserted — and, when the agent rejected them here, values it has already
     // refused once.
-    state.write().await.asserted_config_values = preferred_config_values
-        .iter()
-        .filter(|(config_id, value_id)| settled.get(*config_id) == Some(*value_id))
-        .map(|(config_id, value_id)| (config_id.clone(), value_id.clone()))
+    state.write().await.asserted_config_values = effective
+        .into_iter()
+        .filter(|(config_id, value_id)| settled.get(config_id) == Some(value_id))
         .collect();
 
     options
@@ -16392,7 +16478,30 @@ fn classify_session_load_error(e: &agent_client_protocol::Error) -> Option<&'sta
     if opencode_session_not_found(e) {
         return Some("resource_not_found");
     }
+    if codex_restored_permissions_unavailable(e) {
+        return Some("permissions_mismatch");
+    }
     classify_session_load_failure(e.code, &e.to_string())
+}
+
+/// codex-acp 2.16.0 (#890) reopens a thread with the permissions codex stored
+/// for it instead of the new-session default, and refuses one whose stored
+/// permissions none of the modes it offers now can represent (a managed
+/// requirement that removed full access or Auto review since, say): `-32600`,
+/// "Invalid request: The saved session permissions do not match an available
+/// mode.", no `data`. The thread is intact, so this is a banner and never the
+/// `session/new` fallback, which would rebind the row to an empty session. The
+/// remedy is the one the adapter documents: a mode named up front, which codeg
+/// passes as `INITIAL_AGENT_MODE` from the sandbox mode in Codex's settings
+/// (`apply_codex_env_policy`) and which wins over the stored permissions.
+///
+/// 2.16.1 (#903) drops "saved" from the sentence ("The session permissions do
+/// not match an available mode."), because a new session now keeps the
+/// permissions Codex resolves for the workspace too and can be refused the
+/// same way, so the match is on the words both versions share.
+fn codex_restored_permissions_unavailable(e: &agent_client_protocol::Error) -> bool {
+    e.message
+        .contains("session permissions do not match an available mode")
 }
 
 /// Why Claude Code refused to start, as claude-agent-acp 0.100.0 (#1508)
@@ -16459,11 +16568,13 @@ fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
 
 /// Whether claude-agent-acp 0.114.0 (#1741) refused a start because the CLI
 /// that `CLAUDE_CODE_EXECUTABLE` names is too old for MCP servers (before
-/// 2.1.326) or settings (before 2.1.328) over stdin, which it now uses for
-/// every CLI. codeg passes that variable through from the agent's env and
-/// gives every Claude session MCP servers, so such a CLI fails every start.
-/// The adapter's message says what to do ("Update it to 2.1.328 or newer, or
-/// unset CLAUDE_CODE_EXECUTABLE …"); `data.details` holds the CLI's own
+/// 2.1.326) or settings (before 2.1.328; 0.118.0 lowers that to 2.1.327) over
+/// stdin, which it now uses for every CLI. codeg passes that variable through
+/// from the agent's env and gives every Claude session MCP servers, so such a
+/// CLI fails every start. The adapter's message says what to do ("Update it to
+/// 2.1.328 or newer, or unset CLAUDE_CODE_EXECUTABLE …", 2.1.327 from 0.118.0);
+/// only its fixed parts are matched, so either release's reads the same.
+/// `data.details` holds the CLI's own
 /// failure, which for settings starts "Claude Code process exited …" — a
 /// session-gone marker of [`classify_session_load_failure`]. So this
 /// is checked ahead of that classification: it is the machine, not the
@@ -16775,9 +16886,13 @@ async fn defer_to_connection_report(
 /// loses nothing; a busy session is still there, and starting over would replace
 /// a live history with an empty session for a lock that clears on its own.
 fn recovers_load_failure_locally(agent_type: AgentType, classified: Option<&'static str>) -> bool {
-    // Both leave the session intact, and the banner's Reload opens it once the
-    // holder lets go (busy) or the provider is switched back (provider_mismatch).
-    if matches!(classified, Some("session_busy" | "provider_mismatch")) {
+    // These leave the session intact, and the banner's Reload opens it once the
+    // holder lets go (busy), the provider is switched back (provider_mismatch)
+    // or a sandbox mode is set for Codex (permissions_mismatch).
+    if matches!(
+        classified,
+        Some("session_busy" | "provider_mismatch" | "permissions_mismatch")
+    ) {
         return false;
     }
     classified.is_some() && transcript_dir_for(agent_type).is_some()
@@ -37376,6 +37491,44 @@ mod tests {
         assert!(!recovers_load_failure_locally(custom, Some("session_busy")));
     }
 
+    /// codex-acp 2.16.0 (#890): a thread whose stored permissions no offered
+    /// mode represents is refused with the SDK's `invalidRequest` body — the
+    /// sentence from the 2.16.0 bundle, no `data`, and 2.16.1's (#903) without
+    /// "saved". The thread is intact, so it is a banner of its own and never
+    /// the `session/new` fallback.
+    #[test]
+    fn classify_load_error_reads_codex_restored_permissions_refusal() {
+        for sentence in [
+            "Invalid request: The saved session permissions do not match an available mode.",
+            "Invalid request: The session permissions do not match an available mode.",
+        ] {
+            let refused: agent_client_protocol::Error =
+                serde_json::from_value(serde_json::json!({ "code": -32600, "message": sentence }))
+                    .expect("an ACP error body");
+            assert_eq!(
+                classify_session_load_error(&refused),
+                Some("permissions_mismatch"),
+                "{sentence}"
+            );
+        }
+        assert!(!recovers_load_failure_locally(
+            AgentType::Codex,
+            Some("permissions_mismatch")
+        ));
+        let custom = AgentType::custom("glm-acp-agent").expect("valid id");
+        assert!(!recovers_load_failure_locally(
+            custom,
+            Some("permissions_mismatch")
+        ));
+        // Any other invalid request keeps the old verdict.
+        let other: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32600,
+            "message": "Invalid request",
+        }))
+        .expect("an ACP error body");
+        assert_eq!(classify_session_load_error(&other), None);
+    }
+
     /// claude-agent-acp 0.100.0 (#1508) names why Claude Code refused to start.
     /// The bodies are the ones measured on `session/resume` and `session/load`
     /// with 0.100.0, and with 0.99.1 for the same refusal.
@@ -46060,6 +46213,174 @@ mod tests {
         ] {
             assert_eq!(claude_catalog_label(id), None, "{id}");
         }
+    }
+
+    /// codex-acp 2.16.0's speed select, verbatim from its
+    /// `speed-select-ultrafast.json` / `speed-select-fast-only.json` fixtures.
+    fn codex_speed_select_2_16(ultrafast: bool) -> SessionConfigOption {
+        let mut options = vec![
+            serde_json::json!({"value": "off", "name": "Standard", "description": "Default speed, normal usage"}),
+            serde_json::json!({"value": "fast", "name": "Fast", "description": "1.5x speed, increased usage"}),
+        ];
+        if ultrafast {
+            options.push(serde_json::json!({"value": "ultrafast", "name": "Ultrafast", "description": "The fastest available responses for latency-sensitive work."}));
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "fast-mode",
+            "name": "Speed",
+            "description": "Response speed and usage",
+            "category": "speed",
+            "type": "select",
+            "currentValue": "off",
+            "options": options,
+        }))
+        .expect("parses")
+    }
+
+    /// codex-acp 2.15.x's two speed switches (`ultrafast-mode-select.json`).
+    fn codex_speed_switches_2_15() -> Vec<SessionConfigOption> {
+        ["fast-mode", "ultrafast-mode"]
+            .into_iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "name": id,
+                    "category": "speed",
+                    "type": "select",
+                    "currentValue": "off",
+                    "options": [
+                        {"value": "off", "name": "Off"},
+                        {"value": "on", "name": "On"},
+                    ],
+                }))
+                .expect("parses")
+            })
+            .collect()
+    }
+
+    /// [`heal_codex_speed_pick`] over a whole preference set, as the replay
+    /// loop applies it entry by entry against one list.
+    fn heal_codex_speed_picks(
+        agent_type: AgentType,
+        options: &[SessionConfigOption],
+        preferred: BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        preferred
+            .into_iter()
+            .filter_map(|(config_id, value_id)| {
+                heal_codex_speed_pick(agent_type, options, &config_id, &value_id)
+                    .map(|healed| (config_id, healed))
+            })
+            .collect()
+    }
+
+    /// The speed select is offered only for a model with a speed tier, so it
+    /// can first appear in the answer to the saved model's replay. Each entry
+    /// is healed against the list the replay holds when it reaches it: before
+    /// the model, the saved `on` stands (nothing proves the shape); once the
+    /// model's answer lists the 2.16 select, it is `fast`, and the legacy
+    /// `ultrafast-mode` is dropped.
+    #[test]
+    fn a_codex_speed_pick_is_healed_against_the_list_after_the_model_replay() {
+        let model = serde_json::from_value::<SessionConfigOption>(serde_json::json!({
+            "type": "select",
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "currentValue": "gpt-5.5",
+            "options": [
+                {"value": "gpt-5.5", "name": "GPT-5.5"},
+                {"value": "gpt-6.1-sol", "name": "GPT-6.1 Sol"},
+            ],
+        }))
+        .expect("parses");
+        let opening = vec![model.clone()];
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &opening, "fast-mode", "on").as_deref(),
+            Some("on")
+        );
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &opening, "ultrafast-mode", "on").as_deref(),
+            Some("on")
+        );
+        let after_model = vec![model, codex_speed_select_2_16(false)];
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &after_model, "fast-mode", "on").as_deref(),
+            Some("fast")
+        );
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &after_model, "ultrafast-mode", "on"),
+            None
+        );
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &after_model, "model", "gpt-6.1-sol")
+                .as_deref(),
+            Some("gpt-6.1-sol")
+        );
+    }
+
+    #[test]
+    fn a_codex_fast_pick_saved_as_on_replays_as_the_2_16_fast_speed() {
+        let preferred = BTreeMap::from([
+            ("fast-mode".to_string(), "on".to_string()),
+            ("ultrafast-mode".to_string(), "off".to_string()),
+            ("model".to_string(), "gpt-5.5".to_string()),
+        ]);
+        for ultrafast in [false, true] {
+            assert_eq!(
+                heal_codex_speed_picks(
+                    AgentType::Codex,
+                    &[codex_speed_select_2_16(ultrafast)],
+                    preferred.clone()
+                ),
+                BTreeMap::from([
+                    ("fast-mode".to_string(), "fast".to_string()),
+                    ("model".to_string(), "gpt-5.5".to_string()),
+                ]),
+                "ultrafast row: {ultrafast}"
+            );
+        }
+        // A value 2.16 already lists is replayed as saved, and a stale
+        // `ultrafast-mode: on` is dropped, never turned into Ultrafast.
+        for value in ["off", "fast", "ultrafast"] {
+            let preferred = BTreeMap::from([
+                ("fast-mode".to_string(), value.to_string()),
+                ("ultrafast-mode".to_string(), "on".to_string()),
+            ]);
+            assert_eq!(
+                heal_codex_speed_picks(
+                    AgentType::Codex,
+                    &[codex_speed_select_2_16(true)],
+                    preferred
+                ),
+                BTreeMap::from([("fast-mode".to_string(), value.to_string())]),
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_speed_pick_is_kept_where_the_agent_still_lists_on() {
+        let preferred = BTreeMap::from([
+            ("fast-mode".to_string(), "on".to_string()),
+            ("ultrafast-mode".to_string(), "on".to_string()),
+        ]);
+        // codex-acp 2.15.x on PATH: both switches, both picks as saved.
+        assert_eq!(
+            heal_codex_speed_picks(AgentType::Codex, &codex_speed_switches_2_15(), preferred.clone()),
+            preferred
+        );
+        // No speed option advertised (a model without a speed tier): nothing
+        // proves the adapter's shape, so nothing moves.
+        assert_eq!(heal_codex_speed_picks(AgentType::Codex, &[], preferred.clone()), preferred);
+        // Another agent with the same ids is never touched.
+        assert_eq!(
+            heal_codex_speed_picks(
+                AgentType::ClaudeCode,
+                &[codex_speed_select_2_16(true)],
+                preferred.clone()
+            ),
+            preferred
+        );
     }
 
     #[test]

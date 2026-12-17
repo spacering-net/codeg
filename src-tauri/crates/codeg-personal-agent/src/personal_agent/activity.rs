@@ -371,7 +371,11 @@ fn query_of(input: Option<&Value>) -> Option<String> {
 fn command_of(input: Option<&Value>) -> Option<String> {
     let input = input?;
     match input.get("command").or_else(|| input.get("cmd")) {
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        // `/bin/zsh -lc 'cargo test'` (codex-acp ≥2.16.1): the script.
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(
+            crate::agent_turn_files::extract::shell_wrapper_script(s)
+                .map_or_else(|| s.trim().to_string(), |script| script.trim().to_string()),
+        ),
         Some(Value::Array(parts)) => {
             let words: Vec<&str> = parts.iter().filter_map(|p| p.as_str()).collect();
             // `["bash", "-lc", "cargo test"]`: the script.
@@ -700,6 +704,16 @@ mod tests {
         );
         assert_eq!(l.kind, "test");
         assert_eq!((l.passed, l.failed), (Some(2), Some(1)));
+        // codex-acp 2.16.1 (#821): the command Codex runs, wrapper included.
+        let l = line(
+            "execute",
+            "pytest -q",
+            json!({ "command": "/bin/zsh -lc 'pytest -q'" }),
+            Some("===== 7 passed in 0.12s ====="),
+            "completed",
+        );
+        assert_eq!((l.kind.as_str(), l.passed), ("test", Some(7)));
+        assert_eq!(l.target.as_deref(), Some("pytest -q"));
     }
 
     #[test]

@@ -6277,8 +6277,13 @@ export type AcpEvent =
       message: string
       /**
        * Stable backend identifier: `"resource_not_found"`,
-       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`, or
-       * `"provider_mismatch"`.
+       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`,
+       * `"provider_mismatch"`, or `"permissions_mismatch"`.
+       *
+       * `"permissions_mismatch"` keeps the session too: codex-acp (2.16+)
+       * reopens a thread with the permissions codex stored for it and refuses
+       * one that none of the modes it offers now can represent; a sandbox mode
+       * set in Codex's settings is named up front and opens it.
        *
        * `"provider_mismatch"` does not mean gone either: codex (0.166+) keeps a
        * conversation on the model provider it started with and refuses it under

@@ -18,6 +18,26 @@ describe("simplifyShellCommand", () => {
     )
   })
 
+  it("reads a double-quoted script as the shell does", () => {
+    // codex-acp 2.16.1 sends the wrapped command; one holding `'` comes in
+    // double quotes with `\` escaped as `\\`.
+    expect(simplifyShellCommand(`/bin/zsh -lc "printf '%s\\\\n' 'a b'"`)).toBe(
+      `printf '%s\\n' 'a b'`
+    )
+  })
+
+  it("lifts codex's wrapper around a script of several lines", () => {
+    expect(simplifyShellCommand("/bin/zsh -lc 'echo first\necho second'")).toBe(
+      "echo first\necho second"
+    )
+  })
+
+  it("never reads a command in front of a shell path as the wrapper", () => {
+    expect(
+      simplifyShellCommand("/bin/zsh -lc '/usr/bin/false&&/bin/sh -c test\n'")
+    ).toBe("/usr/bin/false&&/bin/sh -c test")
+  })
+
   it("leaves a plain command alone", () => {
     expect(simplifyShellCommand("git status --short")).toBe(
       "git status --short"
@@ -26,6 +46,14 @@ describe("simplifyShellCommand", () => {
 })
 
 describe("extractDisplayCommandFromToolInput", () => {
+  it("takes a shell argv's script as it is", () => {
+    expect(
+      extractDisplayCommandFromToolInput(
+        JSON.stringify({ command: ["/bin/sh", "-c", "./my\\ tool"] })
+      )
+    ).toBe("./my\\ tool")
+  })
+
   it("reads command, cmd, argv and Antigravity's CommandLine", () => {
     expect(extractDisplayCommandFromToolInput('{"command":"ls -la"}')).toBe(
       "ls -la"
@@ -105,6 +133,10 @@ describe("extractCommandExit", () => {
       )
     ).toEqual({ code: 1, signal: null })
     expect(extractCommandExit("```\nboom\n```")).toBeNull()
+    // 0.118.1 (#1829) lengthens the fence past one the output prints.
+    expect(
+      extractCommandExit("````\nExit code 3\nbefore\n```\ninside\n```\n````")
+    ).toEqual({ code: 3, signal: null })
   })
 
   it("reads Claude Code's leading and OpenCode's trailing Exit code line", () => {
@@ -204,5 +236,15 @@ describe("normalizeCommandOutput", () => {
       normalizeCommandOutput("Chunk ID: 1\nWall time: 1s\nOutput:\nhello")
     ).toBe("hello")
     expect(normalizeCommandOutput("```sh\nls\n```")).toBe("ls")
+    expect(normalizeCommandOutput("```sh\r\nhello\r\n```")).toBe("hello")
+  })
+
+  it("lifts claude-agent-acp 0.118.1's longer fence around output that prints one", () => {
+    // Measured: a failing `printf` of a fenced block, as 0.118.1 sends it.
+    expect(
+      normalizeCommandOutput(
+        "````\nExit code 3\nbefore\n```\ninside\n```\nafter\n````"
+      )
+    ).toBe("Exit code 3\nbefore\n```\ninside\n```\nafter")
   })
 })

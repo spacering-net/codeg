@@ -5524,7 +5524,10 @@ fn codex_initial_agent_mode(settings: &CodexSandboxSettings) -> Option<&'static 
     // leaves codex-acp's own default preset, i.e. exactly the behavior that
     // existed before this mapping (the residual gap between that default and a
     // stricter profile is pre-existing and not something codeg can close without
-    // implementing codex's whole `[permissions]` resolution).
+    // implementing codex's whole `[permissions]` resolution). codex-acp 2.16.1
+    // (#903) closes it on its side: a new session starts in the permissions
+    // Codex resolves for the workspace, the profile and project layers
+    // included, so declining here now leaves exactly those.
     if settings.shadowed_by_default_permissions {
         return None;
     }
@@ -5555,8 +5558,12 @@ fn codex_initial_agent_mode(settings: &CodexSandboxSettings) -> Option<&'static 
         Some("danger-full-access") if never => Some("agent-full-access"),
         Some("danger-full-access") => Some("workspace-write"),
         // No sandbox expressed → nothing to preserve, so stay out of the way and
-        // let codex-acp's own default stand. (codex-acp always sends an explicit
-        // sandboxPolicy anyway, so config.toml's sandbox DEFAULT never applies.)
+        // let codex-acp's own default stand. (From codex-acp 2.16.0 (#890) a
+        // reopened thread keeps the permissions codex stored for it, and from
+        // 2.16.1 (#903) a new session starts in the ones codex resolves for the
+        // workspace — a project's `.codex/config.toml` included — with Auto
+        // review only when nothing sets them; prompts send no sandbox until a
+        // mode is picked, and a mode named here still wins over all of it.)
         _ => None,
     }
 }

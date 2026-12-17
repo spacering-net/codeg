@@ -219,6 +219,36 @@ describe("buildSessionSettings — summary", () => {
     expect(settings.map((s) => s.summary)).toEqual(["Default"])
   })
 
+  it("leaves out a speed select on its standard `off` speed", () => {
+    // codex-acp 2.16's "Speed": one select in place of the Fast switch.
+    const speed = (current: string) =>
+      select("fast-mode", "Speed", "speed", current, [
+        { value: "off", name: "Standard", description: null },
+        { value: "fast", name: "Fast", description: null },
+        { value: "ultrafast", name: "Ultrafast", description: null },
+      ])
+    const model = select("model", "Model", "model", "gpt-5.5", ["gpt-5.5"])
+    expect(build([model, speed("off")]).map((s) => s.summary)).toEqual([
+      "gpt-5.5",
+      null,
+    ])
+    expect(build([model, speed("fast")]).map((s) => s.summary)).toEqual([
+      "gpt-5.5",
+      "Fast",
+    ])
+    // `off` of any other category is still a choice worth naming.
+    expect(
+      build([
+        model,
+        select("thinking", "Thinking", "thought_level", "off", [
+          "off",
+          "on",
+          "max",
+        ]),
+      ]).map((s) => s.summary)
+    ).toEqual(["gpt-5.5", "off"])
+  })
+
   it("never falls back onto a switch", () => {
     const settings = build([
       boolean("auto_approve", "Auto-approve tools", false),

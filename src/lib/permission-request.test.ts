@@ -334,6 +334,95 @@ describe("parsePermissionToolCall — a heading must not restate the command", (
     ).toBe("bash -lc ls -la")
   })
 
+  it("shows the script of codex-acp 2.16.1's wrapped command, not the wrapper", () => {
+    // 2.16.1 (#821) sends the command Codex runs, as its live start and the
+    // approval measured: `/bin/zsh -lc '<script>'`.
+    const codex = (command: string) =>
+      parsePermissionToolCall({
+        toolCallId: "call_1",
+        title: "touch /tmp/x",
+        rawInput: { command, cwd: "/w" },
+      }).command
+    expect(codex("/bin/zsh -lc 'cat first.test; cat second.test'")).toBe(
+      "cat first.test; cat second.test"
+    )
+    // A script holding `'` comes double-quoted, `\` escaped (codex-acp's own
+    // approval fixture).
+    expect(
+      codex(
+        `/private/var/run/current-system/sw/bin/zsh -lc "printf '%s\\\\n' 'codex-acp approval display test'"`
+      )
+    ).toBe(`printf '%s\\n' 'codex-acp approval display test'`)
+    // Anything but exactly one quoted word stays as it runs.
+    expect(codex("/bin/zsh -lc 'a' && rm -rf /tmp/b")).toBe(
+      "/bin/zsh -lc 'a' && rm -rf /tmp/b"
+    )
+    expect(codex(`/bin/bash -lc "echo $HOME"`)).toBe(
+      `/bin/bash -lc "echo $HOME"`
+    )
+    expect(codex("bash -lc 'ls'")).toBe("bash -lc 'ls'")
+    // Nothing may hide in front of the shell's path.
+    expect(codex("/bin/date;/bin/sh -c 'pwd'")).toBe(
+      "/bin/date;/bin/sh -c 'pwd'"
+    )
+    // An argv joined into one line has lost its quoting: shown as joined.
+    expect(
+      parsePermissionToolCall({
+        toolCallId: "t1",
+        rawInput: { argv: ["/bin/sh", "-c", "'echo hello'"] },
+      }).command
+    ).toBe("/bin/sh -c 'echo hello'")
+  })
+
+  it("previews a change of leading or trailing whitespace only", () => {
+    // claude-agent-acp 0.118.1 (#1857) sends a Write's old text in its
+    // approval: dropping a leading tab column is a real change.
+    const parsed = parsePermissionToolCall({
+      toolCallId: "t1",
+      kind: "edit",
+      rawInput: { file_path: "/w/a.tsv", content: "value\n" },
+      content: [
+        {
+          type: "diff",
+          path: "/w/a.tsv",
+          oldText: "\tvalue\n",
+          newText: "value\n",
+        },
+      ],
+    })
+    expect(parsed.diffPreview).not.toBeNull()
+    expect(parsed.additions + parsed.deletions).toBeGreaterThan(0)
+    // A tab added at a line's end stays in the preview.
+    const added = parsePermissionToolCall({
+      toolCallId: "t1",
+      kind: "edit",
+      content: [
+        {
+          type: "diff",
+          path: "/w/a.tsv",
+          oldText: "value\t\n",
+          newText: "value\t\t\n",
+        },
+      ],
+    })
+    expect(added.diffPreview?.split("\n")).toContain("+value\t\t")
+  })
+
+  it("keeps the description of a command whose title is it, wrapper and all", () => {
+    const parsed = parsePermissionToolCall({
+      toolCallId: "t1",
+      kind: "execute",
+      title: "/bin/bash -lc 'npm test'",
+      rawInput: {
+        command: "/bin/bash -lc 'npm test'",
+        description: "Run tests",
+      },
+      _meta: { permission: { title: "/bin/bash -lc 'npm test'" } },
+    })
+    expect(parsed.command).toBe("npm test")
+    expect(parsed.description).toBe("Run tests")
+  })
+
   it("keeps an unreadable outer payload out of the command block", () => {
     // Nothing named this a command, so the conservative reading stands.
     expect(

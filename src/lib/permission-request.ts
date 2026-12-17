@@ -1,3 +1,4 @@
+import { liftShellWrapper } from "@/lib/activity/command"
 import { normalizeToolName } from "@/lib/tool-call-normalization"
 import {
   countUnifiedDiffLineChanges,
@@ -151,6 +152,16 @@ function pickString(record: ObjectLike | null, keys: string[]): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
+/**
+ * A file text as written: {@link pickString} trims, and a change that only
+ * adds or removes leading or trailing whitespace (an indent, a tab column)
+ * would then preview as no change at all.
+ */
+function pickText(record: ObjectLike | null, keys: string[]): string | null {
+  const value = pickValue(record, keys)
+  return typeof value === "string" && value.length > 0 ? value : null
+}
+
 function joinStringArray(values: unknown): string | null {
   if (!Array.isArray(values)) return null
   const parts = values.filter(
@@ -267,7 +278,7 @@ function buildDiffPreviewFromChanges(
     const block =
       typeof change.unifiedDiff === "string" &&
       change.unifiedDiff.trim().length > 0
-        ? change.unifiedDiff.trim()
+        ? trimNewlines(change.unifiedDiff)
         : buildCompactDiffFromTexts(
             change.path,
             change.oldText,
@@ -292,8 +303,14 @@ function buildDiffPreviewFromChanges(
     lines.push("# ... diff preview truncated")
   }
 
-  const preview = lines.join("\n").trim()
-  return preview.length > 0 ? preview : null
+  const preview = trimNewlines(lines.join("\n"))
+  return preview.trim().length > 0 ? preview : null
+}
+
+/** `text` without its leading and trailing line breaks — and nothing else: a
+ *  diff line's own trailing whitespace is part of the change. */
+function trimNewlines(text: string): string {
+  return text.replace(/^[\r\n]+|[\r\n]+$/g, "")
 }
 
 /** Past this many fields the generic view gives way to the JSON. */
@@ -490,7 +507,7 @@ function parseChangeRecord(
   }
 
   const oldText =
-    pickString(record, [
+    pickText(record, [
       "old_string",
       "oldString",
       "old_text",
@@ -499,7 +516,7 @@ function parseChangeRecord(
       "before",
     ]) ?? ""
   const newText =
-    pickString(record, [
+    pickText(record, [
       "new_string",
       "newString",
       "new_text",
@@ -556,14 +573,14 @@ function extractRawInputFileChanges(
 
   if (directPath) {
     const oldText =
-      pickString(rawInputObj, [
+      pickText(rawInputObj, [
         "old_string",
         "oldString",
         "old_text",
         "oldText",
       ]) ?? ""
     const newText =
-      pickString(rawInputObj, [
+      pickText(rawInputObj, [
         "new_string",
         "newString",
         "new_text",
@@ -609,8 +626,8 @@ function extractContentDiffChanges(
 
     const path = pickString(record, ["path"])
     if (!path) continue
-    const oldText = pickString(record, ["old_text", "oldText"]) ?? ""
-    const newText = pickString(record, ["new_text", "newText"]) ?? ""
+    const oldText = pickText(record, ["old_text", "oldText"]) ?? ""
+    const newText = pickText(record, ["new_text", "newText"]) ?? ""
     // Several blocks for one path are hunks of ONE edit (agy 1.5.22 previews
     // a multi-site `edit_file` one block per edit). Keep them together, or the
     // merge keeps only the first: the texts joined as the backend joins live
@@ -886,9 +903,17 @@ export function parsePermissionToolCall(
     ]) ?? null
   const rawInputObj = asObject(rawInputValue)
 
-  const command =
+  const found =
     extractCommandFromUnknownValue(rawInputValue) ??
     extractCommandFromUnknownValue(toolCallObj)
+  // Only a command sent as one string carries its quoting; one joined from an
+  // argv has lost it, and lifting that would misread the script.
+  const command =
+    found !== null &&
+    typeof rawInputObj?.command === "string" &&
+    rawInputObj.command.trim() === found
+      ? liftShellWrapper(found)
+      : found
 
   const cwd =
     pickString(rawInputObj, [
@@ -1015,7 +1040,9 @@ export function parsePermissionToolCall(
   // version, including 0.78.0, whose `shellTitle` fell back to the bare tool
   // name once a description passed its 160-char compaction limit.
   const description =
-    metaHeading !== null && command !== null && metaHeading === command
+    metaHeading !== null &&
+    command !== null &&
+    (metaHeading === command || metaHeading === found)
       ? (shellCommandLabel(rawInputObj, command) ?? metaHeading)
       : metaHeading
 

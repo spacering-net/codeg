@@ -7166,6 +7166,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   agent: agentLabel,
                   detail: e.message,
                 })
+              // codex-acp 2.16 reopens a thread with the permissions codex
+              // stored for it, and refuses one that none of the modes it offers
+              // now represents (a managed requirement removed that mode). A
+              // sandbox mode set in Codex's settings is passed up front and
+              // wins over the stored permissions, so the message points there.
+              case "permissions_mismatch":
+                return t("backendErrors.sessionLoadPermissionsMismatch", {
+                  agent: agentLabel,
+                })
               case "session_archived":
                 return recoveryCommand
                   ? t("backendErrors.sessionArchived", {
