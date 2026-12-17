@@ -85,8 +85,9 @@ certificates. Keep both: without `caddy-data` every restart requests a new
 certificate and soon runs into the CA's rate limits.
 
 The Compose file also raises the open-file limit (`ulimits`), caps memory
-(`mem_limit`: 512 MB for the relay, 256 MB for Caddy, sized for a 1 GB
-machine), rotates logs (`logging`) and checks health with
+(`mem_limit`: 256 MB for the relay, 512 MB for Caddy, sized for a 1 GB
+machine; Caddy needs several times the relay's memory per connection, see
+[Capacity](#capacity)), rotates logs (`logging`) and checks health with
 `codeg-relay healthcheck` (the image has no curl). On a bigger machine raise
 `mem_limit` together with [`--max-sockets`](#limits).
 
@@ -617,6 +618,10 @@ services:
       # only (below).
       - --metrics-listen
       - 0.0.0.0:9090
+      # Below what Caddy and the kernel hold on a 1 GB node (see Capacity),
+      # so a full node answers 503 instead of timing out.
+      - --max-sockets
+      - "3000"
     ports:
       - "127.0.0.1:9090:9090"
     environment:
@@ -941,14 +946,37 @@ stop trusting it.
 
 ### Capacity
 
-Starting point for a 1 GB node (the Compose defaults): `--max-sockets 4096`,
-`--max-preauth 1024`, relay `mem_limit: 512m`, Caddy `256m`, open-file limit
-65536. A device connection holds two relay sockets (and two Caddy
-connections), so this is about 2000 concurrent device connections. These
-numbers are not measured under load yet; before raising them, load-test a
-node with synthetic Hosts and devices, check that it answers 503 (or 4413,
-a Host's own limits) at the cap rather than running out of memory, and
-record the result here. Watch `codeg_relay_sockets` against
-`codeg_relay_sockets_max`; scale by adding a node to the region (raise
-`weight` for a bigger machine) rather than raising the caps past what the
-memory allows.
+Measured on a SpaceRing node (1 vCPU, 1 GB RAM with swap, relay 0.1.3
+behind Caddy 2.11.9) with synthetic Hosts and devices over the real TLS
+path. A device connection holds two relay sockets and two WebSockets
+proxied by Caddy.
+
+- The relay needs about 21 KB per socket (83 MiB at 3828 sockets) and a few
+  percent of the CPU. It is not what runs out.
+- Caddy needs about 80–120 KB per proxied WebSocket. With the old 256 MB
+  limit it was full at about 1200 device connections and then paged to swap
+  at high CPU.
+- The kernel's connection tracking table is the hard ceiling: a 1 GB VM
+  defaults to `nf_conntrack_max = 7680`, and Caddy's container uses two
+  entries per proxied WebSocket. At about 1900 device connections (3800
+  relay sockets, below the relay's own cap) the kernel dropped new packets:
+  new clients got Caddy `502`s and timeouts instead of the relay's `503`.
+  Established tunnels kept working.
+- A Host's own limits refuse cleanly (close code 4413).
+
+So every SpaceRing node runs with:
+
+```bash
+# conntrack: the module at boot, then the larger table
+echo nf_conntrack > /etc/modules-load.d/codeg-relay.conf
+echo 'net.netfilter.nf_conntrack_max = 65536' > /etc/sysctl.d/90-codeg-relay.conf
+sysctl -w net.netfilter.nf_conntrack_max=65536
+```
+
+the Compose memory split (relay `256m`, Caddy `512m`) and `--max-sockets
+3000`: about 1500 concurrent device connections per 1 GB node, with the
+relay answering `503` at the cap. Watch `codeg_relay_sockets` against
+`codeg_relay_sockets_max`, Caddy's container memory and swap, and
+`nf_conntrack: table full` in the kernel log. Scale by adding a node to the
+region (raise `weight` for a bigger machine) rather than raising the caps
+past what memory and conntrack allow; load-test before raising them.

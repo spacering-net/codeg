@@ -1,3 +1,10 @@
 [target.aarch64-unknown-linux-gnu]
 linker = "aarch64-linux-gnu-gcc"
 ar = "aarch64-linux-gnu-gcc-ar"
+
+# Windows: link the C runtime statically, so codeg-server and the sidecars
+# (codeg-mcp, codeg-cli, codeg-computer-helper) start on a Windows without
+# the Visual C++ Redistributable (VCRUNTIME140.dll). The desktop app already
+# linked its VC runtime statically through tauri-build.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

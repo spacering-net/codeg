@@ -1856,6 +1856,33 @@ async fn the_ready_time_runs_only_once_a_token_is_in_hand() {
 }
 
 #[tokio::test]
+async fn a_node_whose_front_answers_5xx_is_left_at_once() {
+    // PATIENT: the ready time alone would keep the link there for long.
+    let h = harness().await;
+    let first = h.srn_online("cn").await;
+    let order = h.node_order("cn");
+    assert_eq!(first.origin, order[0].url);
+
+    // The relay behind the node's proxy is gone (502) or full (503).
+    first.dropped(Some(502));
+    wait_until("the next node", || h.links.count(SRN_LINK_ID) == 2).await;
+    assert!(first.stopped());
+    let second = h.links.latest(SRN_LINK_ID);
+    assert_eq!(second.origin, order[1].url);
+
+    // A network error alone is not enough: the node keeps its time.
+    second.online(3, true);
+    wait_until("online", || {
+        h.link_state(SRN_LINK_ID) == RelayLinkState::Online
+    })
+    .await;
+    second.dropped(None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.links.count(SRN_LINK_ID), 2);
+    assert!(!second.stopped());
+}
+
+#[tokio::test]
 async fn refusals_about_the_token_or_the_plan_keep_the_link_on_its_node() {
     let h = harness_with(QUICK, test_regions()).await;
     let first = h.srn_online("cn").await;

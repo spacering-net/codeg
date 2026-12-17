@@ -139,6 +139,13 @@ fn stays_on_node(err: &LinkError) -> bool {
     matches!(err.status, Some(4401 | 4403 | 4409 | 4413 | 4429))
 }
 
+/// The node's own front answered that the relay behind it is down, full
+/// (`--max-sockets`) or not answering: a refused upgrade with a 5xx. The
+/// node fails at once rather than when its time runs out (§13.2).
+fn node_is_down(err: &LinkError) -> bool {
+    matches!(err.status, Some(500..=599))
+}
+
 /// Turning SpaceRing's relay on before a region was chosen.
 fn region_unset_error() -> AppCommandError {
     AppCommandError::configuration_missing("Choose a SpaceRing region first")
@@ -3173,6 +3180,9 @@ impl SrnDriver {
                                 // Not the node's doing: no clock on it.
                                 deadline = None;
                                 token = None;
+                            } else if last_error.as_ref().is_some_and(node_is_down) {
+                                chooser.failed(&node.id);
+                                return Some(Leave::Failed);
                             } else if deadline.is_none() && token.is_none() {
                                 token = Some(self.token_wait(identity, Duration::ZERO));
                             }
