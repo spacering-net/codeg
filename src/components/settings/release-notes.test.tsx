@@ -1,15 +1,24 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider, type Locale } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
+import type { Components } from "react-markdown"
+
+const markdown = vi.hoisted(() => ({
+  last: null as { components?: Components } | null,
+}))
+const openUrl = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 
 // The markdown pipeline is ESM-only and its rendering isn't what's under test
-// here — what matters is WHICH half of the body reaches it.
+// here — what matters is WHICH half of the body reaches it, and which anchor
+// the notes hand that pipeline.
 vi.mock("react-markdown", () => ({
-  default: ({ children }: { children?: string }) => (
-    <div data-testid="markdown">{children ?? null}</div>
-  ),
+  default: (props: { children?: string; components?: Components }) => {
+    markdown.last = props
+    return <div data-testid="markdown">{props.children ?? null}</div>
+  },
 }))
 vi.mock("remark-gfm", () => ({ default: () => undefined }))
+vi.mock("@/lib/platform", () => ({ openUrl }))
 
 import { ReleaseNotes } from "./release-notes"
 
@@ -52,5 +61,27 @@ describe("ReleaseNotes", () => {
     renderNotes("en", "   ")
     expect(screen.queryByTestId("markdown")).toBeNull()
     expect(screen.getByText("No notes")).toBeTruthy()
+  })
+
+  it("opens a web link outside the app window", () => {
+    const notes = renderNotes("en")
+    const Anchor = markdown.last?.components?.a
+    expect(Anchor).toBeTypeOf("function")
+    notes.unmount()
+    if (typeof Anchor !== "function") return
+    render(<Anchor href="https://example.com/notes">notes</Anchor>)
+    fireEvent.click(screen.getByRole("link", { name: "notes" }))
+    expect(openUrl).toHaveBeenCalledWith("https://example.com/notes")
+  })
+
+  it("does not turn a non-web address into a navigable link", () => {
+    const notes = renderNotes("en")
+    const Anchor = markdown.last?.components?.a
+    expect(Anchor).toBeTypeOf("function")
+    notes.unmount()
+    if (typeof Anchor !== "function") return
+    const view = render(<Anchor href="/session">stay</Anchor>)
+    expect(view.queryByRole("link")).toBeNull()
+    expect(view.getByText("stay").tagName).toBe("SPAN")
   })
 })
