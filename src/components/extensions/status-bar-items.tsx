@@ -3,22 +3,29 @@
 /**
  * The extensions' status bar items (plan §8.2 "状态栏", deltas D53): on the
  * right, left of the built-in right-side items; at most 3 per extension (the
- * selector caps them); text, icon, tone and tooltip (native `title`, as text
- * only); a click runs the item's command. Mounted in `status-bar.tsx` in
- * both layouts. Export name and props are final.
+ * selector caps them); text, optional compactText, icon, tone and tooltip
+ * (native `title`, as text only); a click opens the item's anchored popover
+ * panel when `popover` is declared, or runs its `command`. Mounted in
+ * `status-bar.tsx` in both layouts. Export name and props are final.
  *
  * Items keep to the built-in right-side items' rules: plain buttons, the
  * tooltip in `title`, `gap-4` apart (`gap-3` on a phone). On a phone, where
  * the built-in items are icons alone, an item with an icon shows just the
- * icon (its text moves into the tooltip and the accessible name) and one
- * without keeps a shorter text. Every item is placed on the right whatever
- * its declared alignment: the bar has one extension zone in this version.
+ * icon unless it supplies `compactText` (otherwise its text moves into the
+ * tooltip and the accessible name) and one without keeps a shorter text.
+ * Every item is placed on the right whatever its declared alignment: the bar
+ * has one extension zone in this version.
  */
 
 import { useMemo } from "react"
 import { Puzzle } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import type {
   ExtensionContributions,
   StatusBarItem,
@@ -31,6 +38,7 @@ import {
 } from "@/stores/extensions-store"
 
 import { ExtensionIcon } from "./extension-icon"
+import { ExtensionPanelHost } from "./panel-host"
 import { runExtensionCommand } from "./run-command"
 import { useEnabledExtensions, useExtensionName } from "./use-extension-ui"
 
@@ -89,15 +97,25 @@ function StatusBarExtensionItem({
   const nameOf = useExtensionName()
   const name = nameOf(extension)
   const text = item.text.trim()
+  const compactText = item.compactText?.trim() || ""
+  const visibleText = compact && compactText ? compactText : text
   const tooltip = item.tooltip?.trim() || null
-  const iconOnly = compact && !!item.icon
+  const iconOnly = compact && !!item.icon && !compactText
   // Extension text, shown as text: React escapes it, `title` never parses it.
   const title =
-    [tooltip ?? (iconOnly ? text : null), name]
+    [
+      tooltip ??
+        (iconOnly || (compact && compactText && text !== compactText)
+          ? text
+          : null),
+      name,
+    ]
       .filter((part): part is string => !!part)
       .join("\n") || undefined
   const accessibleName =
-    [text, tooltip].filter((part): part is string => !!part).join(" · ") || name
+    [text || compactText, tooltip]
+      .filter((part): part is string => !!part)
+      .join(" · ") || name
 
   const icon = item.icon ? (
     <ExtensionIcon
@@ -108,15 +126,51 @@ function StatusBarExtensionItem({
     />
   ) : null
   const label =
-    text && !iconOnly ? (
+    visibleText && !iconOnly ? (
       <span className={cn("truncate", compact ? "max-w-16" : "max-w-40")}>
-        {text}
+        {visibleText}
       </span>
     ) : null
   const className = cn(
     "flex min-w-0 shrink items-center gap-1",
     TONE_CLASS[item.tone]
   )
+
+  const popoverPanel = item.popover
+    ? (extension.panels.find((p) => p.panel.id === item.popover) ?? null)
+    : null
+
+  if (popoverPanel) {
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-extension-status-item={item.id}
+            title={title}
+            aria-label={accessibleName}
+            className={cn(className, "transition-colors hover:text-foreground")}
+          >
+            {icon}
+            {label}
+            {iconOnly && text ? <span className="sr-only">{text}</span> : null}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="end"
+          sideOffset={8}
+          data-extension-status-popover={item.id}
+          className="max-h-[min(70vh,520px)] w-80 overflow-y-auto p-3"
+        >
+          <ExtensionPanelHost
+            panelKey={popoverPanel.key}
+            placement="workspace"
+          />
+        </PopoverContent>
+      </Popover>
+    )
+  }
 
   const command = item.command
   if (!command) {
