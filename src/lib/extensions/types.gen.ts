@@ -4714,6 +4714,11 @@ export interface LocalizedText9 {
 export interface StatusBarContribution {
   id: ContributionId9
   alignment?: StatusBarAlignment
+  /**
+   * Optional panel id (`contributes.panels`) opened as an anchored popover
+   * above this status bar item on click.
+   */
+  popover?: ContributionId4 | null
 }
 /**
  * A hook the extension handles.
@@ -5190,6 +5195,10 @@ export interface StatusBarItem {
    */
   text: string
   /**
+   * Shorter text shown in compact/narrow status bars.
+   */
+  compactText?: string | null
+  /**
    * A Lucide icon name.
    */
   icon?: string | null
@@ -5202,6 +5211,11 @@ export interface StatusBarItem {
    * The command a click runs.
    */
   command?: CommandRef | null
+  /**
+   * Panel id (`contributes.panels`) shown in an anchored popover on click
+   * (from the manifest).
+   */
+  popover?: string | null
   /**
    * Whether the item is hidden.
    */
@@ -5442,6 +5456,10 @@ export interface StatusBarItem1 {
    */
   text: string
   /**
+   * Shorter text shown in compact/narrow status bars.
+   */
+  compactText?: string | null
+  /**
    * A Lucide icon name.
    */
   icon?: string | null
@@ -5454,6 +5472,11 @@ export interface StatusBarItem1 {
    * The command a click runs.
    */
   command?: CommandRef | null
+  /**
+   * Panel id (`contributes.panels`) shown in an anchored popover on click
+   * (from the manifest).
+   */
+  popover?: string | null
   /**
    * Whether the item is hidden.
    */
@@ -9546,6 +9569,11 @@ export interface StatusBarItemUpdate {
    * The text, at most 64 characters.
    */
   text?: string
+  /**
+   * Shorter text shown in compact/narrow status bars instead of collapsing
+   * to an icon alone, at most 24 characters.
+   */
+  compactText?: string | null
   /**
    * A Lucide icon name shown before the text, e.g. `bug`.
    */

@@ -612,6 +612,10 @@ pub struct StatusBarContribution {
     /// Which side it sits on.
     #[serde(default)]
     pub alignment: StatusBarAlignment,
+    /// Optional panel id (`contributes.panels`) opened as an anchored popover
+    /// above this status bar item on click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popover: Option<ContributionId>,
 }
 
 // ---------------------------------------------------------------------------
