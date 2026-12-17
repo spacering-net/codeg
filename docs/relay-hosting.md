@@ -844,7 +844,7 @@ P=aaaaaaaaaaaaaaaaaaaaaaaaaa.$R            # any page address
 curl -fsS https://$N/v1                    # "auth":"srn", the expected "version"
 curl -s -o /dev/null -w '%{http_code}\n' https://$R/v1/ping        # 204
 curl -fsS https://$N/__relay/regions | head -c 80; echo           # the region list
-curl -s -o /dev/null -w '%{http_code} %{content_type}\n' https://$P/   # 200 text/html
+curl -s -H 'Accept: text/html' -o /dev/null -w '%{http_code} %{content_type}\n' https://$P/   # 200 text/html
 curl -s -o /dev/null -w '%{http_code}\n' https://$N/               # 404 (no Shell on the node name)
 curl -s -o /dev/null -w '%{http_code}\n' https://$R/               # 404 (nor on the region entry)
 curl -s -o /dev/null -w '%{http_code}\n' https://$N/metrics        # 404
