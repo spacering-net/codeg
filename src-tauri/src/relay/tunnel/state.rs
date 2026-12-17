@@ -6,6 +6,8 @@
 //! held across an `.await`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use axum::body::Bytes;
 use codeg_relay_proto::{
@@ -24,6 +26,72 @@ use super::truncate_reason;
 const MAX_RELEASED: usize = 4096;
 /// The status a WebSocket over the concurrent-stream limit is rejected with.
 const SERVICE_UNAVAILABLE: u16 = 503;
+/// Bytes of WebSocket reassembly all the tunnels of this process hold at
+/// most together. Each tunnel may hold up to `MAX_TUNNEL_REASSEMBLY` on its
+/// own; many tunnels at once must not add up to more than this.
+pub(super) const MAX_PROCESS_REASSEMBLY: usize = 512 * 1024 * 1024;
+
+/// A reassembly budget several tunnels draw from: the process's
+/// ([`SharedBudget::process`]), or a test's own.
+#[derive(Debug)]
+pub(super) struct SharedBudget {
+    used: AtomicUsize,
+    max: usize,
+}
+
+impl SharedBudget {
+    pub fn new(max: usize) -> SharedBudget {
+        SharedBudget {
+            used: AtomicUsize::new(0),
+            max,
+        }
+    }
+
+    /// The budget every tunnel of this process shares.
+    pub fn process() -> Arc<SharedBudget> {
+        static PROCESS: LazyLock<Arc<SharedBudget>> =
+            LazyLock::new(|| Arc::new(SharedBudget::new(MAX_PROCESS_REASSEMBLY)));
+        PROCESS.clone()
+    }
+
+    /// Takes `n` bytes; `false` (nothing taken) when they do not fit.
+    fn take(&self, n: usize) -> bool {
+        let mut used = self.used.load(Ordering::SeqCst);
+        loop {
+            let Some(total) = used.checked_add(n).filter(|total| *total <= self.max) else {
+                return false;
+            };
+            match self
+                .used
+                .compare_exchange_weak(used, total, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(now) => used = now,
+            }
+        }
+    }
+
+    /// Gives back `n` bytes taken earlier.
+    fn give(&self, n: usize) {
+        if n > 0 {
+            self.used.fetch_sub(n, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::SeqCst)
+    }
+}
+
+/// Gives `n` bytes of a tunnel's reassembly back (no more than it holds), to
+/// the tunnel's count and the shared budget. A free function so that it can
+/// run while a stream entry of the state is borrowed.
+fn unreserve(reassembly: &mut usize, shared: &SharedBudget, n: usize) {
+    let n = n.min(*reassembly);
+    *reassembly -= n;
+    shared.give(n);
+}
 
 /// Why the tunnel has to close: the WebSocket close code and a short reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,8 +284,10 @@ pub(super) struct State {
     conn_window: u32,
     /// Device → Host bytes received on all streams and not credited yet.
     recv_outstanding: u32,
-    /// Bytes of WebSocket messages held for reassembly or delivery.
+    /// Bytes of WebSocket messages held for reassembly or delivery; all of
+    /// it is also taken from `shared`.
     reassembly: usize,
+    shared: Arc<SharedBudget>,
     /// Last stream served, for round-robin between streams.
     cursor: u32,
     consumed_tx: mpsc::UnboundedSender<Consumed>,
@@ -232,6 +302,7 @@ impl State {
         consumed_tx: mpsc::UnboundedSender<Consumed>,
         max_ws_message: usize,
         max_reassembly: usize,
+        shared: Arc<SharedBudget>,
         max_streams: usize,
     ) -> State {
         State {
@@ -244,6 +315,7 @@ impl State {
             conn_window: CONN_WINDOW,
             recv_outstanding: 0,
             reassembly: 0,
+            shared,
             cursor: 0,
             consumed_tx,
             max_ws_message,
@@ -267,12 +339,15 @@ impl State {
             .collect()
     }
 
-    /// Ends every stream: their tasks stop and their queues are dropped.
+    /// Ends every stream: their tasks stop and their queues are dropped,
+    /// and the shared reassembly budget gets back what the tunnel held.
     pub fn clear(&mut self) {
         self.priority.clear();
         for (_, entry) in std::mem::take(&mut self.streams) {
             entry.cancel.cancel();
         }
+        let held = self.reassembly;
+        unreserve(&mut self.reassembly, &self.shared, held);
     }
 
     /// A Device stream id: odd, and above every id opened before.
@@ -359,7 +434,7 @@ impl State {
             ..
         }) = &entry.kind
         {
-            self.reassembly = self.reassembly.saturating_sub(partial.data.len());
+            unreserve(&mut self.reassembly, &self.shared, partial.data.len());
         }
         let outstanding = STREAM_WINDOW.saturating_sub(entry.window);
         if reset {
@@ -387,7 +462,7 @@ impl State {
     }
 
     pub fn on_consumed(&mut self, consumed: Consumed) {
-        self.reassembly = self.reassembly.saturating_sub(consumed.budget);
+        unreserve(&mut self.reassembly, &self.shared, consumed.budget);
         self.queue_credit(consumed.stream, consumed.bytes);
     }
 
@@ -457,6 +532,11 @@ impl State {
                 if self.reassembly + payload.len() > self.max_reassembly {
                     return Err(Fail::over_limit("too much WebSocket data in reassembly"));
                 }
+                // All the tunnels together: the one that finds the budget
+                // used up closes, the others go on.
+                if !self.shared.take(payload.len()) {
+                    return Err(Fail::over_limit("relay memory for WebSocket data used up"));
+                }
                 partial.data.extend_from_slice(&payload);
                 self.reassembly += payload.len();
                 if fin {
@@ -509,7 +589,7 @@ impl State {
         }
         entry.remote_done = true;
         if let Some(partial) = ws.partial.take() {
-            self.reassembly = self.reassembly.saturating_sub(partial.data.len());
+            unreserve(&mut self.reassembly, &self.shared, partial.data.len());
         }
         if let Some(tx) = ws.tx.take() {
             let _ = tx.send(WsInbound::Close(close));
@@ -776,5 +856,11 @@ impl State {
     #[cfg(test)]
     pub fn conn_window(&self) -> u32 {
         self.conn_window
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.shared.give(self.reassembly);
     }
 }

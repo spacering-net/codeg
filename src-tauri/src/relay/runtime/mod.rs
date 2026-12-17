@@ -18,7 +18,12 @@
 //! Everything the runtime knows sits in one `State` under a plain mutex,
 //! never held across an `.await`; changes of configuration (switches,
 //! relays, identity) are serialized by `config_lock` so two of them never
-//! interleave their database reads and link restarts.
+//! interleave their database reads and link restarts. SpaceRing requests
+//! (registering this computer) are made outside it.
+//!
+//! A configuration that cannot be brought in line (the identity unreadable
+//! while the keychain is locked, say) shows on the relays it concerns and
+//! is tried again by itself, with a growing wait.
 
 pub(crate) mod adapters;
 mod cleanup;
@@ -32,7 +37,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -53,14 +58,17 @@ use crate::relay::dto::{
     OwnRelayProblem, RegionSwitchResult, RegionSwitching, RelayApprovalRequest,
     RelayApprovalResolved, RelayDevice, RelayDeviceExclusion, RelayExclusionReason, RelayKind,
     RelayLimits, RelayLinkError, RelayLinkState, RelayLinkStatus, RelayPairing, RelayPairingLink,
-    RelaySrnRegion, RelaySrnRegionStatus, RelayStatus, SrnRegionState, MAX_OWN_RELAYS,
-    RELAY_APPROVAL_REQUESTED_EVENT, RELAY_APPROVAL_RESOLVED_EVENT, RELAY_DEVICES_CHANGED_EVENT,
-    RELAY_STATUS_CHANGED_EVENT,
+    RelaySrnAccount, RelaySrnRegion, RelaySrnRegionStatus, RelayStatus, SrnRegionState,
+    MAX_OWN_RELAYS, RELAY_APPROVAL_REQUESTED_EVENT, RELAY_APPROVAL_RESOLVED_EVENT,
+    RELAY_DEVICES_CHANGED_EVENT, RELAY_STATUS_CHANGED_EVENT,
 };
 use crate::relay::identity::IdentityStore;
+use crate::relay::link::backoff::Backoff;
 use crate::relay::link::{
-    backoff_delay, is_loopback_origin, LinkConfig, LinkCredential, LinkError, LinkEvent, LinkState,
+    backoff_delay, error_code, is_loopback_origin, LinkConfig, LinkCredential, LinkError,
+    LinkEvent, LinkState,
 };
+use crate::relay::srn::{clock_offset, clock_skew};
 use crate::relay::srn_regions::{
     RefreshTrigger, RegionsSnapshot, LATENCY_REUSE, MANUAL_REFRESH_MIN_GAP,
 };
@@ -86,6 +94,14 @@ const OWN_LINK_PREFIX: &str = "own-";
 /// After a region switch, how long the old region's tunnels and link stay
 /// up so the tunnels can send the new relay list first.
 const OLD_REGION_FLUSH: Duration = Duration::from_secs(1);
+/// A configuration that could not be brought in line is tried again after a
+/// full-jitter wait whose window starts at `Timing::reconcile_retry` and
+/// doubles up to this.
+const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// How long a new link waits for the stopped link of its slot to end (a
+/// stopped link closes politely within a couple of seconds; one holding a
+/// data connection being opened, within its ticket's lifetime).
+const RETIRE_WAIT: Duration = Duration::from_secs(10);
 
 pub fn own_link_id(endpoint_id: i32) -> String {
     format!("{OWN_LINK_PREFIX}{endpoint_id}")
@@ -140,6 +156,17 @@ fn other_error(message: impl Into<String>) -> RelayLinkError {
     RelayLinkError {
         code: "other".into(),
         message: message.into(),
+    }
+}
+
+/// What a relay shows while the host identity cannot be read (S3.11).
+fn identity_error(error: &AppCommandError) -> RelayLinkError {
+    RelayLinkError {
+        code: error_code::IDENTITY_UNAVAILABLE.into(),
+        message: match &error.detail {
+            Some(detail) => format!("{}: {detail}", error.message),
+            None => error.message.clone(),
+        },
     }
 }
 
@@ -232,6 +259,9 @@ pub struct Timing {
     pub node_ready: Duration,
     /// How long a region switch may take to get its new link online (§5.4).
     pub region_switch: Duration,
+    /// The first window of the retries of a configuration that could not be
+    /// brought in line (doubling up to a minute).
+    pub reconcile_retry: Duration,
 }
 
 impl Default for Timing {
@@ -239,6 +269,7 @@ impl Default for Timing {
         Timing {
             node_ready: NODE_READY_TIMEOUT,
             region_switch: REGION_SWITCH_TIMEOUT,
+            reconcile_retry: Duration::from_secs(5),
         }
     }
 }
@@ -317,13 +348,26 @@ impl Slot {
         devices::effective_limit(self.limits.map(|l| l.devices), self.rejected_max)
     }
 
-    fn stop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.shutdown();
-        }
+    /// Stops the link and the driver; the link's `finished`, to wait for
+    /// before another link of the slot logs in to the same relay (B3.2: a
+    /// late login of the stopped one would replace it).
+    fn stop(&mut self) -> Option<watch::Receiver<bool>> {
         if let Some(starter) = self.starter.take() {
             starter.abort();
         }
+        let handle = self.handle.take()?;
+        let finished = handle.finished();
+        handle.shutdown();
+        Some(finished)
+    }
+
+    /// Shows a configuration problem in place of a link (S3.11).
+    fn is_placeholder(&self) -> bool {
+        let identity_problem = matches!(
+            &self.view,
+            View::Error(error) if error.code == error_code::IDENTITY_UNAVAILABLE
+        );
+        self.handle.is_none() && self.starter.is_none() && identity_problem
     }
 }
 
@@ -366,9 +410,9 @@ struct SrnSwitch {
 }
 
 impl SrnSwitch {
-    fn stop(&mut self) {
-        self.slot.stop();
+    fn stop(&mut self) -> Option<watch::Receiver<bool>> {
         self.timer.abort();
+        self.slot.stop()
     }
 }
 
@@ -425,6 +469,14 @@ struct State {
     last_switch: Option<RegionSwitchResult>,
     /// SpaceRing's link was online once in this process.
     srn_ready_once: bool,
+    /// Links stopped, by [`retire_key`], until they have ended: a new link
+    /// to the same relays waits for them (`wait_retired`).
+    retiring: Vec<(String, watch::Receiver<bool>)>,
+    /// The last `reconcile` failed; retried until one succeeds.
+    reconcile_failed: bool,
+    /// The SpaceRing account as last checked: a check that finds it
+    /// changed has the driver ask for a token at once.
+    last_account: Option<RelaySrnAccount>,
 }
 
 /// See the module documentation.
@@ -438,6 +490,16 @@ pub struct RelayRuntime {
     events: mpsc::UnboundedSender<(String, u64, LinkEvent)>,
     /// The tasks `start` begins once (cleanup, push, region config).
     started: AtomicBool,
+    /// A task retrying a failed `reconcile` runs.
+    reconcile_retrying: AtomicBool,
+    /// Moves on with every call of `set_srn_enabled`: a call whose
+    /// SpaceRing requests were overtaken by a later one stores nothing.
+    srn_toggle: AtomicU64,
+    /// An account check is queued and has not started yet.
+    account_pending: AtomicBool,
+    /// Moves on when the account or the region config changes: SpaceRing's
+    /// driver then asks for a token again at once, its wait reset.
+    kick: watch::Sender<u64>,
     me: Weak<RelayRuntime>,
 }
 
@@ -475,11 +537,18 @@ impl RelayRuntime {
                 srn_switch: None,
                 last_switch: None,
                 srn_ready_once: false,
+                retiring: Vec::new(),
+                reconcile_failed: false,
+                last_account: None,
             }),
             config_lock: tokio::sync::Mutex::new(()),
             devices_lock: tokio::sync::Mutex::new(()),
             events,
             started: AtomicBool::new(false),
+            reconcile_retrying: AtomicBool::new(false),
+            srn_toggle: AtomicU64::new(0),
+            account_pending: AtomicBool::new(false),
+            kick: watch::Sender::new(0),
             me: me.clone(),
         });
         tokio::spawn(run_events(Arc::downgrade(&runtime), rx));
@@ -487,9 +556,9 @@ impl RelayRuntime {
     }
 
     /// At startup: reads the switches and relays, and connects if relay
-    /// access is on. Never fails; problems end up in the status. The first
-    /// call also starts following the region config, the device cleanup and
-    /// Web Push.
+    /// access is on. Never fails; problems end up in the status and are
+    /// tried again by themselves. The first call also starts following the
+    /// region config, the device cleanup and Web Push.
     pub async fn start(&self) {
         if !self.started.swap(true, Ordering::SeqCst) {
             self.start_background();
@@ -628,6 +697,7 @@ impl RelayRuntime {
             online_devices: online_device_ids(&state).len() as u32,
             pairing: state.pairing_view.clone(),
             srn_region: srn_region_status(&state, &regions),
+            clock_skew_secs: clock_skew(),
         }
     }
 
@@ -639,9 +709,11 @@ impl RelayRuntime {
 
     /// SpaceRing's relay. Turning it on needs a region (`detail:
     /// srn_region_unset` otherwise) and a sign-in with `relay:host`, and
-    /// registers this computer with the account.
+    /// registers this computer with the account — outside `config_lock`,
+    /// so a slow SpaceRing holds up no other change. The last call wins: one
+    /// overtaken while it registered stores nothing.
     pub async fn set_srn_enabled(&self, enabled: bool) -> Result<RelayStatus, AppCommandError> {
-        let _config = self.config_lock.lock().await;
+        let call = self.srn_toggle.fetch_add(1, Ordering::SeqCst) + 1;
         if enabled {
             let selected = relay_service::get_relay_srn_region(&self.deps.db)
                 .await
@@ -655,12 +727,23 @@ impl RelayRuntime {
                 return Err(region_unset_error());
             }
             self.deps.srn.check().await.map_err(|e| srn_error(&e))?;
-            let identity = self.identity_or_create().await?;
+            // Creating the identity is a configuration change of its own.
+            let identity = {
+                let _config = self.config_lock.lock().await;
+                self.identity_or_create().await?
+            };
+            // A reset of the identity meanwhile is fine: the next token
+            // request registers the new one on the way.
             self.deps
                 .srn
                 .register(identity, &self.deps.host_name)
                 .await
                 .map_err(|e| srn_error(&e))?;
+        }
+        let _config = self.config_lock.lock().await;
+        if self.srn_toggle.load(Ordering::SeqCst) != call {
+            // A later call decides.
+            return Ok(self.status());
         }
         relay_service::set_relay_srn_enabled(&self.deps.db, enabled)
             .await
@@ -861,6 +944,13 @@ impl RelayRuntime {
                     }
                     old
                 });
+                // Retiring from now on, though stopped only a moment later:
+                // a quick switch back to its region waits for it to end.
+                if let Some(old) = &retired {
+                    let key = retire_key(SRN_LINK_ID, old.region.as_deref());
+                    let finished = old.handle.as_ref().map(|handle| handle.finished());
+                    retire(&mut state, key, finished);
+                }
                 state.slots.insert(SRN_LINK_ID.to_string(), slot);
                 state.srn_region = Some(to.clone());
                 state.last_switch = Some(RegionSwitchResult {
@@ -938,9 +1028,16 @@ impl RelayRuntime {
             }
             state.regions = config;
         }
+        self.kick_srn();
         if let Err(error) = self.reconcile().await {
             tracing::warn!(target: "codeg_lib::relay", "[RELAY] {}", error.message);
         }
+    }
+
+    /// SpaceRing's driver asks for a token again at once (the account or the
+    /// config changed, so the next answer may differ).
+    fn kick_srn(&self) {
+        self.kick.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Follows the region config, and starts the device cleanup and Web
@@ -1064,10 +1161,7 @@ impl RelayRuntime {
             }
             state.tunnels.clear();
             let approvals: Vec<String> = state.approvals.drain().map(|(id, _)| id).collect();
-            for slot in state.slots.values_mut() {
-                slot.stop();
-            }
-            state.slots.clear();
+            stop_all_slots(&mut state);
             cancel_switch(&mut state, false);
             state.identity = Some(identity);
             state.pairing.disarm();
@@ -1100,13 +1194,26 @@ impl RelayRuntime {
     }
 
     /// The SpaceRing account changed (signed in or out, scope): start or
-    /// stop the SpaceRing relay to match.
+    /// stop the SpaceRing relay to match. Calls while one check is still
+    /// queued join it.
     pub fn account_changed(&self) {
         let Some(runtime) = self.arc() else {
             return;
         };
+        if self.account_pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
         tokio::spawn(async move {
             let _config = runtime.config_lock.lock().await;
+            // From here on a new change needs a check of its own.
+            runtime.account_pending.store(false, Ordering::SeqCst);
+            // Only a real change resets the driver's wait: missed events on a
+            // busy stream end up here too.
+            let account = runtime.deps.srn.account();
+            let changed = runtime.state().last_account.replace(account.clone()) != Some(account);
+            if changed {
+                runtime.kick_srn();
+            }
             runtime.reconcile_srn().await;
             runtime.emit_status();
         });
@@ -1161,6 +1268,55 @@ impl RelayRuntime {
         }
     }
 
+    /// The stopped links under `key` ([`retire_key`]) that have not ended
+    /// yet.
+    fn retiring(&self, key: &str) -> Vec<watch::Receiver<bool>> {
+        let mut state = self.state();
+        state.retiring.retain(|(_, finished)| !*finished.borrow());
+        state
+            .retiring
+            .iter()
+            .filter(|(retired, _)| retired == key)
+            .map(|(_, finished)| finished.clone())
+            .collect()
+    }
+
+    /// Tries a failed `reconcile` again until one succeeds (S3.11), with a
+    /// growing full-jitter wait. One such task at a time; it ends once any
+    /// `reconcile` succeeded.
+    fn schedule_reconcile_retry(&self) {
+        if self.reconcile_retrying.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.me.clone();
+        let first = self.deps.timing.reconcile_retry;
+        tokio::spawn(async move {
+            let mut backoff = Backoff::new(first, RECONCILE_RETRY_MAX);
+            loop {
+                tokio::time::sleep(backoff.next(None)).await;
+                let Some(runtime) = me.upgrade() else {
+                    return;
+                };
+                let _config = runtime.config_lock.lock().await;
+                let failed = runtime.state().reconcile_failed;
+                let done = !failed
+                    || match runtime.reconcile_once().await {
+                        Ok(()) => true,
+                        Err(error) => {
+                            tracing::warn!(target: "codeg_lib::relay", "[RELAY] still failing: {}", error.message);
+                            false
+                        }
+                    };
+                if done {
+                    // Under `config_lock`: a `reconcile` failing from now on
+                    // starts a task of its own.
+                    runtime.reconcile_retrying.store(false, Ordering::SeqCst);
+                    return;
+                }
+            }
+        });
+    }
+
     async fn identity_or_create(&self) -> Result<Arc<HostIdentity>, AppCommandError> {
         if let Some(identity) = self.state().identity.clone() {
             return Ok(identity);
@@ -1188,8 +1344,22 @@ impl RelayRuntime {
     /// Brings the links in line with the database: the switches, the
     /// relays, the devices. Callers hold `config_lock`; of its own it holds
     /// only `devices_lock` across awaits, from reading the devices to
-    /// installing them.
+    /// installing them. A failure is also tried again in the background.
     async fn reconcile(&self) -> Result<(), AppCommandError> {
+        let result = self.reconcile_once().await;
+        if result.is_err() {
+            self.schedule_reconcile_retry();
+        }
+        result
+    }
+
+    async fn reconcile_once(&self) -> Result<(), AppCommandError> {
+        let result = self.reconcile_links().await;
+        self.state().reconcile_failed = result.is_err();
+        result
+    }
+
+    async fn reconcile_links(&self) -> Result<(), AppCommandError> {
         let db = &self.deps.db;
         let srn_enabled = relay_service::get_relay_srn_enabled(db)
             .await
@@ -1215,10 +1385,12 @@ impl RelayRuntime {
         let devices = relay_service::list_relay_devices(db)
             .await
             .map_err(db_error)?;
+        // Unreadable (a locked keychain, say): the relays that need it show
+        // why, and the whole is tried again later (S3.11).
         let identity = if enabled {
-            Some(self.identity_or_create().await?)
+            self.identity_or_create().await.map(Some)
         } else {
-            None
+            Ok(None)
         };
 
         enum Want {
@@ -1245,6 +1417,9 @@ impl RelayRuntime {
             state.devices = devices;
             state.srn_region = srn_region.clone();
             state.regions = regions;
+            // Shown for a reconcile that could not start its link; this one
+            // decides afresh.
+            state.slots.retain(|_, slot| !slot.is_placeholder());
             let resolved = if enabled {
                 let wanted_ids: HashSet<&str> = wanted.iter().map(|(id, _)| id.as_str()).collect();
                 let unwanted: Vec<String> = state
@@ -1270,6 +1445,17 @@ impl RelayRuntime {
                 .into_iter()
                 .filter(|(id, _)| !state.slots.contains_key(id))
                 .collect();
+            if let Err(error) = &identity {
+                for (id, want) in &missing {
+                    let generation = self.next_generation(&mut state);
+                    let mut slot = Slot::new(generation, View::Error(identity_error(error)));
+                    match want {
+                        Want::Srn(region) => slot.region = Some(region.clone()),
+                        Want::Own(endpoint) => slot.url = Some(endpoint.url.clone()),
+                    }
+                    state.slots.insert(id.clone(), slot);
+                }
+            }
             (missing, resolved)
         };
         drop(devices_guard);
@@ -1278,11 +1464,25 @@ impl RelayRuntime {
         }
         self.deps.srn.set_region_api(srn_api);
 
+        let identity = match identity {
+            Ok(identity) => identity,
+            Err(error) => {
+                {
+                    let mut state = self.state();
+                    refresh_pairing_view(&mut state, &self.deps.host_name);
+                }
+                self.emit_status();
+                self.emit_devices();
+                return Err(error);
+            }
+        };
         if let Some(identity) = identity {
             for (id, want) in missing {
                 match want {
                     Want::Srn(region) => self.start_srn_slot(region),
                     Want::Own(endpoint) => {
+                        // The slot's stopped link logs out first (B3.2).
+                        wait_retired(self.retiring(&retire_key(&id, None))).await;
                         let key = self.deps.identity.relay_key(endpoint.id).await;
                         let mut state = self.state();
                         let generation = self.next_generation(&mut state);
@@ -1359,6 +1559,7 @@ impl RelayRuntime {
             region,
             srn: self.deps.srn.clone(),
             regions: self.deps.regions.subscribe(),
+            kick: self.kick.subscribe(),
             host_name: self.deps.host_name.clone(),
             timing: self.deps.timing,
         };
@@ -1405,10 +1606,7 @@ impl RelayRuntime {
         state.pairing_holders.clear();
         state.pairing.disarm();
         state.pairing_view = None;
-        for slot in state.slots.values_mut() {
-            slot.stop();
-        }
-        state.slots.clear();
+        stop_all_slots(state);
         state.shutdown.trigger();
         state.shutdown = Arc::new(ShutdownSignal::new());
         state.internal_token = random_b64u(32);
@@ -1523,7 +1721,7 @@ impl RelayRuntime {
                     .get(slot_id)
                     .and_then(|slot| slot.handle.as_ref()),
             ) {
-                handle.arm_pairing(gate_hash, exp);
+                handle.arm_pairing(gate_hash, relay_exp(exp));
             }
             sync_slot(&mut state, slot_id);
         }
@@ -1622,7 +1820,7 @@ impl RelayRuntime {
         let generation = state.pairing.arm(secret, exp);
         for slot in state.slots.values().filter(|slot| slot.online()) {
             if let Some(handle) = slot.handle.as_ref() {
-                handle.arm_pairing(gate_hash.clone(), exp);
+                handle.arm_pairing(gate_hash.clone(), relay_exp(exp));
             }
         }
         refresh_pairing_view(state, &self.deps.host_name);
@@ -1927,6 +2125,8 @@ impl RelayRuntime {
             return Ok(true);
         }
         self.emit_devices();
+        // Called once the device proved itself: it counts as online now.
+        self.emit_status();
         Ok(true)
     }
 
@@ -2038,19 +2238,19 @@ impl RelayRuntime {
         }
     }
 
-    /// The devices with a ready tunnel now.
+    /// The devices with a ready tunnel that proved itself now.
     pub(super) fn live_device_ids(&self) -> Vec<i32> {
         let mut ids: Vec<i32> = online_device_ids(&self.state()).into_iter().collect();
         ids.sort_unstable();
         ids
     }
 
-    /// A ready tunnel of this device says its page is visible.
+    /// A proven ready tunnel of this device says its page is visible.
     pub(crate) fn device_visible(&self, device_id: i32) -> bool {
         self.state()
             .tunnels
             .values()
-            .any(|tunnel| tunnel.device_id == Some(device_id) && tunnel.control.visible())
+            .any(|tunnel| proven_device(tunnel) == Some(device_id) && tunnel.control.visible())
     }
 
     pub(crate) fn host_id(&self) -> Option<String> {
@@ -2254,7 +2454,9 @@ fn close_tunnels(state: &mut State, code: u16, bye: &str, which: impl Fn(&LiveTu
 /// region switch under way.
 fn remove_slot(state: &mut State, id: &str) {
     if let Some(mut slot) = state.slots.remove(id) {
-        slot.stop();
+        let key = retire_key(id, slot.region.as_deref());
+        let finished = slot.stop();
+        retire(state, key, finished);
     }
     if id == SRN_LINK_ID {
         cancel_switch(state, false);
@@ -2264,6 +2466,63 @@ fn remove_slot(state: &mut State, id: &str) {
     });
 }
 
+/// Stops every slot's link; the links count as retiring until they end.
+fn stop_all_slots(state: &mut State) {
+    let stopped: Vec<(String, Option<watch::Receiver<bool>>)> = state
+        .slots
+        .drain()
+        .map(|(id, mut slot)| {
+            let key = retire_key(&id, slot.region.as_deref());
+            (key, slot.stop())
+        })
+        .collect();
+    for (key, finished) in stopped {
+        retire(state, key, finished);
+    }
+}
+
+/// Which successors a stopped link holds up: those of its slot logging in
+/// to the same relays — for SpaceRing, the same region's nodes (another
+/// region's are other relays).
+fn retire_key(slot_id: &str, region: Option<&str>) -> String {
+    match region {
+        Some(region) => format!("{slot_id}@{region}"),
+        None => slot_id.to_string(),
+    }
+}
+
+/// Remembers a stopped link under `key` ([`retire_key`]) until it has ended
+/// (B3.2): the next link to the same relays logs in only then, so the old
+/// one cannot log in late and replace it.
+fn retire(state: &mut State, key: String, finished: Option<watch::Receiver<bool>>) {
+    state.retiring.retain(|(_, finished)| !*finished.borrow());
+    if let Some(finished) = finished.filter(|finished| !*finished.borrow()) {
+        state.retiring.push((key, finished));
+    }
+}
+
+/// Waits (at most [`RETIRE_WAIT`]) until the stopped links in `retiring`
+/// have ended.
+async fn wait_retired(retiring: Vec<watch::Receiver<bool>>) {
+    if retiring.is_empty() {
+        return;
+    }
+    let all = async {
+        for mut finished in retiring {
+            let _ = finished.wait_for(|done| *done).await;
+        }
+    };
+    if tokio::time::timeout(RETIRE_WAIT, all).await.is_err() {
+        tracing::warn!(target: "codeg_lib::relay", "[RELAY] a stopped relay link is still ending; starting its successor anyway");
+    }
+}
+
+/// A pairing gate's expiry `exp` (this computer's clock) as the relays
+/// read it: by SpaceRing's clock (H3.13).
+fn relay_exp(exp: i64) -> i64 {
+    exp.saturating_add(clock_offset())
+}
+
 /// Drops the region switch under way and what came through its link;
 /// `failed`: the status reports it as a failed switch.
 fn cancel_switch(state: &mut State, failed: bool) {
@@ -2271,7 +2530,9 @@ fn cancel_switch(state: &mut State, failed: bool) {
         return;
     };
     let generation = switch.slot.generation;
-    switch.stop();
+    let key = retire_key(SRN_LINK_ID, switch.slot.region.as_deref());
+    let finished = switch.stop();
+    retire(state, key, finished);
     close_tunnels(state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
         tunnel.link_id == SRN_LINK_ID && tunnel.generation == generation
     });
@@ -2299,7 +2560,7 @@ fn arm_slot(state: &State, slot_id: &str) {
         .get(slot_id)
         .and_then(|slot| slot.handle.as_ref())
     {
-        handle.arm_pairing(secret.gate_hash_b64u(), exp);
+        handle.arm_pairing(secret.gate_hash_b64u(), relay_exp(exp));
     }
 }
 
@@ -2358,12 +2619,15 @@ fn has_capacity(state: &State) -> bool {
         .any(|slot| slot.device_limit().is_none_or(|limit| count < limit))
 }
 
+/// The devices with a ready tunnel whose Device proved itself (S3.10).
 fn online_device_ids(state: &State) -> HashSet<i32> {
-    state
-        .tunnels
-        .values()
-        .filter_map(|tunnel| tunnel.device_id)
-        .collect()
+    state.tunnels.values().filter_map(proven_device).collect()
+}
+
+/// The device of a ready tunnel, once its Device proved it holds the
+/// session.
+fn proven_device(tunnel: &LiveTunnel) -> Option<i32> {
+    tunnel.device_id.filter(|_| tunnel.control.proven())
 }
 
 fn sync_slot(state: &mut State, slot_id: &str) {
@@ -2570,7 +2834,7 @@ fn device_views(state: &State, push: &HashSet<i32>) -> Vec<RelayDevice> {
             let via = state
                 .tunnels
                 .iter()
-                .filter(|(_, tunnel)| tunnel.device_id == Some(device.id))
+                .filter(|(_, tunnel)| proven_device(tunnel) == Some(device.id))
                 .max_by_key(|(id, _)| **id)
                 .map(|(_, tunnel)| tunnel.link_id.clone());
             RelayDevice {
@@ -2600,9 +2864,15 @@ fn device_views(state: &State, push: &HashSet<i32>) -> Vec<RelayDevice> {
 
 type TokenWait = Pin<Box<dyn Future<Output = Result<SrnConnection, LinkError>> + Send>>;
 
-/// How long to wait before asking for a token again after a failure while
-/// the link is down.
-const TOKEN_RETRY: Duration = Duration::from_secs(5);
+/// Before the link is up, a failed token request is retried after a
+/// full-jitter wait whose window starts here and doubles up to
+/// [`TOKEN_RETRY_OFFLINE_MAX`] (S3.4).
+const TOKEN_RETRY_FIRST: Duration = Duration::from_secs(5);
+const TOKEN_RETRY_OFFLINE_MAX: Duration = Duration::from_secs(60);
+/// While a link is up but needs a fresh token after a drop: from 15 s up to
+/// five minutes.
+const TOKEN_REFRESH_FIRST: Duration = Duration::from_secs(15);
+const TOKEN_REFRESH_MAX: Duration = Duration::from_secs(300);
 
 /// Keeps SpaceRing's link on one node of a region (§5.3). Each round walks
 /// this Host's order of the region's nodes from the top; a node that is
@@ -2619,12 +2889,21 @@ struct SrnDriver {
     region: String,
     srn: Arc<dyn SrnPort>,
     regions: watch::Receiver<Arc<RegionsConfig>>,
+    /// Moves on when the account or the region config changed: a token
+    /// request waiting to be retried goes at once.
+    kick: watch::Receiver<u64>,
     host_name: String,
     timing: Timing,
 }
 
 impl SrnDriver {
     async fn run(mut self) {
+        // The slot's stopped link logs out first (B3.2).
+        let retiring = match self.me.upgrade() {
+            Some(runtime) => runtime.retiring(&retire_key(SRN_LINK_ID, Some(&self.region))),
+            None => return,
+        };
+        wait_retired(retiring).await;
         let Some(identity) = self.identity() else {
             return;
         };
@@ -2700,10 +2979,10 @@ impl SrnDriver {
     /// A usable token. Retries what may pass by itself; `None` at what
     /// needs the person (signed out, host removed, …) or once the slot is
     /// gone.
-    async fn token(&self, identity: &Arc<HostIdentity>) -> Option<SrnConnection> {
-        let mut delay = TOKEN_RETRY;
+    async fn token(&mut self, identity: &Arc<HostIdentity>) -> Option<SrnConnection> {
+        let mut backoff = Backoff::new(TOKEN_RETRY_FIRST, TOKEN_RETRY_OFFLINE_MAX);
         loop {
-            match self
+            let floor = match self
                 .srn
                 .connect(identity.clone(), &self.host_name, true)
                 .await
@@ -2719,10 +2998,34 @@ impl SrnDriver {
                     if !self.set_view(view) || terminal {
                         return None;
                     }
+                    err.retry_after
                 }
+            };
+            let wait = backoff.next(floor);
+            if self.pause(wait, floor).await {
+                backoff.reset();
             }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_secs(300));
+        }
+    }
+
+    /// Waits `wait`, or less when kicked (the account or the config
+    /// changed) — never less than `floor`, SpaceRing's `Retry-After`.
+    /// `true`: kicked.
+    async fn pause(&mut self, wait: Duration, floor: Option<Duration>) -> bool {
+        let start = tokio::time::Instant::now();
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => false,
+            changed = self.kick.changed() => {
+                if changed.is_err() {
+                    // The runtime is gone; the slot with it.
+                    tokio::time::sleep_until(start + wait).await;
+                    return false;
+                }
+                if let Some(floor) = floor {
+                    tokio::time::sleep_until(start + floor).await;
+                }
+                true
+            }
         }
     }
 
@@ -2842,7 +3145,11 @@ impl SrnDriver {
         let mut deadline = Some(tokio::time::Instant::now() + self.timing.node_ready);
         // After a drop: the token the link needs, before the time runs.
         let mut token: Option<TokenWait> = None;
+        let mut refresh = Backoff::new(TOKEN_REFRESH_FIRST, TOKEN_REFRESH_MAX);
+        // Not before then: SpaceRing's `Retry-After`.
+        let mut not_before: Option<tokio::time::Instant> = None;
         let mut config_open = true;
+        let mut kick_open = true;
         loop {
             tokio::select! {
                 link_state = tap.recv() => {
@@ -2890,13 +3197,36 @@ impl SrnDriver {
                 result = wait_token(&mut token) => {
                     token = match result {
                         Ok(_) => {
+                            refresh.reset();
+                            not_before = None;
                             deadline = Some(tokio::time::Instant::now() + self.timing.node_ready);
                             None
                         }
                         // The link stops on such a refusal by itself.
                         Err(err) if is_terminal_code(err.code) => None,
-                        Err(_) => Some(self.token_wait(identity, TOKEN_RETRY)),
+                        Err(err) => {
+                            not_before = err
+                                .retry_after
+                                .map(|after| tokio::time::Instant::now() + after);
+                            let wait = refresh.next(err.retry_after);
+                            Some(self.token_wait(identity, wait))
+                        }
                     };
+                }
+                changed = self.kick.changed(), if kick_open => {
+                    if changed.is_err() {
+                        kick_open = false;
+                        continue;
+                    }
+                    // A retry waiting goes now (or once SpaceRing's
+                    // `Retry-After` is over), its wait reset.
+                    if token.is_some() {
+                        refresh.reset();
+                        let after = not_before
+                            .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+                            .unwrap_or_default();
+                        token = Some(self.token_wait(identity, after));
+                    }
                 }
                 _ = sleep_until_some(deadline) => {
                     chooser.failed(&node.id);

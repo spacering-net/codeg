@@ -4,7 +4,10 @@ import { describe, expect, it } from "vitest"
 
 import { fakeChannel, flush, type FakePort } from "../testing/fake-port.ts"
 import {
+  HEAD_TIMEOUT_MAX_MS,
+  HEAD_TIMEOUT_MS,
   forwardRequest,
+  headTimeoutFor,
   type ForwardDeps,
   type ForwardInput,
 } from "./forward.ts"
@@ -249,5 +252,57 @@ describe("forwardRequest", () => {
     const response = await pending
     h.page.postMessage({ type: "error" })
     await expect(response.text()).rejects.toThrow()
+  })
+
+  it("drops the exchange when the App aborts before the head", async () => {
+    const abort = new AbortController()
+    const h = harness({ signal: abort.signal })
+    const pending = forwardRequest(input(), h.deps)
+    abort.abort()
+    const response = await pending
+    expect(response.status).toBe(502)
+    expect(response.headers.get(RELAY_HEADER)).toBe("aborted")
+    await flush()
+    expect(h.page.types()).toContain("cancel")
+    await expect(Promise.all(h.lifetimes)).resolves.toBeDefined()
+  })
+
+  it("cuts the body off when the App aborts mid-response", async () => {
+    const abort = new AbortController()
+    const h = harness({ signal: abort.signal })
+    const pending = forwardRequest(input(), h.deps)
+    h.page.postMessage({ type: "head", status: 200, headers: [], body: true })
+    const response = await pending
+    abort.abort()
+    await flush()
+    expect(h.page.types()).toContain("cancel")
+    await expect(response.text()).rejects.toThrow()
+  })
+
+  it("does not post a request the App already aborted", async () => {
+    const abort = new AbortController()
+    abort.abort()
+    const h = harness({ signal: abort.signal })
+    const response = await forwardRequest(input(), h.deps)
+    expect(response.status).toBe(502)
+    expect(h.posted).toHaveLength(0)
+  })
+})
+
+describe("headTimeoutFor", () => {
+  it("keeps the default without a usable header", () => {
+    expect(headTimeoutFor(null)).toBe(HEAD_TIMEOUT_MS)
+    expect(headTimeoutFor("")).toBe(HEAD_TIMEOUT_MS)
+    expect(headTimeoutFor("soon")).toBe(HEAD_TIMEOUT_MS)
+    expect(headTimeoutFor("-5")).toBe(HEAD_TIMEOUT_MS)
+    expect(headTimeoutFor("1e9")).toBe(HEAD_TIMEOUT_MS)
+  })
+
+  it("waits the App's timeout plus a margin, within bounds", () => {
+    expect(headTimeoutFor("120000")).toBe(130_000)
+    expect(headTimeoutFor(" 600000 ")).toBe(610_000)
+    // Never shorter than the default, never longer than the cap.
+    expect(headTimeoutFor("1000")).toBe(HEAD_TIMEOUT_MS)
+    expect(headTimeoutFor("999999999999")).toBe(HEAD_TIMEOUT_MAX_MS)
   })
 })

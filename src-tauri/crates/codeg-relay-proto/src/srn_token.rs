@@ -3,7 +3,7 @@
 //!
 //! Only what the protocol needs is implemented, on purpose: `alg` must be
 //! exactly `EdDSA`, `kid` is required, any `crit` is rejected, and `typ`,
-//! when present, must be `JWT`.
+//! when present, must be `JWT` (in any letter case).
 
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,11 @@ use crate::consts::{
 };
 use crate::identity::verify_ed25519;
 use crate::wire::Limits;
+
+/// Largest `iat`, `exp` and `lim.bps` accepted: JavaScript's
+/// `Number.MAX_SAFE_INTEGER`, the bound the Shell's verifier applies, so a
+/// token is valid in both or in neither.
+const MAX_CLAIM_INT: i64 = (1 << 53) - 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TokenError {
@@ -165,10 +170,13 @@ pub struct RelayClaims {
 struct Parts<'a> {
     signing_input: &'a str,
     header: Map<String, Value>,
-    payload_b64: &'a str,
-    signature_b64: &'a str,
+    claims: Map<String, Value>,
+    signature: Vec<u8>,
 }
 
+/// The three parts of a compact JWS: the header and the claims must each be
+/// base64url of a JSON object and the signature base64url, or the token is
+/// [`TokenError::Malformed`] (the order the Shell's verifier checks in).
 fn split(token: &str) -> Result<Parts<'_>, TokenError> {
     if token.len() > MAX_TOKEN_LEN {
         return Err(TokenError::Malformed);
@@ -182,12 +190,16 @@ fn split(token: &str) -> Result<Parts<'_>, TokenError> {
     let header_json = b64u_decode(header_b64).map_err(|_| TokenError::Malformed)?;
     let header: Map<String, Value> =
         serde_json::from_slice(&header_json).map_err(|_| TokenError::Malformed)?;
+    let claims_json = b64u_decode(payload_b64).map_err(|_| TokenError::Malformed)?;
+    let claims: Map<String, Value> =
+        serde_json::from_slice(&claims_json).map_err(|_| TokenError::Malformed)?;
+    let signature = b64u_decode(signature_b64).map_err(|_| TokenError::Malformed)?;
     let signing_input = &token[..header_b64.len() + 1 + payload_b64.len()];
     Ok(Parts {
         signing_input,
         header,
-        payload_b64,
-        signature_b64,
+        claims,
+        signature,
     })
 }
 
@@ -206,7 +218,8 @@ fn is_valid_subject(sub: &str) -> bool {
 
 /// Verifies an SRN relay token (protocol §8.2): EdDSA signature by the JWKS
 /// key `kid`, well-formed claims (`sub` a canonical decimal, `hid` a valid
-/// `hostId`, `aud` a single string), `iss == issuer`, `aud == "codeg-relay"`,
+/// `hostId`, `aud` a single string, `iat`, `exp` and `lim.bps` in
+/// `0..=2^53-1`), `iss == issuer`, `aud == "codeg-relay"`,
 /// `iat - 60 ≤ now < exp + 60` and `0 < exp - iat ≤ 21600`. The caller still
 /// checks `hid` against the authenticated `hostId`.
 pub fn verify_relay_token(
@@ -234,18 +247,24 @@ pub fn verify_relay_token(
     }
     let key = jwks.find(kid).ok_or(TokenError::UnknownKid)?;
     let signature =
-        b64u_decode_array::<64>(parts.signature_b64).map_err(|_| TokenError::BadSignature)?;
+        <[u8; 64]>::try_from(parts.signature.as_slice()).map_err(|_| TokenError::BadSignature)?;
     if !verify_ed25519(key.as_bytes(), parts.signing_input.as_bytes(), &signature) {
         return Err(TokenError::BadSignature);
     }
 
-    let payload = b64u_decode(parts.payload_b64).map_err(|_| TokenError::BadClaims)?;
-    let claims: RelayClaims =
-        serde_json::from_slice(&payload).map_err(|_| TokenError::BadClaims)?;
+    let claims: RelayClaims = serde_json::from_value(Value::Object(parts.claims))
+        .map_err(|_| TokenError::BadClaims)?;
     let Audience::One(aud) = &claims.aud else {
         return Err(TokenError::BadClaims);
     };
     if !is_valid_subject(&claims.sub) || !is_valid_host_id(&claims.hid) {
+        return Err(TokenError::BadClaims);
+    }
+    let in_range = |n: i64| (0..=MAX_CLAIM_INT).contains(&n);
+    if !in_range(claims.iat)
+        || !in_range(claims.exp)
+        || !i64::try_from(claims.lim.bps).is_ok_and(in_range)
+    {
         return Err(TokenError::BadClaims);
     }
     if claims.iss != issuer {
@@ -301,7 +320,7 @@ pub fn sign_relay_token(
 mod tests {
     use super::*;
     use crate::codec::b64u_encode;
-    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
 
     const ISSUER: &str = "https://spacering.net";
@@ -400,6 +419,36 @@ mod tests {
     }
 
     #[test]
+    fn integer_claims_stay_within_json_safe_range() {
+        let mut fast = claims();
+        fast.lim.bps = MAX_CLAIM_INT as u64;
+        let token = sign_relay_token(&fast, "k1", &key());
+        assert_eq!(verify(&token), Ok(fast.clone()));
+        fast.lim.bps += 1;
+        let token = sign_relay_token(&fast, "k1", &key());
+        assert_eq!(verify(&token), Err(TokenError::BadClaims));
+
+        let mut early = claims();
+        early.iat = -1;
+        early.exp = 3600;
+        let token = sign_relay_token(&early, "k1", &key());
+        let result = verify_relay_token(&token, &jwks(), ISSUER, 0);
+        assert_eq!(result, Err(TokenError::BadClaims));
+
+        let mut late = claims();
+        late.exp = MAX_CLAIM_INT + 1;
+        let token = sign_relay_token(&late, "k1", &key());
+        assert_eq!(verify(&token), Err(TokenError::BadClaims));
+
+        // The per-Host limits are u32, as in the Shell.
+        let mut raw = serde_json::to_value(claims()).unwrap();
+        raw["lim"]["hosts"] = json!(u64::from(u32::MAX) + 1);
+        let header = json!({"alg":"EdDSA","kid":"k1","typ":"JWT"});
+        let token = sign_compact(&header, &serde_json::to_vec(&raw).unwrap(), &key());
+        assert_eq!(verify(&token), Err(TokenError::BadClaims));
+    }
+
+    #[test]
     fn issuer_and_audience() {
         let token = sign_relay_token(&claims(), "k1", &key());
         assert_eq!(
@@ -485,6 +534,10 @@ mod tests {
             Err(TokenError::MissingKid)
         );
         assert_eq!(
+            verify(&with_header(json!({"alg":"EdDSA","kid":""}))),
+            Err(TokenError::MissingKid)
+        );
+        assert_eq!(
             verify(&with_header(
                 json!({"alg":"EdDSA","kid":"k1","crit":["exp"]})
             )),
@@ -496,6 +549,15 @@ mod tests {
             )),
             Err(TokenError::BadType)
         );
+        assert_eq!(
+            verify(&with_header(json!({"alg":"EdDSA","kid":"k1","typ":1}))),
+            Err(TokenError::BadType)
+        );
+        // `typ` is compared without regard to letter case.
+        for typ in ["jwt", "Jwt"] {
+            let token = with_header(json!({"alg":"EdDSA","kid":"k1","typ":typ}));
+            assert!(verify(&token).is_ok(), "{typ}");
+        }
         assert_eq!(
             verify(&with_header(json!({"alg":"EdDSA","kid":"k9","typ":"JWT"}))),
             Err(TokenError::UnknownKid)
@@ -544,6 +606,26 @@ mod tests {
             Err(TokenError::Malformed)
         );
         assert_eq!(token_kid("garbage"), None);
+
+        // Every segment is strict base64url: padding makes the token
+        // malformed even when the signature covers it.
+        let header_b64 = b64u_encode(r#"{"alg":"EdDSA","kid":"k1"}"#);
+        let claims_b64 = b64u_encode(serde_json::to_vec(&claims()).unwrap());
+        for (h, c) in [
+            (format!("{header_b64}="), claims_b64.clone()),
+            (header_b64.clone(), format!("{claims_b64}=")),
+        ] {
+            let input = format!("{h}.{c}");
+            let sig = b64u_encode(key().sign(input.as_bytes()).to_bytes());
+            assert_eq!(
+                verify(&format!("{input}.{sig}")),
+                Err(TokenError::Malformed)
+            );
+        }
+        assert_eq!(verify(&format!("{token}=")), Err(TokenError::Malformed));
+        // Claims that are not a JSON object are malformed, not bad claims.
+        let array = format!("{header}.{}.{signature}", b64u_encode("[1]"));
+        assert_eq!(verify(&array), Err(TokenError::Malformed));
 
         // A correctly signed token whose claims are incomplete.
         let partial = sign_compact(

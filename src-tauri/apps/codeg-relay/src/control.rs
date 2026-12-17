@@ -20,8 +20,10 @@ use tokio::time::{sleep_until, Instant, MissedTickBehavior};
 use crate::hub::{CtlCmd, LimitsError, NewSession, RegisterError, SessionEnd, SyncOutcome};
 use crate::limits::PreAuthPermit;
 use crate::metrics::{host_tag, LOGINS, REPLACED};
-use crate::ws::{close_ws, error_and_close, read_frame, send_json, Inbound};
-use crate::{random_bytes, unix_now, Auth, Relay, TokenCheckError};
+use crate::ws::{
+    close_ws, error_and_close, error_and_refuse, read_frame, refuse_ws, send_json, Inbound,
+};
+use crate::{random_bytes, unix_now, Auth, Relay, TokenCheckError, Verified};
 
 /// Longest device tag accepted in `devices.sync` (tags are 22 characters).
 const MAX_TAG_LEN: usize = 64;
@@ -60,12 +62,12 @@ impl LoginFail {
     async fn reject(self, ws: &mut WebSocket) {
         match self {
             LoginFail::Gone => {}
-            LoginFail::Timeout => close_ws(ws, close::TIMEOUT, "timeout").await,
+            LoginFail::Timeout => refuse_ws(ws, close::TIMEOUT, "timeout").await,
             LoginFail::Protocol(message) => {
-                error_and_close(ws, code::PROTOCOL, message, close::PROTOCOL).await
+                error_and_refuse(ws, code::PROTOCOL, message, close::PROTOCOL).await
             }
             LoginFail::BadSignature => {
-                error_and_close(
+                error_and_refuse(
                     ws,
                     code::BAD_SIGNATURE,
                     "the login proof does not verify for this relay's origin",
@@ -74,7 +76,7 @@ impl LoginFail {
                 .await
             }
             LoginFail::BadKey => {
-                error_and_close(
+                error_and_refuse(
                     ws,
                     code::BAD_KEY,
                     "the access key is not valid for this relay",
@@ -83,7 +85,7 @@ impl LoginFail {
                 .await
             }
             LoginFail::Token(error) => {
-                error_and_close(
+                error_and_refuse(
                     ws,
                     error.wire_code(),
                     &error.to_string(),
@@ -92,7 +94,7 @@ impl LoginFail {
                 .await
             }
             LoginFail::WrongHost => {
-                error_and_close(
+                error_and_refuse(
                     ws,
                     code::BAD_TOKEN,
                     "the token was issued for another host",
@@ -101,10 +103,10 @@ impl LoginFail {
                 .await
             }
             LoginFail::Unavailable => {
-                error_and_close(
+                error_and_refuse(
                     ws,
                     "unavailable",
-                    "the relay cannot verify SpaceRing tokens yet; try again later",
+                    "the relay cannot verify SpaceRing tokens right now; try again later",
                     TRY_AGAIN_LATER,
                 )
                 .await
@@ -129,6 +131,8 @@ struct Login {
     sub: Option<String>,
     /// SRN: token `exp`.
     expires_at: Option<i64>,
+    /// SRN: the key id that signed the token.
+    kid: Option<String>,
     /// SHA-256 of the continuation key (`auth.cont`).
     cont: Option<[u8; 32]>,
 }
@@ -189,14 +193,15 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
             }
             Ok(Login {
                 host_id,
-                limits: relay.caps,
+                limits: relay.access_key_limits(),
                 sub: None,
                 expires_at: None,
+                kid: None,
                 cont,
             })
         }
         (Auth::Srn { .. }, Credential::Srn { token }) => {
-            let claims = relay.check_srn_token(&token).await?;
+            let Verified { claims, kid } = relay.check_srn_token(&token, true).await?;
             if claims.hid != host_id {
                 return Err(LoginFail::WrongHost);
             }
@@ -205,6 +210,7 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
                 limits: relay.cap_limits(claims.lim),
                 sub: Some(claims.sub),
                 expires_at: Some(claims.exp),
+                kid: Some(kid),
                 cont,
             })
         }
@@ -220,7 +226,7 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
     let _live = relay.live_guard();
     if relay.is_draining() {
         relay.metrics.inc(LOGINS, &[("result", "draining")]);
-        error_and_close(
+        error_and_refuse(
             &mut ws,
             code::DRAINING,
             "the relay is shutting down",
@@ -249,6 +255,7 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
         NewSession {
             limits: login.limits,
             sub: login.sub.clone(),
+            kid: login.kid.clone(),
             cont: login.cont,
             ctl: ctl_tx,
         },
@@ -258,7 +265,7 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
         Ok(registered) => registered,
         Err(RegisterError::HostLimit) => {
             relay.metrics.inc(LOGINS, &[("result", code::HOST_LIMIT)]);
-            error_and_close(
+            error_and_refuse(
                 &mut ws,
                 code::HOST_LIMIT,
                 "this account already has the maximum number of hosts online on this relay",
@@ -269,7 +276,7 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
         }
         Err(RegisterError::Draining) => {
             relay.metrics.inc(LOGINS, &[("result", "draining")]);
-            error_and_close(
+            error_and_refuse(
                 &mut ws,
                 code::DRAINING,
                 "the relay is shutting down",
@@ -575,8 +582,10 @@ async fn handle_frame(
             let Some(sub) = state.login.sub.as_deref() else {
                 return Err(Fatal::protocol("auth.refresh needs an SRN login"));
             };
-            let claims = relay
-                .check_srn_token(&token)
+            // A refresh keeps a session going: keys past their login
+            // staleness limit still verify it.
+            let Verified { claims, kid } = relay
+                .check_srn_token(&token, false)
                 .await
                 .map_err(|error| match error {
                     TokenCheckError::Token(error) => Fatal {
@@ -618,6 +627,7 @@ async fn handle_frame(
                     },
                 })?;
             state.expires_at = Some(claims.exp);
+            relay.hub.set_kid(host_id, session, Some(kid));
             Ok(vec![RelayToHost::AuthOk {
                 expires_at: claims.exp,
             }])

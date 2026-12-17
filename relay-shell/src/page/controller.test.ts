@@ -8,8 +8,15 @@ import { b64uEncode } from "../proto/bytes.ts"
 import { buildPairingLink } from "../proto/pairing.ts"
 import { createMemoryBackend, setKvBackend } from "../store/db.ts"
 import { loadHost, saveHost, type HostRecord } from "../store/devices.ts"
+import { markPushResync, pushResyncMark } from "../store/push-resync.ts"
 import { fakeChannel } from "../testing/fake-port.ts"
-import type { Ctrl, PairOptions, Tunnel } from "../tunnel/client.ts"
+import type {
+  Ctrl,
+  PairOptions,
+  Tunnel,
+  TunnelRequest,
+  TunnelResponse,
+} from "../tunnel/client.ts"
 import type { Action, Banner, Screen, ShellView } from "../ui/view.ts"
 import type { ControllerEnv } from "./controller.ts"
 import { MANIFEST_URL } from "./install.ts"
@@ -22,6 +29,12 @@ const tunnelMocks = vi.hoisted(() => ({
   probe: vi.fn(),
 }))
 vi.mock("../tunnel/client.ts", () => tunnelMocks)
+
+const bridgeMocks = vi.hoisted(() => ({ announceTunnelReady: vi.fn() }))
+vi.mock("../app-bridge/bridge.ts", async (importActual) => {
+  const actual = await importActual<typeof import("../app-bridge/bridge.ts")>()
+  return { ...actual, announceTunnelReady: bridgeMocks.announceTunnelReady }
+})
 
 const swMocks = vi.hoisted(() => ({
   update: vi.fn(),
@@ -94,6 +107,7 @@ interface FakeTunnel {
   onclose: ((info: { code: number; reason: string }) => void) | null
   oncontrol: ((msg: Ctrl) => void) | null
   close(): void
+  fetch(req: TunnelRequest): Promise<TunnelResponse>
 }
 
 function fakeTunnel(buildId = "build-1"): FakeTunnel {
@@ -104,6 +118,9 @@ function fakeTunnel(buildId = "build-1"): FakeTunnel {
     onclose: null,
     oncontrol: null,
     close: vi.fn(),
+    fetch: vi.fn(async () => {
+      throw new Error("no fetch expected")
+    }),
   }
 }
 
@@ -156,6 +173,8 @@ function startController(env: Partial<ControllerEnv> = {}) {
     cryptoSupported: async () => true,
     offersInstall: () => false,
     copyText,
+    storagePersistent: async () => true,
+    listenPushResync: () => {},
     ...env,
   })
   return { view, reload, copyText, started: controller.start() }
@@ -187,6 +206,7 @@ beforeEach(async () => {
   swMocks.unsubscribePush.mockReset()
   swMocks.unsubscribePush.mockResolvedValue(undefined)
   swMocks.handlers = null
+  bridgeMocks.announceTunnelReady.mockReset()
   const manifest = document.createElement("link")
   manifest.rel = "manifest"
   manifest.href = MANIFEST_URL
@@ -234,6 +254,207 @@ describe("App frame after a reconnection", () => {
     await vi.waitFor(() => expect(next.onclose).not.toBeNull())
     expect(view.frames).toHaveLength(1)
     expect(view.frames[0]!.isConnected).toBe(true)
+  })
+})
+
+describe("tunnel ready", () => {
+  it("tells the App at once, first and after every reconnection", async () => {
+    const { tunnel } = await running()
+    expect(bridgeMocks.announceTunnelReady).toHaveBeenCalledTimes(1)
+    const next = fakeTunnel()
+    tunnelMocks.resume.mockResolvedValueOnce(next)
+    tunnel.onclose?.({ code: 1006, reason: "" })
+    await vi.waitFor(() =>
+      expect(bridgeMocks.announceTunnelReady).toHaveBeenCalledTimes(2)
+    )
+  })
+
+  it("reports a push subscription the worker saw change", async () => {
+    await markPushResync()
+    const tunnel = fakeTunnel()
+    tunnel.fetch = vi.fn(async () => ({
+      status: 200,
+      headers: [] as [string, string][],
+      body: new Response('{"subscribed":false}').body,
+    }))
+    tunnelMocks.resume.mockResolvedValueOnce(tunnel as unknown as Tunnel)
+    const { started } = startController()
+    await started
+    await vi.waitFor(() =>
+      expect(tunnel.fetch).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "/api/push_get_status" })
+      )
+    )
+    // Push is off for this device: nothing more to do, the mark is gone.
+    await vi.waitFor(async () => expect(await pushResyncMark()).toBeNull())
+  })
+})
+
+describe("hidden page", () => {
+  let visibility: DocumentVisibilityState = "visible"
+
+  beforeEach(() => {
+    visibility = "visible"
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    })
+  })
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "visibilityState")
+    vi.useRealTimers()
+  })
+
+  function show(): void {
+    visibility = "visible"
+    document.dispatchEvent(new Event("visibilitychange"))
+  }
+
+  it("does not retry while hidden, and retries at once when shown", async () => {
+    vi.useFakeTimers()
+    visibility = "hidden"
+    tunnelMocks.resume.mockRejectedValue({ code: "host_offline" })
+    const { view, started } = startController()
+    await started
+    await vi.waitFor(() =>
+      expect(view.last()).toMatchObject({
+        kind: "error",
+        error: "host_offline",
+        retrying: true,
+      })
+    )
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(tunnelMocks.resume).toHaveBeenCalledTimes(1)
+    tunnelMocks.resume.mockResolvedValueOnce(fakeTunnel())
+    show()
+    await vi.waitFor(() => expect(view.frames).toHaveLength(1))
+    expect(tunnelMocks.resume).toHaveBeenCalledTimes(2)
+  })
+
+  /** A running Shell whose push report first finds the computer busy. */
+  async function busyPushReport() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    await markPushResync()
+    const tunnel = fakeTunnel()
+    // 503 once; then an answer without a subscription, which ends it.
+    tunnel.fetch = vi.fn(async () => ({
+      status: 200,
+      headers: [] as [string, string][],
+      body: null,
+    }))
+    vi.mocked(tunnel.fetch).mockResolvedValueOnce({
+      status: 503,
+      headers: [],
+      body: null,
+    })
+    tunnelMocks.resume.mockResolvedValueOnce(tunnel as unknown as Tunnel)
+    const shell = startController()
+    await shell.started
+    await vi.waitFor(() => expect(tunnel.fetch).toHaveBeenCalledTimes(1))
+    return { ...shell, tunnel }
+  }
+
+  it("retries a push report the computer did not answer", async () => {
+    const { tunnel } = await busyPushReport()
+    expect(await pushResyncMark()).not.toBeNull()
+    // The first retry comes after 30 s ± 20 %.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(2)
+    await vi.waitFor(async () => expect(await pushResyncMark()).toBeNull())
+  })
+
+  it("holds that retry while the page is hidden", async () => {
+    const { tunnel } = await busyPushReport()
+    visibility = "hidden"
+    document.dispatchEvent(new Event("visibilitychange"))
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+    show()
+    // Shown again: the next delay (1 min ± 20 %), not at once.
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("holds that retry until the tunnel is back", async () => {
+    const { tunnel } = await busyPushReport()
+    tunnelMocks.resume.mockReturnValueOnce(new Promise(() => {}))
+    tunnel.onclose?.({ code: 1006, reason: "" })
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("reconnects a lost tunnel once shown again", async () => {
+    const { view, tunnel } = await running()
+    visibility = "hidden"
+    tunnel.onclose?.({ code: 1006, reason: "" })
+    expect(view.banner?.text).toBe("banner.reconnecting")
+    await Promise.resolve()
+    expect(tunnelMocks.resume).toHaveBeenCalledTimes(1)
+    const next = fakeTunnel()
+    tunnelMocks.resume.mockResolvedValueOnce(next)
+    show()
+    await vi.waitFor(() => expect(next.onclose).not.toBeNull())
+    expect(tunnelMocks.resume).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("over a limit", () => {
+  it("says so and keeps retrying", async () => {
+    tunnelMocks.resume.mockRejectedValue({ code: "over_limit" })
+    const { view, started } = startController()
+    await started
+    await vi.waitFor(() =>
+      expect(view.last()).toMatchObject({
+        kind: "error",
+        error: "over_limit",
+        retrying: true,
+        note: null,
+      })
+    )
+    // Stops the retries before the next test.
+    view.action("action.forget").onClick()
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("landing"))
+  })
+})
+
+describe("browser storage", () => {
+  it("warns on the landing screen when pairings cannot be kept", async () => {
+    setKvBackend(createMemoryBackend())
+    const { view, started } = startController({
+      storagePersistent: async () => false,
+    })
+    await started
+    expect(view.current("landing").storageVolatile).toBe(true)
+  })
+
+  it("warns before pairing", async () => {
+    history.replaceState(null, "", `/${pairingFragment(RECORD.hostId)}`)
+    const { view, started } = startController({
+      storagePersistent: async () => false,
+    })
+    await started
+    expect(view.current("pair-form").storageVolatile).toBe(true)
+  })
+
+  it("does not warn where storage works", async () => {
+    setKvBackend(createMemoryBackend())
+    const { view, started } = startController()
+    await started
+    expect(view.current("landing").storageVolatile).toBe(false)
+  })
+
+  it("explains Safari's 7 days on the landing screen of an iOS tab", async () => {
+    setKvBackend(createMemoryBackend())
+    const ios = startController({ offersInstall: () => true })
+    await ios.started
+    expect(ios.view.current("landing").install).toBe(true)
+    const other = startController({ offersInstall: () => false })
+    await other.started
+    expect(other.view.current("landing").install).toBe(false)
   })
 })
 

@@ -55,6 +55,7 @@ vi.mock("@/lib/remote-access/api", () => relayApi)
 const signIn = vi.hoisted(() => ({
   startInstanceSignIn: vi.fn(async () => null),
   reopenInstanceSignIn: vi.fn(async () => null),
+  openInstanceConsole: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/srn-account/instance", () => signIn)
 
@@ -71,6 +72,7 @@ const env = vi.hoisted(() => ({
   refreshDirectDevices: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/remote-access/use-remote-access", () => ({
+  REMOTE_ACCESS_REQUEST_TTL_MS: 5 * 60_000,
   hasRemoteAccessUi: () => env.ui,
   useRelayStatus: () => ({
     status: env.relayStatus,
@@ -178,6 +180,7 @@ function relay(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "xggz" },
     links: [srnLink()],
     maxOwnRelays: 5,
+    clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
     srnRegion: srnRegionStatus(),
@@ -219,6 +222,7 @@ async function directKnown() {
 beforeEach(() => {
   vi.clearAllMocks()
   handlers.clear()
+  localStorage.clear()
   env.desktop = true
   env.ui = true
   env.embedded = false
@@ -270,6 +274,71 @@ describe("RemoteAccessSettings — status card", () => {
     expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
   })
 
+  /** "Turn on with SpaceRing" in the status bar, with no region chosen,
+   *  opens this page in the Settings window asking for the region. */
+  it("opens the region dialog when the status bar asked for it", async () => {
+    relayApi.refreshSrnRegions.mockResolvedValue(relay())
+    localStorage.setItem("codeg:relay-choose-srn-region", String(Date.now()))
+    mount()
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Choose a region"
+    )
+    // Asked once: not again on the next visit.
+    expect(localStorage.getItem("codeg:relay-choose-srn-region")).toBeNull()
+  })
+
+  it("opens the region dialog when asked from another window later", async () => {
+    relayApi.refreshSrnRegions.mockResolvedValue(relay())
+    mount()
+    await directKnown()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    act(() => {
+      localStorage.setItem("codeg:relay-choose-srn-region", String(Date.now()))
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "codeg:relay-choose-srn-region",
+          newValue: String(Date.now()),
+        })
+      )
+    })
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Choose a region"
+    )
+  })
+
+  it("ignores a stale ask for the region dialog", async () => {
+    localStorage.setItem(
+      "codeg:relay-choose-srn-region",
+      String(Date.now() - 5 * 60_000)
+    )
+    mount()
+    await directKnown()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  /** Over the plan's computers: room is made in SpaceRing's console. */
+  it("offers SpaceRing's console when the plan has no room for this computer", async () => {
+    env.relayStatus = relay({
+      links: [
+        srnLink({
+          enabled: true,
+          state: "error",
+          error: { code: "srn_host_limit", message: "" },
+        }),
+      ],
+      srnRegion: srnRegionStatus({ selected: "kr", selectedState: "ok" }),
+    })
+    mount()
+    await directKnown()
+
+    const card = statusCard()
+    expect(card).toHaveTextContent("SpaceRing relay has stopped")
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Open SpaceRing console" })
+    )
+    expect(signIn.openInstanceConsole).toHaveBeenCalledTimes(1)
+  })
+
   it("online through SpaceRing, says through what and how many devices", async () => {
     env.relayStatus = relay({
       links: [srnLink({ enabled: true, state: "online" })],
@@ -293,6 +362,30 @@ describe("RemoteAccessSettings — status card", () => {
       "data-tab",
       "relay"
     )
+  })
+
+  it("says when this computer's clock is far off SpaceRing's", async () => {
+    env.relayStatus = relay({
+      links: [srnLink({ enabled: true, state: "online" })],
+      clockSkewSecs: -905,
+    })
+    mount()
+    await directKnown()
+
+    const skew = within(statusCard()).getByTestId("relay-clock-skew")
+    expect(skew).toHaveTextContent(
+      "This computer's clock is about 15 min off from SpaceRing's"
+    )
+  })
+
+  it("says nothing about the clock while it is close enough", async () => {
+    env.relayStatus = relay({
+      links: [srnLink({ enabled: true, state: "online" })],
+    })
+    mount()
+    await directKnown()
+
+    expect(screen.queryByTestId("relay-clock-skew")).toBeNull()
   })
 
   it("on direct access only, offers SpaceRing next to Add device", async () => {
@@ -389,7 +482,7 @@ describe("RemoteAccessSettings — relays", () => {
           enabled: true,
           state: "online",
           tier: "free",
-          url: "https://jp-1.relay.spacering.net",
+          url: "https://jp-1.relay.codeg.app",
           limits: { hosts: 2, devices: 4, conns: 8, bps: 0 },
         }),
       ],
@@ -457,6 +550,47 @@ describe("RemoteAccessSettings — relays", () => {
     expect(relayApi.addOwnRelay).toHaveBeenCalledWith({
       link: "https://relay.example.org/#key=crk_x",
     })
+  })
+
+  /** A browser signed in as a device confirms with the access token. */
+  it("adds a self-hosted relay after confirming with the access token", async () => {
+    relayApi.addOwnRelay
+      .mockRejectedValueOnce({
+        code: "permission_denied",
+        message: "This takes the shared access token",
+        detail: "shared_token_required",
+      })
+      .mockResolvedValueOnce({ name: "Home relay" })
+    mount()
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add self-hosted relay" })
+    )
+    fireEvent.change(screen.getByLabelText("Paste the relay link"), {
+      target: { value: "https://relay.example.org/#key=crk_x" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Check and add" }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent(
+      enMessages.RemoteAccess.sharedToken.description
+    )
+    fireEvent.change(
+      within(dialog).getByLabelText(enMessages.RemoteAccess.sharedToken.label),
+      { target: { value: "shared-secret" } }
+    )
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: enMessages.RemoteAccess.sharedToken.confirm,
+      })
+    )
+    await waitFor(() =>
+      expect(relayApi.addOwnRelay).toHaveBeenLastCalledWith(
+        { link: "https://relay.example.org/#key=crk_x" },
+        { authToken: "shared-secret" }
+      )
+    )
+    expect(relayApi.addOwnRelay).toHaveBeenCalledTimes(2)
   })
 
   it("can't add a self-hosted relay past the limit", () => {

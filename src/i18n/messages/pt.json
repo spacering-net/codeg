@@ -4751,7 +4751,7 @@
     "listSeparator": ", ",
     "manageOnComputer": {
       "title": "Gerencie no computador",
-      "embedded": "Você está acessando este computador por um relay. Para ativar ou desativar métodos de acesso, ou parear ou remover dispositivos, use o Codeg no próprio computador.",
+      "embedded": "Você está acessando este Codeg por um relay. Para ativar ou desativar métodos de acesso, ou parear ou remover dispositivos, abra o Codeg diretamente, sem passar por um relay: no computador em que ele roda ou pelo acesso direto.",
       "elsewhere": "Esta janela está conectada a outro host. Gerencie o acesso remoto dele nesse host."
     },
     "dialogs": {
@@ -4760,7 +4760,8 @@
         "deviceTitle": "Renomear dispositivo",
         "relayTitle": "Renomear relay",
         "label": "Nome",
-        "save": "Salvar"
+        "save": "Salvar",
+        "description": "O nome só é usado neste computador."
       },
       "removeDevice": {
         "title": "Remover “{name}”?",
@@ -4807,7 +4808,8 @@
         "key_rejected": "Chave de acesso recusada; cole o link do relay de novo",
         "not_a_relay": "Não é um codeg-relay ou a versão é incompatível",
         "unreachable": "Não foi possível alcançar o relay; tentando de novo…",
-        "other": "Problema de conexão; tentando de novo…"
+        "other": "Problema de conexão; tentando de novo…",
+        "identity_unavailable": "Não é possível ler a identidade de relay deste computador (chaveiro bloqueado?); tentando de novo…"
       },
       "own": {
         "problems": {
@@ -4884,6 +4886,35 @@
         "confirm": "Ativar",
         "hint": "Escolha uma próxima de você e dos seus dispositivos; os pareados acompanham quando você muda",
         "refreshHint": "Medir de novo a latência deste computador até cada região"
+      },
+      "commandError": {
+        "srn_signed_out": "Entre no SpaceRing primeiro.",
+        "srn_needs_scope": "É preciso autorizar o SpaceRing novamente para usar o relay.",
+        "srn_host_removed": "Este computador foi removido no console do SpaceRing.",
+        "srn_host_limit": "Seu plano do SpaceRing não tem espaço para mais um computador.",
+        "srn_host_taken": "Este computador está registrado em outra conta SpaceRing.",
+        "key_rejected": "Chave de acesso recusada; cole o link do relay de novo.",
+        "not_a_relay": "Não é um codeg-relay ou a versão é incompatível.",
+        "unreachable": "Não foi possível alcançar o relay. Verifique a rede e tente de novo.",
+        "other": "O relay não conseguiu fazer isso agora. Tente de novo.",
+        "srn_region_unknown": "Essa região do SpaceRing não é mais oferecida. Escolha outra.",
+        "srn_region_retired": "Essa região do SpaceRing está sendo desativada e não pode ser escolhida. Escolha outra.",
+        "relay_unavailable": "O acesso por relay ainda está iniciando. Tente de novo em instantes.",
+        "shared_token_required": "Este navegador entrou como um dos dispositivos, então não pode mudar quem pode se conectar. Isso exige o próprio token de acesso, ou o Codeg no computador em que ele roda.",
+        "not_found": "Isso não existe mais; pode ter acabado de ser removido em outro lugar.",
+        "identity_unavailable": "Não é possível ler a identidade de relay deste computador (chaveiro bloqueado?). Desbloqueie e tente de novo."
+      },
+      "enableError": {
+        "srn_signed_out": "Não foi possível ativar o relay do SpaceRing: entre no SpaceRing primeiro.",
+        "srn_needs_scope": "Não foi possível ativar o relay do SpaceRing: é preciso autorizar o SpaceRing novamente para usar o relay.",
+        "srn_host_removed": "Não foi possível ativar o relay do SpaceRing: este computador foi removido no console do SpaceRing.",
+        "srn_host_limit": "Não foi possível ativar o relay do SpaceRing: seu plano não tem espaço para mais um computador.",
+        "srn_host_taken": "Não foi possível ativar o relay do SpaceRing: este computador está registrado em outra conta SpaceRing.",
+        "key_rejected": "Não foi possível ativar o relay do SpaceRing: o relay recusou a chave deste computador.",
+        "not_a_relay": "Não foi possível ativar o relay do SpaceRing: a versão do relay é incompatível.",
+        "unreachable": "Não foi possível ativar o relay do SpaceRing: não foi possível alcançar o SpaceRing. Verifique a rede e tente de novo.",
+        "other": "Não foi possível ativar o relay do SpaceRing. Tente de novo em instantes.",
+        "identity_unavailable": "Não foi possível ativar o relay do SpaceRing: não é possível ler a identidade de relay deste computador (chaveiro bloqueado?)."
       }
     },
     "advanced": {
@@ -4969,7 +5000,9 @@
       "viaRelayBadge": "Pareado por QR",
       "pushBadge": "Notificações",
       "menu": "Mais opções de {name}",
-      "removeAllDirect": "Remover todos os navegadores de acesso direto"
+      "removeAllDirect": "Remover todos os navegadores de acesso direto",
+      "loading": "Carregando dispositivos…",
+      "relayUnavailable": "Não foi possível ler os dispositivos pareados por QR."
     },
     "description": "Use o Codeg deste computador a partir do celular ou de outro computador.",
     "expand": "Expandir",
@@ -5008,7 +5041,9 @@
       },
       "signInAgain": "Entrar novamente",
       "reauthorize": "Autorizar novamente",
-      "chooseRegion": "Escolher uma região"
+      "chooseRegion": "Escolher uma região",
+      "openConsole": "Abrir o console do SpaceRing",
+      "clockSkew": "O relógio deste computador está cerca de {minutes} min diferente do SpaceRing; o pareamento e o login podem falhar. Ative a hora automática nas configurações do sistema."
     }
   },
   "RemoteAccess": {
@@ -5079,7 +5114,10 @@
       "addedTitle": "{device} adicionado",
       "addedDescription": "Da próxima vez, é só abrir no celular (dica: “Adicionar à tela inicial” no navegador). Você pode removê-lo a qualquer momento em Configurações → Acesso remoto → Dispositivos.",
       "addAnother": "Adicionar outro",
-      "finish": "Concluir"
+      "finish": "Concluir",
+      "qrPairingLabel": "Código QR para parear um dispositivo",
+      "qrAddressLabel": "Código QR com o endereço do acesso direto",
+      "needsAccessToken": "é preciso confirmar com o token de acesso"
     },
     "approval": {
       "title": "Adicionar este dispositivo?",
@@ -5093,7 +5131,24 @@
       "allow": "Permitir",
       "decideFailed": "Não foi possível enviar a resposta: {message}",
       "via": "Via {relay}",
-      "matchHint": "Clique em Permitir só se forem iguais"
+      "matchHint": "Clique em Permitir só se forem iguais",
+      "fullControl": "Este dispositivo poderá controlar totalmente este computador. Removê-lo depois só corta o acesso; não desfaz as alterações que ele já fez.",
+      "answerFailed": "Não foi possível enviar sua resposta. Tente de novo."
+    },
+    "srnSignOut": {
+      "title": "Sair do SpaceRing?",
+      "description": "O relay do SpaceRing está ativado neste computador. Ao sair, os dispositivos conectados pelo SpaceRing serão desconectados e só poderão se reconectar quando você entrar de novo.",
+      "confirm": "Sair",
+      "cancel": "Cancelar"
+    },
+    "sharedToken": {
+      "title": "Digite o token de acesso para confirmar esta ação",
+      "description": "Este navegador foi adicionado como dispositivo pelo acesso direto, e um dispositivo não pode gerenciar o acesso remoto sozinho. Digite o token de acesso deste Codeg para confirmar. Ele é usado só nesta ação e não é salvo.",
+      "label": "Token de acesso",
+      "confirm": "Confirmar",
+      "cancel": "Cancelar",
+      "wrongToken": "Esse token de acesso não foi aceito. Confira e tente de novo.",
+      "notSharedToken": "Esse é o token de um dispositivo, não o token de acesso deste Codeg."
     }
   },
   "DirectoryBrowser": {
@@ -6158,7 +6213,9 @@
     "networkError": "não foi possível alcançar o serviço de push",
     "lastFailure": "Último push com falha: {time} · {reason}",
     "expired": "A assinatura expirou. Ative o push de novo.",
-    "limitations": "O iOS precisa da versão 16.4 ou posterior, com esta página adicionada à Tela de Início antes. O Chrome recebe push pelo FCM, que o computador precisa conseguir alcançar; em redes da China continental, normalmente não consegue."
+    "limitations": "O iOS precisa da versão 16.4 ou posterior, com esta página adicionada à Tela de Início antes. O Chrome recebe push pelo FCM, que o computador precisa conseguir alcançar; em redes da China continental, normalmente não consegue.",
+    "homeScreenRequired": "No iPhone e no iPad, o push só funciona com esta página na Tela de Início: toque em Compartilhar, escolha “Adicionar à Tela de Início” e abra o Codeg por lá (iOS 16.4 ou posterior).",
+    "unsupported": "Este navegador não pode receber notificações push."
   },
   "LiveFeedback": {
     "placeholder": "Envie uma nota para {agent} enquanto ele trabalha…",
@@ -14092,7 +14149,7 @@
       },
       "encrypted": {
         "title": "Criptografia de ponta a ponta",
-        "text": "O relay só repassa texto cifrado e não vê seu código nem suas conversas"
+        "text": "A conexão é criptografada de ponta a ponta; o relay só repassa texto cifrado"
       },
       "regions": {
         "title": "Várias regiões",
@@ -14111,7 +14168,7 @@
     },
     "manageOnComputer": {
       "title": "Gerencie a conta SpaceRing no computador",
-      "text": "Entrar e sair do SpaceRing só funciona no computador em que este Codeg roda, não por um relay nem por uma janela remota."
+      "text": "Entrar e sair do SpaceRing só funciona no Codeg aberto diretamente (no computador em que ele roda ou pelo acesso direto), não por um relay nem por uma janela remota."
     }
   },
   "SrnCallback": {
@@ -14122,7 +14179,8 @@
     "declined": "O login foi recusado.",
     "invalid": "Este link de login está incompleto ou já foi usado. Comece de novo em Configurações.",
     "failed": "Não foi possível concluir o login.",
-    "backToSettings": "Voltar às configurações"
+    "backToSettings": "Voltar às configurações",
+    "needsAccessToken": "Para concluir o login neste navegador, é preciso o token de acesso deste Codeg. Faça login de novo pelas configurações."
   },
   "UsageLimits": {
     "tabLimits": "Limites",

@@ -9,6 +9,12 @@
 #
 #   docker compose -f docker-compose.relay.yml logs codeg-relay | grep '#key='
 #
+# The link is the relay's password and stays in the container logs until
+# they rotate (or the container is recreated): copy it, then run
+# `docker compose -f docker-compose.relay.yml up -d --force-recreate
+# codeg-relay` to drop it from the logs, or rotate the key if the logs
+# were shared.
+#
 # (or put DOMAIN=relay.example.com in a .env file next to this one).
 
 services:
@@ -30,9 +36,14 @@ services:
       # address it puts in X-Forwarded-For can be trusted. Without this every
       # device would share Caddy's address for the per-IP limits.
       - --trust-proxy
-      # SpaceRing-hosted mode (what relay.spacering.net runs): hosts sign in
-      # with short-lived SpaceRing tokens instead of the access key. Not for
-      # self-hosting.
+      # Prometheus metrics, on a port of their own that is not published
+      # (nothing serves /metrics on 8080). Scrape it from inside this compose
+      # network, e.g. http://codeg-relay:9090/metrics.
+      # - --metrics-listen
+      # - 0.0.0.0:9090
+      # SpaceRing-hosted mode (what the *.relay.codeg.app nodes run): hosts
+      # sign in with short-lived SpaceRing tokens instead of the access key.
+      # Not for self-hosting; see "SpaceRing-hosted nodes" in the guide.
       # - --auth
       # - srn
       # - --jwks-url
@@ -47,6 +58,31 @@ services:
       # relay.json: the hashed access key. Losing it means a new key, and
       # every Codeg using this relay has to be given the new link.
       - relay-data:/data
+    # Every connection is a file descriptor; the relay raises its soft limit
+    # to this hard limit at start. Keep it above --max-sockets (4096 by
+    # default) plus the outbound fetches.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    # A runaway process is restarted instead of taking the machine with it.
+    # Sized for the default --max-sockets (4096) on a 1 GB machine, next to
+    # Caddy's 256m; raise both together on a larger one.
+    mem_limit: 512m
+    # The first start's access link is in these logs: rotated, never kept
+    # forever (`docker compose logs` still shows it until rotated away).
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # The image has no curl; the binary checks itself (exit 0 on 2xx).
+    healthcheck:
+      test: ["CMD", "codeg-relay", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
     # SIGTERM drains: Hosts are told to move to their other relays and
     # connected devices keep their tunnels for 30 s. Docker's default 10 s
     # would cut that short.
@@ -75,6 +111,14 @@ services:
       # requests a new certificate and runs into the CA's rate limits.
       - caddy-data:/data
       - caddy-config:/config
+    # Caddy keeps buffers for every proxied WebSocket; see the relay's
+    # mem_limit above.
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     depends_on:
       - codeg-relay
     restart: unless-stopped

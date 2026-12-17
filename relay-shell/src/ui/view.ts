@@ -28,6 +28,13 @@ export type Screen =
       kind: "landing"
       /** The computer this device is still paired with, if any. */
       storedHostName: string | null
+      /** This browser cannot keep a pairing past a reload. */
+      storageVolatile: boolean
+      /**
+       * Safari in an iOS tab: say that its storage goes after 7 days unused
+       * and show how to add the page to the Home Screen.
+       */
+      install: boolean
       onConnectStored: () => void
       /** A pasted pairing link; returns why it was refused, or null. */
       onPaste: (link: string) => string | null
@@ -36,6 +43,8 @@ export type Screen =
       kind: "pair-form"
       hostName: string
       deviceName: string
+      /** This browser cannot keep a pairing past a reload. */
+      storageVolatile: boolean
       install: InstallOffer | null
       onSubmit: (deviceName: string) => void
       onCancel: () => void
@@ -100,6 +109,16 @@ const ERROR_KEYS: Record<ShellErrorKind, ErrorCopy> = {
     title: "error.unreachable.title",
     body: "error.unreachable.body",
     icon: "wifiOff",
+  },
+  over_limit: {
+    title: "error.overLimit.title",
+    body: "error.overLimit.body",
+    icon: "tabs",
+  },
+  rate_limited: {
+    title: "error.rateLimited.title",
+    body: "error.rateLimited.body",
+    icon: "alert",
   },
   denied: {
     title: "error.denied.title",
@@ -285,6 +304,19 @@ export class ShellView {
     return h("div", { class: "actions" }, ...list.map(button))
   }
 
+  /** A boxed line about a limit of this browser. */
+  private warning(text: string): HTMLElement {
+    const attrs = { role: "note" }
+    const mark = icon("alert", "icon-sm")
+    const line = h("span", { text })
+    return h("p", { class: "card-warning", attrs }, mark, line)
+  }
+
+  /** "Pairings are lost on reload" when they are. */
+  private volatileWarning(volatile: boolean): HTMLElement | null {
+    return volatile ? this.warning(this.t("storage.volatile")) : null
+  }
+
   private retryingNote(): HTMLElement {
     const text = h("span", { text: this.t("retry.auto") })
     return h("p", { class: "retrying" }, smallSpinner(), text)
@@ -313,13 +345,21 @@ export class ShellView {
           })
         }
         const note = h("p", { class: "card-note", text: t("landing.trust") })
+        const safari = screen.install
+          ? h("p", { class: "card-note", text: t("landing.safariStorage") })
+          : null
+        // The Home Screen app is named after the computer, if there is one.
+        const appName = stored ?? "Codeg"
         return this.card(
           "scan",
           t("landing.title"),
           t("landing.body"),
+          this.volatileWarning(screen.storageVolatile),
           steps,
           this.pasteForm(screen),
           this.actions(connect),
+          safari,
+          screen.install ? this.installGuide(appName, null) : null,
           note
         )
       }
@@ -329,8 +369,11 @@ export class ShellView {
           "laptop",
           t("pair.title", { host: screen.hostName }),
           t("pair.body"),
+          this.volatileWarning(screen.storageVolatile),
           this.pairForm(screen),
-          this.installOffer(screen.install, screen.hostName)
+          screen.install
+            ? this.installGuide(screen.hostName, screen.install.onCopy)
+            : null
         )
 
       case "replace": {
@@ -496,13 +539,13 @@ export class ShellView {
 
   /**
    * The secondary "add to Home Screen" link and, opened in place, how to do
-   * it: the pairing screen underneath stays as it is.
+   * it: the screen underneath stays as it is. `onCopy` copies the pairing
+   * link being used, when there is one.
    */
-  private installOffer(
-    offer: InstallOffer | null,
-    hostName: string
-  ): HTMLElement | null {
-    if (!offer) return null
+  private installGuide(
+    hostName: string,
+    onCopy: (() => Promise<boolean>) | null
+  ): HTMLElement {
     const t = this.t
     const steps = h(
       "ol",
@@ -513,17 +556,20 @@ export class ShellView {
       h("li", { text: t("install.step4") })
     )
     const note = h("p", { class: "card-note", text: t("install.note") })
-    const copy = h("button", {
-      class: "btn btn-secondary",
-      text: t("install.copy"),
-      attrs: { type: "button" },
-    })
-    copy.addEventListener("click", () => {
-      void offer.onCopy().then((ok) => {
-        copy.textContent = t(ok ? "install.copied" : "install.copyFailed")
+    let actions: HTMLElement | null = null
+    if (onCopy) {
+      const copy = h("button", {
+        class: "btn btn-secondary",
+        text: t("install.copy"),
+        attrs: { type: "button" },
       })
-    })
-    const actions = h("div", { class: "actions" }, copy)
+      copy.addEventListener("click", () => {
+        void onCopy().then((ok) => {
+          copy.textContent = t(ok ? "install.copied" : "install.copyFailed")
+        })
+      })
+      actions = h("div", { class: "actions" }, copy)
+    }
     const summary = h("summary", {
       class: "install-link",
       text: t("install.link"),

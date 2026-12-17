@@ -220,7 +220,9 @@ describe("pair", () => {
     })
     expect(await tokenHash(b64uDecode(record.token))).toBe(host.msg1.tokenHash)
     expect(await loadHost()).toEqual(record)
-    expect(host.remoteStatic).toEqual((await getDeviceKey()).publicKey)
+    expect(host.remoteStatic).toEqual(
+      (await getDeviceKey(TEST_HOST_ID)).publicKey
+    )
     expect([tunnel.hostVersion, tunnel.buildId, tunnel.hostName]).toEqual([
       "0.56.1",
       "build-2",
@@ -298,7 +300,7 @@ describe("pair", () => {
   it.each([
     [4401, "gate_rejected"],
     [4404, "host_offline"],
-    [4429, "unreachable"],
+    [4429, "rate_limited"],
   ] as const)("maps relay close %i to %s", async (closeCode, code) => {
     const h = await testHost([RELAY_A])
     relay = (ws) => ws.server.close(closeCode, "")
@@ -379,6 +381,7 @@ describe("pair", () => {
 
     it("replaces the agreed one and reports it before `ready`", async () => {
       await saveHost(OTHER)
+      const otherKey = await getDeviceKey(OTHER.hostId)
       const h = await testHost([RELAY_A])
       const hostSide = approvedHost(h)
       const onReplaced = vi.fn()
@@ -396,6 +399,16 @@ describe("pair", () => {
       expect(await loadHost()).toMatchObject({
         hostId: TEST_HOST_ID,
         tag: "tag-1",
+      })
+      // The new computer got a key of its own; the replaced one's is gone.
+      expect(host.remoteStatic).not.toEqual(otherKey.publicKey)
+      expect(host.remoteStatic).toEqual(
+        (await getDeviceKey(TEST_HOST_ID)).publicKey
+      )
+      await vi.waitFor(async () => {
+        resetDeviceKeyCache()
+        const again = await getDeviceKey(OTHER.hostId)
+        expect(again.publicKey).not.toEqual(otherKey.publicKey)
       })
     })
 
@@ -519,7 +532,9 @@ describe("resume", () => {
       { t: "resume", v: 1, tag: "tag-1", token: record.token },
     ])
     expect(host.msg1).toEqual({ proto: [1], tag: "tag-1" })
-    expect(host.remoteStatic).toEqual((await getDeviceKey()).publicKey)
+    expect(host.remoteStatic).toEqual(
+      (await getDeviceKey(TEST_HOST_ID)).publicKey
+    )
     expect([tunnel.hostVersion, tunnel.hostName]).toEqual([
       "0.56.1",
       "Studio 2",
@@ -558,7 +573,45 @@ describe("resume", () => {
       (e: unknown) => e
     )
     expect(sockets).toHaveLength(2)
-    expect(err).toMatchObject({ code: "unreachable" })
+    // relay-a has the Host but not this device in its list: a limit there.
+    expect(err).toMatchObject({ code: "over_limit", closeCode: 4403 })
+  })
+
+  /** relay-a answers `code`; relay-b does not have the Host (4404). */
+  async function resumeWith(code: number): Promise<unknown> {
+    const h = await testHost()
+    relay = (ws) =>
+      ws.server.close(ws.relayHost === "relay-a.example" ? code : 4404, "")
+    return resume(storedRecord(h, [RELAY_A, RELAY_B])).catch((e: unknown) => e)
+  }
+
+  it("puts the Host's relay's answer before another's offline", async () => {
+    expect(await resumeWith(4413)).toMatchObject({
+      code: "over_limit",
+      closeCode: 4413,
+    })
+    expect(await resumeWith(4429)).toMatchObject({
+      code: "rate_limited",
+      closeCode: 4429,
+    })
+    // A device the Host's relay leaves out of its list (its quota there).
+    expect(await resumeWith(4403)).toMatchObject({
+      code: "over_limit",
+      closeCode: 4403,
+    })
+  })
+
+  it("still says offline when no relay has the Host", async () => {
+    expect(await resumeWith(4404)).toMatchObject({ code: "host_offline" })
+    // A draining relay is not the Host's answer.
+    expect(await resumeWith(4503)).toMatchObject({ code: "host_offline" })
+  })
+
+  it("reports a limit when every relay is over it", async () => {
+    const h = await testHost()
+    relay = (ws) => ws.server.close(4413, "over_limit")
+    const err = await resume(storedRecord(h)).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: "over_limit", closeCode: 4413 })
   })
 })
 
@@ -806,6 +859,18 @@ describe("relay directory", () => {
     tunnels.push(tunnel)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(tried()).toEqual(["relay-b.example", `cn-1.${PARENT}`, hostRelay])
+  })
+
+  it("does not look while the page is hidden", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(directory([["cn", [node("cn-2")]]]))
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    setPageVisible(false)
+    const err = await resume(storedRecord(h, [LISTED]), {
+      pageOrigin: PAGE_ORIGIN,
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: "host_offline" })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("does not look on a page that is not a per-host page", async () => {

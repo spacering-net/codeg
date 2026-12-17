@@ -22,6 +22,7 @@ is about hosting your own. The wire protocol is in
 - [Limits](#limits)
 - [Health and metrics](#health-and-metrics)
 - [SpaceRing hosted relay (operators)](#spacering-hosted-relay-operators)
+- [Runbook (SpaceRing nodes)](#runbook-spacering-nodes)
 
 ## What you need
 
@@ -64,32 +65,38 @@ docker compose -f docker-compose.relay.yml logs codeg-relay | grep '#key='
 ```
 
 Keep that link somewhere safe (a password manager). It is the only time the
-key is shown; the relay stores only its hash. Then
+relay prints the key; the relay stores only its hash. Then
 [add the relay in Codeg](#add-the-relay-in-codeg).
+
+The link stays in the container's logs, though, until they rotate (the
+Compose file keeps 3 × 10 MB) or the container is recreated. Anyone who can
+read `docker compose logs` can read the key. Once you have copied it, drop
+it from the logs:
+
+```bash
+docker compose -f docker-compose.relay.yml up -d --force-recreate codeg-relay
+```
+
+If the logs were shipped or shared anywhere, [rotate the key](#access-key)
+instead.
 
 Volumes: `relay-data` holds `relay.json` (the hashed key), `caddy-data` the
 certificates. Keep both: without `caddy-data` every restart requests a new
 certificate and soon runs into the CA's rate limits.
 
+The Compose file also raises the open-file limit (`ulimits`), caps memory
+(`mem_limit`: 512 MB for the relay, 256 MB for Caddy, sized for a 1 GB
+machine), rotates logs (`logging`) and checks health with
+`codeg-relay healthcheck` (the image has no curl). On a bigger machine raise
+`mem_limit` together with [`--max-sockets`](#limits).
+
+The relay logs a warning at start that `--trust-proxy` is on while it listens
+on a non-loopback address. In this Compose file that is expected: port 8080
+is not published, so only Caddy reaches it.
+
 Building the image yourself instead of pulling it: uncomment the `build:`
 block in the Compose file (it builds the `relay` target of this repository's
 [`Dockerfile`](../Dockerfile)), or `docker build --target relay -t codeg-relay .`.
-
-### Keeping `/metrics` private
-
-Compose's Caddy forwards every path, so `/metrics` (aggregate counters, see
-[Health and metrics](#health-and-metrics)) is public. To hide it, delete the
-`caddy` service's `command:` (the image's default command then reads
-`/etc/caddy/Caddyfile`) and mount this file there
-(`- ./Caddyfile:/etc/caddy/Caddyfile:ro` under its `volumes:`):
-
-```caddyfile
-relay.example.com {
-	@metrics path /metrics
-	respond @metrics 404
-	reverse_proxy codeg-relay:8080
-}
-```
 
 ## Single binary
 
@@ -99,7 +106,7 @@ and `codeg-relay-linux-arm64.tar.gz` with a `.sha256` each. They need glibc
 2.35 or newer (Ubuntu 22.04, Debian 12 or later).
 
 ```bash
-V=0.1.0; ARCH=x64   # or arm64
+V=0.1.2; ARCH=x64   # or arm64
 base=https://github.com/spacering-net/codeg/releases/download/relay-v$V
 curl -fsSLO "$base/codeg-relay-linux-$ARCH.tar.gz"
 curl -fsSLO "$base/codeg-relay-linux-$ARCH.tar.gz.sha256"
@@ -128,6 +135,9 @@ ExecStart=/usr/local/bin/codeg-relay serve \
 # SIGTERM drains for 30 s (see Upgrading); give it that long.
 TimeoutStopSec=40
 Restart=on-failure
+# Every connection is a file descriptor; the relay raises its soft limit
+# to this at start.
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
@@ -139,6 +149,13 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now codeg-relay
 journalctl -u codeg-relay | grep '#key='
 ```
+
+As with Docker, the link stays in the journal; anyone who can read it can
+read the key (`journalctl --rotate && journalctl --vacuum-time=1s` clears it,
+or [rotate the key](#access-key)).
+
+Without `--listen` the relay listens on `127.0.0.1:8080`, reachable only
+from the same machine, which is what a local reverse proxy needs.
 
 Put a TLS reverse proxy in front of `127.0.0.1:8080`. Caddy
 (`/etc/caddy/Caddyfile`):
@@ -180,7 +197,8 @@ map $http_upgrade $connection_upgrade {
 
 Whatever the proxy, it must pass WebSocket upgrades, must not cache or rewrite
 responses, and should not keep access logs you do not need: request paths
-contain host ids.
+contain host ids. The relay uses no cookies; a proxy may strip them
+(Caddy: `header_up -Cookie` inside `reverse_proxy`).
 
 ## Add the relay in Codeg
 
@@ -310,26 +328,32 @@ version 1 works with any Codeg that supports relays.
 codeg-relay [serve] --public-url URL [--listen ADDR] [--data-dir DIR]
                     [--auth access-key|srn] [--jwks-url URL] [--issuer URL]
                     [--trust-proxy] [--max-devices N] [--max-conns N]
-                    [--max-bps N] [--metrics-listen ADDR]
+                    [--max-bps N] [--max-sockets N] [--max-preauth N]
+                    [--metrics-listen ADDR] [--page-domain DOMAIN]
 codeg-relay key rotate --data-dir DIR [--public-url URL]
+codeg-relay healthcheck [--url URL]
 codeg-relay --version
 ```
 
 Every option can also be set through an environment variable named
 `CODEG_RELAY_` plus the option in upper case with `_` for `-`
-(`CODEG_RELAY_PUBLIC_URL`, `CODEG_RELAY_MAX_DEVICES`, …). Logs go to stderr;
-set the level with `RUST_LOG` (default `info`).
+(`CODEG_RELAY_PUBLIC_URL`, `CODEG_RELAY_MAX_DEVICES`, …). Logs go to
+standard error; set the level with `RUST_LOG` (default `info`).
 
 | Option | Meaning |
 |---|---|
-| `--listen` | Address and port for plain HTTP, e.g. `0.0.0.0:8080` (the default, Docker) or `127.0.0.1:8080` (behind a local proxy). |
+| `--listen` | Address and port for plain HTTP. Default `127.0.0.1:8080` (behind a proxy on the same machine); containers pass `0.0.0.0:8080` (the image's default command and the Compose file do). |
 | `--public-url` | The `https://` address devices and Hosts use. It is in the access-key link and must match the address users paste into Codeg. |
-| `--data-dir` | Where `relay.json` lives (created owner-only, mode 0600). Required in `access-key` mode unless `CODEG_RELAY_ACCESS_KEY` is set. |
+| `--data-dir` | Where `relay.json` lives (created owner-only, mode 0600). Required in `access-key` mode unless `CODEG_RELAY_ACCESS_KEY` is set. In `srn` mode it keeps the last good SpaceRing keys and region list (`jwks.json`, `regions.json`, also 0600), loaded at start so a restart while SpaceRing is unreachable still admits Hosts. |
 | `--auth` | `access-key` (default, self-hosting) or `srn` (SpaceRing's hosted relay; see below). |
-| `--jwks-url`, `--issuer` | `srn` mode only: where SpaceRing publishes its signing keys (default `<issuer>/.well-known/codeg-relay/jwks.json`) and the issuer its tokens carry (default `https://spacering.net`). While the relay has no signing keys at all it refuses new Host logins (close code 1013). |
+| `--jwks-url`, `--issuer` | `srn` mode only: where SpaceRing publishes its signing keys (default `<issuer>/.well-known/codeg-relay/jwks.json`) and the issuer its tokens carry (default `https://spacering.net`). While the relay has no signing keys, or only keys last fetched more than 7 days ago, it refuses new Host logins (close code 1013); see [JWKS](#jwks). |
 | `--trust-proxy` | Take the client address from `X-Forwarded-For`. Use it only when the relay is reachable through your proxy alone (as in the Compose file); otherwise clients could pick their own address and dodge the per-address limits. |
-| `--max-devices`, `--max-conns`, `--max-bps` | Per-Host caps: paired devices (default 64), concurrent device connections (default 64), bytes per second over both directions (default 0 = unlimited). In `srn` mode they cap what SpaceRing's tokens allow; 0 means no extra cap. |
-| `--metrics-listen` | Serve `/metrics` on this separate address instead of the public one. |
+| `--max-devices`, `--max-conns`, `--max-bps` | Per-Host caps: paired devices (default 64), concurrent device connections (default 64), bytes per second over both directions (default 0). 0 means no limit, in both modes; in `srn` mode they cap what SpaceRing's tokens allow. |
+| `--max-sockets` | WebSocket connections the relay holds open at once, all kinds together (default 4096). Past it new connections get HTTP 503 before the upgrade. Size it to memory and the open-file limit (see [Limits](#limits)). |
+| `--max-preauth` | Of those, connections that have not authenticated yet, from all addresses together (default 1024). Past it: HTTP 503. |
+| `--metrics-listen` | Serve `/metrics` on this separate address (e.g. `127.0.0.1:9090`). Without it there is no `/metrics` at all; the public address answers 404. |
+| `--page-domain` | SpaceRing nodes only: the parent domain of the Hosts' page addresses (`relay.codeg.app`). The Shell's documents (`/`, other HTML pages, `/__relay/sw.js`, `/__relay/manifest.webmanifest`) are then served only for `<hostId>.<region>.<domain>` and answer 404 under any other name (the node's own, the region entry, a bare IP). Leave it unset when self-hosting. |
+| `healthcheck --url` | Fetches the URL (default `http://127.0.0.1:8080/healthz`, `CODEG_RELAY_HEALTHCHECK_URL`) and exits 0 on a 2xx answer, 1 otherwise. For container health checks: the image has no curl. |
 | `CODEG_RELAY_ACCESS_KEY` | Environment variable: use this access key instead of the generated one. |
 | `RELAY_REGIONS_URL` (`--regions-url`) | Environment variable or flag, SpaceRing nodes only: where to fetch the region list the relay serves at `/__relay/regions` (see [Deploying a node](#deploying-a-node)). Leave it unset when self-hosting; that path then answers 404. |
 
@@ -338,13 +362,30 @@ set the level with `RUST_LOG` (default `info`).
 Fixed by the protocol:
 
 - Per client address: at most 8 connections that have not authenticated yet
-  and 60 new connections a minute; 5 failed pairing attempts a minute.
+  and 60 new connections a minute (refused with HTTP 429 before the
+  WebSocket upgrade); 5 failed pairing attempts a minute (close code 4429).
+  A Host's data connection for a device that is waiting for it is not
+  counted, so a busy Host is not slowed down by its own address; one for no
+  waiting device is closed at once (4401).
 - A device must authenticate within 2 seconds, a Host within 10 seconds.
 - A Host has one connection per relay: a new one from the same Host replaces
   the old one.
 - If a Host's connection drops unexpectedly, the relay keeps its open
   tunnels for up to 30 seconds, so that the same Codeg can pick them up again
   when it reconnects at once.
+
+Relay-wide, set by options:
+
+- `--max-sockets` (default 4096) open WebSocket connections and, of those,
+  `--max-preauth` (default 1024) not yet authenticated. Past either, new
+  connections get HTTP 503 before the upgrade, so a flood costs the relay
+  almost nothing; Hosts try another relay or try again later. A device
+  connection holds two sockets (the device's and the Host's data
+  connection), a Host one more for its control connection.
+- The relay raises its open-file soft limit to the hard limit at start
+  (and logs both). Keep the hard limit well above `--max-sockets`: the
+  Compose file and the systemd unit above set 65536.
+- A request's headers must arrive within 15 seconds.
 
 Per Host, a self-hosted relay is generous by default (64 paired devices). A
 Host never needs more devices than that relay allows: Codeg gives each relay
@@ -355,11 +396,15 @@ only as many of its devices as fit, most recently used first.
 - `GET /healthz` → `200 ok`.
 - `GET /v1` → `{"protocol":1,"features":[…],"auth":"access-key","version":"…"}`.
   The quickest check that a proxy passes the relay through.
-- `GET /metrics` → Prometheus text format: counters and gauges only
-  (connections, bytes relayed, refusals by reason). Host ids appear only as an
-  8-character hash prefix; nothing identifies a device.
+- `GET /metrics`, only on the `--metrics-listen` address → Prometheus text
+  format: counters and gauges only (connections, open sockets against
+  `--max-sockets`, bytes relayed, refusals by reason, in `srn` mode the age
+  of the signing keys). Host ids appear only as an 8-character hash prefix;
+  nothing identifies a device. The public address answers 404.
+- `codeg-relay healthcheck` → exit 0 when `/healthz` answers (Docker
+  `HEALTHCHECK`).
 
-The relay logs to standard output; Host ids in logs are shortened the same
+The relay logs to standard error; Host ids in logs are shortened the same
 way.
 
 ## SpaceRing hosted relay (operators)
@@ -376,9 +421,14 @@ node of its region, picked by an order fixed per Host, and moves to the next
 node in that order by itself when its node fails or drains; its devices
 follow without pairing again
 ([protocol §13](relay-protocol.md#13-spacering-regions-and-nodes-informative)).
-The examples below use the
-regions `cn` (nodes `cn-1`, `cn-2`, with its own API entry) and `jp` (node
-`jp-1`).
+The examples below use region `kr` (node `kr-1`). A region can also have
+its own API entry (`api` other than `https://spacering.net`); those parts
+use a region `cn` with `cn.spacering.net`.
+
+Everything a browser loads lives under `codeg.app`, a domain that carries no
+login and no cookies; SpaceRing's own site and API stay on `spacering.net`.
+**Never put a site with cookies or a login on `codeg.app` or any name under
+it**: every Host's page would share a site with it.
 
 - [Region configuration](#region-configuration)
 - [DNS](#dns)
@@ -414,24 +464,34 @@ check them, and each rejects an invalid list whole and keeps the one it had.
   give a node with twice the capacity weight 2. Changing weights or adding a
   node changes the first node of some Hosts; Hosts already connected stay
   where they are until they next reconnect.
-- **Names:** nodes are `<node>.relay.spacering.net`, region entries
-  `<region>.relay.spacering.net` (`shellDomain`), Hosts' page addresses
-  `<hostId>.<region>.relay.spacering.net`; ids are lowercase, at most 16
-  characters, and region and node ids never repeat each other.
+- **Names:** nodes are `<node>.relay.codeg.app`, region entries
+  `<region>.relay.codeg.app` (`shellDomain`), Hosts' page addresses
+  `<hostId>.<region>.relay.codeg.app`; ids are lowercase, at most 16
+  characters, and region and node ids never repeat each other. A region's
+  API entry, when it has one, is `<region>.spacering.net`.
 
 ### DNS
 
-Every record is in Cloudflare and **DNS only** (grey cloud, not proxied): the
-nodes terminate TLS themselves, and a region exists precisely so that users
-do not depend on reaching Cloudflare's network. Users choose their region,
-so no geo or per-carrier DNS is needed. For region `cn`:
+Every record is **DNS only** (grey cloud, not proxied): the nodes terminate
+TLS themselves, and a region exists precisely so that users do not depend on
+reaching Cloudflare's network. Users choose their region, so no geo or
+per-carrier DNS is needed. In the `codeg.app` zone, for region `kr`:
 
 | Name | Record | Used for |
 |---|---|---|
-| `cn.relay.spacering.net` | `A` (and `AAAA`) for every node of the region | Region entry: Codeg's latency probe, the Shell page |
-| `*.cn.relay.spacering.net` | the same addresses, wildcard | Hosts' page addresses `<hostId>.cn.relay.spacering.net` |
-| `cn-1.relay.spacering.net` | `A` (and `AAAA`) for that node only, one record per node | The node itself: Host control and data connections, device tunnels |
-| `cn.spacering.net` | `A` (and `AAAA`) for every node of the region | The region's API entry; only for regions whose `api` is not `https://spacering.net` |
+| `kr.relay.codeg.app` | `A` (and `AAAA`) for every node of the region | Region entry: Codeg's latency probe (`/v1/ping`) |
+| `*.kr.relay.codeg.app` | the same addresses, wildcard | Hosts' page addresses `<hostId>.kr.relay.codeg.app`: the Shell |
+| `kr-1.relay.codeg.app` | `A` (and `AAAA`) for that node only, one record per node | The node itself: Host control and data connections, device tunnels |
+
+And in the `spacering.net` zone, only for a region with an API entry:
+
+| Name | Record | Used for |
+|---|---|---|
+| `cn.spacering.net` | `A` (and `AAAA`) for every node of the region | The region's API entry |
+
+Keep the TTL short (300 s or less) on the `codeg.app` records, so that
+replacing a node's machine takes effect quickly
+([runbook](#a-node-fails-or-its-machine-is-replaced)).
 
 No DNS health checks are needed. Any node of the region can serve the entry
 and the pages: a browser that cannot reach the first address tries the
@@ -443,62 +503,75 @@ answer.
 
 Each node holds certificates for:
 
-- `*.relay.spacering.net`: its own name and the region entries;
-- `*.<region>.relay.spacering.net`: the page addresses of its region, plus
+- `*.relay.codeg.app`: its own name and the region entries;
+- `*.<region>.relay.codeg.app`: the page addresses of its region, plus
   those of any retired region it keeps serving;
 - `<region>.spacering.net`, when its region has an API entry.
 
-Wildcard certificates can only be issued with the DNS-01 challenge. Either
-let Caddy do it, built with the Cloudflare DNS plugin (as in
-[Deploying a node](#deploying-a-node)), or issue them with
-[acme.sh](https://github.com/acmesh-official/acme.sh) and give the files to
-the proxy:
+Wildcard certificates can only be issued with the DNS-01 challenge; Caddy
+does it, built with the Cloudflare DNS plugin (as in
+[Deploying a node](#deploying-a-node)). The API entry is a single name, so
+Caddy gets it with its default HTTP challenge, and the node needs no
+credentials for `spacering.net` at all.
 
-```bash
-export CF_Token=…   # Cloudflare API token
-acme.sh --issue --dns dns_cf \
-  -d '*.relay.spacering.net' -d '*.cn.relay.spacering.net' -d cn.spacering.net
-```
+The node's Cloudflare API token needs **Zone → Zone → Read** and **Zone →
+DNS → Edit**, both limited to the **`codeg.app` zone** (Caddy's plugin looks
+the zone up first), with client IP filtering set to the nodes' addresses.
+Keep it in the node's `.env`, out of the repository. A leaked token can then
+change `codeg.app` records only, from a node's address only.
 
-The Cloudflare API token needs **Zone → Zone → Read** and **Zone → DNS →
-Edit**, both limited to the `spacering.net` zone (Caddy's plugin looks the
-zone up first); limiting it to the node's address as well costs nothing.
-Keep it in the node's `.env`, out of the repository. The relay does not look at the `Host` header, so it needs no
-change for any of these names.
+Let's Encrypt issues at most **5 certificates a week for the same set of
+names**. Caddy keeps its certificates in the `caddy-data` volume: keep that
+volume across upgrades and copy it to a replacement machine, or every fresh
+start spends one of the five.
 
 ### Deploying a node
 
 One VPS with Docker per node. Next to `docker-compose.relay.yml`, put:
 
-`caddy/Dockerfile`, Caddy with the Cloudflare DNS plugin:
+`caddy/Dockerfile`, Caddy with the Cloudflare DNS plugin, both pinned (a
+fresh build must not pick up a new Caddy or plugin unnoticed; bump them
+deliberately and check a node after):
 
 ```dockerfile
-FROM caddy:2-builder AS builder
-RUN xcaddy build --with github.com/caddy-dns/cloudflare
+FROM caddy:2.11.9-builder AS builder
+RUN xcaddy build --with github.com/caddy-dns/cloudflare@v0.2.4
 
-FROM caddy:2
+FROM caddy:2.11.9
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 ```
 
-`Caddyfile`, here for node `cn-1` of region `cn`:
+`Caddyfile`, here for node `kr-1` of region `kr`:
 
 ```caddyfile
-{
-	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+# The node itself (kr-1.relay.codeg.app), the region entry
+# (kr.relay.codeg.app) and the page addresses of the region. No `log`
+# directive anywhere: relay paths name host ids.
+*.relay.codeg.app, *.kr.relay.codeg.app {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	# Browsers use HTTPS for these names (and below them) from then on.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	reverse_proxy codeg-relay:8080 {
+		# The relay uses no cookies; none set by a page reach it.
+		header_up -Cookie
+		# A Caddy reload keeps open WebSockets (tunnels) for up to
+		# 5 minutes instead of cutting them all at once.
+		stream_close_delay 5m
+	}
 }
+```
 
-# The node itself (cn-1.relay.spacering.net), the region entry
-# (cn.relay.spacering.net) and the page addresses of the region.
-*.relay.spacering.net, *.cn.relay.spacering.net {
-	@metrics path /metrics
-	respond @metrics 404
-	reverse_proxy codeg-relay:8080
-}
+For a region with an API entry (`cn`), add a second site (its certificate
+comes through the HTTP challenge; no `tls` block):
 
+```caddyfile
 # The region's API entry: forwards the relay API, nothing else, to the
-# main site. No `log` directive anywhere: requests here carry SpaceRing
-# sign-in tokens in Authorization, and relay paths name host ids.
+# main site. Requests here carry SpaceRing sign-in tokens in
+# Authorization: never add a `log` directive.
 cn.spacering.net {
+	header Strict-Transport-Security "max-age=31536000"
 	handle /api/client/v1/relay/* {
 		reverse_proxy https://spacering.net {
 			header_up Host spacering.net
@@ -510,16 +583,14 @@ cn.spacering.net {
 }
 ```
 
-For a region without an API entry (`jp`, whose `api` is
-`https://spacering.net`), leave out the second block and use
-`*.relay.spacering.net, *.jp.relay.spacering.net` in the first.
-
 `docker-compose.relay.spacering.yml`:
 
 ```yaml
 services:
   codeg-relay:
-    image: ghcr.io/spacering-net/codeg-relay:0.1.0   # pin a version
+    # Pin the version, and better its digest (`docker buildx imagetools
+    # inspect ghcr.io/spacering-net/codeg-relay:0.1.2` shows it).
+    image: ghcr.io/spacering-net/codeg-relay:0.1.2
     command:
       - serve
       - --listen
@@ -535,6 +606,16 @@ services:
       - https://spacering.net/.well-known/codeg-relay/jwks.json
       - --issuer
       - https://spacering.net
+      # The Shell only on Hosts' page addresses; the node's own name and
+      # the region entry answer 404 for pages.
+      - --page-domain
+      - relay.codeg.app
+      # Metrics on their own port, published to this machine's loopback
+      # only (below).
+      - --metrics-listen
+      - 0.0.0.0:9090
+    ports:
+      - "127.0.0.1:9090:9090"
     environment:
       # Served to devices at /__relay/regions, their last resort for finding
       # a Host on a node outside their list. Straight from the main site, not
@@ -553,26 +634,18 @@ services:
 `.env`, with the node's own name (its `url` in the region configuration):
 
 ```bash
-DOMAIN=cn-1.relay.spacering.net
-CLOUDFLARE_API_TOKEN=…
+DOMAIN=kr-1.relay.codeg.app
+CLOUDFLARE_API_TOKEN=…   # codeg.app zone only, see Certificates
 ```
 
 ```bash
 docker compose -f docker-compose.relay.yml -f docker-compose.relay.spacering.yml up -d --build
 ```
 
-Check it from outside:
+Then run the [verification checklist](#verification-checklist).
 
-```bash
-curl -fsS https://cn-1.relay.spacering.net/v1                  # "auth":"srn"
-curl -fsS -o /dev/null -w '%{http_code}\n' https://cn.relay.spacering.net/v1/ping   # 204
-curl -fsS https://cn-1.relay.spacering.net/__relay/regions     # the region list
-curl -s -o /dev/null -w '%{http_code}\n' https://cn.spacering.net/api/client/v1/relay/regions  # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://cn.spacering.net/   # 404
-```
-
-Upgrade by changing the pinned version, then `up -d --build` as above
-(Caddy is rebuilt from `caddy:2`). Images are
+Upgrade by changing the pinned version, then `up -d --build` as above (see
+[Upgrading a node](#upgrading-a-node)). Images are
 `ghcr.io/spacering-net/codeg-relay:<version>` (and `latest`). Upgrade all
 nodes in the same period. The `relay-release.yml` workflow publishes both
 the image and the binaries when a `relay-vX.Y.Z` tag that equals the
@@ -588,7 +661,7 @@ computer once and to fetch a relay token about every 5 hours. For a region
 whose `api` is `https://<region>.spacering.net`, Codeg sends its three relay
 requests (`relay/hosts`, `relay/token`, `relay/regions`) there first, and to
 `https://spacering.net` only when that fails. The region's nodes forward them
-(the second block of the Caddyfile above):
+(the second Caddyfile site above):
 
 - **Only `/api/client/v1/relay/*`** goes to `https://spacering.net`, with
   `Host: spacering.net`; every other path answers 404. Sign-in pages and
@@ -605,14 +678,14 @@ requests (`relay/hosts`, `relay/token`, `relay/regions`) there first, and to
 ### Mainland China
 
 - A node inside mainland China needs an ICP filing (备案) for the names it
-  serves; nodes in Hong Kong or abroad do not. Start the `cn` region with
+  serves; nodes in Hong Kong or abroad do not. Start a `cn` region with
   Hong Kong nodes.
 - **Test before a region or node goes live.** From several mainland
   networks (China Telecom, China Unicom, China Mobile), using multi-location
   tools such as ITDOG or 17CE, check DNS resolution and HTTPS access for
-  `cn.relay.spacering.net`, a page address such as
-  `abcdefghijklmnopqrstuvwxyz.cn.relay.spacering.net`, every node name
-  (`cn-1.relay.spacering.net`) and `cn.spacering.net`. Cloudflare's
+  `cn.relay.codeg.app`, a page address such as
+  `aaaaaaaaaaaaaaaaaaaaaaaaaa.cn.relay.codeg.app`, every node name
+  (`cn-1.relay.codeg.app`) and `cn.spacering.net`. Cloudflare's
   authoritative DNS usually resolves from the mainland; confirm it does.
   Only then publish the region.
 
@@ -650,9 +723,9 @@ SpaceRing does not run.
 2. Some weeks later, remove it from the configuration and increase `rev`.
    Codeg still on it stops using SpaceRing until its user picks a region.
 3. Keep the region's entry and page addresses **for good**:
-   `<region>.relay.spacering.net` and `*.<region>.relay.spacering.net`
+   `<region>.relay.codeg.app` and `*.<region>.relay.codeg.app`
    point at any node still running, whose certificate (Caddy site) includes
-   `*.<region>.relay.spacering.net`. Devices paired in that region keep
+   `*.<region>.relay.codeg.app`. Devices paired in that region keep
    that page address, and need it to load the Shell again when the browser
    has dropped its cache.
 
@@ -673,26 +746,42 @@ that Codeg ignore every production list until production's `rev` passed it.
 
 ### JWKS
 
-- The relay reads `https://spacering.net/.well-known/codeg-relay/jwks.json`,
-  caches it for 10 minutes, and refetches at once (at most once a minute)
-  when a token names a key id it does not know.
-- If a fetch fails it keeps using the cached keys. If it has none (a relay
-  that started while SpaceRing was unreachable), it refuses new Host
-  sign-ins until a fetch succeeds; Hosts already online are not affected.
+- The relay reads `https://spacering.net/.well-known/codeg-relay/jwks.json`
+  at start and every 10 minutes, and refetches at once (at most once a
+  minute) when a token names a key id it does not know.
+- Each good copy is kept in `<data>/jwks.json` with the time it was
+  fetched, and loaded at start. If a fetch fails the relay keeps using the
+  keys it has, from this process or from that file, so a node restarted
+  while SpaceRing is unreachable still admits Hosts.
+- **Keys go stale after 7 days.** When the last successful fetch is more
+  than 7 days old, or the relay has no keys at all, it refuses new Host
+  sign-ins (close code 1013, "try again later") until a fetch succeeds;
+  Hosts already online and their token refreshes are not affected. The
+  gauge `codeg_relay_jwks_age_seconds` shows the age; alert well before
+  7 days.
 - **Rotating the signing key** (on SpaceRing): publish the new public key in
   the JWKS as the next key at least 1 hour before SpaceRing starts signing
   with it, and keep a retired key in the JWKS until the last token it signed
   has expired, plus 5 minutes. Tokens live at most 6 hours, so a key can
   be dropped about 6 hours 5 minutes after it stopped signing.
+- **A key that leaves the JWKS cuts its Hosts off.** At the first refresh
+  that no longer lists a key id (within 10 minutes), every node closes the
+  sessions of Hosts that signed in with a token from that key (error
+  `bad_token`, close code 4401), and ends their kept tunnels. Hosts in good
+  standing fetch a new token by themselves and reconnect. An empty JWKS is
+  taken for a broken publish, not a withdrawal of every key: it stops new
+  sign-ins but disconnects nobody, and Hosts online keep refreshing their
+  tokens against the last keys that were not empty.
 - A Host removed in the SpaceRing console stops getting tokens; it is cut off
   when its current token expires (at most 6 hours later). Plan changes take
   effect at the Host's next token, also at most 6 hours later; turning the
   SpaceRing relay off and on again in Codeg fetches one at once.
 - **Cutting a Host off at once** (abuse only): remove it on SpaceRing, start
-  signing with a new key and drop the old key from the JWKS right away, then
-  restart the nodes. Every Host's current token is then refused (4401);
-  Hosts in good standing fetch a new token by themselves, the removed one
-  gets none. Every Host reconnects once, so keep this for emergencies.
+  signing with a new key and drop the old key from the JWKS right away.
+  Within 10 minutes every node disconnects the Hosts whose token the old key
+  signed; Hosts in good standing fetch a new token by themselves, the
+  removed one gets none. No node restart is needed. Every Host reconnects
+  once, so keep this for emergencies.
 
 ### Drain on SIGTERM
 
@@ -710,11 +799,150 @@ tunnels and may cut the `drain` before it reaches the Hosts. Keep
 
 ### Monitoring
 
-Scrape `/metrics` (the Caddyfile above keeps it off the public names; serve
-it with `--metrics-listen` on a private address) and alert on `/healthz` of
-every node, on `/v1/ping` of every region entry, and on
-`/__relay/regions` answering 200 on every node (a 404 means the node never
-got the region list, and devices lose their last resort for finding a Host
-outside their list). In `srn` mode the relay has nothing worth backing
-up: everything it knows, Hosts send again when they reconnect, so a restart
-or a fresh VPS costs every Host a reconnect and nothing else.
+On each node, `/metrics` is at `http://127.0.0.1:9090/metrics` (the
+`--metrics-listen` port, published to the machine's loopback only); scrape
+it from there (a Prometheus agent on the node, or over SSH). The public
+names answer 404 for it. Alert on:
+
+- `/healthz` of every node and `/v1/ping` of every region entry;
+- `/__relay/regions` answering 200 on every node (a 404 means the node never
+  got the region list, and devices lose their last resort for finding a Host
+  outside their list);
+- `codeg_relay_sockets` approaching `codeg_relay_sockets_max`, and
+  `codeg_relay_rate_limited_total{scope="max_sockets"}` or
+  `{scope="max_preauth"}` rising (the node turns connections away);
+- `codeg_relay_jwks_age_seconds` above a day (SpaceRing's JWKS unreachable
+  from the node; new sign-ins stop after 7 days);
+- the container's health (`docker inspect --format '{{.State.Health.Status}}'`)
+  and restarts (memory limit reached).
+
+In `srn` mode the relay keeps nothing that needs a backup: everything it
+knows about Hosts, they send again when they reconnect. `relay-data` only
+holds the last JWKS and region list, which let a restart admit Hosts while
+SpaceRing is unreachable; keep the volume, but a fresh one is fetched again
+at start.
+
+## Runbook (SpaceRing nodes)
+
+Every region currently has one node, so a node down is a region down:
+its Hosts retry the same node every few seconds, and their devices are back
+as soon as it is.
+
+### Verification checklist
+
+After deploying, replacing or upgrading a node (here `kr-1` in `kr`):
+
+```bash
+N=kr-1.relay.codeg.app; R=kr.relay.codeg.app
+P=aaaaaaaaaaaaaaaaaaaaaaaaaa.$R            # any page address
+curl -fsS https://$N/v1                    # "auth":"srn", the expected "version"
+curl -s -o /dev/null -w '%{http_code}\n' https://$R/v1/ping        # 204
+curl -fsS https://$N/__relay/regions | head -c 80; echo           # the region list
+curl -s -o /dev/null -w '%{http_code} %{content_type}\n' https://$P/   # 200 text/html
+curl -s -o /dev/null -w '%{http_code}\n' https://$N/               # 404 (no Shell on the node name)
+curl -s -o /dev/null -w '%{http_code}\n' https://$R/               # 404 (nor on the region entry)
+curl -s -o /dev/null -w '%{http_code}\n' https://$N/metrics        # 404
+curl -sI https://$P/ | grep -i strict-transport-security          # max-age=31536000; includeSubDomains
+docker compose -f docker-compose.relay.yml ps          # codeg-relay "healthy"
+curl -fsS http://127.0.0.1:9090/metrics | grep -E 'codeg_relay_(sockets_max|jwks_age_seconds)'   # on the node
+```
+
+For a region with an API entry, also:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://cn.spacering.net/api/client/v1/relay/regions  # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://cn.spacering.net/   # 404
+```
+
+Then pair a real device through the region and open Codeg on it.
+
+### A node fails or its machine is replaced
+
+1. **Bring up the new machine** as in [Deploying a node](#deploying-a-node):
+   Docker, `docker-compose.relay.yml`, `docker-compose.relay.spacering.yml`,
+   `caddy/Dockerfile`, `Caddyfile` and `.env` (`DOMAIN` is the node's name,
+   unchanged; `CLOUDFLARE_API_TOKEN` the `codeg.app` token, whose IP filter
+   must now include the new address).
+2. **Certificates:** copy the old machine's `caddy-data` volume if it is
+   still readable (`docker run --rm -v <project>_caddy-data:/d -v "$PWD":/o
+   alpine tar czf /o/caddy-data.tgz -C /d .`, then the reverse on the new
+   machine). If it is lost, Caddy requests new certificates: that is one of
+   Let's Encrypt's 5 a week for the same names, so do not rebuild a node in
+   a loop; test a new setup with Caddy's `acme_ca
+   https://acme-staging-v02.api.letsencrypt.org/directory` global option
+   first, then remove it.
+3. **`relay-data`:** copying it is optional (it holds the last JWKS and
+   region list); without it the node fetches both at start, which needs
+   SpaceRing up.
+4. **DNS:** point the node's own record (`kr-1.relay.codeg.app`), and its
+   address in the region entry, the page wildcard and the API entry if any,
+   at the new machine. With a 300 s TTL, clients follow within minutes.
+5. Run the [verification checklist](#verification-checklist), then shut the
+   old machine down for good (if it comes back with the old DNS still
+   cached somewhere, it must not hold a working Cloudflare token: revoke and
+   reissue the token if the old machine is not under your control).
+
+Hosts reconnect by themselves; nothing has to be done in Codeg or on
+SpaceRing. The node's `url` is unchanged, so the region configuration stays
+as it is.
+
+### A signing key leaked
+
+The leaked key can sign tokens for any Host with any limits until relays
+stop trusting it.
+
+1. On SpaceRing: generate a new key, publish it in the JWKS, start signing
+   with it, and **remove the leaked key from the JWKS at once** (skip the
+   usual 1 hour overlap).
+2. Within 10 minutes (the JWKS refresh) every node refuses tokens from the
+   leaked key and disconnects the Hosts signed in with one (4401); genuine
+   Hosts fetch a new token and reconnect. To be sure without waiting,
+   restart the relays one region at a time
+   (`docker compose … restart codeg-relay`): a restarted relay fetches the
+   JWKS before admitting anyone.
+3. Check on each node: `docker compose … logs codeg-relay | grep withdrawn`
+   shows how many Hosts were disconnected, and a token signed with the old
+   key id is refused.
+
+### Upgrading a node
+
+1. Change the pinned image (version and digest) in
+   `docker-compose.relay.spacering.yml`.
+2. `docker compose -f docker-compose.relay.yml -f
+   docker-compose.relay.spacering.yml pull codeg-relay`, then `up -d`
+   (or `up -d --build` when the Caddy build changed too). Compose recreates
+   the relay alone: it drains for 30 seconds ([Drain on SIGTERM](#drain-on-sigterm)),
+   then the new version starts. Caddy keeps running; when only the Caddyfile
+   changed, `docker compose … exec caddy caddy reload --config
+   /etc/caddy/Caddyfile` keeps open tunnels for up to 5 minutes
+   (`stream_close_delay`).
+3. Run the [verification checklist](#verification-checklist).
+4. One node at a time; in a single-node region its devices are away for the
+   drain plus the restart, so prefer a quiet hour.
+
+### SpaceRing is down
+
+- **Do not restart nodes while SpaceRing is unreachable** unless you have
+  to. Hosts online stay online; Hosts reconnecting are admitted with the
+  keys the node holds.
+- From relay 0.1.2 a restart is survivable: the node loads the last JWKS
+  and region list from `relay-data` and admits Hosts with keys up to 7 days
+  old. Never `docker compose down -v` (it deletes that volume) and never
+  start a node on a fresh volume while SpaceRing is down: with no keys it
+  refuses every sign-in (1013) until SpaceRing is back.
+- Codeg itself cannot fetch new tokens meanwhile; tokens last 6 hours, so a
+  longer outage takes Hosts offline one by one regardless of the relays.
+
+### Capacity
+
+Starting point for a 1 GB node (the Compose defaults): `--max-sockets 4096`,
+`--max-preauth 1024`, relay `mem_limit: 512m`, Caddy `256m`, open-file limit
+65536. A device connection holds two relay sockets (and two Caddy
+connections), so this is about 2000 concurrent device connections. These
+numbers are not measured under load yet; before raising them, load-test a
+node with synthetic Hosts and devices, check that it answers 503 (or 4413,
+a Host's own limits) at the cap rather than running out of memory, and
+record the result here. Watch `codeg_relay_sockets` against
+`codeg_relay_sockets_max`; scale by adding a node to the region (raise
+`weight` for a bigger machine) rather than raising the caps past what the
+memory allows.

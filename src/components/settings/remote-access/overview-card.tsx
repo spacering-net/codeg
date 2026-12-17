@@ -7,12 +7,22 @@
 // column lines up with theirs. The devices in use are not listed here; the
 // list below has their dots.
 
-import { AlertTriangle, Loader2, MonitorSmartphone, QrCode } from "lucide-react"
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Loader2,
+  MonitorSmartphone,
+  QrCode,
+} from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { Button } from "@/components/ui/button"
 import type { RelayStatus } from "@/lib/remote-access/types"
+import { openInstanceConsole } from "@/lib/srn-account/instance"
+import { srnProblemOf } from "@/lib/srn-account/problems"
+import { useSrnProblemText } from "@/lib/srn-account/use-srn-problem-text"
 import { cn } from "@/lib/utils"
 
 import { ROW_GRID, useLooseT } from "./parts"
@@ -60,6 +70,7 @@ export function StatusCard({
   const t = useTranslations("RemoteAccessSettings.status")
   const lt = useLooseT()
   const locale = useLocale()
+  const say = useSrnProblemText()
 
   const srnLink = srnLinkOf(relayStatus)
   const srnOn = srnLink?.enabled ?? false
@@ -67,6 +78,10 @@ export function StatusCard({
   const online = onlineRelayLinks(relayStatus)
   const issue = srnIssueOf(relayStatus)
   const anyOn = directOn || srnOn || ownOn
+  // SpaceRing's clock and this computer's far apart (set only past five
+  // minutes): pairing codes and sign-in may fail until the clock is fixed.
+  const skew = srnOn ? (relayStatus?.clockSkewSecs ?? null) : null
+  const skewMinutes = skew !== null ? Math.round(Math.abs(skew) / 60) : null
 
   /** SpaceRing on, signed in first when needed. */
   const turnOnSrn = () => {
@@ -175,6 +190,22 @@ export function StatusCard({
           {t("chooseRegion")}
         </Button>
       )
+    } else if (issue.kind === "stopped" && issue.code === "srn_host_limit") {
+      // Room is made in SpaceRing's console: a computer removed there, or
+      // the plan changed. Opened inside the click (a new tab on the web).
+      fix = (
+        <Button
+          key="fix"
+          onClick={() => {
+            openInstanceConsole().catch((error: unknown) => {
+              toast.error(say(srnProblemOf(error)))
+            })
+          }}
+        >
+          <ArrowUpRight className="rtl:-scale-x-100" aria-hidden="true" />
+          {t("openConsole")}
+        </Button>
+      )
     }
     actions.push(addButton(fix ? "outline" : "default"))
     if (fix) actions.push(fix)
@@ -240,6 +271,19 @@ export function StatusCard({
         <p className="text-xs leading-[18px] text-muted-foreground">
           {line} · {using}
         </p>
+        {skewMinutes !== null ? (
+          <p
+            role="status"
+            data-testid="relay-clock-skew"
+            className="flex items-start gap-1.5 text-xs leading-[18px] text-amber-700 dark:text-amber-400"
+          >
+            <AlertTriangle
+              className="mt-0.5 size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            {t("clockSkew", { minutes: skewMinutes })}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {actions}

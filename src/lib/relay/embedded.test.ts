@@ -127,6 +127,50 @@ describe("connectRelayShell", () => {
     shellSide.close()
   })
 
+  it("reads the features the Shell lists, and none from an older Shell", async () => {
+    const listed = answeringParent({
+      type: "hello-ack",
+      v: 1,
+      features: ["http", 7, "tunnel-ready"],
+    })
+    const link = await connectRelayShell()
+    expect(link.supports("http")).toBe(true)
+    expect(link.supports("tunnel-ready")).toBe(true)
+    expect(link.supports("7")).toBe(false)
+    listed.ports.forEach((port) => port.close())
+
+    leaveRelayShell()
+    const older = answeringParent({ type: "hello-ack", v: 1 })
+    const plain = await connectRelayShell()
+    expect(plain.supports("http")).toBe(false)
+    older.ports.forEach((port) => port.close())
+  })
+
+  it("tells tunnel-ready listeners, and keeps nothing for later ones", async () => {
+    const { ports } = answeringParent({ type: "hello-ack", v: 1 })
+    const link = await connectRelayShell()
+    const shellSide = ports[0]
+    const early = vi.fn()
+    const stop = link.onTunnelReady(early)
+    const events = vi.fn()
+    link.onEvent(events)
+
+    shellSide.postMessage({ type: "tunnel-ready" })
+    await vi.waitFor(() => expect(early).toHaveBeenCalledTimes(1))
+    // Not an app-wide event for the other listeners.
+    expect(events).not.toHaveBeenCalled()
+
+    stop()
+    shellSide.postMessage({ type: "tunnel-ready" })
+    const late = vi.fn()
+    // Delivered after the message: a late listener hears nothing of it.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    link.onTunnelReady(late)
+    expect(early).toHaveBeenCalledTimes(1)
+    expect(late).not.toHaveBeenCalled()
+    shellSide.close()
+  })
+
   it("ignores an ack for another contract version", async () => {
     vi.useFakeTimers()
     const { ports } = answeringParent({ type: "hello-ack", v: 2 })

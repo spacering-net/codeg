@@ -11,27 +11,27 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
 use axum::http::header::{
-    HeaderValue, ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
-    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+    HeaderValue, ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST,
+    IF_NONE_MATCH, REFERRER_POLICY, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use codeg_relay_proto::{V1Info, MAX_NOISE_MESSAGE, PROTOCOL_VERSION};
+use codeg_relay_proto::{is_valid_host_id, V1Info, MAX_NOISE_MESSAGE, PROTOCOL_VERSION};
 use include_dir::{include_dir, Dir};
 use serde::{Deserialize, Serialize};
 
-use crate::limits::PreAuthPermit;
-use crate::metrics::RATE_LIMITED;
-use crate::ws::close_ws;
-use crate::{control, device, Relay};
+use crate::config::is_dns_label;
+use crate::metrics::{DATA_TICKETS, RATE_LIMITED};
+use crate::ws::refuse_ws;
+use crate::{control, device, Admission, Relay};
 
 /// The Shell bundle (`scripts/build-relay-shell.mjs` writes it).
 static SHELL: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/shell");
 
-pub(crate) const SHELL_CSP: &str = "default-src 'self'; connect-src 'self' wss: https:; frame-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self'";
+pub(crate) const SHELL_CSP: &str = "default-src 'self'; connect-src 'self' wss: https:; frame-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'";
 const SERVICE_WORKER_ALLOWED: &str = "service-worker-allowed";
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
@@ -136,8 +136,58 @@ fn asset_response(path: &str, request: &HeaderMap) -> Option<Response> {
     Some(response)
 }
 
-async fn shell_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+/// The request's host name: the `Host` header (as a reverse proxy passes it
+/// on), else the URI's authority; without a port, lowercase, without a
+/// trailing dot.
+fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+    let raw = headers
+        .get(HOST)
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| uri.authority().map(|authority| authority.as_str()))?;
+    // Bracketed IPv6 literals never name a page; a host name has no `:`.
+    if raw.starts_with('[') {
+        return None;
+    }
+    let name = raw.split(':').next().unwrap_or_default();
+    Some(name.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Whether `host` is a page address `<hostId>.<label>.<page_domain>`: a
+/// well-formed host id, then one DNS label (the region), then the domain.
+pub(crate) fn is_page_host(host: &str, page_domain: &str) -> bool {
+    let Some(rest) = host
+        .strip_suffix(page_domain)
+        .and_then(|rest| rest.strip_suffix('.'))
+    else {
+        return false;
+    };
+    match rest.split_once('.') {
+        Some((host_id, label)) => is_valid_host_id(host_id) && is_dns_label(label),
+        None => false,
+    }
+}
+
+/// Whether this request may get a Shell document (the page, its service
+/// worker, its manifest): always on relays without `--page-domain`, else
+/// only on page addresses ([`is_page_host`]), so the node's own name and
+/// bare addresses never run a Host's Codeg.
+fn serves_shell(relay: &Relay, headers: &HeaderMap, uri: &Uri) -> bool {
+    match relay.page_domain.as_deref() {
+        None => true,
+        Some(domain) => request_host(headers, uri).is_some_and(|host| is_page_host(&host, domain)),
+    }
+}
+
+async fn shell_asset(
+    State(relay): State<Arc<Relay>>,
+    Path(path): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     if path.contains("..") || path.contains('\\') {
+        return not_found();
+    }
+    if path == "sw.js" && !serves_shell(&relay, &headers, &uri) {
         return not_found();
     }
     let Some(mut response) = asset_response(&format!("__relay/{path}"), &headers) else {
@@ -153,7 +203,12 @@ async fn shell_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
 
 /// Any other `GET`: the Shell page for browsers navigating to any path,
 /// 404 for everything else.
-async fn fallback(method: Method, headers: HeaderMap) -> Response {
+async fn fallback(
+    State(relay): State<Arc<Relay>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return not_found();
     }
@@ -162,7 +217,7 @@ async fn fallback(method: Method, headers: HeaderMap) -> Response {
         .iter()
         .filter_map(|value| value.to_str().ok())
         .any(|value| value.to_ascii_lowercase().contains("text/html"));
-    if !wants_html {
+    if !wants_html || !serves_shell(&relay, &headers, &uri) {
         return not_found();
     }
     asset_response("index.html", &headers).unwrap_or_else(not_found)
@@ -254,7 +309,15 @@ fn manifest(host_name: Option<&str>) -> Manifest {
 /// links it with the paired computer's name so home screen icons of
 /// several computers can be told apart. The name only ever reaches the
 /// JSON through serde, so it cannot break out of its string.
-async fn web_manifest(query: Result<Query<ManifestQuery>, QueryRejection>) -> Response {
+async fn web_manifest(
+    State(relay): State<Arc<Relay>>,
+    uri: Uri,
+    headers: HeaderMap,
+    query: Result<Query<ManifestQuery>, QueryRejection>,
+) -> Response {
+    if !serves_shell(&relay, &headers, &uri) {
+        return not_found();
+    }
     let name = query.ok().and_then(|Query(query)| query.name);
     let body = match serde_json::to_vec(&manifest(name.as_deref())) {
         Ok(body) => body,
@@ -343,35 +406,51 @@ impl FromRequestParts<Arc<Relay>> for ClientIp {
     }
 }
 
+/// Read buffer of each WebSocket. tungstenite's default (128 KiB) is
+/// allocated per socket and zeroed on every read; frames here are at most
+/// one Noise message (64 KiB) and usually far smaller.
+const WS_READ_BUFFER: usize = 16 * 1024;
+
 /// Frames are capped at one Noise message; control frames are checked
 /// against their smaller limit after reading.
 fn limit(ws: WebSocketUpgrade) -> WebSocketUpgrade {
     ws.max_message_size(MAX_NOISE_MESSAGE)
         .max_frame_size(MAX_NOISE_MESSAGE)
+        .read_buffer_size(WS_READ_BUFFER)
 }
 
-/// Accepts the upgrade either way: a refused socket is closed with 4429 so
-/// clients see the protocol's close code rather than an HTTP error.
-fn upgrade<F, Fut>(relay: Arc<Relay>, ip: IpAddr, ws: WebSocketUpgrade, run: F) -> Response
+/// The HTTP answer to a socket refused before its upgrade: 503 when the
+/// relay is full, 429 when the client's address is over its limits.
+fn refused(relay: &Relay, refusal: crate::Refusal) -> Response {
+    relay.metrics.inc(RATE_LIMITED, &[("scope", refusal.scope)]);
+    (
+        refusal.status,
+        [(CACHE_CONTROL, "no-store"), (RETRY_AFTER, "5")],
+        refusal.status.canonical_reason().unwrap_or("refused"),
+    )
+        .into_response()
+}
+
+/// Admits a socket before upgrading it (`preauth`: the client address whose
+/// pre-auth limits it counts under, `None` for an exempt one). A refused
+/// socket is answered in HTTP and never upgraded, so it costs no task.
+/// `run` owns the admission: its socket slot must live exactly as long as
+/// the WebSocket (a Host data socket hands both over to its Device).
+fn upgrade<F, Fut>(
+    relay: Arc<Relay>,
+    preauth: Option<IpAddr>,
+    ws: WebSocketUpgrade,
+    run: F,
+) -> Response
 where
-    F: FnOnce(Arc<Relay>, axum::extract::ws::WebSocket, PreAuthPermit) -> Fut + Send + 'static,
+    F: FnOnce(Arc<Relay>, axum::extract::ws::WebSocket, Admission) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    let admission = relay.admit_socket(ip);
-    limit(ws).on_upgrade(move |mut socket| async move {
-        match admission {
-            Ok(permit) => run(relay, socket, permit).await,
-            Err(scope) => {
-                relay.metrics.inc(RATE_LIMITED, &[("scope", scope)]);
-                close_ws(
-                    &mut socket,
-                    codeg_relay_proto::close::RATE_LIMITED,
-                    "rate limited",
-                )
-                .await;
-            }
-        }
-    })
+    let admission = match relay.admit_socket(preauth) {
+        Ok(admission) => admission,
+        Err(refusal) => return refused(&relay, refusal),
+    };
+    limit(ws).on_upgrade(move |ws| run(relay, ws, admission))
 }
 
 async fn ws_host(
@@ -379,17 +458,39 @@ async fn ws_host(
     ClientIp(ip): ClientIp,
     ws: WebSocketUpgrade,
 ) -> Response {
-    upgrade(relay, ip, ws, control::control_socket)
+    upgrade(relay, Some(ip), ws, |relay, ws, admission| async move {
+        // The socket counts for as long as the control connection runs.
+        let Admission {
+            socket: _socket,
+            preauth,
+        } = admission;
+        control::control_socket(relay, ws, preauth).await;
+    })
 }
 
+/// A Host data connection is worth upgrading only for a Device that waits
+/// for it: such a connection skips the pre-auth limits (its Host is already
+/// logged in, and connection ids are unguessable), and one for anything
+/// else is refused (4401) at once without counting against the address.
 async fn ws_data(
     State(relay): State<Arc<Relay>>,
-    ClientIp(ip): ClientIp,
     Path(conn_id): Path<String>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    upgrade(relay, ip, ws, move |relay, socket, permit| {
-        device::data_socket(relay, socket, conn_id, permit)
+    if !relay.hub.has_pending(&conn_id) {
+        relay.metrics.inc(DATA_TICKETS, &[("result", "rejected")]);
+        return upgrade(relay, None, ws, |relay, mut socket, _admission| async move {
+            let _live = relay.live_guard();
+            refuse_ws(
+                &mut socket,
+                codeg_relay_proto::close::BAD_CREDENTIAL,
+                "invalid ticket",
+            )
+            .await;
+        });
+    }
+    upgrade(relay, None, ws, move |relay, socket, admission| {
+        device::data_socket(relay, socket, conn_id, admission.socket)
     })
 }
 
@@ -400,8 +501,13 @@ async fn ws_device(
     ws: WebSocketUpgrade,
 ) -> Response {
     let key = crate::limits::ip_key(ip);
-    upgrade(relay, ip, ws, move |relay, socket, permit| {
-        device::device_socket(relay, socket, host_id, key, permit)
+    upgrade(relay, Some(ip), ws, move |relay, socket, admission| async move {
+        // Held through the splice: `device_socket` returns when it ends.
+        let Admission {
+            socket: _socket,
+            preauth,
+        } = admission;
+        device::device_socket(relay, socket, host_id, key, preauth).await;
     })
 }
 
@@ -412,9 +518,10 @@ async fn security_headers(mut response: Response) -> Response {
     response
 }
 
-/// The public router.
+/// The public router. `/metrics` is never on it (only on
+/// `--metrics-listen`): it answers 404 here whatever the request accepts.
 pub fn app(relay: Arc<Relay>) -> Router {
-    let mut router = Router::new()
+    Router::new()
         .route("/v1", get(v1_info))
         .route("/v1/ping", get(ping))
         .route("/healthz", get(healthz))
@@ -422,14 +529,11 @@ pub fn app(relay: Arc<Relay>) -> Router {
         .route("/v1/host/data/{conn_id}", get(ws_data))
         .route("/v1/connect/{host_id}", get(ws_device))
         .route("/sw.js", get(|| async { not_found() }))
+        .route("/metrics", get(|| async { not_found() }))
         // Static routes win over the catch-all below.
         .route("/__relay/manifest.webmanifest", get(web_manifest))
         .route("/__relay/regions", get(regions))
-        .route("/__relay/{*path}", get(shell_asset));
-    if !relay.metrics_separate {
-        router = router.route("/metrics", get(metrics));
-    }
-    router
+        .route("/__relay/{*path}", get(shell_asset))
         .fallback(fallback)
         .layer(axum::middleware::map_response(security_headers))
         .with_state(relay)
@@ -520,6 +624,57 @@ mod tests {
         assert_eq!(parsed["short_name"], "a\"b\\c</scrip");
         assert_eq!(parsed["display"], "standalone");
         assert_eq!(parsed["icons"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn csp_forbids_framing_base_and_plugins() {
+        for directive in [
+            "frame-ancestors 'self'",
+            "base-uri 'none'",
+            "object-src 'none'",
+        ] {
+            assert!(SHELL_CSP.contains(directive), "{directive}");
+        }
+    }
+
+    #[test]
+    fn page_hosts() {
+        const ID: &str = "abcdefghijklmnopqrstuvwxya";
+        let domain = "relay.codeg.app";
+        assert!(is_page_host(&format!("{ID}.kr.relay.codeg.app"), domain));
+        assert!(is_page_host(&format!("{ID}.us-west.relay.codeg.app"), domain));
+        // The node's own name, the region entry and the bare domain.
+        assert!(!is_page_host("kr-1.relay.codeg.app", domain));
+        assert!(!is_page_host("kr.relay.codeg.app", domain));
+        assert!(!is_page_host("relay.codeg.app", domain));
+        // Two labels between the host id and the domain, or none.
+        assert!(!is_page_host(&format!("{ID}.a.kr.relay.codeg.app"), domain));
+        assert!(!is_page_host(&format!("{ID}.relay.codeg.app"), domain));
+        // Not a host id: wrong length or alphabet.
+        assert!(!is_page_host("abcdefghijklmnopqrstuvwxy.kr.relay.codeg.app", domain));
+        assert!(!is_page_host("0bcdefghijklmnopqrstuvwxyz.kr.relay.codeg.app", domain));
+        // Another domain that merely ends the same way.
+        assert!(!is_page_host(&format!("{ID}.kr.xrelay.codeg.app"), domain));
+        assert!(!is_page_host(&format!("{ID}.kr.relay.codeg.app.evil.com"), domain));
+        assert!(!is_page_host(&format!("{ID}.-kr.relay.codeg.app"), domain));
+    }
+
+    #[test]
+    fn request_hosts_lose_port_case_and_trailing_dot() {
+        let uri: Uri = "/".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, HeaderValue::from_static("ABC.Kr.Relay.Codeg.App.:443"));
+        assert_eq!(
+            request_host(&headers, &uri).as_deref(),
+            Some("abc.kr.relay.codeg.app")
+        );
+        headers.insert(HOST, HeaderValue::from_static("[::1]:8080"));
+        assert_eq!(request_host(&headers, &uri), None);
+        let uri: Uri = "http://Node.Example.com:8080/x".parse().unwrap();
+        assert_eq!(
+            request_host(&HeaderMap::new(), &uri).as_deref(),
+            Some("node.example.com")
+        );
     }
 
     #[test]

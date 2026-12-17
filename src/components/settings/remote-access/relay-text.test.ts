@@ -6,6 +6,7 @@ import type {
   RelayStatus,
 } from "@/lib/remote-access/types"
 import { srnRegionStatus } from "@/lib/remote-access/testing"
+import enMessages from "@/i18n/messages/en.json"
 
 import {
   deviceKind,
@@ -16,6 +17,10 @@ import {
   ownRelayProblemOf,
   relayCommandErrorMessage,
   hostOf,
+  knownRelayCommandErrorMessage,
+  RELAY_COMMAND_ERROR_CODES,
+  RELAY_ERROR_CODES,
+  srnEnableErrorMessage,
   srnAccountText,
   srnIssueOf,
 } from "./relay-text"
@@ -47,6 +52,7 @@ function status(links: RelayLinkStatus[], enabled = true): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: null },
     links,
     maxOwnRelays: 5,
+    clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
     srnRegion: srnRegionStatus(),
@@ -65,10 +71,81 @@ describe("relay-text", () => {
   it("translates a relay error code, and passes anything else through", () => {
     const limit = { code: "c", message: "m", detail: "srn_host_limit" }
     expect(relayCommandErrorMessage(limit, t)).toBe(
-      "relay.linkError.srn_host_limit"
+      "relay.commandError.srn_host_limit"
     )
     const other = relayCommandErrorMessage(new Error("boom"), t)
     expect(other).toBe('errors.generic:{"message":"boom"}')
+  })
+
+  it("has words for every code in every group that uses it", () => {
+    const { linkError, commandError, enableError } =
+      enMessages.RemoteAccessSettings.relay
+    for (const code of RELAY_ERROR_CODES) {
+      expect(code in linkError).toBe(true)
+      expect(code in commandError).toBe(true)
+      expect(code in enableError).toBe(true)
+    }
+    for (const code of RELAY_COMMAND_ERROR_CODES) {
+      expect(code in commandError).toBe(true)
+    }
+  })
+
+  it("says a relay identity that can't be read, retrying", () => {
+    const locked = link({
+      state: "error",
+      error: { code: "identity_unavailable", message: "keychain locked" },
+    })
+    expect(linkTone(locked)).toBe("error")
+    expect(linkStateText(locked, t)).toBe(
+      "relay.linkError.identity_unavailable"
+    )
+  })
+
+  it("leaves an unknown failure to the caller's own words", () => {
+    expect(knownRelayCommandErrorMessage(new Error("boom"), t)).toBe(null)
+    const busy = { code: "c", message: "m", detail: "relay_unavailable" }
+    expect(knownRelayCommandErrorMessage(busy, t)).toBe(
+      "relay.commandError.relay_unavailable"
+    )
+  })
+
+  it("translates the command-only codes and a thing no longer there", () => {
+    for (const detail of [
+      "srn_region_unknown",
+      "srn_region_retired",
+      "relay_unavailable",
+      "shared_token_required",
+    ]) {
+      const error = { code: "invalid_input", message: "m", detail }
+      expect(relayCommandErrorMessage(error, t)).toBe(
+        `relay.commandError.${detail}`
+      )
+    }
+    const gone = { code: "not_found", message: "relay device 3" }
+    expect(relayCommandErrorMessage(gone, t)).toBe(
+      "relay.commandError.not_found"
+    )
+  })
+
+  /** A failed turn-on is not a link that is retrying. */
+  it("says a failed turn-on of SpaceRing as such", () => {
+    const unreachable = {
+      code: "network_error",
+      message: "m",
+      detail: "unreachable",
+    }
+    expect(srnEnableErrorMessage(unreachable, t)).toBe(
+      "relay.enableError.unreachable"
+    )
+    const other = { code: "c", message: "m", detail: "other" }
+    expect(srnEnableErrorMessage(other, t)).toBe("relay.enableError.other")
+    const region = { code: "c", message: "m", detail: "srn_region_retired" }
+    expect(srnEnableErrorMessage(region, t)).toBe(
+      "relay.commandError.srn_region_retired"
+    )
+    expect(srnEnableErrorMessage(new Error("boom"), t)).toBe(
+      'errors.generic:{"message":"boom"}'
+    )
   })
 
   it("tones and words a link by its state", () => {

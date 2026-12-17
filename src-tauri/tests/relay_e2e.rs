@@ -1037,8 +1037,8 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].name, "E2E Phone");
     assert_eq!(devices[0].user_agent, USER_AGENT);
-    assert!(devices[0].online);
-    assert_eq!(devices[0].via_relay_id.as_deref(), Some(link_id.as_str()));
+    // Online, and through which relay, only once the Device has sent a frame
+    // that decrypts (S3.10): checked after the first request below.
     assert!(host.runtime.list_approvals().is_empty());
 
     // An API call.
@@ -1055,6 +1055,9 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
         health.json(),
         json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})
     );
+    let devices = host.runtime.list_devices().await.expect("devices");
+    assert!(devices[0].online, "the request proved the Device");
+    assert_eq!(devices[0].via_relay_id.as_deref(), Some(link_id.as_str()));
 
     // A static page, and the same with HEAD.
     let page = tunnel.fetch("GET", "/hello.txt", &[], None).await;
@@ -1191,6 +1194,48 @@ async fn a_paired_device_resumes_after_its_tunnel_drops() {
     assert!(devices[0].online);
     assert!(devices[0].last_seen_at.is_some());
     assert_eq!(devices[0].via_relay_id.as_deref(), Some(link_id.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_is_recorded_only_once_the_device_sends_a_frame() {
+    use codeg_lib::db::service::relay_service;
+    use sea_orm::ConnectionTrait;
+
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let device = Device::new("E2E Laptop");
+    let (paired, tunnel) = pair_device(&mut host, &device).await;
+    tunnel.close().await;
+    host.wait_until("the device to go offline", |runtime| {
+        (runtime.status().online_devices == 0).then_some(())
+    })
+    .await;
+
+    // As if it had been away for a while.
+    let db = host.state.db.conn.clone();
+    db.execute_unprepared("UPDATE relay_device SET inactive_hours = 100")
+        .await
+        .expect("age the device");
+    let inactive = |db: sea_orm::DatabaseConnection| async move {
+        relay_service::list_relay_devices(&db)
+            .await
+            .expect("devices")[0]
+            .inactive_hours
+    };
+
+    // The handshake alone (all a replayed msg1 gets) records nothing.
+    let mut tunnel = paired.resume(relay.origin()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(inactive(db.clone()).await, 100);
+
+    // A frame that decrypts does.
+    tunnel.send(Frame::ping(1u64.to_be_bytes())).await;
+    let deadline = Instant::now() + STEP;
+    while inactive(db.clone()).await != 0 {
+        assert!(Instant::now() < deadline, "the resume was never recorded");
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

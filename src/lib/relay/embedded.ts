@@ -7,9 +7,23 @@
 // Shell for once. The iframe name and the messages below are the whole
 // contract between a Shell (shipped with the relay) and this app (shipped with
 // the Host), so they change only together with a new iframe name.
+//
+// Either side may be the newer one. What a Shell offers beyond the first
+// version of the contract it lists in its hello-ack (`features`), and the app
+// uses such a message only if it is listed; a message the other side does not
+// know is ignored (this file ignores unknown types, and so did every earlier
+// version of it).
 
 /** The name of the app's iframe; its suffix is the contract version. */
 export const RELAY_APP_FRAME_NAME = "codeg-relay-app/1"
+
+/**
+ * Shell features (hello-ack `features`):
+ * - `http`: the Shell carries HTTP requests over the port (`shell-http.ts`).
+ * - `tunnel-ready`: the Shell says when its tunnel is (again) ready.
+ */
+export const SHELL_FEATURE_HTTP = "http"
+export const SHELL_FEATURE_TUNNEL_READY = "tunnel-ready"
 
 const CONTRACT_VERSION = 1
 // The Shell creates the iframe only once its tunnel is ready and it listens
@@ -51,8 +65,21 @@ export type AppToShellMessage =
       files: { field: string; file: File }[]
     }
   | { type: "upload-cancel"; id: string }
+  | {
+      type: "http"
+      id: string
+      method: string
+      /** Starts with `/`. */
+      path: string
+      /** Without the leading `?`; may be empty. */
+      query: string
+      headers: [string, string][]
+      body: ArrayBuffer | null
+    }
+  | { type: "http-cancel"; id: string }
 
 export type ShellUploadErrorCode = "too_large" | "tunnel" | "aborted"
+export type ShellHttpErrorCode = "too_large" | "tunnel"
 
 export type ShellToAppMessage =
   | { type: "ws-accept"; id: string; protocol: string | null }
@@ -80,6 +107,19 @@ export type ShellToAppMessage =
       code: ShellUploadErrorCode
       message: string
     }
+  | {
+      type: "http-done"
+      id: string
+      status: number
+      headers: [string, string][]
+      body: ArrayBuffer | null
+    }
+  | {
+      type: "http-error"
+      id: string
+      code: ShellHttpErrorCode
+      message: string
+    }
 
 /**
  * What the Shell tells the app as a whole rather than about one socket or
@@ -98,6 +138,8 @@ export interface RelayShellLink {
   readonly hostVersion: string
   /** Name of the Host behind the tunnel, as the Shell reported it. */
   readonly hostName: string
+  /** Whether the Shell listed `feature` in its hello-ack. */
+  supports(feature: string): boolean
   post(message: AppToShellMessage): void
   /**
    * Receive the Shell's messages about one socket or upload. One listener per
@@ -110,6 +152,12 @@ export interface RelayShellLink {
    * removes it.
    */
   onEvent(listener: (message: ShellEventMessage) => void): () => void
+  /**
+   * Hear when the Shell's tunnel is (again) ready (`tunnel-ready`). Not
+   * kept for later listeners: only a live socket's reconnect cares. The
+   * returned function removes the listener.
+   */
+  onTunnelReady(listener: () => void): () => void
 }
 
 const SHELL_MESSAGE_TYPES = new Set<string>([
@@ -121,6 +169,8 @@ const SHELL_MESSAGE_TYPES = new Set<string>([
   "upload-progress",
   "upload-done",
   "upload-error",
+  "http-done",
+  "http-error",
 ])
 
 function isShellMessage(value: unknown): value is ShellToAppMessage {
@@ -159,6 +209,21 @@ interface HelloAck {
   v: number
   hostVersion?: unknown
   hostName?: unknown
+  /** Absent from Shells older than the list. */
+  features?: unknown
+}
+
+function ackFeatures(ack: HelloAck): Set<string> {
+  const list = Array.isArray(ack.features) ? ack.features : []
+  return new Set(list.filter((f): f is string => typeof f === "string"))
+}
+
+function isTunnelReady(value: unknown): boolean {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    (value as { type?: unknown }).type === "tunnel-ready"
+  )
 }
 
 function isHelloAck(value: unknown): value is HelloAck {
@@ -170,6 +235,7 @@ function isHelloAck(value: unknown): value is HelloAck {
 class PortLink implements RelayShellLink {
   readonly hostVersion: string
   readonly hostName: string
+  private readonly features: Set<string>
   private readonly port: MessagePort
   private readonly listeners = new Map<
     string,
@@ -179,20 +245,38 @@ class PortLink implements RelayShellLink {
     (message: ShellEventMessage) => void
   >()
   private pendingEvents: ShellEventMessage[] = []
+  private readonly tunnelReadyListeners = new Set<() => void>()
 
   constructor(port: MessagePort, ack: HelloAck) {
     this.port = port
     this.hostVersion =
       typeof ack.hostVersion === "string" ? ack.hostVersion : ""
     this.hostName = typeof ack.hostName === "string" ? ack.hostName : ""
+    this.features = ackFeatures(ack)
     port.addEventListener("message", (event: MessageEvent) => {
       const data: unknown = event.data
       if (isShellMessage(data)) {
         this.listeners.get(data.id)?.(data)
         return
       }
-      if (isShellEvent(data)) this.dispatchEvent(data)
+      if (isShellEvent(data)) {
+        this.dispatchEvent(data)
+        return
+      }
+      if (isTunnelReady(data)) {
+        for (const listener of [...this.tunnelReadyListeners]) {
+          try {
+            listener()
+          } catch (err) {
+            console.error("[relay] tunnel-ready listener threw:", err)
+          }
+        }
+      }
     })
+  }
+
+  supports(feature: string): boolean {
+    return this.features.has(feature)
   }
 
   private dispatchEvent(message: ShellEventMessage): void {
@@ -233,9 +317,17 @@ class PortLink implements RelayShellLink {
     }
   }
 
+  onTunnelReady(listener: () => void): () => void {
+    this.tunnelReadyListeners.add(listener)
+    return () => {
+      this.tunnelReadyListeners.delete(listener)
+    }
+  }
+
   close(): void {
     this.listeners.clear()
     this.eventListeners.clear()
+    this.tunnelReadyListeners.clear()
     this.pendingEvents = []
     this.port.close()
   }

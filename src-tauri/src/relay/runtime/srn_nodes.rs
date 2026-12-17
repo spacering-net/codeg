@@ -8,29 +8,41 @@
 //! piling onto one neighbour. Only the Host computes the order; Devices
 //! receive it already ranked in their relay list.
 //!
-//! Everything here is pure: no I/O, and the clock is passed in.
+//! Everything here is pure: no I/O, and the clock is passed in (the only
+//! randomness is how long a drained node left alone waits).
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use codeg_relay_proto::{LinkRelay, RegionNode, RegionsConfig, DEVICE_RELAYS_MAX, HRW_CONTEXT};
+use rand::Rng;
 use sha2::{Digest, Sha256};
 
+use crate::relay::link::LOGIN_ATTEMPT_TIMEOUT;
+
 /// A node that has a usable token in hand and does not reach `ready`
-/// within this long counts as failed for the round.
-pub const NODE_READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// within this long counts as failed for the round. Longer than one whole
+/// login attempt (dial, then `hello` to `ready`), so a slow but working
+/// network is never cut off in the middle of a login; the time starts with
+/// the token rather than with the dial because the runtime only sees the
+/// link's states, and a node that never answers the dial must fail too.
+pub const NODE_READY_TIMEOUT: Duration = Duration::from_secs(LOGIN_ATTEMPT_TIMEOUT.as_secs() + 5);
 /// A region switch that does not reach `ready` on the new region within
-/// this long is abandoned.
-pub const REGION_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// this long is abandoned: the new region's first node gets its whole
+/// [`NODE_READY_TIMEOUT`].
+pub const REGION_SWITCH_TIMEOUT: Duration = Duration::from_secs(NODE_READY_TIMEOUT.as_secs() + 10);
 /// A drained node is skipped for at least this long, even when its grace is
 /// shorter, so an upgrading node is not retried while it restarts — as
 /// long as another node is there to take the Host.
 pub const DRAIN_SKIP_MIN: Duration = Duration::from_secs(120);
-/// With no other node to go to, a drained one is tried again this long
-/// after its last `drain`: while it drains it refuses again, and once it
-/// restarts the Host is back without waiting out [`DRAIN_SKIP_MIN`].
+/// With no other node to go to, a drained one is tried again this long,
+/// plus a random part of up to [`DRAIN_ALONE_JITTER`], after its last
+/// `drain`: while it drains it refuses again, and once it restarts the Host
+/// is back without waiting out [`DRAIN_SKIP_MIN`] — and not at the same
+/// moment as every other Host the node drained.
 pub const DRAIN_ALONE_RETRY: Duration = Duration::from_secs(5);
+pub const DRAIN_ALONE_JITTER: Duration = Duration::from_secs(10);
 
 /// Device relay ids of SpaceRing nodes are `srn-<nodeId>`.
 const SRN_RELAY_ID_PREFIX: &str = "srn-";
@@ -133,6 +145,8 @@ pub struct NodeChooser {
     failed: HashSet<String>,
     /// Drained, skipped while another node is available.
     drained: HashMap<String, DrainMark>,
+    /// The random part of the wait for a drained node left alone.
+    drain_jitter: fn() -> Duration,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -141,6 +155,14 @@ struct DrainMark {
     at: Instant,
     /// Skipped until then while another node is available.
     until: Instant,
+    /// With no other node, tried again this long after `at`.
+    alone_retry: Duration,
+}
+
+/// Uniform in `0..=DRAIN_ALONE_JITTER`.
+fn random_drain_jitter() -> Duration {
+    let max = u64::try_from(DRAIN_ALONE_JITTER.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(rand::thread_rng().gen_range(0..=max))
 }
 
 impl NodeChooser {
@@ -149,7 +171,15 @@ impl NodeChooser {
             order: node_order(host_id, nodes).into_iter().cloned().collect(),
             failed: HashSet::new(),
             drained: HashMap::new(),
+            drain_jitter: random_drain_jitter,
         }
+    }
+
+    /// The random part of [`DRAIN_ALONE_RETRY`] from `jitter` instead.
+    #[cfg(test)]
+    fn with_drain_jitter(mut self, jitter: fn() -> Duration) -> Self {
+        self.drain_jitter = jitter;
+        self
     }
 
     /// Config changed: recompute the order; keeps drain marks; forgets
@@ -164,8 +194,8 @@ impl NodeChooser {
     /// Next node of the current round: first not failed this round and not
     /// drained (drain marks expire). `RoundDone` when every candidate
     /// failed. When the only remaining candidates are drained, the one
-    /// drained longest ago once [`DRAIN_ALONE_RETRY`] has passed since its
-    /// `drain`, `WaitUntil(t)` before that.
+    /// whose wait ([`DRAIN_ALONE_RETRY`] plus its jitter) since its `drain`
+    /// ends first, once it has; `WaitUntil(t)` before that.
     pub fn next(&mut self, now: Instant) -> NextNode {
         self.drained.retain(|_, mark| mark.until > now);
         let mut retry: Option<(Instant, &RegionNode)> = None;
@@ -176,7 +206,7 @@ impl NodeChooser {
             match self.drained.get(&node.id) {
                 None => return NextNode::Try(node.clone()),
                 Some(mark) => {
-                    let at = mark.at + DRAIN_ALONE_RETRY;
+                    let at = mark.at + mark.alone_retry;
                     if retry.is_none_or(|(earliest, _)| at < earliest) {
                         retry = Some((at, node));
                     }
@@ -198,20 +228,26 @@ impl NodeChooser {
 
     /// Skip until `now + max(grace, DRAIN_SKIP_MIN)` while another node is
     /// available. A second drain never shortens an earlier, longer mark,
-    /// and restarts the [`DRAIN_ALONE_RETRY`] wait.
+    /// and restarts the [`DRAIN_ALONE_RETRY`] wait with a new jitter.
     pub fn drained(&mut self, node_id: &str, grace: Duration, now: Instant) {
         let skip = grace.max(DRAIN_SKIP_MIN);
         // The grace comes from the node; never let it overflow the clock.
         let until = now
             .checked_add(skip)
             .unwrap_or_else(|| now + DRAIN_SKIP_MIN);
+        let alone_retry = DRAIN_ALONE_RETRY + (self.drain_jitter)();
         self.drained
             .entry(node_id.to_string())
             .and_modify(|mark| {
                 mark.at = now;
                 mark.until = mark.until.max(until);
+                mark.alone_retry = alone_retry;
             })
-            .or_insert(DrainMark { at: now, until });
+            .or_insert(DrainMark {
+                at: now,
+                until,
+                alone_retry,
+            });
     }
 
     /// Starts a new round (clears failures, not drain marks).
@@ -318,7 +354,7 @@ mod tests {
     fn node(id: &str, weight: u32) -> RegionNode {
         RegionNode {
             id: id.to_string(),
-            url: format!("https://{id}.relay.spacering.net"),
+            url: format!("https://{id}.relay.codeg.app"),
             weight,
         }
     }
@@ -337,7 +373,7 @@ mod tests {
             name: id.to_uppercase(),
             names: BTreeMap::new(),
             api: format!("https://{id}.spacering.net"),
-            shell_domain: format!("{id}.relay.spacering.net"),
+            shell_domain: format!("{id}.relay.codeg.app"),
             nodes,
             retired,
         }
@@ -555,11 +591,43 @@ mod tests {
         node_order(HOST, list).into_iter().cloned().collect()
     }
 
+    /// A chooser whose drained nodes left alone wait exactly
+    /// [`DRAIN_ALONE_RETRY`].
+    fn chooser_of(list: &[RegionNode]) -> NodeChooser {
+        NodeChooser::new(HOST, list).with_drain_jitter(|| Duration::ZERO)
+    }
+
+    #[test]
+    fn a_node_left_alone_after_a_drain_waits_a_random_while() {
+        let list = vec![node("only", 1)];
+        let mut waits = HashSet::new();
+        for _ in 0..40 {
+            let mut chooser = NodeChooser::new(HOST, &list);
+            let t0 = Instant::now();
+            chooser.drained("only", Duration::ZERO, t0);
+            let NextNode::WaitUntil(at) = chooser.next(t0) else {
+                panic!("expected a wait");
+            };
+            let wait = at - t0;
+            assert!(wait >= DRAIN_ALONE_RETRY, "{wait:?}");
+            assert!(wait <= DRAIN_ALONE_RETRY + DRAIN_ALONE_JITTER, "{wait:?}");
+            waits.insert(wait);
+        }
+        // Hosts drained together do not all come back together.
+        assert!(waits.len() > 1, "{waits:?}");
+    }
+
+    #[test]
+    fn a_node_gets_longer_than_one_login_attempt() {
+        assert!(NODE_READY_TIMEOUT > LOGIN_ATTEMPT_TIMEOUT);
+        assert!(REGION_SWITCH_TIMEOUT > NODE_READY_TIMEOUT);
+    }
+
     #[test]
     fn rounds_walk_the_order_then_start_over() {
         let list = nodes("n", &[1, 1, 1]);
         let order = ordered(&list);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let now = Instant::now();
 
         assert_eq!(chooser.next(now), NextNode::Try(order[0].clone()));
@@ -579,7 +647,7 @@ mod tests {
     #[test]
     fn unknown_failures_are_ignored() {
         let list = nodes("n", &[1, 1]);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         chooser.failed("elsewhere");
         assert!(!chooser.contains("elsewhere"));
         assert!(chooser.failed.is_empty());
@@ -589,7 +657,7 @@ mod tests {
     fn drained_node_is_skipped_until_the_mark_expires() {
         let list = nodes("n", &[1, 1, 1]);
         let order = ordered(&list);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let t0 = Instant::now();
 
         // A short grace still skips for DRAIN_SKIP_MIN.
@@ -617,7 +685,7 @@ mod tests {
     fn a_later_drain_does_not_shorten_an_earlier_one() {
         let list = nodes("n", &[1, 1]);
         let order = ordered(&list);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let t0 = Instant::now();
         chooser.drained(&order[0].id, Duration::from_secs(600), t0);
         chooser.drained(&order[0].id, Duration::ZERO, t0);
@@ -630,7 +698,7 @@ mod tests {
     #[test]
     fn single_node_region_retries_a_drained_node_after_a_few_seconds() {
         let list = vec![node("only", 1)];
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let t0 = Instant::now();
         assert_eq!(chooser.next(t0), NextNode::Try(list[0].clone()));
 
@@ -661,7 +729,7 @@ mod tests {
     fn waits_for_the_earliest_drain_when_the_rest_failed() {
         let list = nodes("n", &[1, 1, 1]);
         let order = ordered(&list);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let t0 = Instant::now();
         chooser.drained(&order[0].id, Duration::from_secs(600), t0);
         chooser.drained(&order[1].id, Duration::from_secs(10), t0);
@@ -695,7 +763,7 @@ mod tests {
 
     #[test]
     fn empty_region_ends_the_round() {
-        let mut chooser = NodeChooser::new(HOST, &[]);
+        let mut chooser = chooser_of(&[]);
         assert_eq!(chooser.next(Instant::now()), NextNode::RoundDone);
     }
 
@@ -703,7 +771,7 @@ mod tests {
     fn removed_nodes_are_gone_and_their_failures_forgotten() {
         let list = nodes("n", &[1, 1, 1]);
         let order = ordered(&list);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let now = Instant::now();
 
         let gone = order[1].clone();
@@ -730,7 +798,7 @@ mod tests {
     fn set_nodes_keeps_drain_marks() {
         let list = nodes("n", &[1, 1]);
         let order = ordered(&list);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let t0 = Instant::now();
         chooser.drained(&order[0].id, Duration::from_secs(30), t0);
 
@@ -775,7 +843,7 @@ mod tests {
     #[test]
     fn set_nodes_follows_the_new_order() {
         let list = nodes("n", &[1, 1, 1]);
-        let mut chooser = NodeChooser::new(HOST, &list);
+        let mut chooser = chooser_of(&list);
         let reweighted = nodes("n", &[1, 5, 2]);
         chooser.set_nodes(HOST, &reweighted);
         let expected = node_order(HOST, &reweighted)[0].clone();

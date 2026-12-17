@@ -5,6 +5,11 @@
 //! secret; resume uses `Noise_IK_25519_AESGCM_SHA256`. Both are two-message
 //! handshakes, so the handshake hash for the SAS is final once msg2 has been
 //! written (Host) or read (Device).
+//!
+//! `snow`'s X25519 accepts public keys of small order, whose shared secret is
+//! all zeros whatever the private key; every key a peer chooses (its
+//! ephemeral and static keys, and the Host key a Device is given) is checked
+//! here before the handshake goes on, as WebCrypto does on the Shell side.
 
 use snow::params::{DHChoice, NoiseParams};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
@@ -31,6 +36,8 @@ pub enum NoiseError {
     KeyLength,
     #[error("X25519 is unavailable in the Noise backend")]
     Unsupported,
+    #[error("X25519 public key of small order")]
+    LowOrderKey,
     #[error(transparent)]
     Frame(#[from] FrameError),
 }
@@ -48,6 +55,40 @@ pub fn x25519_public_key(private_key: &[u8; 32]) -> Result<[u8; 32], NoiseError>
         .ok_or(NoiseError::Unsupported)?;
     Dh::set(&mut *dh, private_key);
     <[u8; 32]>::try_from(Dh::pubkey(&*dh)).map_err(|_| NoiseError::KeyLength)
+}
+
+/// Private key used to probe a public key's order. Any key does: X25519
+/// clamps it to a multiple of the cofactor, so the result is all zeros
+/// exactly when the point has small order (RFC 7748 §6.1).
+const LOW_ORDER_PROBE: [u8; 32] = [0x5a; 32];
+
+/// Whether an X25519 public key has small order, i.e. a DH with it yields
+/// all zeros.
+fn is_low_order(public: &[u8; 32]) -> Result<bool, NoiseError> {
+    let mut dh = DefaultResolver
+        .resolve_dh(&DHChoice::Curve25519)
+        .ok_or(NoiseError::Unsupported)?;
+    Dh::set(&mut *dh, &LOW_ORDER_PROBE);
+    let mut shared = [0u8; 32];
+    Dh::dh(&*dh, public, &mut shared)?;
+    Ok(shared.iter().all(|byte| *byte == 0))
+}
+
+fn reject_low_order(public: &[u8; 32]) -> Result<(), NoiseError> {
+    if is_low_order(public)? {
+        Err(NoiseError::LowOrderKey)
+    } else {
+        Ok(())
+    }
+}
+
+/// Rejects the peer's ephemeral key, which leads its handshake message in
+/// the clear. A message too short to hold one is left to `snow` to refuse.
+fn reject_low_order_ephemeral(message: &[u8]) -> Result<(), NoiseError> {
+    match message.get(..32).and_then(|key| <&[u8; 32]>::try_from(key).ok()) {
+        Some(ephemeral) => reject_low_order(ephemeral),
+        None => Ok(()),
+    }
 }
 
 /// A fresh X25519 private key (the Device side's static key in tests and
@@ -80,6 +121,7 @@ fn build(
         builder = builder.psk(PSK_LOCATION, psk)?;
     }
     if let Some(remote) = remote_static {
+        reject_low_order(remote)?;
         builder = builder.remote_public_key(remote)?;
     }
     if let Some(ephemeral) = fixed_ephemeral {
@@ -187,10 +229,13 @@ impl NoiseResponder {
     }
 
     /// Reads the Device's first message. Returns its payload and the
-    /// Device's static public key. With a wrong PSK this fails (`Decrypt`).
+    /// Device's static public key. With a wrong PSK this fails (`Decrypt`);
+    /// a Device key of small order fails with [`NoiseError::LowOrderKey`].
     pub fn read_msg1(&mut self, message: &[u8]) -> Result<(Vec<u8>, [u8; 32]), NoiseError> {
+        reject_low_order_ephemeral(message)?;
         let payload = read_handshake(&mut self.hs, message)?;
         let remote = remote_static_of(self.hs.get_remote_static())?;
+        reject_low_order(&remote)?;
         Ok((payload, remote))
     }
 
@@ -298,6 +343,7 @@ impl NoiseInitiator {
 
     /// Reads msg2, which completes the handshake; returns its payload.
     pub fn read_msg2(&mut self, message: &[u8]) -> Result<Vec<u8>, NoiseError> {
+        reject_low_order_ephemeral(message)?;
         let payload = read_handshake(&mut self.hs, message)?;
         self.handshake_hash = Some(handshake_hash_of(&self.hs)?);
         Ok(payload)
@@ -604,6 +650,66 @@ mod tests {
         let message = device.encrypt_frame(&frame).unwrap();
         assert_eq!(message.len(), 16_384 + NOISE_TAG_LEN);
         assert_eq!(host.decrypt_frame(&message).unwrap(), frame);
+    }
+
+    /// X25519 points of small order (libsodium's list), and one spelled with
+    /// the top bit set, which X25519 ignores.
+    const LOW_ORDER: [&str; 8] = [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+    ];
+
+    fn point(text: &str) -> [u8; 32] {
+        <[u8; 32]>::try_from(hex::decode(text).unwrap().as_slice()).unwrap()
+    }
+
+    #[test]
+    fn low_order_keys_are_refused() {
+        let k = keys();
+        let p = prologue("h", "c");
+        assert!(!is_low_order(&k.host_pk).unwrap());
+        assert!(!is_low_order(&k.device_pk).unwrap());
+        for text in LOW_ORDER {
+            let bad = point(text);
+            assert!(is_low_order(&bad).unwrap(), "{text}");
+
+            // Given to a Device as the Host's key.
+            assert!(matches!(
+                NoiseInitiator::resume(&k.device, &bad, &p),
+                Err(NoiseError::LowOrderKey)
+            ));
+            assert!(matches!(
+                NoiseInitiator::pairing(&k.device, &bad, &[1u8; 32], &p),
+                Err(NoiseError::LowOrderKey)
+            ));
+
+            // As the Device's ephemeral key in msg1.
+            let mut init = NoiseInitiator::resume(&k.device, &k.host_pk, &p).unwrap();
+            let mut resp = NoiseResponder::resume(&k.host, &p).unwrap();
+            let mut msg1 = init.write_msg1(b"{}").unwrap();
+            msg1[..32].copy_from_slice(&bad);
+            assert!(matches!(
+                resp.read_msg1(&msg1),
+                Err(NoiseError::LowOrderKey)
+            ));
+
+            // As the Host's ephemeral key in msg2.
+            let mut init = NoiseInitiator::resume(&k.device, &k.host_pk, &p).unwrap();
+            let mut resp = NoiseResponder::resume(&k.host, &p).unwrap();
+            resp.read_msg1(&init.write_msg1(b"{}").unwrap()).unwrap();
+            let mut msg2 = resp.write_msg2(b"{}").unwrap();
+            msg2[..32].copy_from_slice(&bad);
+            assert!(matches!(
+                init.read_msg2(&msg2),
+                Err(NoiseError::LowOrderKey)
+            ));
+        }
     }
 
     #[test]

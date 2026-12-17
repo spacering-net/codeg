@@ -19,6 +19,7 @@ sha2 = { workspace = true }
 snow = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
+zeroize = { version = "1" }
 
 [dev-dependencies]
 hex = { version = "0.4" }

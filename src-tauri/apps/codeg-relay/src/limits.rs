@@ -1,9 +1,11 @@
 //! Rate and bandwidth limits: the per-Host bandwidth token bucket, per-IP
-//! rate limiters (new sockets, pairing gate failures) and the per-IP
-//! concurrency limit on unauthenticated sockets.
+//! rate limiters (new sockets, pairing gate failures), the per-IP
+//! concurrency limit on unauthenticated sockets and the relay-wide caps on
+//! open and unauthenticated sockets.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -171,6 +173,56 @@ impl IpRateLimiter {
     }
 }
 
+/// At most `max` holders at a time, relay-wide. `max == 0` only counts.
+pub(crate) struct Slots {
+    max: u32,
+    used: AtomicU32,
+}
+
+/// One taken [`Slots`] place; given back on drop.
+pub(crate) struct Slot(Arc<Slots>);
+
+impl Slots {
+    pub fn new(max: u32) -> Arc<Slots> {
+        Arc::new(Slots {
+            max,
+            used: AtomicU32::new(0),
+        })
+    }
+
+    pub fn try_take(self: &Arc<Self>) -> Option<Slot> {
+        let mut used = self.used.load(Ordering::Acquire);
+        loop {
+            if self.max != 0 && used >= self.max {
+                return None;
+            }
+            match self.used.compare_exchange_weak(
+                used,
+                used.saturating_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Slot(Arc::clone(self))),
+                Err(now) => used = now,
+            }
+        }
+    }
+
+    pub fn used(&self) -> u32 {
+        self.used.load(Ordering::Acquire)
+    }
+
+    pub fn max(&self) -> u32 {
+        self.max
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.used.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// At most `max` concurrent unauthenticated sockets per key. `max == 0`
 /// disables it.
 pub(crate) struct ConcurrencyLimiter {
@@ -178,11 +230,35 @@ pub(crate) struct ConcurrencyLimiter {
     counts: Mutex<HashMap<IpAddr, u32>>,
 }
 
-/// One unauthenticated socket; released on drop (when the socket
-/// authenticates or ends).
-pub(crate) struct PreAuthPermit {
+/// One unauthenticated socket of a client address; released on drop.
+pub(crate) struct IpPermit {
     limiter: Arc<ConcurrencyLimiter>,
     key: IpAddr,
+}
+
+/// What an unauthenticated socket holds until it authenticates or ends:
+/// its place under the relay-wide and the per-address limit. A Host data
+/// connection for a pending Device holds neither (see `http.rs`).
+pub(crate) struct PreAuthPermit {
+    _global: Option<Slot>,
+    _ip: Option<IpPermit>,
+}
+
+impl PreAuthPermit {
+    pub fn new(global: Slot, ip: IpPermit) -> PreAuthPermit {
+        PreAuthPermit {
+            _global: Some(global),
+            _ip: Some(ip),
+        }
+    }
+
+    /// Counted under no pre-auth limit.
+    pub fn exempt() -> PreAuthPermit {
+        PreAuthPermit {
+            _global: None,
+            _ip: None,
+        }
+    }
 }
 
 impl ConcurrencyLimiter {
@@ -193,14 +269,14 @@ impl ConcurrencyLimiter {
         })
     }
 
-    pub fn try_enter(self: &Arc<Self>, key: IpAddr) -> Option<PreAuthPermit> {
+    pub fn try_enter(self: &Arc<Self>, key: IpAddr) -> Option<IpPermit> {
         let mut counts = lock(&self.counts);
         let count = counts.entry(key).or_insert(0);
         if self.max != 0 && *count >= self.max {
             return None;
         }
         *count += 1;
-        Some(PreAuthPermit {
+        Some(IpPermit {
             limiter: Arc::clone(self),
             key,
         })
@@ -212,7 +288,7 @@ impl ConcurrencyLimiter {
     }
 }
 
-impl Drop for PreAuthPermit {
+impl Drop for IpPermit {
     fn drop(&mut self) {
         let mut counts = lock(&self.limiter.counts);
         if let Some(count) = counts.get_mut(&self.key) {
@@ -325,6 +401,25 @@ mod tests {
         drop(a);
         assert_eq!(limiter.current(ip(1)), 1);
         assert!(limiter.try_enter(ip(1)).is_some());
+    }
+
+    #[test]
+    fn slots_are_capped_and_given_back() {
+        let slots = Slots::new(2);
+        let a = slots.try_take().unwrap();
+        let _b = slots.try_take().unwrap();
+        assert!(slots.try_take().is_none());
+        assert_eq!(slots.used(), 2);
+        drop(a);
+        assert_eq!(slots.used(), 1);
+        assert!(slots.try_take().is_some());
+
+        // 0 only counts.
+        let unlimited = Slots::new(0);
+        let held: Vec<Slot> = (0..100).map(|_| unlimited.try_take().unwrap()).collect();
+        assert_eq!(unlimited.used(), 100);
+        drop(held);
+        assert_eq!(unlimited.used(), 0);
     }
 
     #[test]

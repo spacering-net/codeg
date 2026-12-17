@@ -4,10 +4,11 @@
 //! implementations cannot drift apart. A missing file is a failure.
 
 use codeg_relay_proto::{
-    b64u_decode_array, decode_frame, encode_frame, hkdf_sha256, host_id_from_pk, normalize_origin,
-    sas_code, verify_noise_binding, verify_pop, verify_register, verify_relay_token,
-    x25519_public_key, Flags, Frame, HostIdentity, Jwks, Msg2, NoiseInitiator, NoiseResponder,
-    NoiseTransport, Op, PairingLink, RelayClaims,
+    b64u_decode, b64u_decode_array, b64u_encode, decode_frame, encode_frame, hkdf_sha256,
+    host_id_from_pk, is_valid_host_id, normalize_origin, prologue, sas_code, verify_noise_binding,
+    verify_pop, verify_register, verify_relay_token, x25519_public_key, Flags, Frame, HostIdentity,
+    Jwks, Msg2, NoiseError, NoiseInitiator, NoiseResponder, NoiseTransport, Op, PairingLink,
+    RelayClaims,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -30,6 +31,16 @@ struct Vectors {
     #[serde(default)]
     origin_invalid: Vec<String>,
     frame: Vec<FrameVector>,
+    /// The sections below are defaulted like `noise_binding`: each test
+    /// fails on its own when its section is missing.
+    #[serde(default)]
+    frame_invalid: Vec<FrameInvalidVector>,
+    #[serde(default)]
+    b64u: Vec<B64uVector>,
+    #[serde(default)]
+    b64u_invalid: Vec<String>,
+    #[serde(default)]
+    host_id_invalid: Vec<String>,
     pop: Vec<PopVector>,
     register: Vec<RegisterVector>,
     /// Defaulted so the other sections still run against a vectors file
@@ -37,6 +48,10 @@ struct Vectors {
     /// fails on its own.
     #[serde(default)]
     noise_binding: Vec<NoiseBindingVector>,
+    #[serde(default)]
+    noise_binding_invalid: Vec<NoiseBindingInvalidVector>,
+    #[serde(default)]
+    x25519_low_order: Vec<String>,
     pairing_link: Vec<PairingLinkVector>,
     jws: Vec<JwsVector>,
     noise: Vec<NoiseVector>,
@@ -81,6 +96,18 @@ struct FrameVector {
 }
 
 #[derive(Deserialize)]
+struct FrameInvalidVector {
+    name: String,
+    plaintext: String,
+}
+
+#[derive(Deserialize)]
+struct B64uVector {
+    text: String,
+    hex: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PopVector {
     ed25519_seed: String,
@@ -104,6 +131,16 @@ struct RegisterVector {
 #[serde(rename_all = "camelCase")]
 struct NoiseBindingVector {
     ed25519_seed: String,
+    host_noise_pk: String,
+    sig: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoiseBindingInvalidVector {
+    name: String,
+    host_id: String,
+    host_pk: String,
     host_noise_pk: String,
     sig: String,
 }
@@ -173,10 +210,37 @@ fn unhex32(text: &str) -> [u8; 32] {
 
 #[test]
 fn host_id_vectors() {
-    let vectors = load().host_id;
-    assert!(!vectors.is_empty());
-    for v in vectors {
+    let all = load();
+    assert!(!all.host_id.is_empty());
+    for v in all.host_id {
         assert_eq!(host_id_from_pk(&unhex32(&v.ed25519_pk)), v.host_id);
+        assert!(is_valid_host_id(&v.host_id), "{}", v.host_id);
+    }
+    assert!(
+        !all.host_id_invalid.is_empty(),
+        "hostIdInvalid section missing"
+    );
+    for text in &all.host_id_invalid {
+        assert!(!is_valid_host_id(text), "{text:?} should be rejected");
+    }
+}
+
+#[test]
+fn b64u_vectors() {
+    let all = load();
+    assert!(!all.b64u.is_empty(), "b64u section missing");
+    for v in &all.b64u {
+        assert_eq!(
+            b64u_decode(&v.text).map(hex::encode).as_deref(),
+            Ok(v.hex.as_str()),
+            "{:?}",
+            v.text
+        );
+        assert_eq!(b64u_encode(unhex(&v.hex)), v.text);
+    }
+    assert!(!all.b64u_invalid.is_empty(), "b64uInvalid section missing");
+    for text in &all.b64u_invalid {
+        assert!(b64u_decode(text).is_err(), "{text:?} should be rejected");
     }
 }
 
@@ -233,6 +297,19 @@ fn frame_vectors() {
 }
 
 #[test]
+fn frame_invalid_vectors() {
+    let vectors = load().frame_invalid;
+    assert!(!vectors.is_empty(), "frameInvalid section missing");
+    for v in vectors {
+        assert!(
+            decode_frame(&unhex(&v.plaintext)).is_err(),
+            "{} should be rejected",
+            v.name
+        );
+    }
+}
+
+#[test]
 fn pop_vectors() {
     let vectors = load().pop;
     assert!(!vectors.is_empty());
@@ -282,6 +359,59 @@ fn noise_binding_vectors() {
             &noise_pk,
             &sig
         ));
+    }
+}
+
+#[test]
+fn noise_binding_invalid_vectors() {
+    let vectors = load().noise_binding_invalid;
+    assert!(!vectors.is_empty(), "noiseBindingInvalid section missing");
+    for v in vectors {
+        let host_pk = unhex32(&v.host_pk);
+        let noise_pk = unhex32(&v.host_noise_pk);
+        // A signature of the wrong length never decodes as `noiseSig`.
+        let accepted = <[u8; 64]>::try_from(unhex(&v.sig).as_slice()).is_ok_and(|sig| {
+            verify_noise_binding(&host_pk, &noise_pk, &sig)
+                && host_id_from_pk(&host_pk) == v.host_id
+        });
+        assert!(!accepted, "{} should be rejected", v.name);
+    }
+}
+
+#[test]
+fn x25519_low_order_vectors() {
+    let all = load();
+    assert!(
+        !all.x25519_low_order.is_empty(),
+        "x25519LowOrder section missing"
+    );
+    let v = all.noise.first().expect("a noise vector");
+    let init_static = unhex32(&v.init_static_priv);
+    let psk = v.psk.as_deref().map(unhex32);
+    for point in &all.x25519_low_order {
+        let bad = unhex32(point);
+        // Given to a Device as the Host's key.
+        assert!(
+            matches!(
+                NoiseInitiator::resume(&init_static, &bad, &prologue("h", "c")),
+                Err(NoiseError::LowOrderKey)
+            ),
+            "{point}"
+        );
+        // As the Device's ephemeral key, which leads msg1 in the clear.
+        let mut resp = NoiseResponder::with_fixed_ephemeral_for_testing_only(
+            &unhex32(&v.resp_static_priv),
+            psk.as_ref(),
+            &unhex(&v.prologue),
+            &unhex32(&v.resp_ephemeral_priv),
+        )
+        .unwrap();
+        let mut msg1 = unhex(&v.msg1);
+        msg1[..32].copy_from_slice(&bad);
+        assert!(
+            matches!(resp.read_msg1(&msg1), Err(NoiseError::LowOrderKey)),
+            "{point}"
+        );
     }
 }
 

@@ -2,7 +2,7 @@
  * Which pairing links this page accepts (pure helpers).
  *
  * On SpaceRing every computer has its own page address,
- * `https://<hostId>.<region>.relay.spacering.net`, and everything this
+ * `https://<hostId>.<region>.relay.codeg.app`, and everything this
  * browser keeps for that computer (device key, pairing, worker, push
  * subscription) lives under it. A link for another computer must not be
  * accepted there: it would replace the pairing, and that computer's App

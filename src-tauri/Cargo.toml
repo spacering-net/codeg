@@ -353,7 +353,8 @@ futures = "0.3"
 futures-lite = "2"
 # gzip/brotli: send Accept-Encoding and transparently decompress on the
 # remote-workspace proxy path, matching the server's CompressionLayer.
-reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
+# socks: a SOCKS5 system proxy also carries the relay probes (`relay::link::probe`).
+reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli", "socks"] }
 flate2 = "1"
 bzip2 = "0.5"
 # DeepSeek Harness session logs (`~/.dsh/sessions/**/session.jsonl.zstd`) are a
@@ -408,7 +409,9 @@ tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 # Eyeballs included — see `remote_proxy::connect_remote_ws`.
 # `server`/`service`/`http1`: the relay tunnel serves the app router over an
 # in-memory pipe to bridge WebSocket upgrades (`relay::tunnel::ws`).
-hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "server", "service", "http1"] }
+# `client-proxy-system`: the relay link dials through the system proxy with
+# the same matcher reqwest uses (`relay::link::proxy`).
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy-system", "tokio", "server", "service", "http1"] }
 # Already in the graph via reqwest; named so the Harness catalog client can
 # tell a pooled connection the server closed under a request
 # (`hyper::Error::is_incomplete_message`) from any other failure, and send

@@ -7,7 +7,11 @@
  * tunnel is ready, and the hello listener is installed before that, so the
  * App's first request and first hello always find everything in place.
  */
-import { APP_FRAME_NAME, AppBridge } from "../app-bridge/bridge.ts"
+import {
+  APP_FRAME_NAME,
+  AppBridge,
+  announceTunnelReady,
+} from "../app-bridge/bridge.ts"
 import type { Translate } from "../i18n/index.ts"
 import { normalizeOrigin } from "../proto/codec.ts"
 import {
@@ -17,6 +21,7 @@ import {
   type PairingLinkPayload,
 } from "../proto/pairing.ts"
 import { PAIR_APPROVAL_TIMEOUT_MS } from "../proto/wire.ts"
+import { isStoragePersistent } from "../store/db.ts"
 import {
   forgetHost,
   loadHost,
@@ -32,6 +37,11 @@ import {
   saveDeviceName,
 } from "../store/meta.ts"
 import { ensurePersisted } from "../store/persist.ts"
+import {
+  PUSH_RESYNC_CHANNEL,
+  clearPushResync,
+  pushResyncMark,
+} from "../store/push-resync.ts"
 import { SWITCHED_PATH } from "../sw/protocol.ts"
 import {
   pair,
@@ -66,6 +76,12 @@ import {
   pageHostId,
   pastedPairingFragment,
 } from "./pairing-link.ts"
+import {
+  browserPushManager,
+  pushResyncDelay,
+  resyncPush,
+  tunnelCall,
+} from "./push-resync.ts"
 import {
   SwLink,
   setFlag,
@@ -122,6 +138,16 @@ export interface ControllerEnv {
   copyText(text: string): Promise<boolean>
   /** The clock, in milliseconds. */
   now(): number
+  /** False when pairings only last as long as the page (no IndexedDB). */
+  storagePersistent(): Promise<boolean>
+  /** Calls `onChange` whenever the worker saw the push subscription change. */
+  listenPushResync(onChange: () => void): void
+}
+
+function listenPushResync(onChange: () => void): void {
+  if (typeof BroadcastChannel === "undefined") return
+  const channel = new BroadcastChannel(PUSH_RESYNC_CHANNEL)
+  channel.onmessage = () => onChange()
 }
 
 const browserEnv: ControllerEnv = {
@@ -131,6 +157,8 @@ const browserEnv: ControllerEnv = {
   offersInstall: () => offersInstall(currentPlatform()),
   copyText,
   now: () => Date.now(),
+  storagePersistent: () => isStoragePersistent(),
+  listenPushResync,
 }
 
 function pageVisible(): boolean {
@@ -164,6 +192,15 @@ export class ShellController {
   private offlineSince: number | null = null
   /** That has lasted `HOST_OFFLINE_HINT_MS`: the hint is shown. */
   private offlineHint = false
+  /** The pairing is kept in memory only: a reload loses it. */
+  private storageVolatile = false
+  /** A push subscription report is under way (`push-resync.ts`). */
+  private pushResyncing = false
+  /** The last report could not reach the computer: it is tried again. */
+  private pushResyncDue = false
+  /** Reports in a row that could not reach the computer. */
+  private pushResyncFailures = 0
+  private pushResyncTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(view: ShellView, t: Translate, env: Partial<ControllerEnv> = {}) {
     this.view = view
@@ -238,7 +275,15 @@ export class ShellController {
     }
     if (location.pathname !== "/") history.replaceState(null, "", "/")
     this.listen()
+    document.addEventListener("visibilitychange", () => {
+      // A report waiting to be retried waits while nobody looks.
+      if (pageVisible()) this.schedulePushResync()
+      else this.clearPushResyncTimer()
+    })
 
+    // Said before pairing, while the user can still choose another browser.
+    const persistent = await this.env.storagePersistent().catch(() => true)
+    this.storageVolatile = !persistent
     this.record = await loadHost().catch(() => null)
     applyHostName(this.record?.hostName ?? null)
     if (fragment !== null) {
@@ -273,7 +318,12 @@ export class ShellController {
       probe()
       this.wake()
     })
-    window.addEventListener("pagehide", () => this.fetches.abortAll())
+    window.addEventListener("pagehide", () => {
+      this.fetches.abortAll()
+      // Long App calls over the port: reset in the tunnel, not left running.
+      this.bridge.abortRequests()
+    })
+    this.env.listenPushResync(() => this.resyncPush())
     document.addEventListener("visibilitychange", () => {
       const visible = pageVisible()
       setPageVisible(visible)
@@ -342,6 +392,7 @@ export class ShellController {
       kind: "pair-form",
       hostName: payload.name || this.t("common.computer"),
       deviceName,
+      storageVolatile: this.storageVolatile,
       install: this.installOffer(link),
       onSubmit: (name) => void this.runPairing(payload, name, replaces),
       onCancel: () => this.showLanding(),
@@ -634,16 +685,25 @@ export class ShellController {
     return { text: this.bannerText(), actions, note }
   }
 
-  /** `capMs`: the failure asks for a shorter delay (see `retryCap`). */
+  /**
+   * `capMs`: the failure asks for a shorter delay (see `retryCap`). A hidden
+   * page waits for `wake()` instead: background tabs retrying forever keep
+   * the relay busy and, on a small plan, take the connections the visible
+   * one needs.
+   */
   private scheduleRetry(kind: ShellErrorKind, capMs: number | null): void {
     this.lastFailure = kind
     this.clearRetry()
-    const delay = Math.min(backoffDelay(this.retryCount), capMs ?? Infinity)
-    this.retryCount += 1
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null
-      void this.connect()
-    }, delay)
+    if (pageVisible()) {
+      const backoff = backoffDelay(this.retryCount, Math.random, kind)
+      const delay = Math.min(backoff, capMs ?? Infinity)
+      this.retryCount += 1
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null
+        // Hidden meanwhile: `wake()` retries once the page is back.
+        if (pageVisible()) void this.connect()
+      }, delay)
+    }
     this.phase = "retrying"
     if (this.frame) {
       this.view.setBanner(this.retryBanner(true))
@@ -659,6 +719,7 @@ export class ShellController {
     void this.connect()
   }
 
+  /** Retries at once if the page is waiting to (see `scheduleRetry`). */
   private wake(): void {
     if (this.phase !== "retrying" || this.tunnel || this.attempt) return
     this.retryNow()
@@ -670,6 +731,10 @@ export class ShellController {
         return this.t("banner.hostOffline")
       case "unreachable":
         return this.t("banner.unreachable")
+      case "over_limit":
+        return this.t("banner.overLimit")
+      case "rate_limited":
+        return this.t("banner.rateLimited")
       default:
         return this.t("banner.reconnecting")
     }
@@ -718,6 +783,60 @@ export class ShellController {
     }
     // A notification tapped while reconnecting waited for this.
     this.bridge.tunnelReady()
+    // The App reconnects its own connections now instead of at its next
+    // backoff step.
+    announceTunnelReady()
+    this.resyncPush()
+  }
+
+  /**
+   * Tells the computer about a push subscription the browser replaced, if
+   * the worker saw that happen (`push-resync.ts`). Runs on every ready
+   * tunnel, when the worker reports a change while one is up, and again
+   * later when the computer did not answer (`schedulePushResync`).
+   */
+  private resyncPush(): void {
+    const tunnel = this.tunnel
+    if (!tunnel || this.phase !== "app" || this.pushResyncing) return
+    this.clearPushResyncTimer()
+    this.pushResyncing = true
+    void resyncPush({
+      mark: pushResyncMark,
+      clear: clearPushResync,
+      call: (command, args) => tunnelCall(tunnel, command, args),
+      pushManager: browserPushManager,
+    }).then((outcome) => {
+      this.pushResyncing = false
+      if (outcome === "retry") {
+        this.pushResyncDue = true
+        this.schedulePushResync()
+      } else {
+        this.pushResyncDue = false
+        this.pushResyncFailures = 0
+      }
+    })
+  }
+
+  /**
+   * Retries a report the computer did not answer (`pushResyncDelay`), only
+   * while the tunnel is up and the page visible: a lost tunnel retries on
+   * its next ready, a hidden page once it is shown again.
+   */
+  private schedulePushResync(): void {
+    this.clearPushResyncTimer()
+    if (!this.pushResyncDue || this.pushResyncing) return
+    if (!this.tunnel || this.phase !== "app" || !pageVisible()) return
+    const delay = pushResyncDelay(this.pushResyncFailures)
+    this.pushResyncFailures += 1
+    this.pushResyncTimer = setTimeout(() => {
+      this.pushResyncTimer = null
+      if (pageVisible()) this.resyncPush()
+    }, delay)
+  }
+
+  private clearPushResyncTimer(): void {
+    if (this.pushResyncTimer !== null) clearTimeout(this.pushResyncTimer)
+    this.pushResyncTimer = null
   }
 
   private renameStoredHost(record: HostRecord): void {
@@ -748,6 +867,8 @@ export class ShellController {
   private onTunnelClosed(tunnel: Tunnel): void {
     if (this.tunnel !== tunnel) return
     this.tunnel = null
+    // A report waiting to be retried goes again on the next ready.
+    this.clearPushResyncTimer()
     this.bridge.tunnelLost()
     this.fetches.abortAll()
     const bye = this.byeReason
@@ -771,12 +892,14 @@ export class ShellController {
     this.lastFailure = null
     this.phase = "retrying"
     this.view.setBanner({ text: this.bannerText(), actions: [] })
+    // A hidden page reconnects when it is shown again (`wake()`).
+    if (!pageVisible()) return
     if (bye === null) {
       void this.connect()
     } else {
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null
-        void this.connect()
+        if (pageVisible()) void this.connect()
       }, BYE_RETRY_DELAY_MS)
     }
   }
@@ -786,6 +909,7 @@ export class ShellController {
     this.attempt?.abort()
     this.attempt = null
     this.clearRetry()
+    this.clearPushResyncTimer()
     const tunnel = this.tunnel
     this.tunnel = null
     tunnel?.close()
@@ -868,6 +992,10 @@ export class ShellController {
     this.view.show({
       kind: "landing",
       storedHostName: this.record ? this.record.hostName : null,
+      storageVolatile: this.storageVolatile,
+      // Safari in an iOS tab: its storage goes after 7 days unused, a Home
+      // Screen app's stays.
+      install: this.env.offersInstall(),
       onConnectStored: () => this.reconnectStored(),
       onPaste: (link) => this.onPaste(link),
     })

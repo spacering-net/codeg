@@ -10,7 +10,7 @@ import {
   verifyRelayToken,
   type Jwks,
 } from "./jws.ts"
-import { generateEd25519, type Ed25519KeyPair } from "./keys.ts"
+import { ed25519Sign, generateEd25519, type Ed25519KeyPair } from "./keys.ts"
 import type { JsonObject } from "./wire.ts"
 
 const ISSUER = "https://spacering.net"
@@ -41,8 +41,10 @@ function header(extra: JsonObject = {}): JsonObject {
 const REJECTIONS: [string, JsonObject, JsonObject, string][] = [
   ["alg none", header({ alg: "none" }), {}, "bad_header"],
   ["missing kid", { alg: "EdDSA", typ: "JWT" }, {}, "bad_header"],
+  ["empty kid", header({ kid: "" }), {}, "bad_header"],
   ["crit", header({ crit: ["exp"] }), {}, "bad_header"],
   ["typ", header({ typ: "JOSE+JSON" }), {}, "bad_header"],
+  ["non-string typ", header({ typ: 1 }), {}, "bad_header"],
   ["unknown kid", header({ kid: "k2" }), {}, "unknown_kid"],
   ["wrong issuer", header(), { iss: "https://x.example" }, "bad_issuer"],
   ["wrong audience", header(), { aud: "other" }, "bad_audience"],
@@ -77,6 +79,8 @@ const REJECTIONS: [string, JsonObject, JsonObject, string][] = [
   ],
   ["missing lim", header(), { lim: null }, "bad_claims"],
   ["long lifetime", header(), { exp: IAT + 21_601 }, "lifetime"],
+  ["exp equal to iat", header(), { exp: IAT }, "bad_claims"],
+  ["exp before iat", header(), { exp: IAT - 1 }, "bad_claims"],
 ]
 
 describe("relay token verification", () => {
@@ -100,6 +104,13 @@ describe("relay token verification", () => {
     const token = await signJws(header(), claims, key.privateKey)
     const result = await verifyRelayToken(token, jwks, ISSUER, IAT + 10)
     expect(result).toEqual({ ok: true, claims })
+  })
+
+  it.each(["jwt", "Jwt"])("accepts typ %s", async (typ) => {
+    const { key, jwks } = await setup()
+    const token = await signJws(header({ typ }), CLAIMS, key.privateKey)
+    const result = await verifyRelayToken(token, jwks, ISSUER, IAT + 10)
+    expect(result.ok).toBe(true)
   })
 
   it("applies 60 s of skew on both ends", async () => {
@@ -138,5 +149,26 @@ describe("relay token verification", () => {
     for (const bad of ["", "a.b", "a.b.c.d", `${h}.!!.${s}`, `${h}.e30.x=`]) {
       expect(await verify(bad)).toEqual({ ok: false, error: "malformed" })
     }
+    // Padding on any segment, even under a valid signature.
+    expect(await verify(`${token}=`)).toEqual({
+      ok: false,
+      error: "malformed",
+    })
+    const c = token.split(".")[1]
+    for (const input of [`${h}=.${c}`, `${h}.${c}=`]) {
+      const sig = await ed25519Sign(key.privateKey, utf8Encode(input))
+      expect(await verify(`${input}.${b64uEncode(sig)}`)).toEqual({
+        ok: false,
+        error: "malformed",
+      })
+    }
+    // Over 8192 characters, whatever the content.
+    const long = await signJws(
+      header(),
+      { ...CLAIMS, pad: "x".repeat(7000) },
+      key.privateKey
+    )
+    expect(long.length).toBeGreaterThan(8192)
+    expect(await verify(long)).toEqual({ ok: false, error: "malformed" })
   })
 })

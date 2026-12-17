@@ -11,8 +11,13 @@
 // on if that is what the sign-in was for. A sign-in that ends without an
 // account (declined, expired) is said and forgotten.
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
+
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+} from "@/components/remote-access/shared-token-confirm"
 
 import { getSrnInstanceAccount } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
@@ -32,7 +37,11 @@ import { useSrnProblemText } from "@/lib/srn-account/use-srn-problem-text"
 
 import { useLooseT } from "./parts"
 import { isRegionUnsetError } from "./region-text"
-import { relayCommandErrorMessage, srnLinkOf } from "./relay-text"
+import {
+  relayCommandErrorMessage,
+  srnEnableErrorMessage,
+  srnLinkOf,
+} from "./relay-text"
 
 export interface SrnSwitchController {
   /** A switch call in flight. */
@@ -50,6 +59,9 @@ export interface SrnSwitchController {
    * on the web the sign-in tab is opened inside it.
    */
   signIn: (enable?: boolean) => void
+  /** Asks a browser signed in as a device for the access token, when the
+   *  server wants it for these calls; render it once. */
+  tokenDialog: ReactNode
 }
 
 export function useSrnSwitch(
@@ -61,6 +73,8 @@ export function useSrnSwitch(
   const [busy, setBusy] = useState(false)
   const [choosingRegion, setChoosingRegion] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
+  const tokenConfirm = useSharedTokenConfirm()
+  const { run: confirmed } = tokenConfirm
   /** Turn SpaceRing on once the sign-in under way lands. */
   const enableAfterRef = useRef(false)
   /** The desktop's waiting sign-in, to open its page again on a second
@@ -83,17 +97,19 @@ export function useSrnSwitch(
       }
       setBusy(true)
       try {
-        await setRelaySrnEnabled(enabled)
+        await confirmed((...o) => setRelaySrnEnabled(enabled, ...o))
       } catch (e) {
         // The status read here may predate the region being forgotten.
+        if (isSharedTokenCancel(e)) return
         if (enabled && isRegionUnsetError(e)) setChoosingRegion(true)
+        else if (enabled) toast.error(srnEnableErrorMessage(e, lt))
         else toast.error(relayCommandErrorMessage(e, lt))
       } finally {
         if (aliveRef.current) setBusy(false)
         void refresh()
       }
     },
-    [status, refresh, lt]
+    [status, refresh, lt, confirmed]
   )
 
   const endSignIn = useCallback(() => {
@@ -110,7 +126,7 @@ export function useSrnSwitch(
       const call =
         pending?.status === "pending"
           ? reopenInstanceSignIn(pending)
-          : startInstanceSignIn()
+          : confirmed((...o) => startInstanceSignIn(...o))
       call
         .then((next) => {
           if (next) pendingRef.current = next
@@ -118,10 +134,11 @@ export function useSrnSwitch(
         .catch((error: unknown) => {
           if (!aliveRef.current) return
           endSignIn()
+          if (isSharedTokenCancel(error)) return
           toast.error(say(srnProblemOf(error)))
         })
     },
-    [endSignIn, say]
+    [endSignIn, say, confirmed]
   )
 
   // While a sign-in waits: every change of the account re-reads the relay
@@ -188,5 +205,6 @@ export function useSrnSwitch(
     setChoosingRegion,
     setEnabled,
     signIn,
+    tokenDialog: tokenConfirm.dialog,
   }
 }

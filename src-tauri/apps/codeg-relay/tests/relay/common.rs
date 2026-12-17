@@ -80,6 +80,25 @@ pub async fn connect_with_headers(
     ws
 }
 
+/// A WebSocket the relay refuses before the upgrade: the HTTP status.
+pub async fn connect_refused(
+    relay: &LocalRelay,
+    path: &str,
+    headers: &[(&'static str, &str)],
+) -> u16 {
+    let mut request = relay.ws_url(path).into_client_request().expect("request");
+    for (name, value) in headers {
+        request
+            .headers_mut()
+            .insert(*name, HeaderValue::from_str(value).expect("header value"));
+    }
+    match connect_async(request).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response.status().as_u16(),
+        Err(other) => panic!("expected an HTTP refusal, got {other:?}"),
+        Ok(_) => panic!("expected an HTTP refusal of {path}, got an upgrade"),
+    }
+}
+
 pub async fn send<T: Serialize>(ws: &mut Ws, value: &T) {
     let text = serde_json::to_string(value).expect("json");
     ws.send(Message::text(text)).await.expect("send");
@@ -408,32 +427,23 @@ pub async fn splice_pairing(relay: &LocalRelay, host: &mut Host) -> (Ws, Ws, Str
     (device, data, open.conn_id)
 }
 
-/// Waits until the relay counts `n` Hosts online.
-pub async fn wait_hosts_online(relay: &LocalRelay, n: usize) {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client");
-    let want = format!("codeg_relay_hosts_online {n}\n");
+/// Waits until the relay's metrics contain `line` (a whole line).
+pub async fn wait_metric(relay: &LocalRelay, line: &str) {
+    let want = format!("{line}\n");
     let deadline = tokio::time::Instant::now() + STEP;
     loop {
-        let text = client
-            .get(relay.http_url("/metrics"))
-            .send()
-            .await
-            .expect("metrics")
-            .text()
-            .await
-            .expect("body");
+        let text = relay.relay().render_metrics();
         if text.contains(&want) {
             return;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never {n} hosts online: {text}"
-        );
+        assert!(tokio::time::Instant::now() < deadline, "never {line}: {text}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Waits until the relay counts `n` Hosts online.
+pub async fn wait_hosts_online(relay: &LocalRelay, n: usize) {
+    wait_metric(relay, &format!("codeg_relay_hosts_online {n}")).await;
 }
 
 /// Closes a client socket cleanly.

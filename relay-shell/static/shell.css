@@ -215,6 +215,27 @@ input {
   font-size: 12.5px;
 }
 
+/* A limit of this browser the user should know before relying on it. */
+.card-warning {
+  width: 100%;
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 13px;
+  text-align: start;
+}
+
+.card-warning .icon-sm {
+  flex: none;
+  margin-block-start: 2px;
+}
+
 .card-foot {
   margin: 28px 0 0;
   display: flex;

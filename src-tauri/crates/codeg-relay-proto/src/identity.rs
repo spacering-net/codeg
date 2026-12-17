@@ -13,6 +13,7 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use zeroize::Zeroize;
 
 use crate::codec::host_id_from_pk;
 use crate::consts::{NOISE_BINDING_CONTEXT, POP_CONTEXT, REGISTER_CONTEXT};
@@ -31,11 +32,19 @@ pub enum IdentityError {
     X25519,
 }
 
+/// The secret halves are wiped when an identity is dropped (`SigningKey`
+/// does so itself).
 #[derive(Clone)]
 pub struct HostIdentity {
     signing: SigningKey,
     noise_private: [u8; 32],
     noise_public: [u8; 32],
+}
+
+impl Drop for HostIdentity {
+    fn drop(&mut self) {
+        self.noise_private.zeroize();
+    }
 }
 
 impl std::fmt::Debug for HostIdentity {
@@ -53,19 +62,28 @@ impl HostIdentity {
         let mut noise_private = [0u8; 32];
         OsRng.fill_bytes(&mut seed);
         OsRng.fill_bytes(&mut noise_private);
-        Self::from_parts(seed, noise_private)
+        let identity = Self::from_parts(seed, noise_private);
+        seed.zeroize();
+        noise_private.zeroize();
+        identity
     }
 
+    /// The by-value copies of both secrets are wiped on every return path.
     pub fn from_parts(
-        ed25519_seed: [u8; 32],
-        noise_private: [u8; 32],
+        mut ed25519_seed: [u8; 32],
+        mut noise_private: [u8; 32],
     ) -> Result<Self, IdentityError> {
-        let noise_public = x25519_public_key(&noise_private).map_err(|_| IdentityError::X25519)?;
-        Ok(HostIdentity {
-            signing: SigningKey::from_bytes(&ed25519_seed),
-            noise_private,
-            noise_public,
-        })
+        let identity = match x25519_public_key(&noise_private) {
+            Ok(noise_public) => Ok(HostIdentity {
+                signing: SigningKey::from_bytes(&ed25519_seed),
+                noise_private,
+                noise_public,
+            }),
+            Err(_) => Err(IdentityError::X25519),
+        };
+        ed25519_seed.zeroize();
+        noise_private.zeroize();
+        identity
     }
 
     /// See the module documentation for the layout.
@@ -88,7 +106,10 @@ impl HostIdentity {
         seed.copy_from_slice(&bytes[1..33]);
         let mut noise_private = [0u8; 32];
         noise_private.copy_from_slice(&bytes[33..65]);
-        Self::from_parts(seed, noise_private)
+        let identity = Self::from_parts(seed, noise_private);
+        seed.zeroize();
+        noise_private.zeroize();
+        identity
     }
 
     /// `base32lower(SHA-256(ed25519_pk)[0..16])`.

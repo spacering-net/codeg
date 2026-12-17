@@ -40,8 +40,9 @@ pub const RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 pub const TOUCH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How often unused hours are counted and long-unused devices removed.
 pub const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// More cached lookups than this and the expired ones are dropped: a client
-/// trying made-up tokens must not grow the cache without bound.
+/// More cached lookups than this and the expired ones are dropped. Only
+/// tokens that found a device are cached (a client trying made-up tokens
+/// adds nothing), so this is a backstop; past it even live entries go.
 const AUTH_CACHE_PRUNE_AT: usize = 4096;
 
 /// Whether `token` has the shape of a device token.
@@ -72,7 +73,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Clone, Copy)]
 struct CachedLookup {
-    device: Option<i32>,
+    device: i32,
     at: Instant,
 }
 
@@ -157,12 +158,17 @@ impl DirectDevices {
         }
         let hash = token_hash(token);
         let device = match self.cached(&hash, now) {
-            Some(device) => device,
+            Some(id) => Some(id),
             None => {
                 let device = direct_device_service::find_direct_device_by_token_hash(db, &hash)
                     .await?
                     .map(|device| device.id);
-                self.cache_put(hash, device, now);
+                // A miss is not remembered: made-up tokens would otherwise
+                // fill the cache, and an unknown token costs one indexed
+                // lookup either way.
+                if let Some(id) = device {
+                    self.cache_put(hash, id, now);
+                }
                 device
             }
         };
@@ -185,18 +191,26 @@ impl DirectDevices {
         Ok(Some(id))
     }
 
-    fn cached(&self, hash: &str, now: Instant) -> Option<Option<i32>> {
+    fn cached(&self, hash: &str, now: Instant) -> Option<i32> {
         let cache = lock(&self.cache);
         let hit = cache.get(hash)?;
         (now.saturating_duration_since(hit.at) < AUTH_CACHE_TTL).then_some(hit.device)
     }
 
-    fn cache_put(&self, hash: String, device: Option<i32>, now: Instant) {
+    fn cache_put(&self, hash: String, device: i32, now: Instant) {
         let mut cache = lock(&self.cache);
         if cache.len() >= AUTH_CACHE_PRUNE_AT {
             cache.retain(|_, hit| now.saturating_duration_since(hit.at) < AUTH_CACHE_TTL);
+            if cache.len() >= AUTH_CACHE_PRUNE_AT {
+                cache.clear();
+            }
         }
         cache.insert(hash, CachedLookup { device, at: now });
+    }
+
+    #[cfg(test)]
+    fn cached_lookups(&self) -> usize {
+        lock(&self.cache).len()
     }
 
     /// Whether `last_seen_at` of `id` is due for a write; if so, the write
@@ -222,7 +236,7 @@ impl DirectDevices {
     /// Drops what this process remembers of device `id`'s token, so its
     /// next request is looked up afresh.
     pub fn forget_device(&self, id: i32) {
-        lock(&self.cache).retain(|_, hit| hit.device != Some(id));
+        lock(&self.cache).retain(|_, hit| hit.device != id);
         lock(&self.seen).remove(&id);
     }
 
@@ -543,6 +557,50 @@ mod tests {
         assert_eq!(
             registry.authenticate(&db.conn, "shared").await.unwrap(),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_tokens_are_not_cached() {
+        let db = fresh_in_memory_db().await;
+        let (id, token) = add_device(&db.conn, "Phone").await;
+        let registry = DirectDevices::new();
+        for _ in 0..50 {
+            assert_eq!(
+                registry
+                    .authenticate(&db.conn, &new_device_token())
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+        assert_eq!(registry.cached_lookups(), 0);
+        assert_eq!(
+            registry.authenticate(&db.conn, &token).await.unwrap(),
+            Some(id)
+        );
+        assert_eq!(registry.cached_lookups(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_token_registered_after_a_miss_works_at_once() {
+        let db = fresh_in_memory_db().await;
+        let registry = DirectDevices::new();
+        let token = new_device_token();
+        assert_eq!(registry.authenticate(&db.conn, &token).await.unwrap(), None);
+        let device = direct_device_service::insert_direct_device(
+            &db.conn,
+            NewDirectDevice {
+                name: "Late".into(),
+                user_agent: "UA".into(),
+                token_hash: token_hash(&token),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            registry.authenticate(&db.conn, &token).await.unwrap(),
+            Some(device.id)
         );
     }
 

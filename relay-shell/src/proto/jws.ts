@@ -19,6 +19,8 @@ export const RELAY_TOKEN_AUDIENCE = "codeg-relay"
 export const RELAY_TOKEN_SKEW = 60
 /** Longest accepted `exp - iat`, seconds. */
 export const RELAY_TOKEN_MAX_LIFETIME = 21_600
+/** Longest token parsed at all, characters. */
+export const RELAY_TOKEN_MAX_LEN = 8192
 
 export interface Jwk {
   kty: string
@@ -57,13 +59,14 @@ export interface RelayClaims {
 }
 
 /**
- * Failure reasons, checked in this order: `malformed` (not three b64u parts
- * of JSON objects), `bad_header` (alg ≠ EdDSA, missing kid, `crit`, typ other
- * than JWT), `unknown_kid`, `bad_signature`, `bad_claims` (missing or
- * mistyped claims, `aud` not a single string, `sub` not a canonical decimal
- * u64, `hid` not a host id), `bad_issuer`, `bad_audience`, `lifetime`
- * (`exp - iat > 21600`), `not_yet_valid` (`now < iat - 60`), `expired`
- * (`now >= exp + 60`).
+ * Failure reasons, checked in this order: `malformed` (longer than 8192
+ * characters, or not three b64u parts with JSON objects for header and
+ * claims), `bad_header` (alg ≠ EdDSA, missing or empty kid, `crit`, typ other
+ * than JWT in any letter case), `unknown_kid`, `bad_signature`, `bad_claims`
+ * (missing or mistyped claims, `aud` not a single string, `sub` not a
+ * canonical decimal u64, `hid` not a host id), `bad_issuer`, `bad_audience`,
+ * `bad_claims` again for `exp <= iat`, `lifetime` (`exp - iat > 21600`),
+ * `not_yet_valid` (`now < iat - 60`), `expired` (`now >= exp + 60`).
  */
 export type JwsError =
   | "malformed"
@@ -90,8 +93,17 @@ function decodeJsonPart(part: string): JsonObject | null {
   }
 }
 
+/**
+ * An integer claim in 0..=2^53-1, the range the Rust verifier accepts too
+ * (`iat`, `exp`, `lim.bps`).
+ */
 function isUint(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+}
+
+/** `lim.hosts`, `lim.devices` and `lim.conns` are u32 on the relay. */
+function isU32(v: unknown): v is number {
+  return isUint(v) && v <= 0xffffffff
 }
 
 const U64_MAX = BigInt("18446744073709551615")
@@ -119,7 +131,7 @@ function parseClaims(o: JsonObject): RelayClaims | null {
     return null
   }
   const { hosts, devices, conns, bps } = lim
-  if (!isUint(hosts) || !isUint(devices) || !isUint(conns) || !isUint(bps)) {
+  if (!isU32(hosts) || !isU32(devices) || !isU32(conns) || !isUint(bps)) {
     return null
   }
   return {
@@ -151,6 +163,7 @@ export async function verifyRelayToken(
   now: number
 ): Promise<JwsVerifyResult> {
   const fail = (error: JwsError): JwsVerifyResult => ({ ok: false, error })
+  if (token.length > RELAY_TOKEN_MAX_LEN) return fail("malformed")
   const parts = token.split(".")
   if (parts.length !== 3) return fail("malformed")
   const [headerB64, claimsB64, sigB64] = parts
@@ -169,7 +182,10 @@ export async function verifyRelayToken(
     return fail("bad_header")
   }
   if ("crit" in header) return fail("bad_header")
-  if (header.typ !== undefined && header.typ !== "JWT") {
+  if (
+    header.typ !== undefined &&
+    (typeof header.typ !== "string" || header.typ.toUpperCase() !== "JWT")
+  ) {
     return fail("bad_header")
   }
 
@@ -194,6 +210,7 @@ export async function verifyRelayToken(
   if (!claims) return fail("bad_claims")
   if (claims.iss !== issuer) return fail("bad_issuer")
   if (claims.aud !== RELAY_TOKEN_AUDIENCE) return fail("bad_audience")
+  if (claims.exp <= claims.iat) return fail("bad_claims")
   if (claims.exp - claims.iat > RELAY_TOKEN_MAX_LIFETIME) {
     return fail("lifetime")
   }

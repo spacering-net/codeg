@@ -100,7 +100,21 @@ export interface CallOptions {
    * (their calls hold no browser connection).
    */
   signal?: AbortSignal
+  /**
+   * The credential for this one request instead of the browser's own: the
+   * shared access token a person typed to confirm an action a device token
+   * may not take (`shared_token_required`). Only this request's
+   * `Authorization` header carries it; it is never stored. A 401 then is
+   * the typed token's, not the session's: the call fails with the detail
+   * {@link AUTH_TOKEN_REJECTED_DETAIL} and the session stays as it is.
+   * WebTransport only; the Tauri and remote-desktop transports ignore it.
+   */
+  authToken?: string
 }
+
+/** The detail of a call made with {@link CallOptions.authToken} that the
+ *  server refused with 401: the typed token is not one it knows. */
+export const AUTH_TOKEN_REJECTED_DETAIL = "auth_token_rejected"
 
 export interface Transport {
   /**

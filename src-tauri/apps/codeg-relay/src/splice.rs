@@ -4,7 +4,8 @@
 //! paces them through the Host's bandwidth bucket. When one side closes,
 //! the other is closed with the same code if it is in 4000–4999, else 1001.
 //! Each direction runs in its own future so a slow reader on one side never
-//! stalls the other direction.
+//! stalls the other direction; a side that takes no frame for the write
+//! timeout (it stopped reading) ends the connection on both sides.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -33,6 +34,8 @@ enum PumpEnd {
     Violation,
     /// Writing to the destination failed.
     DestinationGone,
+    /// The destination took no frame within the write timeout.
+    DestinationStalled,
 }
 
 enum Outcome {
@@ -47,14 +50,22 @@ pub(crate) struct SpliceEnd {
     pub device_side: bool,
 }
 
-async fn pump(rx: &mut Rx, tx: &mut Tx, bucket: &TokenBucket, counter: &AtomicU64) -> PumpEnd {
+async fn pump(
+    rx: &mut Rx,
+    tx: &mut Tx,
+    bucket: &TokenBucket,
+    counter: &AtomicU64,
+    write_timeout: Duration,
+) -> PumpEnd {
     while let Some(item) = rx.next().await {
         match item {
             Ok(Message::Binary(bytes)) => {
                 let len = bytes.len() as u64;
                 bucket.take(len).await;
-                if tx.send(Message::Binary(bytes)).await.is_err() {
-                    return PumpEnd::DestinationGone;
+                match tokio::time::timeout(write_timeout, tx.send(Message::Binary(bytes))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return PumpEnd::DestinationGone,
+                    Err(_) => return PumpEnd::DestinationStalled,
                 }
                 counter.fetch_add(len, Ordering::Relaxed);
             }
@@ -102,33 +113,57 @@ async fn finish_side(tx: &mut Tx) {
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, tx.close()).await;
 }
 
-/// A text frame after splicing is a protocol error on both sides.
-async fn close_both(device_tx: &mut Tx, device_rx: &mut Rx, host_tx: &mut Tx, host_rx: &mut Rx) {
-    let reason = "text frame on a spliced connection";
+/// Closes both sides with the same code: a text frame after splicing is a
+/// protocol error on both, a side that stopped reading a timeout on both.
+async fn close_both(
+    device_tx: &mut Tx,
+    device_rx: &mut Rx,
+    host_tx: &mut Tx,
+    host_rx: &mut Rx,
+    code: u16,
+    reason: &str,
+) {
     tokio::join!(
-        close_side(device_tx, device_rx, close::PROTOCOL, reason),
-        close_side(host_tx, host_rx, close::PROTOCOL, reason),
+        close_side(device_tx, device_rx, code, reason),
+        close_side(host_tx, host_rx, code, reason),
     );
 }
+
+const VIOLATION: &str = "text frame on a spliced connection";
+const STALLED: &str = "peer stopped reading";
 
 pub(crate) struct Counters<'a> {
     pub up: &'a AtomicU64,
     pub down: &'a AtomicU64,
 }
 
-/// Forwards frames until either side ends or `kill` fires, then closes both.
+/// Forwards frames until either side ends, stops reading for
+/// `write_timeout`, or `kill` fires, then closes both.
 pub(crate) async fn splice(
     device: WebSocket,
     host: WebSocket,
     bucket: &TokenBucket,
     kill: &mut KillRx,
     counters: Counters<'_>,
+    write_timeout: Duration,
 ) -> SpliceEnd {
     let (mut device_tx, mut device_rx) = device.split();
     let (mut host_tx, mut host_rx) = host.split();
     let outcome = {
-        let up = pump(&mut device_rx, &mut host_tx, bucket, counters.up);
-        let down = pump(&mut host_rx, &mut device_tx, bucket, counters.down);
+        let up = pump(
+            &mut device_rx,
+            &mut host_tx,
+            bucket,
+            counters.up,
+            write_timeout,
+        );
+        let down = pump(
+            &mut host_rx,
+            &mut device_tx,
+            bucket,
+            counters.down,
+            write_timeout,
+        );
         tokio::select! {
             end = up => Outcome::Device(end),
             end = down => Outcome::Host(end),
@@ -163,12 +198,44 @@ pub(crate) async fn splice(
             SpliceEnd { device_side: false }
         }
         Outcome::Device(PumpEnd::Violation) => {
-            close_both(&mut device_tx, &mut device_rx, &mut host_tx, &mut host_rx).await;
+            close_both(
+                &mut device_tx,
+                &mut device_rx,
+                &mut host_tx,
+                &mut host_rx,
+                close::PROTOCOL,
+                VIOLATION,
+            )
+            .await;
             SpliceEnd { device_side: true }
         }
         Outcome::Host(PumpEnd::Violation) => {
-            close_both(&mut device_tx, &mut device_rx, &mut host_tx, &mut host_rx).await;
+            close_both(
+                &mut device_tx,
+                &mut device_rx,
+                &mut host_tx,
+                &mut host_rx,
+                close::PROTOCOL,
+                VIOLATION,
+            )
+            .await;
             SpliceEnd { device_side: false }
+        }
+        // One side stopped reading. The Host hears of the end on its control
+        // connection too (`conn.gone`): its data connection may be the one
+        // that is stuck.
+        Outcome::Device(PumpEnd::DestinationStalled)
+        | Outcome::Host(PumpEnd::DestinationStalled) => {
+            close_both(
+                &mut device_tx,
+                &mut device_rx,
+                &mut host_tx,
+                &mut host_rx,
+                close::TIMEOUT,
+                STALLED,
+            )
+            .await;
+            SpliceEnd { device_side: true }
         }
         Outcome::Killed(code) => {
             let reason = if code == close::DRAINING {

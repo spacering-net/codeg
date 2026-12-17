@@ -8,9 +8,10 @@
  * to the Host and streams the answer back.
  *
  * Routing (`sw/routing.ts`): Shell files and Shell navigations are served
- * from the Shell cache (cache first, refreshed from the relay in the
- * background); `/sw.js`, the relay's own API and other origins go to the
- * network; everything else is forwarded.
+ * from the Shell cache when the cached copy hashes to the value built into
+ * this script, else from the relay (`sw/shell-cache.ts`); `/sw.js`, the
+ * relay's own API and other origins go to the network; everything else is
+ * forwarded.
  *
  * Ownership (`sw/owner.ts`): one Shell tab owns the tunnel at a time, under a
  * generation number. Clients are bound to the generation current when first
@@ -18,6 +19,8 @@
  * hand-over is in progress every forwarded request gets 503
  * (`x-codeg-relay: switching`). State is persisted in IndexedDB
  * (`sw/store.ts`) and read before the first routing decision of a new worker.
+ * Bindings of clients that no longer exist are pruned when a claim is
+ * answered and whenever the table grows past `BINDINGS_PRUNE_AT`.
  *
  * Page ↔ worker protocol (types in `sw/protocol.ts`):
  *
@@ -62,7 +65,17 @@
  *     {type:"cancel"}             the browser dropped the response, or the
  *                                 worker gave up: reset the tunnel stream
  *
- * No response head within 60 s → 504. A status outside 200..599 → 502.
+ * No response head within 60 s → 504, or within the App's own timeout plus
+ * 10 s when the request says it (`x-codeg-timeout-ms`, `sw/forward.ts`);
+ * the cancel resets the tunnel stream. The tunnel has no head deadline of its
+ * own. When the browser reports that the App aborted a request
+ * (`request.signal`), the exchange is cancelled the same way. A status
+ * outside 200..599 → 502.
+ *
+ * Browsers bound how long one fetch event may stay unsettled (Chromium and
+ * Firefox stop the worker after about 5 minutes), so the App sends calls it
+ * expects to run longer over its port to the Shell page instead
+ * (`app-bridge/bridge.ts`, `http`).
  *
  *   worker → a Shell window, after a click on a push notification of the
  *   computer this origin's Shell serves (`sw/push.ts`):
@@ -81,7 +94,9 @@ import {
   staleShellCaches,
 } from "./sw/cache.ts"
 import {
+  APP_TIMEOUT_HEADER,
   forwardRequest,
+  headTimeoutFor,
   relayResponse,
   type ForwardBody,
 } from "./sw/forward.ts"
@@ -102,10 +117,12 @@ import {
 import {
   buildNotification,
   handleNotificationClick,
+  onPushSubscriptionChange,
   parsePushPayload,
 } from "./sw/push.ts"
 import { SHELL_ASSETS, SHELL_DOCUMENT, classifyRequest } from "./sw/routing.ts"
 import {
+  parseShellDigests,
   precacheShell,
   serveShellAsset,
   type ShellCacheDeps,
@@ -118,9 +135,21 @@ import {
 } from "./sw/store.ts"
 
 declare const self: ServiceWorkerGlobalScope
+/**
+ * SHA-256 of every Shell file, a JSON string the build substitutes
+ * (`scripts/build-relay-shell.mjs`).
+ */
+declare const __RELAY_SHELL_DIGESTS__: string
 
 /** A revoked tab that does not navigate within this is left behind. */
 const NAVIGATE_TIMEOUT_MS = 3_000
+/** Bindings beyond this many are checked against the live clients. */
+const BINDINGS_PRUNE_AT = 64
+/**
+ * A binding this recent is never pruned: the document a navigation creates
+ * is bound before it exists, and may not be listed among the clients yet.
+ */
+const BINDING_GRACE_MS = 60_000
 
 // ---------------------------------------------------------------------------
 // State
@@ -186,6 +215,7 @@ const shellCacheDeps: ShellCacheDeps = {
   caches,
   fetch: (request) => fetch(request),
   request: shellRequest,
+  digests: parseShellDigests(__RELAY_SHELL_DIGESTS__),
 }
 
 self.addEventListener("install", (event) => {
@@ -259,7 +289,12 @@ async function forwardFetch(event: FetchEvent): Promise<Response> {
   }
   if (admission.bind) {
     st.bindings[admission.bind] = admission.gen
-    void persist(st)
+    recentBinds.set(admission.bind, Date.now())
+    if (Object.keys(st.bindings).length > BINDINGS_PRUNE_AT) {
+      event.waitUntil(pruneAndPersist(st))
+    } else {
+      void persist(st)
+    }
   }
   const owner = st.owner
   if (!owner) return relayResponse(503, "no-shell")
@@ -327,6 +362,8 @@ async function forwardFetch(event: FetchEvent): Promise<Response> {
       channel: () => new MessageChannel(),
       waitUntil: (promise) => event.waitUntil(promise),
       shellAlive: async () => (await self.clients.get(ownerId)) !== undefined,
+      headTimeoutMs: headTimeoutFor(request.headers.get(APP_TIMEOUT_HEADER)),
+      signal: request.signal,
     }
   )
 
@@ -340,6 +377,45 @@ async function forwardFetch(event: FetchEvent): Promise<Response> {
     )
   }
   return response
+}
+
+// ---------------------------------------------------------------------------
+// Bindings housekeeping
+
+/** Client id → when this worker bound it (in memory only). */
+const recentBinds = new Map<string, number>()
+
+/** Ids bound within `BINDING_GRACE_MS`; forgets older entries. */
+function protectedBinds(now: number = Date.now()): Set<string> {
+  const keep = new Set<string>()
+  for (const [id, at] of recentBinds) {
+    if (now - at < BINDING_GRACE_MS) keep.add(id)
+    else recentBinds.delete(id)
+  }
+  return keep
+}
+
+async function liveClientIds(): Promise<Set<string>> {
+  const all = await self.clients.matchAll({
+    includeUncontrolled: true,
+    type: "all",
+  })
+  return new Set(all.map((c) => c.id))
+}
+
+/**
+ * Drops the bindings of clients that are gone (every App document and
+ * worker adds one) and persists the result. A failed client listing keeps
+ * the table as it is.
+ */
+async function pruneAndPersist(st: WorkerState): Promise<void> {
+  try {
+    const live = await liveClientIds()
+    st.bindings = pruneBindings(st.bindings, live, protectedBinds())
+  } catch {
+    // Pruned on a later occasion.
+  }
+  await persist(st)
 }
 
 // ---------------------------------------------------------------------------
@@ -371,6 +447,11 @@ self.addEventListener("push", (event) => {
   )
   event.waitUntil(self.registration.showNotification(title, options))
 })
+
+// The browser renewed (or dropped) the push subscription on its own.
+self.addEventListener("pushsubscriptionchange", (event) =>
+  onPushSubscriptionChange(event)
+)
 
 self.addEventListener("notificationclick", (event) => {
   const data: unknown = event.notification.data
@@ -504,6 +585,8 @@ async function claim(
     return
   }
   if (decision.kind === "keep") {
+    // A page reconnecting or reloading re-claims: a good moment to tidy up.
+    await pruneAndPersist(st)
     answer({ type: "claim-ok", v: 1, gen: decision.gen })
     return
   }
@@ -541,7 +624,11 @@ async function claim(
     const next = applyGrant(st, source.id, hostId, decision.gen)
     st.owner = next.owner
     st.lastGen = next.lastGen
-    st.bindings = pruneBindings(st.bindings, new Set(all.map((c) => c.id)))
+    st.bindings = pruneBindings(
+      st.bindings,
+      new Set(all.map((c) => c.id)),
+      protectedBinds()
+    )
     await persist(st)
   } finally {
     st.switching = false

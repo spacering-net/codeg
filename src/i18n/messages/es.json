@@ -4751,7 +4751,7 @@
     "listSeparator": ", ",
     "manageOnComputer": {
       "title": "Adminístralo en el ordenador",
-      "embedded": "Estás accediendo a este ordenador a través de un relay. Para activar o desactivar métodos de acceso, o para vincular o quitar dispositivos, usa Codeg en el propio ordenador.",
+      "embedded": "Estás accediendo a este Codeg a través de un relay. Para activar o desactivar métodos de acceso, o para vincular o quitar dispositivos, abre Codeg directamente y no a través de un relay: en el ordenador donde se ejecuta o mediante el acceso directo.",
       "elsewhere": "Esta ventana está conectada a otro host. Administra su acceso remoto en ese host."
     },
     "dialogs": {
@@ -4760,7 +4760,8 @@
         "deviceTitle": "Cambiar nombre del dispositivo",
         "relayTitle": "Cambiar nombre del relay",
         "label": "Nombre",
-        "save": "Guardar"
+        "save": "Guardar",
+        "description": "El nombre solo se usa en este ordenador."
       },
       "removeDevice": {
         "title": "¿Quitar «{name}»?",
@@ -4807,7 +4808,8 @@
         "key_rejected": "Clave de acceso rechazada; vuelve a pegar el enlace del relay",
         "not_a_relay": "No es un codeg-relay o su versión no es compatible",
         "unreachable": "No se puede llegar al relay; reintentando…",
-        "other": "Problema de conexión; reintentando…"
+        "other": "Problema de conexión; reintentando…",
+        "identity_unavailable": "No se puede leer la identidad de relay de este ordenador (¿llavero bloqueado?); reintentando…"
       },
       "own": {
         "problems": {
@@ -4884,6 +4886,35 @@
         "confirm": "Activar",
         "hint": "Elige una cercana a ti y a tus dispositivos; los emparejados la siguen al cambiarla",
         "refreshHint": "Volver a medir la latencia de este ordenador a cada región"
+      },
+      "commandError": {
+        "srn_signed_out": "Primero inicia sesión en SpaceRing.",
+        "srn_needs_scope": "Hay que volver a autorizar SpaceRing para usar el relay.",
+        "srn_host_removed": "Este ordenador se quitó en la consola de SpaceRing.",
+        "srn_host_limit": "Tu plan de SpaceRing no tiene sitio para otro ordenador.",
+        "srn_host_taken": "Este ordenador está registrado en otra cuenta de SpaceRing.",
+        "key_rejected": "Clave de acceso rechazada; vuelve a pegar el enlace del relay.",
+        "not_a_relay": "No es un codeg-relay o su versión no es compatible.",
+        "unreachable": "No se pudo llegar al relay. Revisa la red y vuelve a intentarlo.",
+        "other": "El relay no pudo hacerlo en este momento. Vuelve a intentarlo.",
+        "srn_region_unknown": "Esa región de SpaceRing ya no se ofrece. Elige otra.",
+        "srn_region_retired": "Esa región de SpaceRing se va a retirar y no se puede elegir. Elige otra.",
+        "relay_unavailable": "El acceso por relay aún se está iniciando. Vuelve a intentarlo en un momento.",
+        "shared_token_required": "Este navegador inició sesión como uno de los dispositivos, así que no puede cambiar quién puede conectarse. Para eso hace falta el propio token de acceso, o Codeg en el ordenador donde se ejecuta.",
+        "not_found": "Ya no existe; puede que se acabe de quitar en otro sitio.",
+        "identity_unavailable": "No se puede leer la identidad de relay de este ordenador (¿llavero bloqueado?). Desbloquéalo y vuelve a intentarlo."
+      },
+      "enableError": {
+        "srn_signed_out": "No se pudo activar el relay de SpaceRing: primero inicia sesión en SpaceRing.",
+        "srn_needs_scope": "No se pudo activar el relay de SpaceRing: hay que volver a autorizar SpaceRing para usar el relay.",
+        "srn_host_removed": "No se pudo activar el relay de SpaceRing: este ordenador se quitó en la consola de SpaceRing.",
+        "srn_host_limit": "No se pudo activar el relay de SpaceRing: tu plan no tiene sitio para otro ordenador.",
+        "srn_host_taken": "No se pudo activar el relay de SpaceRing: este ordenador está registrado en otra cuenta de SpaceRing.",
+        "key_rejected": "No se pudo activar el relay de SpaceRing: el relay rechazó la clave de este ordenador.",
+        "not_a_relay": "No se pudo activar el relay de SpaceRing: la versión del relay no es compatible.",
+        "unreachable": "No se pudo activar el relay de SpaceRing: no se puede llegar a SpaceRing. Revisa la red y vuelve a intentarlo.",
+        "other": "No se pudo activar el relay de SpaceRing. Vuelve a intentarlo en un momento.",
+        "identity_unavailable": "No se pudo activar el relay de SpaceRing: no se puede leer la identidad de relay de este ordenador (¿llavero bloqueado?)."
       }
     },
     "advanced": {
@@ -4969,7 +5000,9 @@
       "viaRelayBadge": "Emparejado por QR",
       "pushBadge": "Notificaciones",
       "menu": "Más opciones de {name}",
-      "removeAllDirect": "Quitar todos los navegadores de acceso directo"
+      "removeAllDirect": "Quitar todos los navegadores de acceso directo",
+      "loading": "Cargando dispositivos…",
+      "relayUnavailable": "No se pudieron leer los dispositivos emparejados por QR."
     },
     "description": "Usa el Codeg de este ordenador desde tu móvil u otro ordenador.",
     "expand": "Desplegar",
@@ -5008,7 +5041,9 @@
       },
       "signInAgain": "Volver a iniciar sesión",
       "reauthorize": "Volver a autorizar",
-      "chooseRegion": "Elegir una región"
+      "chooseRegion": "Elegir una región",
+      "openConsole": "Abrir la consola de SpaceRing",
+      "clockSkew": "El reloj de este ordenador difiere unos {minutes} min del de SpaceRing; la vinculación y el inicio de sesión pueden fallar. Activa la hora automática en los ajustes del sistema."
     }
   },
   "RemoteAccess": {
@@ -5079,7 +5114,10 @@
       "addedTitle": "Se añadió {device}",
       "addedDescription": "La próxima vez, ábrelo directamente en el móvil (consejo: «Añadir a pantalla de inicio» en el navegador). Puedes quitarlo cuando quieras en Configuración → Acceso remoto → Dispositivos.",
       "addAnother": "Añadir otro",
-      "finish": "Listo"
+      "finish": "Listo",
+      "qrPairingLabel": "Código QR para emparejar un dispositivo",
+      "qrAddressLabel": "Código QR con la dirección de acceso directo",
+      "needsAccessToken": "hace falta confirmar con el token de acceso"
     },
     "approval": {
       "title": "¿Añadir este dispositivo?",
@@ -5093,7 +5131,24 @@
       "allow": "Permitir",
       "decideFailed": "No se pudo enviar la respuesta: {message}",
       "via": "Por {relay}",
-      "matchHint": "Pulsa Permitir solo si coinciden"
+      "matchHint": "Pulsa Permitir solo si coinciden",
+      "fullControl": "Este dispositivo podrá controlar por completo este ordenador. Quitarlo después solo le corta el acceso; no deshace los cambios que ya haya hecho.",
+      "answerFailed": "No se pudo enviar tu respuesta. Vuelve a intentarlo."
+    },
+    "srnSignOut": {
+      "title": "¿Cerrar sesión en SpaceRing?",
+      "description": "El relay de SpaceRing está activado en este ordenador. Al cerrar sesión, los dispositivos conectados a través de SpaceRing se desconectarán y no podrán volver a conectarse hasta que inicies sesión de nuevo.",
+      "confirm": "Cerrar sesión",
+      "cancel": "Cancelar"
+    },
+    "sharedToken": {
+      "title": "Introduce el token de acceso para confirmar esta acción",
+      "description": "Este navegador se añadió como dispositivo mediante el acceso directo, y un dispositivo no puede gestionar el acceso remoto por sí mismo. Introduce el token de acceso de este Codeg para confirmar. Solo se usa para esta acción y no se guarda.",
+      "label": "Token de acceso",
+      "confirm": "Confirmar",
+      "cancel": "Cancelar",
+      "wrongToken": "No se aceptó ese token de acceso. Revísalo y vuelve a intentarlo.",
+      "notSharedToken": "Ese es el token de un dispositivo, no el token de acceso de este Codeg."
     }
   },
   "DirectoryBrowser": {
@@ -6158,7 +6213,9 @@
     "networkError": "no se pudo contactar con el servicio push",
     "lastFailure": "Último envío fallido: {time} · {reason}",
     "expired": "La suscripción ha caducado. Vuelve a activar las notificaciones push.",
-    "limitations": "iOS necesita la versión 16.4 o posterior, y antes hay que añadir esta página a la pantalla de inicio. Chrome recibe las notificaciones push a través de FCM, al que el ordenador debe poder llegar; en redes de China continental normalmente no puede."
+    "limitations": "iOS necesita la versión 16.4 o posterior, y antes hay que añadir esta página a la pantalla de inicio. Chrome recibe las notificaciones push a través de FCM, al que el ordenador debe poder llegar; en redes de China continental normalmente no puede.",
+    "homeScreenRequired": "En iPhone y iPad, las notificaciones push solo funcionan si esta página está en la pantalla de inicio: toca Compartir, elige «Añadir a pantalla de inicio» y abre Codeg desde ahí (iOS 16.4 o posterior).",
+    "unsupported": "Este navegador no puede recibir notificaciones push."
   },
   "LiveFeedback": {
     "placeholder": "Envía una nota a {agent} mientras trabaja…",
@@ -14092,7 +14149,7 @@
       },
       "encrypted": {
         "title": "Cifrado de extremo a extremo",
-        "text": "El relay solo reenvía texto cifrado y no ve tu código ni tus conversaciones"
+        "text": "La conexión está cifrada de extremo a extremo; el relay solo reenvía texto cifrado"
       },
       "regions": {
         "title": "Varias regiones",
@@ -14111,7 +14168,7 @@
     },
     "manageOnComputer": {
       "title": "Administra la cuenta de SpaceRing en el ordenador",
-      "text": "Solo se puede iniciar o cerrar sesión en SpaceRing en el ordenador donde se ejecuta este Codeg, no a través de un relay ni de una ventana remota."
+      "text": "Solo se puede iniciar o cerrar sesión en SpaceRing desde Codeg abierto directamente (en el ordenador donde se ejecuta o mediante el acceso directo), no a través de un relay ni de una ventana remota."
     }
   },
   "SrnCallback": {
@@ -14122,7 +14179,8 @@
     "declined": "Se rechazó el inicio de sesión.",
     "invalid": "Este enlace de inicio de sesión está incompleto o ya se usó. Empieza de nuevo desde Configuración.",
     "failed": "No se pudo completar el inicio de sesión.",
-    "backToSettings": "Volver a Configuración"
+    "backToSettings": "Volver a Configuración",
+    "needsAccessToken": "Para completar el inicio de sesión desde este navegador hace falta el token de acceso de este Codeg. Vuelve a iniciar sesión desde Ajustes."
   },
   "UsageLimits": {
     "tabLimits": "Límites",

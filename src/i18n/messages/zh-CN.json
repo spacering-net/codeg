@@ -4751,7 +4751,7 @@
     "listSeparator": "、",
     "manageOnComputer": {
       "title": "请在电脑上管理",
-      "embedded": "你正在经中继访问这台电脑。开关访问方式、配对或移除设备，请在电脑上的 Codeg 里操作。",
+      "embedded": "你正在经中继访问这个 Codeg。开关访问方式、配对或移除设备，请不经中继、直接打开 Codeg 操作：在运行它的电脑上，或通过直接访问。",
       "elsewhere": "这个窗口连接的是另一台主机。它的远程访问请在那台主机上管理。"
     },
     "dialogs": {
@@ -4760,7 +4760,8 @@
         "deviceTitle": "重命名设备",
         "relayTitle": "重命名中继",
         "label": "名称",
-        "save": "保存"
+        "save": "保存",
+        "description": "名称只在这台电脑上使用。"
       },
       "removeDevice": {
         "title": "移除「{name}」？",
@@ -4807,7 +4808,8 @@
         "key_rejected": "访问密钥被拒绝，请重新粘贴中继链接",
         "not_a_relay": "不是 codeg-relay，或版本不兼容",
         "unreachable": "连不上中继，正在重试…",
-        "other": "连接出错，正在重试…"
+        "other": "连接出错，正在重试…",
+        "identity_unavailable": "无法读取这台电脑的中继身份（钥匙串是否已锁定？），正在重试…"
       },
       "own": {
         "problems": {
@@ -4884,6 +4886,35 @@
         "confirm": "启用",
         "hint": "选离你和你的设备较近的地域；更换后已配对的设备自动跟随",
         "refreshHint": "重新测量这台电脑到各地域的延迟"
+      },
+      "commandError": {
+        "srn_signed_out": "请先登录 SpaceRing。",
+        "srn_needs_scope": "需要重新授权 SpaceRing 才能使用中继。",
+        "srn_host_removed": "这台电脑已在 SpaceRing 控制台被移除。",
+        "srn_host_limit": "SpaceRing 账号的电脑数量已达上限。",
+        "srn_host_taken": "这台电脑已登记在另一个 SpaceRing 账号下。",
+        "key_rejected": "访问密钥被拒绝，请重新粘贴中继链接。",
+        "not_a_relay": "不是 codeg-relay，或版本不兼容。",
+        "unreachable": "连不上中继，请检查网络后重试。",
+        "other": "中继暂时无法完成这项操作，请重试。",
+        "srn_region_unknown": "这个 SpaceRing 地区已不再提供，请选择其他地区。",
+        "srn_region_retired": "这个 SpaceRing 地区即将下线，不能再选，请选择其他地区。",
+        "relay_unavailable": "中继功能还在启动，请稍后再试。",
+        "shared_token_required": "这个浏览器是以已添加的设备身份登录的，不能更改谁可以连接。这需要访问令牌本身，或在运行 Codeg 的电脑上操作。",
+        "not_found": "它已经不在了，可能刚在别处被移除。",
+        "identity_unavailable": "无法读取这台电脑的中继身份（钥匙串是否已锁定？）。解锁后重试。"
+      },
+      "enableError": {
+        "srn_signed_out": "未能开启 SpaceRing 中继：请先登录 SpaceRing。",
+        "srn_needs_scope": "未能开启 SpaceRing 中继：需要重新授权 SpaceRing 才能使用中继。",
+        "srn_host_removed": "未能开启 SpaceRing 中继：这台电脑已在 SpaceRing 控制台被移除。",
+        "srn_host_limit": "未能开启 SpaceRing 中继：账号的电脑数量已达上限。",
+        "srn_host_taken": "未能开启 SpaceRing 中继：这台电脑已登记在另一个 SpaceRing 账号下。",
+        "key_rejected": "未能开启 SpaceRing 中继：中继拒绝了这台电脑的密钥。",
+        "not_a_relay": "未能开启 SpaceRing 中继：中继版本不兼容。",
+        "unreachable": "未能开启 SpaceRing 中继：连不上 SpaceRing，请检查网络后重试。",
+        "other": "未能开启 SpaceRing 中继，请稍后重试。",
+        "identity_unavailable": "未能开启 SpaceRing 中继：无法读取这台电脑的中继身份（钥匙串是否已锁定？）。"
       }
     },
     "advanced": {
@@ -4969,7 +5000,9 @@
       "viaRelayBadge": "扫码配对",
       "pushBadge": "通知",
       "menu": "{name} 的更多操作",
-      "removeAllDirect": "移除全部直接访问的浏览器"
+      "removeAllDirect": "移除全部直接访问的浏览器",
+      "loading": "正在读取设备…",
+      "relayUnavailable": "读不到扫码配对的设备。"
     },
     "description": "在手机或其他电脑上使用这台电脑上的 Codeg。",
     "expand": "展开",
@@ -5008,7 +5041,9 @@
       },
       "signInAgain": "重新登录",
       "reauthorize": "重新授权",
-      "chooseRegion": "选择地域"
+      "chooseRegion": "选择地域",
+      "openConsole": "打开 SpaceRing 控制台",
+      "clockSkew": "这台电脑的时钟与 SpaceRing 相差约 {minutes} 分钟，配对和登录可能失败。请在系统设置中开启自动设置时间。"
     }
   },
   "RemoteAccess": {
@@ -5079,7 +5114,10 @@
       "addedTitle": "已添加 {device}",
       "addedDescription": "以后在手机上直接打开即可（建议在手机浏览器里「添加到主屏幕」）。随时可以在「设置 → 远程访问 → 设备」里移除。",
       "addAnother": "再添加一台",
-      "finish": "完成"
+      "finish": "完成",
+      "qrPairingLabel": "配对设备用的二维码",
+      "qrAddressLabel": "直接访问地址的二维码",
+      "needsAccessToken": "需要输入访问令牌确认"
     },
     "approval": {
       "title": "要添加这台设备吗？",
@@ -5093,7 +5131,24 @@
       "allow": "允许",
       "decideFailed": "操作失败：{message}",
       "via": "经 {relay}",
-      "matchHint": "两边一致再点「允许」"
+      "matchHint": "两边一致再点「允许」",
+      "fullControl": "此设备将能完全控制这台电脑；之后移除它只能切断访问，撤不掉它已经做过的改动。",
+      "answerFailed": "未能提交你的选择，请重试。"
+    },
+    "srnSignOut": {
+      "title": "退出 SpaceRing 登录？",
+      "description": "这台电脑开着 SpaceRing 中继。退出后，经 SpaceRing 连接的设备会断开，重新登录前都连不上。",
+      "confirm": "退出登录",
+      "cancel": "取消"
+    },
+    "sharedToken": {
+      "title": "输入访问令牌以确认这项操作",
+      "description": "这个浏览器是通过直接访问添加的设备，设备不能自行管理远程访问。输入这个 Codeg 的访问令牌来确认。令牌只用于这一次操作，不会保存。",
+      "label": "访问令牌",
+      "confirm": "确认",
+      "cancel": "取消",
+      "wrongToken": "访问令牌不正确，请检查后重试。",
+      "notSharedToken": "这是某台设备的令牌，不是这个 Codeg 的访问令牌。"
     }
   },
   "DirectoryBrowser": {
@@ -6158,7 +6213,9 @@
     "networkError": "无法连接推送服务",
     "lastFailure": "上次推送失败：{time} · {reason}",
     "expired": "订阅已失效，请重新开启",
-    "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。"
+    "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。",
+    "homeScreenRequired": "在 iPhone 和 iPad 上，要先把这个页面添加到主屏幕才能收推送：点「分享」→「添加到主屏幕」，再从主屏幕打开 Codeg（需要 iOS 16.4 以上）。",
+    "unsupported": "这个浏览器收不到推送通知。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",
@@ -14092,7 +14149,7 @@
       },
       "encrypted": {
         "title": "端到端加密",
-        "text": "中继只转发密文，看不到你的代码和对话"
+        "text": "连接端到端加密，中继只转发密文"
       },
       "regions": {
         "title": "多地域",
@@ -14111,7 +14168,7 @@
     },
     "manageOnComputer": {
       "title": "SpaceRing 账号请在电脑上管理",
-      "text": "登录、退出 SpaceRing 只能在运行这台 Codeg 的电脑上操作，经中继或远程窗口访问时不可用。"
+      "text": "登录、退出 SpaceRing 只能在直接打开的 Codeg 里操作（在运行它的电脑上，或通过直接访问），经中继或远程窗口访问时不可用。"
     }
   },
   "SrnCallback": {
@@ -14122,7 +14179,8 @@
     "declined": "登录已被拒绝。",
     "invalid": "这个登录链接不完整或已被使用，请从设置中重新开始。",
     "failed": "登录未能完成。",
-    "backToSettings": "返回设置"
+    "backToSettings": "返回设置",
+    "needsAccessToken": "在这个浏览器上完成登录需要这个 Codeg 的访问令牌。请回到设置重新登录。"
   },
   "UsageLimits": {
     "tabLimits": "额度",

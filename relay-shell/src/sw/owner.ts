@@ -143,14 +143,19 @@ export function admitRequest(
   return { ok: true, gen, bind: from === undefined ? ids.clientId : null }
 }
 
-/** Drops the bindings of clients that no longer exist. */
+/**
+ * Drops the bindings of clients that no longer exist. Ids in `keep` stay
+ * whether listed or not: a navigation binds the document it creates before
+ * that document shows up among the clients.
+ */
 export function pruneBindings(
   bindings: Record<string, number>,
-  liveClientIds: ReadonlySet<string>
+  liveClientIds: ReadonlySet<string>,
+  keep: ReadonlySet<string> = new Set()
 ): Record<string, number> {
   const kept: Record<string, number> = {}
   for (const [id, gen] of Object.entries(bindings)) {
-    if (liveClientIds.has(id)) kept[id] = gen
+    if (liveClientIds.has(id) || keep.has(id)) kept[id] = gen
   }
   return kept
 }

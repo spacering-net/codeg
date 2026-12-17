@@ -138,8 +138,8 @@ pub fn relay_regions_json() -> Value {
             "name": "Japan",
             "names": { "zh-CN": "日本" },
             "api": "https://spacering.net",
-            "shellDomain": "jp.relay.spacering.net",
-            "nodes": [{ "id": "jp-1", "url": "https://jp-1.relay.spacering.net" }],
+            "shellDomain": "jp.relay.codeg.app",
+            "nodes": [{ "id": "jp-1", "url": "https://jp-1.relay.codeg.app" }],
         }],
     })
 }

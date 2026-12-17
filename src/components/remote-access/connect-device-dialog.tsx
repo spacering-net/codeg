@@ -35,6 +35,11 @@ import {
 } from "lucide-react"
 import { QRCodeSVG } from "qrcode.react"
 
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+  type SharedTokenConfirm,
+} from "@/components/remote-access/shared-token-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import {
   AlertDialog,
@@ -161,13 +166,24 @@ function QrFrame({ children }: { children?: ReactNode }) {
   )
 }
 
-function QrCode({ value, children }: { value: string; children?: ReactNode }) {
+/** `label` names the code for a screen reader (the drawing says nothing). */
+function QrCode({
+  value,
+  label,
+  children,
+}: {
+  value: string
+  label: string
+  children?: ReactNode
+}) {
   return (
     <QrFrame>
       <QRCodeSVG
         value={value}
         size={QR_SIZE}
         marginSize={0}
+        role="img"
+        aria-label={label}
         className="block size-full"
       />
       {children}
@@ -264,7 +280,7 @@ function SettingsButton() {
       type="button"
       size="sm"
       variant="outline"
-      onClick={openRemoteAccessSettings}
+      onClick={() => openRemoteAccessSettings()}
     >
       {t("openSettings")}
     </Button>
@@ -353,6 +369,24 @@ function replaces(next: RelayPairing, shown: Shown | null): boolean {
 const PRIMARY_LINK = "primary"
 
 function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
+  // The token confirmed once is used again for the renewals while the
+  // dialog stays open (in memory only).
+  const tokenConfirm = useSharedTokenConfirm({ remember: true })
+  return (
+    <>
+      <RelayTabBody status={status} confirm={tokenConfirm.run} />
+      {tokenConfirm.dialog}
+    </>
+  )
+}
+
+function RelayTabBody({
+  status,
+  confirm,
+}: {
+  status: RelayStatus | null | undefined
+  confirm: SharedTokenConfirm["run"]
+}) {
   const t = useTranslations("RemoteAccess.connect")
   const relayLabel = useRelayLabel(status)
   const canPair = canPairThroughRelay(status)
@@ -373,7 +407,7 @@ function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
   const arm = useCallback(
     (session: { alive: boolean }): Promise<void> => {
       startingRef.current += 1
-      return startRelayPairing(holder)
+      return confirm((...o) => startRelayPairing(holder, ...o))
         .then(
           (pairing) => {
             if (!session.alive) {
@@ -396,11 +430,13 @@ function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
             // words.
             const detail = extractAppCommandError(e)?.detail?.trim()
             setError(
-              detail === "relay_off"
-                ? t("relayOffTitle")
-                : detail === "no_online_relay"
-                  ? t("relayNoneOnlineTitle")
-                  : toErrorMessage(e)
+              isSharedTokenCancel(e)
+                ? t("needsAccessToken")
+                : detail === "relay_off"
+                  ? t("relayOffTitle")
+                  : detail === "no_online_relay"
+                    ? t("relayNoneOnlineTitle")
+                    : toErrorMessage(e)
             )
           }
         )
@@ -408,7 +444,7 @@ function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
           startingRef.current -= 1
         })
     },
-    [t, holder]
+    [t, holder, confirm]
   )
 
   // Hold pairing open while the dialog is, renewing the lease; let go on
@@ -418,7 +454,10 @@ function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
     const session = { alive: true }
     sessionRef.current = session
     void arm(session)
-    const renew = setInterval(() => void arm(session), PAIRING_RENEW_MS)
+    const renew = setInterval(() => {
+      // Not over a start still waiting (on the access token, say).
+      if (startingRef.current === 0) void arm(session)
+    }, PAIRING_RENEW_MS)
     return () => {
       session.alive = false
       clearInterval(renew)
@@ -575,7 +614,7 @@ function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
     <>
       <DevicePane
         left={
-          <QrCode value={link}>
+          <QrCode value={link} label={t("qrPairingLabel")}>
             {expired && (
               <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-[14px] bg-white/95 p-3 text-center text-xs text-neutral-900">
                 <span>{t("expired")}</span>
@@ -807,7 +846,13 @@ function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
         </div>
       )}
       <DevicePane
-        left={address ? <QrCode value={address} /> : <QrPlaceholder />}
+        left={
+          address ? (
+            <QrCode value={address} label={t("qrAddressLabel")} />
+          ) : (
+            <QrPlaceholder />
+          )
+        }
       >
         <Stepper
           current={-1}
@@ -881,9 +926,13 @@ function InlineApproval({
   onDecided: (id: string, allowed: boolean) => void
   onManageDevices: () => void
 }) {
-  const { busy, error, decide } = useApprovalDecision(request, onDecided)
+  const { busy, error, decide, tokenDialog } = useApprovalDecision(
+    request,
+    onDecided
+  )
   return (
     <>
+      {tokenDialog}
       <ApprovalHeader />
       <ApprovalPane request={request} />
       <ApprovalNotices request={request} error={error} />

@@ -12,6 +12,7 @@ import {
   getCodegToken,
   unauthorizedSource,
 } from "./transport/web-auth"
+import type { CallOptions } from "./transport/types"
 import { notifyWebUnauthorized } from "./transport/web-connection-store"
 import { isRelayEmbedded } from "./relay/embedded"
 import { shellUpload, type ShellUploadRequest } from "./relay/shell-upload"
@@ -6809,9 +6810,10 @@ export async function getCliAccessStatus(): Promise<CliAccessStatus> {
 
 /** Turn command-line access on or off; applied at once. */
 export async function setCliAccessEnabled(
-  enabled: boolean
+  enabled: boolean,
+  options?: CallOptions
 ): Promise<CliAccessStatus> {
-  return getTransport().call("cli_access_set_enabled", { enabled })
+  return getTransport().call("cli_access_set_enabled", { enabled }, options)
 }
 
 /** Desktop only: whether this app's `codeg-cli` is on the user's PATH. Asked
@@ -7124,21 +7126,24 @@ export interface SrnInstanceLogin {
 /** codeg-server: starts a sign-in that returns to `<origin>/srn-callback/`.
  *  `origin` is this page's `window.location.origin`. */
 export async function beginSrnInstanceLogin(
-  origin: string
+  origin: string,
+  options?: CallOptions
 ): Promise<SrnInstanceLogin> {
-  return getTransport().call("srn_instance_begin_login", {
-    origin,
-    locale: getCurrentEffectiveAppLocale(),
-  })
+  return getTransport().call(
+    "srn_instance_begin_login",
+    { origin, locale: getCurrentEffectiveAppLocale() },
+    options
+  )
 }
 
 /** codeg-server: hands over the code and state SpaceRing sent the browser
  *  back with (`/srn-callback/`'s fragment). */
 export async function completeSrnInstanceLogin(
   code: string,
-  state: string
+  state: string,
+  options?: CallOptions
 ): Promise<SrnAccountState> {
-  return getTransport().call("srn_instance_complete", { code, state })
+  return getTransport().call("srn_instance_complete", { code, state }, options)
 }
 
 // ─── Delegation settings ───────────────────────────────────────────────

@@ -2,8 +2,9 @@
 //! SpaceRing account and getting the relay tokens its relay logins carry
 //! (protocol §8.2, §8.3).
 //!
-//! A token only ever goes to a relay whose host ends with `.spacering.net`
-//! ([`srn_relay_allowed`]; a debug build may change the suffix with
+//! A token only ever goes to a relay whose host ends with SpaceRing's relay
+//! suffix (`codeg_relay_proto::SRN_RELAY_HOST_SUFFIX`, `.relay.codeg.app`;
+//! [`srn_relay_allowed`]; a debug build may change the suffix with
 //! `CODEG_SRN_RELAY_SUFFIX`) and that the relay region config lists
 //! (`srn_regions`): the link checks the first, the runtime only dials nodes
 //! of the second.
@@ -11,13 +12,19 @@
 //! The two SpaceRing requests go through the selected region's entry first
 //! ([`SrnTokenSource::set_region_api`]) and to the main site when that entry
 //! does not answer or answers 5xx (`srn::client`).
+//!
+//! Every token tells SpaceRing's time (its `iat`): this computer's clock
+//! is read against it ([`server_now`]), so a clock that is off neither
+//! refreshes tokens at the wrong moment nor arms pairing gates that a relay
+//! already finds expired, and the status says when it is far off
+//! ([`clock_skew`]).
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use codeg_relay_proto::{b64u_encode, HostIdentity, Limits, AUTH_REFRESH_JITTER_SECS};
+use codeg_relay_proto::{b64u_decode, b64u_encode, HostIdentity, Limits, AUTH_REFRESH_JITTER_SECS};
 use rand::Rng;
 use tokio::sync::watch;
 
@@ -35,6 +42,11 @@ pub const TOKEN_REFRESH_LEAD_SECS: i64 = codeg_relay_proto::AUTH_REFRESH_LEAD_SE
 
 /// Overrides the relay host suffix in debug builds (local relays).
 pub const RELAY_SUFFIX_ENV: &str = "CODEG_SRN_RELAY_SUFFIX";
+
+/// A clock this far from SpaceRing's (either way) is flagged in the status.
+pub const CLOCK_SKEW_WARN_SECS: i64 = 300;
+/// Differences this small are the request's own latency, not the clock.
+const CLOCK_SKEW_IGNORED_SECS: i64 = 5;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -148,7 +160,8 @@ impl SrnToken {
         }
     }
 
-    /// When the link refreshes its login (`auth.refresh`), in Unix seconds:
+    /// When the link refreshes its login (`auth.refresh`), in Unix seconds
+    /// of SpaceRing's clock ([`server_now`]):
     /// [`TOKEN_REFRESH_LEAD_SECS`] plus this token's jitter before it
     /// expires, or halfway through its life when that comes later — a
     /// short-lived token would otherwise be due for refresh the moment it
@@ -335,7 +348,9 @@ impl SrnTokenSource {
             .filter(|cached| cached.sign_in == sign_in)
             .map(|cached| cached.token.clone());
         if let Some(cached) = cached {
-            if cached.usable(unix_now()) && newer_than.is_none_or(|than| cached.expires_at > than) {
+            if cached.usable(server_now())
+                && newer_than.is_none_or(|than| cached.expires_at > than)
+            {
                 return Ok(cached);
             }
         }
@@ -421,13 +436,14 @@ impl Inner {
             other => other,
         };
         let answer = answer.map_err(|error| relay_api_error(&error))?;
-        let jitter = rand::thread_rng().gen_range(0..=AUTH_REFRESH_JITTER_SECS);
-        let token = SrnToken::new(answer, unix_now(), jitter);
         if self.account.current_sign_in() != Some(sign_in) {
             // Signed out (or in again) while asking: the answer is not the
-            // sign-in now in effect's.
+            // sign-in now in effect's (nor is its clock reading taken).
             return Err(account_changed());
         }
+        let jitter = rand::thread_rng().gen_range(0..=AUTH_REFRESH_JITTER_SECS);
+        note_server_time(token_issued_at(&answer.token), unix_now());
+        let token = SrnToken::new(answer, server_now(), jitter);
         *lock(&self.cache) = Some(CachedToken {
             sign_in,
             token: token.clone(),
@@ -481,7 +497,8 @@ impl Inner {
         if !self.account.relay_scope_granted() {
             return Err(relay_api_error(&RelayApiError::InsufficientScope));
         }
-        let request = register_request(&self.identity, srn, name, unix_now());
+        // SpaceRing accepts five minutes either way of its own clock.
+        let request = register_request(&self.identity, srn, name, server_now());
         let region = self.region_api();
         let response = self
             .account
@@ -548,9 +565,17 @@ pub fn relay_api_error(error: &RelayApiError) -> LinkError {
         RelayApiError::HostLimit => error_code::SRN_HOST_LIMIT,
         RelayApiError::HostTaken => error_code::SRN_HOST_TAKEN,
         RelayApiError::Network(_) => error_code::UNREACHABLE,
-        RelayApiError::HostNotRegistered | RelayApiError::Other(_) => error_code::OTHER,
+        RelayApiError::HostNotRegistered
+        | RelayApiError::RateLimited { .. }
+        | RelayApiError::Other(_) => error_code::OTHER,
     };
-    LinkError::new(code, error.to_string())
+    let link_error = LinkError::new(code, error.to_string());
+    match error {
+        RelayApiError::RateLimited { seconds } => {
+            link_error.with_retry_after(std::time::Duration::from_secs(*seconds))
+        }
+        _ => link_error,
+    }
 }
 
 /// Whether an SRN token may go to the relay at `origin` (normalized): HTTPS
@@ -622,6 +647,67 @@ pub(crate) fn unix_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// SpaceRing's clock minus this computer's, in seconds, as the last token
+/// told; 0 until one did, or while the two agree within the latency of a
+/// request.
+static CLOCK_OFFSET_SECS: AtomicI64 = AtomicI64::new(0);
+
+/// The offset [`server_now`] adds to this computer's clock.
+pub fn clock_offset() -> i64 {
+    CLOCK_OFFSET_SECS.load(Ordering::Relaxed)
+}
+
+/// Unix seconds by SpaceRing's clock (which the relays keep too): what token
+/// expiries and pairing gate expiries are compared with.
+pub(crate) fn server_now() -> i64 {
+    unix_now().saturating_add(clock_offset())
+}
+
+/// How far this computer's clock is off SpaceRing's (SpaceRing's minus
+/// this one's, seconds), when it is off by more than
+/// [`CLOCK_SKEW_WARN_SECS`].
+pub fn clock_skew() -> Option<i64> {
+    let offset = clock_offset();
+    (offset.abs() > CLOCK_SKEW_WARN_SECS).then_some(offset)
+}
+
+/// Takes SpaceRing's time `server` (a token's `iat`) read at `local`.
+fn note_server_time(server: Option<i64>, local: i64) {
+    let Some(server) = server else {
+        return;
+    };
+    let offset = skew_of(server, local);
+    let before = CLOCK_OFFSET_SECS.swap(offset, Ordering::Relaxed);
+    if (before.abs() > CLOCK_SKEW_WARN_SECS) != (offset.abs() > CLOCK_SKEW_WARN_SECS) {
+        tracing::warn!(
+            offset,
+            "[relay] this computer's clock differs from SpaceRing's by {offset} s"
+        );
+    }
+}
+
+/// The clock offset `server - local`, with the latency of a request
+/// ([`CLOCK_SKEW_IGNORED_SECS`]) taken as none.
+fn skew_of(server: i64, local: i64) -> i64 {
+    let offset = server.saturating_sub(local);
+    if offset.abs() <= CLOCK_SKEW_IGNORED_SECS {
+        0
+    } else {
+        offset
+    }
+}
+
+/// The `iat` claim of a compact JWS (protocol §8.2), unverified: only used
+/// to read SpaceRing's clock.
+fn token_issued_at(token: &str) -> Option<i64> {
+    let mut parts = token.split('.');
+    let (_header, payload) = (parts.next()?, parts.next()?);
+    parts.next()?;
+    let bytes = b64u_decode(payload).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    claims.get("iat")?.as_i64()
 }
 
 /// A scripted SpaceRing account for the relay runtime's tests.
@@ -801,7 +887,7 @@ mod tests {
     fn source(account: Arc<FakeAccount>, register_allowed: bool) -> SrnTokenSource {
         let identity = Arc::new(HostIdentity::generate().unwrap());
         SrnTokenSource::with_account(account, identity, "My Mac", register_allowed)
-            .with_relay_suffix(".spacering.net")
+            .with_relay_suffix(".relay.codeg.app")
     }
 
     fn token_at(expires_at: i64, received_at: i64, jitter: i64) -> SrnToken {
@@ -810,23 +896,20 @@ mod tests {
 
     #[test]
     fn tokens_go_only_to_spacering_relays() {
-        let suffix = ".spacering.net";
-        assert!(srn_relay_allowed("https://relay.spacering.net", suffix));
-        assert!(srn_relay_allowed(
-            "https://ap-1.relay.spacering.net",
-            suffix
-        ));
-        assert!(srn_relay_allowed(
-            "https://relay.spacering.net:8443",
-            suffix
-        ));
-        assert!(!srn_relay_allowed("https://spacering.net", suffix));
-        assert!(!srn_relay_allowed("https://evilspacering.net", suffix));
+        let suffix = ".relay.codeg.app";
+        assert!(srn_relay_allowed("https://kr-1.relay.codeg.app", suffix));
+        assert!(srn_relay_allowed("https://ap-1.relay.codeg.app", suffix));
+        assert!(srn_relay_allowed("https://kr-1.relay.codeg.app:8443", suffix));
+        assert!(!srn_relay_allowed("https://relay.codeg.app", suffix));
+        assert!(!srn_relay_allowed("https://codeg.app", suffix));
+        assert!(!srn_relay_allowed("https://evilrelay.codeg.app", suffix));
         assert!(!srn_relay_allowed(
-            "https://relay.spacering.net.evil.com",
+            "https://kr-1.relay.codeg.app.evil.com",
             suffix
         ));
-        assert!(!srn_relay_allowed("http://relay.spacering.net", suffix));
+        assert!(!srn_relay_allowed("http://kr-1.relay.codeg.app", suffix));
+        // The API's domain is not a relay's.
+        assert!(!srn_relay_allowed("https://cn.spacering.net", suffix));
         assert!(!srn_relay_allowed("https://relay.example.com", suffix));
         assert!(!srn_relay_allowed("https://relay.example.com", ""));
         // A debug override naming a loopback relay.
@@ -838,13 +921,48 @@ mod tests {
 
         let account = Arc::new(FakeAccount::signed_in(SRN));
         let source = source(account, false);
-        assert!(source.relay_allowed("https://jp-1.relay.spacering.net"));
+        assert!(source.relay_allowed("https://jp-1.relay.codeg.app"));
         assert!(!source.relay_allowed("https://relay.example.com"));
     }
 
     #[test]
-    fn the_production_suffix_is_spacering() {
-        assert_eq!(codeg_relay_proto::SRN_RELAY_HOST_SUFFIX, ".spacering.net");
+    fn the_production_suffix_is_spacerings_relay_domain() {
+        assert_eq!(codeg_relay_proto::SRN_RELAY_HOST_SUFFIX, ".relay.codeg.app");
+    }
+
+    #[test]
+    fn a_rate_limit_keeps_its_retry_after() {
+        let error = relay_api_error(&RelayApiError::RateLimited { seconds: 90 });
+        assert_eq!(error.code, error_code::OTHER);
+        assert_eq!(error.retry_after, Some(Duration::from_secs(90)));
+        assert!(!error.is_terminal());
+        assert_eq!(
+            relay_api_error(&RelayApiError::Network("x".into())).retry_after,
+            None
+        );
+    }
+
+    #[test]
+    fn spacerings_clock_is_read_from_the_tokens_issue_time() {
+        let claims = |json: &str| b64u_encode(json.as_bytes());
+        let token = format!(
+            "{}.{}.sig",
+            claims(r#"{"alg":"EdDSA"}"#),
+            claims(r#"{"iat":1700000000,"exp":1700021600}"#)
+        );
+        assert_eq!(token_issued_at(&token), Some(1_700_000_000));
+        assert_eq!(token_issued_at("t"), None);
+        assert_eq!(token_issued_at("a.b"), None);
+        let no_iat = format!("x.{}.y", claims(r#"{"exp":1}"#));
+        assert_eq!(token_issued_at(&no_iat), None);
+        let not_json = format!("x.{}.y", claims("nope"));
+        assert_eq!(token_issued_at(&not_json), None);
+
+        // A request's latency is no skew; ten minutes either way is.
+        assert_eq!(skew_of(1_000, 998), 0);
+        assert_eq!(skew_of(1_000, 1_005), 0);
+        assert_eq!(skew_of(1_600, 1_000), 600);
+        assert_eq!(skew_of(1_000, 1_600), -600);
     }
 
     #[test]
@@ -1050,8 +1168,8 @@ mod tests {
                 "id": "cn",
                 "name": "Mainland China",
                 "api": "https://cn.spacering.net",
-                "shellDomain": "cn.relay.spacering.net",
-                "nodes": [{ "id": "cn-1", "url": "https://cn-1.relay.spacering.net" }],
+                "shellDomain": "cn.relay.codeg.app",
+                "nodes": [{ "id": "cn-1", "url": "https://cn-1.relay.codeg.app" }],
             }],
         })
         .to_string();

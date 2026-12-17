@@ -5,9 +5,13 @@ use codeg_relay_proto::{
     b64u_decode_array, b64u_encode, AccessKey, ConnKind, Credential, DeviceEntry, HostIdentity,
     HostToRelay, Limits, RelayToHost,
 };
+use hyper_util::client::proxy::matcher::Matcher;
 use tokio::sync::mpsc;
 
-use super::control::{CredKind, DialFailure, Fail, Retry, REPLACED_MESSAGE};
+use super::control::{
+    control_config, dial_with, parse_retry_after, CredKind, DialFailure, Fail, Retry, HOST_CAPS,
+    REPLACED_MESSAGE, REPLACED_RETRY_MESSAGE,
+};
 use super::fake_relay::{closed_origin, not_found_server, v1_body, Auth, FakeRelay, Seen};
 use super::probe::parse_info;
 use super::*;
@@ -153,11 +157,25 @@ async fn reconnects_after_the_relay_closes() {
 }
 
 #[tokio::test]
-async fn a_replaced_link_stops() {
+async fn a_young_link_replaced_once_tries_again_and_stops_the_second_time() {
     let key = new_key();
     let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
     let (link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
     wait_state(&mut events, is_online).await;
+
+    // Just online: most likely a late login of this Host's own previous
+    // connection. It waits a while, then takes the relay back.
+    relay.close(codeg_relay_proto::close::REPLACED);
+    let state = next_state(&mut events).await;
+    let error = connecting_error(&state).expect("trying again");
+    assert_eq!(error.code, error_code::OTHER);
+    assert_eq!(error.message, REPLACED_RETRY_MESSAGE);
+    assert_eq!(error.status, Some(codeg_relay_proto::close::REPLACED));
+    assert!(is_online(&next_state(&mut events).await));
+    assert_eq!(relay.logins(), 2);
+
+    // Replaced again soon after: another process of this identity. No
+    // fight over the relay's one control connection.
     relay.close(codeg_relay_proto::close::REPLACED);
     let state = next_state(&mut events).await;
     let LinkState::Error(error) = state else {
@@ -166,9 +184,9 @@ async fn a_replaced_link_stops() {
     assert_eq!(error.code, error_code::OTHER);
     assert_eq!(error.message, REPLACED_MESSAGE);
     assert_eq!(error.status, Some(codeg_relay_proto::close::REPLACED));
-    // Longer than the first backoff: no second login.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(relay.logins(), 1);
+    // Longer than any retry: no third login.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(relay.logins(), 2);
     assert_eq!(link.state(), LinkState::Error(error));
 }
 
@@ -804,16 +822,22 @@ fn closes_read_as_link_errors() {
     );
     let (error, retry) = closed(Some(4413), None).for_link(CredKind::AccessKey, true);
     assert_eq!((error.code, retry), (error_code::OTHER, Retry::Backoff));
+    // Draining: an online session straight back, a refused login backs off.
     let (_, retry) = closed(Some(4503), None).for_link(CredKind::AccessKey, true);
     assert_eq!(retry, Retry::Immediate);
-    // Replaced by another login of the same identity: no fight over the
-    // relay's one control connection.
+    let (_, retry) = closed(Some(4503), None).for_link(CredKind::AccessKey, false);
+    assert_eq!(retry, Retry::Draining);
+    let (_, retry) = closed(Some(1000), Some("draining")).for_link(CredKind::Srn, false);
+    assert_eq!(retry, Retry::Draining);
+    let (_, retry) = closed(Some(1000), Some("draining")).for_link(CredKind::Srn, true);
+    assert_eq!(retry, Retry::Immediate);
+    // Replaced by another login of the same identity: the runner decides.
     let (error, retry) = closed(Some(4409), None).for_link(CredKind::AccessKey, true);
-    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Stop));
+    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Replaced));
     assert_eq!(error.message, REPLACED_MESSAGE);
     assert_eq!(error.status, Some(4409));
     let (error, retry) = closed(Some(1000), Some("replaced")).for_link(CredKind::Srn, true);
-    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Stop));
+    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Replaced));
     let (_, retry) = closed(Some(4400), Some("rate_limited")).for_link(CredKind::Srn, true);
     assert_eq!(retry, Retry::Backoff);
     let (error, retry) = closed(Some(4429), None).for_link(CredKind::Srn, true);
@@ -829,6 +853,7 @@ fn dial_failures_read_as_link_errors_and_probe_problems() {
     let dial = |failure| Fail::Dial {
         failure,
         detail: String::new(),
+        retry_after: None,
     };
     let cases = [
         (
@@ -848,6 +873,17 @@ fn dial_failures_read_as_link_errors_and_probe_problems() {
         ),
         (
             dial(DialFailure::HttpStatus(502)),
+            error_code::UNREACHABLE,
+            OwnRelayProblem::Unreachable,
+        ),
+        // A relay over its admission limits: busy, not "no relay".
+        (
+            dial(DialFailure::HttpStatus(429)),
+            error_code::OTHER,
+            OwnRelayProblem::Unreachable,
+        ),
+        (
+            dial(DialFailure::HttpStatus(503)),
             error_code::UNREACHABLE,
             OwnRelayProblem::Unreachable,
         ),
@@ -892,6 +928,53 @@ fn dial_failures_read_as_link_errors_and_probe_problems() {
 }
 
 #[test]
+fn a_refused_upgrade_keeps_its_retry_after() {
+    let fail = Fail::Dial {
+        failure: DialFailure::HttpStatus(429),
+        detail: "HTTP 429".into(),
+        retry_after: Some(Duration::from_secs(5)),
+    };
+    let (error, retry) = fail.for_link(CredKind::AccessKey, false);
+    assert_eq!(retry, Retry::Backoff);
+    assert_eq!(error.status, Some(429));
+    assert_eq!(error.retry_after, Some(Duration::from_secs(5)));
+
+    assert_eq!(parse_retry_after("5"), Some(Duration::from_secs(5)));
+    assert_eq!(parse_retry_after(" 12 "), Some(Duration::from_secs(12)));
+    assert_eq!(parse_retry_after("86400"), Some(Duration::from_secs(300)));
+    assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+    assert_eq!(parse_retry_after("-1"), None);
+}
+
+#[tokio::test]
+async fn a_relay_refusing_the_upgrade_with_429_is_waited_for() {
+    // A relay over its per-IP limits answers before the upgrade.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+        let answer = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\n\
+                      Cache-Control: no-store\r\nContent-Length: 0\r\n\r\n";
+        let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, answer.as_bytes()).await;
+    });
+    let Err(fail) = dial_with(
+        &format!("ws://{addr}/v1/host"),
+        control_config(),
+        &Matcher::builder().build(),
+    )
+    .await
+    else {
+        panic!("the dial should be refused");
+    };
+    let (error, _) = fail.for_link(CredKind::AccessKey, false);
+    assert_eq!(error.status, Some(429));
+    assert_eq!(error.retry_after, Some(Duration::from_secs(5)));
+    assert_eq!(fail.for_probe(), OwnRelayProblem::Unreachable);
+}
+
+#[test]
 fn websocket_urls_and_loopback() {
     assert_eq!(
         ws_url("https://relay.example.com", "/v1/host").unwrap(),
@@ -926,6 +1009,28 @@ fn link_errors_and_credentials_do_not_print_secrets() {
     assert_eq!(error.status, None);
     assert_eq!(error.with_status(4429).status, Some(4429));
     let error = LinkError::new(error_code::OTHER, "detail");
+    assert_eq!(error.retry_after, None);
+    let wait = Duration::from_secs(30);
+    assert_eq!(error.clone().with_retry_after(wait).retry_after, Some(wait));
     assert_eq!(error.to_string(), "other: detail");
     assert_eq!(LinkError::new(error_code::OTHER, "").to_string(), "other");
+}
+
+#[test]
+fn hello_reports_what_this_host_understands() {
+    assert!(HOST_CAPS.contains(&codeg_relay_proto::feature::DRAIN));
+    assert!(HOST_CAPS.contains(&"auth-refresh"));
+    let hello = serde_json::to_value(HostToRelay::Hello {
+        v: codeg_relay_proto::PROTOCOL_VERSION,
+        host_pk: "pk".into(),
+        caps: HOST_CAPS.iter().map(|cap| cap.to_string()).collect(),
+    })
+    .unwrap();
+    assert_eq!(hello["caps"].as_array().map(Vec::len), Some(HOST_CAPS.len()));
+}
+
+#[test]
+fn a_login_attempt_fits_in_the_node_ready_time() {
+    assert_eq!(LOGIN_ATTEMPT_TIMEOUT, Duration::from_secs(30));
+    assert!(crate::relay::runtime::srn_nodes::NODE_READY_TIMEOUT > LOGIN_ATTEMPT_TIMEOUT);
 }

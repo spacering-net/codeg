@@ -1,7 +1,8 @@
 // Commands for remote access (Tauri command / `POST /api/<name>`). All of
 // them are refused with 403 when the caller itself came in through a relay.
 
-import { getTransport } from "@/lib/transport"
+import { getShellTransport, getTransport } from "@/lib/transport"
+import type { CallOptions } from "@/lib/transport/types"
 
 import type {
   DirectAccessClients,
@@ -18,21 +19,32 @@ export async function getRelayStatus(): Promise<RelayStatus> {
   return getTransport().call("relay_get_status")
 }
 
+/** This computer's relay status, also from a remote-desktop window (whose
+ *  transport is another server): the SpaceRing account in the status bar is
+ *  this computer's in every window. */
+export async function getLocalRelayStatus(): Promise<RelayStatus> {
+  return getShellTransport().call("relay_get_status")
+}
+
 /** The SpaceRing hosted relay. Relay access is on while it or any
  *  self-hosted relay is. Turning it on registers this computer with
  *  SpaceRing when needed (errors: `srn_signed_out`, `srn_needs_scope`,
  *  `srn_host_limit`, `srn_host_removed` as `AppCommandError` detail codes). */
 export async function setRelaySrnEnabled(
-  enabled: boolean
+  enabled: boolean,
+  options?: CallOptions
 ): Promise<RelayStatus> {
-  return getTransport().call("relay_set_srn_enabled", { enabled })
+  return getTransport().call("relay_set_srn_enabled", { enabled }, options)
 }
 
 /** Select the SpaceRing region. With SpaceRing on, the backend connects to
  *  the new region before it lets go of the old one (`srnRegion.switching`,
  *  then `lastSwitch`); off, it only saves the choice. */
-export async function setSrnRegion(regionId: string): Promise<RelayStatus> {
-  return getTransport().call("relay_set_srn_region", { regionId })
+export async function setSrnRegion(
+  regionId: string,
+  options?: CallOptions
+): Promise<RelayStatus> {
+  return getTransport().call("relay_set_srn_region", { regionId }, options)
 }
 
 /** Fetch the region config again and measure this computer's latency to
@@ -52,26 +64,37 @@ export async function measureSrnRegions(): Promise<RelayStatus> {
 /** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
  *  and save it. Fails with an `AppCommandError` whose `detail` is an
  *  `OwnRelayProblem`. */
-export async function addOwnRelay(params: {
-  link: string
-  name?: string | null
-}): Promise<RelayLinkStatus> {
-  return getTransport().call("relay_add_own", {
-    link: params.link,
-    name: params.name ?? null,
-  })
+export async function addOwnRelay(
+  params: {
+    link: string
+    name?: string | null
+  },
+  options?: CallOptions
+): Promise<RelayLinkStatus> {
+  return getTransport().call(
+    "relay_add_own",
+    { link: params.link, name: params.name ?? null },
+    options
+  )
 }
 
-export async function updateOwnRelay(params: {
-  id: string
-  name?: string | null
-  enabled?: boolean | null
-}): Promise<RelayLinkStatus> {
-  return getTransport().call("relay_update_own", {
-    id: params.id,
-    name: params.name ?? null,
-    enabled: params.enabled ?? null,
-  })
+export async function updateOwnRelay(
+  params: {
+    id: string
+    name?: string | null
+    enabled?: boolean | null
+  },
+  options?: CallOptions
+): Promise<RelayLinkStatus> {
+  return getTransport().call(
+    "relay_update_own",
+    {
+      id: params.id,
+      name: params.name ?? null,
+      enabled: params.enabled ?? null,
+    },
+    options
+  )
 }
 
 export async function removeOwnRelay(id: string): Promise<void> {
@@ -84,8 +107,11 @@ export async function removeOwnRelay(id: string): Promise<void> {
  * Calling again with the same holder renews its lease (it lapses after the
  * pairing secret's five minutes).
  */
-export async function startRelayPairing(holder: string): Promise<RelayPairing> {
-  return getTransport().call("relay_start_pairing", { holder })
+export async function startRelayPairing(
+  holder: string,
+  options?: CallOptions
+): Promise<RelayPairing> {
+  return getTransport().call("relay_start_pairing", { holder }, options)
 }
 
 /** `holder` no longer needs pairing; it closes once no holder is left. */
@@ -115,15 +141,18 @@ export async function listRelayApprovals(): Promise<RelayApprovalRequest[]> {
 
 export async function decideRelayApproval(
   id: string,
-  allow: boolean
+  allow: boolean,
+  options?: CallOptions
 ): Promise<void> {
-  return getTransport().call("relay_decide_approval", { id, allow })
+  return getTransport().call("relay_decide_approval", { id, allow }, options)
 }
 
 /** New host identity: every device must pair again; SpaceRing registers the
  *  new identity on the next connect. */
-export async function resetRelayIdentity(): Promise<RelayStatus> {
-  return getTransport().call("relay_reset_identity")
+export async function resetRelayIdentity(
+  options?: CallOptions
+): Promise<RelayStatus> {
+  return getTransport().call("relay_reset_identity", undefined, options)
 }
 
 /** Browsers connected through direct access right now (the old web

@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { LOCALES } from "../i18n/index.ts"
 import {
@@ -10,6 +10,7 @@ import {
 import {
   buildNotification,
   handleNotificationClick,
+  handleSubscriptionChange,
   parsePushPayload,
   planNotificationClick,
   readNotificationData,
@@ -17,6 +18,7 @@ import {
   type ClickOwnerState,
   type ClickWindow,
   type PushPayload,
+  type SubscriptionChangeDeps,
 } from "./push.ts"
 import { PUSH_TEXTS } from "./push-text.ts"
 
@@ -134,11 +136,29 @@ describe("buildNotification", () => {
     expect(n.title).toBe("Fix the login page")
     expect(n.options.body).toBe("Claude Code has finished responding")
     expect(n.options.tag).toBe("turn_complete12")
+    expect(n.options.renotify).toBe(true)
     expect(n.options.data).toEqual({
       hostId: "host-a",
       conversationId: 12,
       kind: "turn_complete",
     })
+  })
+
+  it("alerts again for every event, replacing the last of its kind", () => {
+    const kinds = [
+      "turn_complete",
+      "permission_request",
+      "question_request",
+      "error",
+      "test",
+    ]
+    for (const kind of kinds) {
+      const conversationId = kind === "test" ? undefined : 7
+      const n = buildNotification(parsed({ kind, conversationId }), ["en"])
+      expect(n.options.tag).toBe(kind + (conversationId ?? ""))
+      // Browsers reject `renotify` on a notification without a tag.
+      expect(n.options.renotify).toBe(true)
+    }
   })
 
   it("words every kind of event", () => {
@@ -221,6 +241,7 @@ describe("buildNotification", () => {
     expect(n.title).toBe("Codeg")
     expect(n.options.body).toBe(PUSH_TEXTS.fr.fallback)
     expect(n.options.tag).toBeUndefined()
+    expect(n.options.renotify).toBeUndefined()
     expect(n.options.data).toEqual({
       hostId: null,
       conversationId: null,
@@ -461,5 +482,74 @@ describe("parseOpenConversation", () => {
       { ...OPEN, conversationId: 0 },
     ]
     for (const value of bad) expect(parseOpenConversation(value)).toBeNull()
+  })
+})
+
+describe("handleSubscriptionChange", () => {
+  const KEY = new Uint8Array([4, 1, 2, 3]).buffer
+
+  function changeDeps(fail: Partial<Record<"subscribe" | "mark", boolean>>) {
+    const log: string[] = []
+    const deps: SubscriptionChangeDeps = {
+      subscribe: vi.fn(async (key: ArrayBuffer) => {
+        log.push(`subscribe ${new Uint8Array(key).join(",")}`)
+        if (fail.subscribe) throw new Error("denied")
+        return {}
+      }),
+      mark: vi.fn(async () => {
+        log.push("mark")
+        if (fail.mark) throw new Error("no storage")
+      }),
+      announce: vi.fn(() => {
+        log.push("announce")
+      }),
+    }
+    return { deps, log }
+  }
+
+  const old = { options: { applicationServerKey: KEY } }
+
+  it("records a new subscription for the page to report", async () => {
+    const { deps, log } = changeDeps({})
+    await handleSubscriptionChange(
+      { oldSubscription: old, newSubscription: { endpoint: "https://x" } },
+      deps
+    )
+    expect(log).toEqual(["mark", "announce"])
+  })
+
+  it("subscribes again under the old key when the browser did not", async () => {
+    const { deps, log } = changeDeps({})
+    await handleSubscriptionChange(
+      { oldSubscription: old, newSubscription: null },
+      deps
+    )
+    expect(log).toEqual(["subscribe 4,1,2,3", "mark", "announce"])
+  })
+
+  it("still records the change when subscribing fails or has no key", async () => {
+    const failing = changeDeps({ subscribe: true })
+    await handleSubscriptionChange(
+      { oldSubscription: old, newSubscription: null },
+      failing.deps
+    )
+    expect(failing.log).toEqual(["subscribe 4,1,2,3", "mark", "announce"])
+    const keyless = changeDeps({})
+    await handleSubscriptionChange(
+      { oldSubscription: null, newSubscription: null },
+      keyless.deps
+    )
+    expect(keyless.log).toEqual(["mark", "announce"])
+  })
+
+  it("never rejects", async () => {
+    const { deps, log } = changeDeps({ mark: true })
+    await expect(
+      handleSubscriptionChange(
+        { oldSubscription: null, newSubscription: {} },
+        deps
+      )
+    ).resolves.toBeUndefined()
+    expect(log).toEqual(["mark"])
   })
 })

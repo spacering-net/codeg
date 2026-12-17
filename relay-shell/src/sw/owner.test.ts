@@ -179,6 +179,13 @@ describe("pruneBindings", () => {
     const bindings = { a: 1, b: 2, c: 2 }
     expect(pruneBindings(bindings, new Set(["b", "x"]))).toEqual({ b: 2 })
   })
+
+  it("keeps protected ids that are not listed yet", () => {
+    const bindings = { a: 1, b: 2, fresh: 2 }
+    expect(
+      pruneBindings(bindings, new Set(["b"]), new Set(["fresh", "never"]))
+    ).toEqual({ b: 2, fresh: 2 })
+  })
 })
 
 describe("revokeTargets", () => {

@@ -17,10 +17,16 @@ export class FakeShellLink implements RelayShellLink {
   readonly hostVersion = "0.55.0"
   readonly hostName = "test-host"
   readonly sent: AppToShellMessage[] = []
+  /** What the fake Shell lists in its hello-ack; tests change it. */
+  readonly features = new Set<string>()
   private readonly listeners = new Map<
     string,
     (message: ShellToAppMessage) => void
   >()
+
+  supports(feature: string): boolean {
+    return this.features.has(feature)
+  }
 
   post(message: AppToShellMessage): void {
     this.sent.push(message)
@@ -45,6 +51,25 @@ export class FakeShellLink implements RelayShellLink {
     return () => {
       this.eventListeners.delete(listener)
     }
+  }
+
+  private readonly tunnelReadyListeners = new Set<() => void>()
+
+  onTunnelReady(listener: () => void): () => void {
+    this.tunnelReadyListeners.add(listener)
+    return () => {
+      this.tunnelReadyListeners.delete(listener)
+    }
+  }
+
+  /** Tell the app the tunnel is ready again, as the port would. */
+  deliverTunnelReady(): void {
+    for (const listener of [...this.tunnelReadyListeners]) listener()
+  }
+
+  /** How many tunnel-ready listeners are subscribed. */
+  tunnelReadyListenerCount(): number {
+    return this.tunnelReadyListeners.size
   }
 
   /** Hand the app a message, as the port would. */

@@ -20,6 +20,7 @@ import { Laptop, Plus } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
+import { useChooseSrnRegionRequests } from "@/components/remote-access/helpers"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -105,6 +106,10 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const directToggle = useDirectToggle(direct)
   const { status: relayStatus, refresh: refreshRelay } = useRelayStatus()
   const srn = useSrnSwitch(relayStatus, refreshRelay)
+  // "Turn on with SpaceRing" in the status bar, with no region chosen yet,
+  // comes here for the region (the dialog turns SpaceRing on).
+  const { setChoosingRegion } = srn
+  useChooseSrnRegionRequests(() => setChoosingRegion(true))
   const { devices, refresh: refreshDevices } = useRelayDevices()
   const directClients = useDirectAccessClients()
   const { devices: directDevices, refresh: refreshDirectDevices } =
@@ -240,6 +245,7 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
         onConfirm={() => void direct.regenerateToken()}
       />
       {directToggle.dialog}
+      {srn.tokenDialog}
       {srn.choosingRegion && relayStatus ? (
         <SrnRegionDialog
           status={relayStatus}

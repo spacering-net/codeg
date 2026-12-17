@@ -7,9 +7,14 @@ use reqwest::header::{
 };
 use reqwest::StatusCode;
 
+use codeg_relay::LocalRelay;
+
 use crate::common::*;
 
-const CSP: &str = "default-src 'self'; connect-src 'self' wss: https:; frame-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self'";
+const CSP: &str = "default-src 'self'; connect-src 'self' wss: https:; frame-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'";
+
+/// A page address under `relay.codeg.app` (the host id is well-formed).
+const PAGE_HOST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa.kr.relay.codeg.app";
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -28,7 +33,10 @@ fn header(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Op
 
 #[tokio::test]
 async fn discovery_health_and_metrics() {
-    let relay = start(config()).await;
+    let mut config = config();
+    // Any address: the local relay picks a free 127.0.0.1 port for it.
+    config.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    let relay = start(config).await;
     let client = client();
 
     let response = client.get(relay.http_url("/v1")).send().await.expect("/v1");
@@ -66,8 +74,18 @@ async fn discovery_health_and_metrics() {
 
     let mut host = login(&relay).await;
     host.sync().await;
+    // Never on the public listener, whatever the request accepts.
+    for accept in ["text/plain", "text/html"] {
+        let response = client
+            .get(relay.http_url("/metrics"))
+            .header(ACCEPT, accept)
+            .send()
+            .await
+            .expect("public metrics");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{accept}");
+    }
     let response = client
-        .get(relay.http_url("/metrics"))
+        .get(relay.metrics_url("/metrics").expect("metrics listener"))
         .send()
         .await
         .expect("metrics");
@@ -80,6 +98,90 @@ async fn discovery_health_and_metrics() {
         "{text}"
     );
     assert!(!text.contains(&host.host_id), "metrics leak the host id");
+    // The control connection is one open socket, no longer pre-auth.
+    assert!(text.contains("codeg_relay_sockets 1\n"), "{text}");
+    assert!(text.contains("codeg_relay_preauth_sockets 0\n"), "{text}");
+    assert!(text.contains("codeg_relay_sockets_max 4096\n"), "{text}");
+}
+
+#[tokio::test]
+async fn no_metrics_without_a_metrics_listener() {
+    let relay = start(config()).await;
+    assert!(relay.metrics_url("/metrics").is_none());
+    let response = client()
+        .get(relay.http_url("/metrics"))
+        .send()
+        .await
+        .expect("metrics");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// `GET path` with `Host: host` and a browser's `Accept`.
+async fn get_as(relay: &LocalRelay, path: &str, host: &str) -> reqwest::Response {
+    client()
+        .get(relay.http_url(path))
+        .header(reqwest::header::HOST, host)
+        .header(ACCEPT, "text/html,*/*;q=0.8")
+        .send()
+        .await
+        .expect("request")
+}
+
+#[tokio::test]
+async fn page_domain_serves_shell_documents_on_page_addresses_only() {
+    let mut config = config();
+    config.page_domain = Some("relay.codeg.app".into());
+    let relay = start(config).await;
+    let documents = [
+        "/",
+        "/some/deep/path",
+        "/__relay/sw.js",
+        "/__relay/manifest.webmanifest?name=Work",
+    ];
+    for path in documents {
+        for host in [PAGE_HOST, "AAAAAAAAAAAAAAAAAAAAAAAAAA.KR.relay.codeg.app:443"] {
+            let response = get_as(&relay, path, host).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path} on {host}");
+        }
+        for host in [
+            "kr-1.relay.codeg.app",
+            "kr.relay.codeg.app",
+            "relay.codeg.app",
+            "203.0.113.7",
+            "127.0.0.1:8080",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa.kr.relay.spacering.net",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa.a.kr.relay.codeg.app",
+        ] {
+            let response = get_as(&relay, path, host).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path} on {host}");
+            assert_eq!(header(&response, X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
+        }
+    }
+    // Everything else is the same on every name.
+    for host in ["kr-1.relay.codeg.app", PAGE_HOST] {
+        let response = get_as(&relay, "/__relay/shell.js", host).await;
+        assert_eq!(response.status(), StatusCode::OK, "shell.js on {host}");
+        let response = get_as(&relay, "/v1", host).await;
+        assert_eq!(response.status(), StatusCode::OK, "/v1 on {host}");
+        let response = get_as(&relay, "/healthz", host).await;
+        assert_eq!(response.status(), StatusCode::OK, "/healthz on {host}");
+        let response = get_as(&relay, "/v1/ping", host).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "/v1/ping on {host}");
+    }
+    // WebSocket endpoints answer on any name.
+    let mut host = login(&relay).await;
+    host.sync().await;
+}
+
+#[tokio::test]
+async fn without_a_page_domain_every_name_gets_the_shell() {
+    let relay = start(config()).await;
+    for host in ["kr-1.relay.codeg.app", "relay.example.com", PAGE_HOST] {
+        for path in ["/", "/__relay/sw.js", "/__relay/manifest.webmanifest"] {
+            let response = get_as(&relay, path, host).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path} on {host}");
+        }
+    }
 }
 
 #[tokio::test]

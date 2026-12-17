@@ -67,15 +67,27 @@ pub async fn probe_own_relay(origin: &str, key: &str) -> Result<ProbeOk, OwnRela
     })
 }
 
-/// `GET <origin>/v1`, no redirects, no proxy (the WebSocket that follows
-/// does not use one either).
+/// `GET <origin>/v1`, no redirects, through the person's proxy like the
+/// app's other HTTP clients (reqwest's system proxy, which the WebSocket
+/// that follows uses too); a relay on this computer directly.
 async fn fetch_info(origin: &str) -> Result<V1Info, OwnRelayProblem> {
-    let client = reqwest::Client::builder()
+    fetch_info_via(origin, None).await
+}
+
+/// [`fetch_info`], through `proxy` instead of the system's when given.
+pub(super) async fn fetch_info_via(
+    origin: &str,
+    proxy: Option<reqwest::Proxy>,
+) -> Result<V1Info, OwnRelayProblem> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(PROBE_HTTP_TIMEOUT)
-        .build()
-        .map_err(|_| OwnRelayProblem::Unreachable)?;
+        .timeout(PROBE_HTTP_TIMEOUT);
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    } else if is_loopback_origin(origin) {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|_| OwnRelayProblem::Unreachable)?;
     let mut response = client
         .get(format!("{origin}/v1"))
         .header(reqwest::header::ACCEPT, "application/json")

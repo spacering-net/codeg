@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import { createMemoryBackend, isStoragePersistent, setKvBackend } from "./db.ts"
 import {
+  forgetDeviceKey,
   forgetHost,
   getDeviceKey,
   loadHost,
@@ -130,51 +131,76 @@ describe("host name update", () => {
 })
 
 describe("device key", () => {
+  const HOST = RECORD.hostId
+  const OTHER_HOST = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+  const NAME = `device:${HOST}`
+
   it("is created once, non-extractable, and kept across pairings", async () => {
-    const first = await getDeviceKey()
+    const first = await getDeviceKey(HOST)
     expect(first.publicKey).toHaveLength(32)
     expect(first.privateKey.extractable).toBe(false)
     await saveHost(RECORD)
     await forgetHost()
     resetDeviceKeyCache()
-    const again = await getDeviceKey()
+    const again = await getDeviceKey(HOST)
     expect(again.publicKey).toEqual(first.publicKey)
   })
 
   it("gives concurrent callers the same key", async () => {
-    const [a, b] = await Promise.all([getDeviceKey(), getDeviceKey()])
+    const [a, b] = await Promise.all([getDeviceKey(HOST), getDeviceKey(HOST)])
     expect(a).toBe(b)
+  })
+
+  it("is another key for another computer", async () => {
+    const a = await getDeviceKey(HOST)
+    const b = await getDeviceKey(OTHER_HOST)
+    expect(b.publicKey).not.toEqual(a.publicKey)
+    resetDeviceKeyCache()
+    expect((await getDeviceKey(HOST)).publicKey).toEqual(a.publicKey)
+  })
+
+  it("is made anew once forgotten", async () => {
+    const kv = createMemoryBackend()
+    setKvBackend(kv)
+    const a = await getDeviceKey(HOST)
+    const b = await getDeviceKey(OTHER_HOST)
+    await forgetDeviceKey(HOST)
+    expect(await kv.get("keys", NAME)).toBeUndefined()
+    expect((await getDeviceKey(HOST)).publicKey).not.toEqual(a.publicKey)
+    // The other computer's key stays.
+    resetDeviceKeyCache()
+    expect((await getDeviceKey(OTHER_HOST)).publicKey).toEqual(b.publicKey)
   })
 
   it("replaces an unreadable stored key", async () => {
     const kv = createMemoryBackend()
     setKvBackend(kv)
-    await kv.put("keys", "device", { privateKey: "x", publicKey: [] })
-    const key = await getDeviceKey()
+    await kv.put("keys", NAME, { privateKey: "x", publicKey: [] })
+    const key = await getDeviceKey(HOST)
     expect(key.publicKey).toHaveLength(32)
-    const stored = await kv.get<{ privateRaw: Uint8Array }>("keys", "device")
+    const stored = await kv.get<{ privateRaw: Uint8Array }>("keys", NAME)
     expect(stored?.privateRaw).toHaveLength(32)
     resetDeviceKeyCache()
-    expect((await getDeviceKey()).publicKey).toEqual(key.publicKey)
+    expect((await getDeviceKey(HOST)).publicKey).toEqual(key.publicKey)
   })
 
   it("is kept as raw bytes, not a CryptoKey (WebKit cannot read one back)", async () => {
     const kv = createMemoryBackend()
     setKvBackend(kv)
-    const key = await getDeviceKey()
-    const stored = await kv.get<Record<string, unknown>>("keys", "device")
+    const key = await getDeviceKey(HOST)
+    const stored = await kv.get<Record<string, unknown>>("keys", NAME)
     expect(Object.keys(stored ?? {})).toEqual(["privateRaw"])
     expect(stored?.privateRaw).toBeInstanceOf(Uint8Array)
     // A key object left by an earlier Shell is replaced, not trusted.
-    await kv.put("keys", "device", {
+    await kv.put("keys", NAME, {
       privateKey: key.privateKey,
       publicKey: key.publicKey,
     })
     resetDeviceKeyCache()
-    const next = await getDeviceKey()
+    const next = await getDeviceKey(HOST)
     expect(next.publicKey).toHaveLength(32)
     expect(
-      (await kv.get<Record<string, unknown>>("keys", "device"))?.privateRaw
+      (await kv.get<Record<string, unknown>>("keys", NAME))?.privateRaw
     ).toBeInstanceOf(Uint8Array)
   })
 })

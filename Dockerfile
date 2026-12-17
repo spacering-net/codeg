@@ -50,6 +50,10 @@ EXPOSE 8080
 # their tunnels for 30 s); give the container at least that long to stop
 # (`docker stop -t 40`, compose `stop_grace_period`).
 STOPSIGNAL SIGTERM
+# No curl in the image: the binary fetches its own /healthz (on the default
+# port below; pass `healthcheck --url ...` when listening elsewhere).
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD ["codeg-relay", "healthcheck"]
 ENTRYPOINT ["codeg-relay"]
 # `--public-url` has no default: pass the whole command, e.g.
 #   serve --listen 0.0.0.0:8080 --data-dir /data --public-url https://relay.example.com

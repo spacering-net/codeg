@@ -4,14 +4,18 @@
 use std::time::Duration;
 
 use codeg_relay_proto::{
-    b64u_decode_array, b64u_encode, close, code, Credential, HostIdentity, HostToRelay, Limits,
-    RelayToHost, MAX_CONTROL_FRAME, MAX_NOISE_MESSAGE, PROTOCOL_VERSION,
+    b64u_decode_array, b64u_encode, close, code, Credential, HostIdentity, HostToRelay,
+    Limits, RelayToHost, MAX_CONTROL_FRAME, MAX_NOISE_MESSAGE, PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
+use hyper_util::client::proxy::matcher::Matcher;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::UrlError;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
+use super::proxy::{self, Route};
 use super::{error_code, DataSocket, LinkError, OwnRelayProblem};
 
 /// TCP, TLS and the WebSocket upgrade.
@@ -21,8 +25,16 @@ pub(super) const LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
 /// WebSocket close code for an ordinary end.
 pub(super) const NORMAL_CLOSE: u16 = 1000;
 /// The detail of a link that another login of the same Host identity
-/// replaced on its relay.
+/// replaced on its relay, and that stopped.
 pub(super) const REPLACED_MESSAGE: &str = "another connection with this computer's relay identity took over on this relay; turn this relay off and on again to reconnect here";
+/// The same, while the link tries again once (most likely a late login of
+/// this computer's own previous connection).
+pub(super) const REPLACED_RETRY_MESSAGE: &str = "another connection with this computer's relay identity took over on this relay; trying again shortly";
+/// What this Host understands beyond the protocol's first version, sent in
+/// `hello.caps` so a relay can gate newer frames on them: the `drain`
+/// frame, `auth.refresh` / `auth.ok`, `devices.sync` / `devices.rejected`,
+/// and the continuation key of `auth.cont`.
+pub(super) const HOST_CAPS: [&str; 4] = codeg_relay_proto::host_cap::ALL;
 /// How long a polite close may take before the socket is just dropped.
 pub(super) const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -47,12 +59,26 @@ pub(super) enum DialFailure {
     Invalid,
 }
 
+/// The longest `Retry-After` taken from a relay: a larger one (or a
+/// misconfigured relay) must not park the link for hours.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(300);
+
+/// A `Retry-After` in seconds (the HTTP-date form is not used by relays and
+/// is ignored), at most [`RETRY_AFTER_MAX`].
+pub(super) fn parse_retry_after(value: &str) -> Option<Duration> {
+    let seconds: u64 = value.trim().parse().ok()?;
+    Some(Duration::from_secs(seconds).min(RETRY_AFTER_MAX))
+}
+
 /// Why a control or data connection did not get (or stay) where it should.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Fail {
     Dial {
         failure: DialFailure,
         detail: String,
+        /// The refused upgrade's `Retry-After` (a relay over its admission
+        /// limits answers 429 or 503 with one).
+        retry_after: Option<Duration>,
     },
     Timeout(&'static str),
     /// The relay closed the connection; `relay_error` is the `error` frame
@@ -72,7 +98,15 @@ pub(super) enum Fail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Retry {
     Backoff,
+    /// The relay drained a session that was online: straight back.
     Immediate,
+    /// The relay refused the login because it drains: report it as
+    /// draining (SpaceRing's driver moves to another node), then back off.
+    Draining,
+    /// Another login of this Host identity took the relay's one control
+    /// connection: the runner decides whether this was its own late login
+    /// (try again after a while) or another process (stop).
+    Replaced,
     Stop,
 }
 
@@ -85,11 +119,17 @@ pub(super) enum CredKind {
 
 impl Fail {
     fn from_dial(error: WsError) -> Fail {
+        let mut retry_after = None;
         let (failure, detail) = match error {
             WsError::Tls(error) => (DialFailure::Tls, error.to_string()),
             WsError::Io(error) => (DialFailure::Network, error.to_string()),
             WsError::Http(response) => {
                 let status = response.status().as_u16();
+                retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(parse_retry_after);
                 (DialFailure::HttpStatus(status), format!("HTTP {status}"))
             }
             WsError::HttpFormat(error) => (DialFailure::NotWebSocket, error.to_string()),
@@ -97,7 +137,11 @@ impl Fail {
             WsError::Url(error) => (DialFailure::Invalid, error.to_string()),
             other => (DialFailure::Network, other.to_string()),
         };
-        Fail::Dial { failure, detail }
+        Fail::Dial {
+            failure,
+            detail,
+            retry_after,
+        }
     }
 
     /// What the relay itself answered with: its close code, or the HTTP
@@ -128,7 +172,11 @@ impl Fail {
 
     fn reading(&self, cred: CredKind, logged_in: bool) -> (LinkError, Retry) {
         match self {
-            Fail::Dial { failure, detail } => {
+            Fail::Dial {
+                failure,
+                detail,
+                retry_after,
+            } => {
                 let code = match failure {
                     DialFailure::Tls | DialFailure::Network => error_code::UNREACHABLE,
                     DialFailure::HttpStatus(status) if *status >= 500 || *status == 408 => {
@@ -140,7 +188,12 @@ impl Fail {
                     }
                     DialFailure::Invalid => error_code::OTHER,
                 };
-                (LinkError::new(code, detail.clone()), Retry::Backoff)
+                let error = LinkError::new(code, detail.clone());
+                let error = match retry_after {
+                    Some(wait) => error.with_retry_after(*wait),
+                    None => error,
+                };
+                (error, Retry::Backoff)
             }
             Fail::Timeout(what) => (
                 LinkError::new(error_code::UNREACHABLE, format!("timed out {what}")),
@@ -162,7 +215,7 @@ impl Fail {
                 code: close_code,
                 reason,
                 relay_error,
-            } => closed_for_link(*close_code, reason, relay_error.as_ref(), cred),
+            } => closed_for_link(*close_code, reason, relay_error.as_ref(), cred, logged_in),
         }
     }
 
@@ -178,7 +231,11 @@ impl Fail {
             Fail::Dial { failure, .. } => match failure {
                 DialFailure::Tls => OwnRelayProblem::Certificate,
                 DialFailure::Network => OwnRelayProblem::Unreachable,
-                DialFailure::HttpStatus(status) if *status >= 500 || *status == 408 => {
+                // 429: a relay over its admission limits (before the
+                // upgrade) — busy, not something else.
+                DialFailure::HttpStatus(status)
+                    if *status >= 500 || *status == 408 || *status == 429 =>
+                {
                     OwnRelayProblem::Unreachable
                 }
                 DialFailure::HttpStatus(_) | DialFailure::NotWebSocket => {
@@ -231,6 +288,7 @@ fn closed_for_link(
     reason: &str,
     relay_error: Option<&(String, String)>,
     cred: CredKind,
+    logged_in: bool,
 ) -> (LinkError, Retry) {
     let detail = match (relay_error, close_code) {
         (Some((code, message)), _) if !message.is_empty() => format!("{code}: {message}"),
@@ -244,14 +302,23 @@ fn closed_for_link(
 
     // Another login of this Host identity took the relay's one control
     // connection. Logging in again would take it back and drop that login's
-    // devices, and the two would go on replacing each other: stay stopped
-    // until the link is started again.
+    // devices, and two processes would go on replacing each other; but a
+    // late login of this link's own predecessor looks the same. The runner
+    // tells the two apart (`Retry::Replaced`).
     if relay_code == Some(code::REPLACED) || close_code == Some(close::REPLACED) {
         return (
             LinkError::new(error_code::OTHER, REPLACED_MESSAGE),
-            Retry::Stop,
+            Retry::Replaced,
         );
     }
+    // A draining relay: an online session goes straight to another one; a
+    // refused login backs off like any refusal, so the many Hosts a relay
+    // turns away at once do not come back in step.
+    let draining = if logged_in {
+        Retry::Immediate
+    } else {
+        Retry::Draining
+    };
 
     // The `error` frame says more than the close code; read it first.
     match relay_code {
@@ -261,7 +328,7 @@ fn closed_for_link(
             // one of them leaving frees the place.
             return (error(error_code::SRN_HOST_LIMIT), Retry::Backoff);
         }
-        Some(code::DRAINING) => return (error(error_code::OTHER), Retry::Immediate),
+        Some(code::DRAINING) => return (error(error_code::OTHER), draining),
         Some(_) => return (error(error_code::OTHER), Retry::Backoff),
         None => {}
     }
@@ -274,7 +341,7 @@ fn closed_for_link(
         Some(close::OVER_LIMIT) if cred == CredKind::Srn => {
             (error(error_code::SRN_HOST_LIMIT), Retry::Backoff)
         }
-        Some(close::DRAINING) => (error(error_code::OTHER), Retry::Immediate),
+        Some(close::DRAINING) => (error(error_code::OTHER), draining),
         Some(1000) | Some(1001) | Some(1006) | None => {
             (error(error_code::UNREACHABLE), Retry::Backoff)
         }
@@ -296,14 +363,49 @@ pub(super) fn data_config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_NOISE_MESSAGE))
 }
 
-/// Opens a WebSocket to `url` (`ws(s)://…`). Redirects are never followed:
-/// any answer but `101` is a failure.
+/// Opens a WebSocket to `url` (`ws(s)://…`), through the person's proxy
+/// when the settings name one for it (`proxy`). Redirects are never
+/// followed: any answer but `101` is a failure.
 pub(super) async fn dial(url: &str, config: WebSocketConfig) -> Result<DataSocket, Fail> {
-    let connect = tokio_tungstenite::connect_async_with_config(url, Some(config), true);
+    dial_with(url, config, &proxy::system_matcher()).await
+}
+
+/// [`dial`] under the proxy settings `proxies`.
+pub(super) async fn dial_with(
+    url: &str,
+    config: WebSocketConfig,
+    proxies: &Matcher,
+) -> Result<DataSocket, Fail> {
+    let request = url.into_client_request().map_err(Fail::from_dial)?;
+    let uri = request.uri();
+    let tls = match uri.scheme_str() {
+        Some("wss") => true,
+        Some("ws") => false,
+        _ => return Err(Fail::from_dial(WsError::Url(UrlError::UnsupportedUrlScheme))),
+    };
+    let host = uri
+        .host()
+        .ok_or_else(|| Fail::from_dial(WsError::Url(UrlError::NoHostName)))?
+        .to_string();
+    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+    let route = proxy::route(proxies, &host, port, tls);
+    let connect = async {
+        if matches!(route, Route::Direct) {
+            return tokio_tungstenite::connect_async_with_config(request, Some(config), true)
+                .await
+                .map(|(socket, _response)| socket);
+        }
+        let stream = proxy::tunnel(&route, &host, port)
+            .await
+            .map_err(WsError::Io)?;
+        tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None)
+            .await
+            .map(|(socket, _response)| socket)
+    };
     match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
         Err(_) => Err(Fail::Timeout("connecting")),
         Ok(Err(error)) => Err(Fail::from_dial(error)),
-        Ok(Ok((socket, _response))) => Ok(socket),
+        Ok(Ok(socket)) => Ok(socket),
     }
 }
 
@@ -347,7 +449,7 @@ async fn handshake(
         &HostToRelay::Hello {
             v: PROTOCOL_VERSION,
             host_pk: b64u_encode(identity.ed25519_pk()),
-            caps: Vec::new(),
+            caps: HOST_CAPS.iter().map(|cap| cap.to_string()).collect(),
         },
     )
     .await?;

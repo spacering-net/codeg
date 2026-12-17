@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { openSettingsWindow } from "@/lib/api"
 import { REMOTE_ACCESS_REQUEST_TTL_MS } from "@/lib/remote-access/use-remote-access"
@@ -31,10 +31,66 @@ export function formatCountdown(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
 }
 
+/**
+ * Asks Settings → Remote access to open SpaceRing's region dialog as it
+ * comes up: the status bar's "turn on with SpaceRing" when no region was
+ * chosen yet. Settings opens in another window (whose address the backend
+ * makes), so the ask goes through storage shared by every window of the app:
+ * the moment it was made, in Unix ms. A page already open hears it as a
+ * storage event; one opening reads it as it mounts.
+ */
+export const CHOOSE_SRN_REGION_KEY = "codeg:relay-choose-srn-region"
+/** An ask older than this was never picked up (the window did not open). */
+const CHOOSE_SRN_REGION_TTL_MS = 60_000
+
 /** Settings → Remote access, in the settings window (desktop) or a new
- *  window (web). */
-export function openRemoteAccessSettings(): void {
+ *  window (web); `chooseRegion` opens SpaceRing's region dialog there. */
+export function openRemoteAccessSettings(
+  options: { chooseRegion?: boolean } = {}
+): void {
+  if (options.chooseRegion) {
+    try {
+      window.localStorage.setItem(CHOOSE_SRN_REGION_KEY, String(Date.now()))
+    } catch {
+      // Storage unavailable: Settings opens without the dialog.
+    }
+  }
   openSettingsWindow("remote-access").catch((err) => {
     console.error("[RemoteAccess] failed to open settings:", err)
   })
+}
+
+/** Takes a pending ask for SpaceRing's region dialog: true once per ask,
+ *  and only while it is fresh. */
+export function takeChooseSrnRegionRequest(now = Date.now()): boolean {
+  let raw: string | null
+  try {
+    raw = window.localStorage.getItem(CHOOSE_SRN_REGION_KEY)
+    if (raw === null) return false
+    window.localStorage.removeItem(CHOOSE_SRN_REGION_KEY)
+  } catch {
+    return false
+  }
+  const at = Number(raw)
+  return (
+    Number.isFinite(at) && now - at >= 0 && now - at <= CHOOSE_SRN_REGION_TTL_MS
+  )
+}
+
+/** Calls `onAsk` for every ask for SpaceRing's region dialog: one waiting
+ *  when this mounts, and each made later in another window. */
+export function useChooseSrnRegionRequests(onAsk: () => void): void {
+  const onAskRef = useRef(onAsk)
+  useEffect(() => {
+    onAskRef.current = onAsk
+  })
+  useEffect(() => {
+    if (takeChooseSrnRegionRequest()) onAskRef.current()
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== CHOOSE_SRN_REGION_KEY || e.newValue === null) return
+      if (takeChooseSrnRegionRequest()) onAskRef.current()
+    }
+    window.addEventListener("storage", onStorage)
+    return () => window.removeEventListener("storage", onStorage)
+  }, [])
 }

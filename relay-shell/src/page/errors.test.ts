@@ -30,6 +30,8 @@ describe("pairingErrorKind", () => {
       "expired",
       "gate_rejected",
       "host_identity",
+      "over_limit",
+      "rate_limited",
     ]
     for (const code of codes) {
       expect(pairingErrorKind(code, false)).toBe(code)
@@ -57,12 +59,16 @@ describe("resumeErrorKind", () => {
     expect(resumeErrorKind("host_offline")).toBe("host_offline")
     expect(resumeErrorKind("protocol")).toBe("protocol")
     expect(resumeErrorKind("unreachable")).toBe("unreachable")
+    expect(resumeErrorKind("over_limit")).toBe("over_limit")
+    expect(resumeErrorKind("rate_limited")).toBe("rate_limited")
     expect(resumeErrorKind(null)).toBe("unreachable")
   })
 
   it("retries only what can heal by itself", () => {
     expect(isTransient("host_offline")).toBe(true)
     expect(isTransient("unreachable")).toBe(true)
+    expect(isTransient("over_limit")).toBe(true)
+    expect(isTransient("rate_limited")).toBe(true)
     expect(isTransient("unknown_device")).toBe(false)
     expect(isTransient("protocol")).toBe(false)
   })
@@ -81,6 +87,15 @@ describe("backoffDelay", () => {
     expect(backoffDelay(0, () => 0)).toBe(800)
     expect(backoffDelay(0, () => 1)).toBe(1_200)
     expect(backoffDelay(-3, middle)).toBe(1_000)
+  })
+
+  it("waits longer after a limit: 15 s doubling up to 2 min", () => {
+    for (const kind of ["over_limit", "rate_limited"] as const) {
+      const delays = [0, 1, 2, 3, 9].map((n) => backoffDelay(n, middle, kind))
+      const seconds = [15, 30, 60, 120, 120]
+      expect(delays).toEqual(seconds.map((s) => s * 1_000))
+    }
+    expect(backoffDelay(0, middle, "host_offline")).toBe(1_000)
   })
 })
 

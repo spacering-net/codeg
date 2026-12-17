@@ -13,12 +13,15 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
-use super::control::{self, close_politely, CredKind, Fail, Retry, NORMAL_CLOSE};
+use super::backoff::{full_jitter, Backoff};
+use super::control::{
+    self, close_politely, CredKind, Fail, Retry, NORMAL_CLOSE, REPLACED_RETRY_MESSAGE,
+};
 use super::{
     error_code, DataSocket, DeviceList, LinkCredential, LinkError, LinkEvent, LinkState,
     PairingGate,
 };
-use crate::relay::srn::{unix_now, BoxFuture, SrnToken};
+use crate::relay::srn::{server_now, BoxFuture, SrnToken};
 
 const PING_INTERVAL: Duration = Duration::from_secs(CONTROL_PING_INTERVAL_SECS);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(CONTROL_IDLE_TIMEOUT_SECS);
@@ -32,8 +35,27 @@ const STABLE_SESSION: Duration = Duration::from_secs(60);
 const IMMEDIATE_SPACING: Duration = Duration::from_secs(30);
 /// At least this long between two `auth.refresh` of one session.
 const MIN_REFRESH_SPACING: Duration = Duration::from_secs(10);
-/// A failed token fetch for `auth.refresh` is tried again after this long.
-const REFRESH_RETRY: Duration = Duration::from_secs(15);
+/// A failed token fetch for `auth.refresh` is tried again after a
+/// full-jitter wait whose window starts here and doubles up to
+/// [`REFRESH_RETRY_MAX`] (at least SpaceRing's `Retry-After`).
+const REFRESH_RETRY_FIRST: Duration = Duration::from_secs(15);
+const REFRESH_RETRY_MAX: Duration = Duration::from_secs(300);
+/// A replaced session that had been online for less than this most likely
+/// lost the relay to a late login of this Host's own previous connection
+/// (its slot restarted while that one was logging in).
+const YOUNG_SESSION: Duration = Duration::from_secs(30);
+/// A link this young was just started: its slot restarted.
+const YOUNG_LINK: Duration = Duration::from_secs(60);
+/// A second replacement within this long is another process of this
+/// identity, not a late login: the link stops.
+const REPLACED_REPEAT: Duration = Duration::from_secs(600);
+/// After a replacement the link tries again after a random wait in this
+/// range, long enough for a late login to have ended.
+#[cfg(not(test))]
+const REPLACED_RETRY: (Duration, Duration) = (Duration::from_secs(30), Duration::from_secs(60));
+#[cfg(test)]
+const REPLACED_RETRY: (Duration, Duration) =
+    (Duration::from_millis(200), Duration::from_millis(400));
 
 pub(super) struct Runner {
     pub id: String,
@@ -99,10 +121,12 @@ struct Online {
 impl Runner {
     pub(super) async fn run(mut self) {
         self.set_state(LinkState::Connecting { last_error: None });
+        let started = Instant::now();
         let mut attempt: u32 = 0;
         let mut last_immediate: Option<Instant> = None;
+        let mut last_replaced: Option<Instant> = None;
         loop {
-            let ending = self.session().await;
+            let mut ending = self.session().await;
             if ending.cancelled || self.cancel.is_cancelled() {
                 return;
             }
@@ -111,6 +135,30 @@ impl Runner {
                 .is_some_and(|lasted| lasted >= STABLE_SESSION)
             {
                 attempt = 0;
+            }
+            if ending.retry == Retry::Replaced {
+                let again = replaced_again(
+                    ending.online_for,
+                    started.elapsed(),
+                    last_replaced.map(|at| at.elapsed()),
+                );
+                last_replaced = Some(Instant::now());
+                if again {
+                    if let Some(error) = ending.error.as_mut() {
+                        error.message = REPLACED_RETRY_MESSAGE.to_string();
+                    }
+                    tracing::info!(link = %self.id, "[relay] replaced on the relay; trying again once");
+                    self.set_state(LinkState::Connecting {
+                        last_error: ending.error,
+                    });
+                    let delay = replaced_delay();
+                    tokio::select! {
+                        _ = self.cancel.cancelled() => return,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    continue;
+                }
+                ending.retry = Retry::Stop;
             }
             let immediate = ending.retry == Retry::Immediate
                 && last_immediate.is_none_or(|at| at.elapsed() >= IMMEDIATE_SPACING);
@@ -122,7 +170,18 @@ impl Runner {
                 self.set_state(LinkState::Error(error));
                 return;
             }
-            let delay = if immediate {
+            let retry_after = ending.error.as_ref().and_then(|error| error.retry_after);
+            let delay = if ending.retry == Retry::Draining {
+                // Refused because it drains: SpaceRing's driver hears it as
+                // a drain and moves on; a self-hosted relay is retried.
+                if let Some(error) = &ending.error {
+                    tracing::info!(link = %self.id, %error, attempt, "[relay] the relay drains; retrying later");
+                }
+                self.set_state(LinkState::Draining { grace_ms: 0 });
+                let delay = reconnect_delay(attempt);
+                attempt = attempt.saturating_add(1);
+                delay
+            } else if immediate {
                 last_immediate = Some(Instant::now());
                 attempt = 0;
                 // A `drain` frame already reported its grace period; a bare
@@ -138,10 +197,13 @@ impl Runner {
                 self.set_state(LinkState::Connecting {
                     last_error: ending.error,
                 });
-                let delay = backoff_delay(attempt);
+                let delay = reconnect_delay(attempt);
                 attempt = attempt.saturating_add(1);
                 delay
             };
+            // Never sooner than the server asked (`Retry-After` of a token
+            // request).
+            let delay = retry_after.map_or(delay, |floor| delay.max(floor));
             if !delay.is_zero() {
                 tokio::select! {
                     _ = self.cancel.cancelled() => return,
@@ -279,7 +341,7 @@ impl Runner {
         // connection: send the current ones.
         let gate = self.gate.borrow_and_update().clone();
         if let Some(gate) = gate {
-            if gate.exp > unix_now() {
+            if gate.exp > server_now() {
                 let frame = HostToRelay::PairArm {
                     gate_hash: gate.gate_hash,
                     exp: gate.exp,
@@ -317,6 +379,7 @@ impl Runner {
             .as_ref()
             .map(|token| refresh_deadline(token.refresh_at(), None));
         let mut refresh: Option<BoxFuture<'static, Result<SrnToken, LinkError>>> = None;
+        let mut refresh_retry = Backoff::new(REFRESH_RETRY_FIRST, REFRESH_RETRY_MAX);
 
         loop {
             tokio::select! {
@@ -411,7 +474,7 @@ impl Runner {
                 Ok(()) = self.gate.changed() => {
                     let gate = self.gate.borrow_and_update().clone();
                     let frame = match gate {
-                        Some(gate) if gate.exp > unix_now() => HostToRelay::PairArm {
+                        Some(gate) if gate.exp > server_now() => HostToRelay::PairArm {
                             gate_hash: gate.gate_hash,
                             exp: gate.exp,
                         },
@@ -442,6 +505,7 @@ impl Runner {
                     refresh = None;
                     match fetched {
                         Ok(token) => {
+                            refresh_retry.reset();
                             last_refresh = Some(Instant::now());
                             let frame = HostToRelay::AuthRefresh { token: token.token.clone() };
                             // `auth.ok` schedules the next refresh by it.
@@ -459,7 +523,8 @@ impl Runner {
                             // The relay ends the login at expiry if this keeps
                             // failing; the reconnect then asks again.
                             tracing::info!(link = %self.id, %error, "[relay] could not get a new relay token yet");
-                            refresh_at = Some(Instant::now() + REFRESH_RETRY);
+                            let wait = refresh_retry.next(error.retry_after);
+                            refresh_at = Some(Instant::now() + wait);
                         }
                     }
                 }
@@ -479,7 +544,7 @@ fn not_spacering() -> LinkError {
 /// `refresh_at` (unix seconds, `SrnToken::refresh_at`), and never sooner
 /// than [`MIN_REFRESH_SPACING`] after the previous refresh.
 fn refresh_deadline(refresh_at: i64, last_refresh: Option<Instant>) -> Instant {
-    let wait = (refresh_at - unix_now()).max(0);
+    let wait = (refresh_at - server_now()).max(0);
     let at = Instant::now() + Duration::from_secs(u64::try_from(wait).unwrap_or(0));
     match last_refresh {
         Some(last) => at.max(last + MIN_REFRESH_SPACING),
@@ -497,6 +562,40 @@ pub(crate) fn backoff_delay(attempt: u32) -> Duration {
     let half = base_ms / 2;
     let jitter = rand::thread_rng().gen_range(0..=half);
     Duration::from_millis(base_ms - half + jitter)
+}
+
+/// The wait before reconnect `attempt`: the first one anywhere in the first
+/// second (full jitter: the many Hosts a relay restart dropped at once do
+/// not come back in step), then [`backoff_delay`].
+fn reconnect_delay(attempt: u32) -> Duration {
+    if attempt == 0 {
+        full_jitter(0, BACKOFF_FIRST, BACKOFF_FIRST, &mut rand::thread_rng())
+    } else {
+        backoff_delay(attempt)
+    }
+}
+
+/// Whether a link the relay replaced tries again (B3.2): not when it was
+/// replaced before within [`REPLACED_REPEAT`] (`since_last`); otherwise
+/// when the session had just come online (`online_for`; `None`: replaced
+/// while logging in) or the link itself was just started (`link_age`).
+fn replaced_again(
+    online_for: Option<Duration>,
+    link_age: Duration,
+    since_last: Option<Duration>,
+) -> bool {
+    if since_last.is_some_and(|since| since < REPLACED_REPEAT) {
+        return false;
+    }
+    online_for.is_none_or(|lasted| lasted < YOUNG_SESSION) || link_age < YOUNG_LINK
+}
+
+/// A random wait in [`REPLACED_RETRY`].
+fn replaced_delay() -> Duration {
+    let (min, max) = REPLACED_RETRY;
+    let min_ms = u64::try_from(min.as_millis()).unwrap_or(u64::MAX);
+    let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(rand::thread_rng().gen_range(min_ms..=max_ms.max(min_ms)))
 }
 
 async fn sleep_until_some(at: Option<Instant>) {
@@ -531,16 +630,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_first_reconnect_is_anywhere_in_the_first_second() {
+        let draws: Vec<Duration> = (0..200).map(|_| reconnect_delay(0)).collect();
+        assert!(draws.iter().all(|wait| *wait <= BACKOFF_FIRST));
+        // Full jitter: not only the upper half.
+        assert!(draws.iter().any(|wait| *wait < Duration::from_millis(500)));
+        for _ in 0..50 {
+            let third = reconnect_delay(2);
+            assert!(third >= Duration::from_secs(2) && third <= Duration::from_secs(4));
+        }
+    }
+
+    #[test]
+    fn a_replacement_is_retried_only_when_it_looks_like_a_late_own_login() {
+        let long = Duration::from_secs(3600);
+        // Replaced while logging in, or right after coming online.
+        assert!(replaced_again(None, long, None));
+        assert!(replaced_again(Some(Duration::from_secs(5)), long, None));
+        // A link just started (its slot restarted), even after a while
+        // online.
+        assert!(replaced_again(Some(Duration::from_secs(40)), Duration::from_secs(45), None));
+        // Online for long on a link started long ago: another process.
+        assert!(!replaced_again(Some(Duration::from_secs(600)), long, None));
+        // A second time within ten minutes: stop, however young.
+        assert!(!replaced_again(None, long, Some(Duration::from_secs(60))));
+        assert!(!replaced_again(
+            Some(Duration::from_secs(1)),
+            Duration::from_secs(2),
+            Some(Duration::from_secs(599))
+        ));
+        // Long after the last one it counts as a first time again.
+        assert!(replaced_again(None, long, Some(Duration::from_secs(601))));
+        for _ in 0..50 {
+            let wait = replaced_delay();
+            assert!(wait >= REPLACED_RETRY.0 && wait <= REPLACED_RETRY.1);
+        }
+    }
+
     #[tokio::test]
     async fn refresh_is_scheduled_at_the_tokens_refresh_time() {
         let now = Instant::now();
-        let at = refresh_deadline(unix_now() + 600, None);
+        let at = refresh_deadline(server_now() + 600, None);
         let wait = at - now;
         assert!(wait >= Duration::from_secs(598) && wait <= Duration::from_secs(601));
         // Already past it: at once.
-        assert!(refresh_deadline(unix_now() - 60, None) <= Instant::now());
+        assert!(refresh_deadline(server_now() - 60, None) <= Instant::now());
         // But never right after the previous refresh.
         let last = Instant::now();
-        assert!(refresh_deadline(unix_now() - 60, Some(last)) >= last + MIN_REFRESH_SPACING);
+        assert!(refresh_deadline(server_now() - 60, Some(last)) >= last + MIN_REFRESH_SPACING);
     }
 }

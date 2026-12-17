@@ -30,7 +30,7 @@ function payload(overrides: Partial<PairingLinkPayload> = {}) {
     hostNoisePk: b64uEncode(NOISE_PK),
     s: b64uEncode(S),
     relays: [
-      { id: "srn-hk", url: "https://hk.relay.spacering.net" },
+      { id: "srn-hk", url: "https://hk.relay.codeg.app" },
       { id: "7", url: "https://relay.example.com:8443" },
     ],
     name: "张三的 MacBook Pro",
@@ -40,7 +40,7 @@ function payload(overrides: Partial<PairingLinkPayload> = {}) {
 }
 
 function linkWithText(text: string): string {
-  return `https://relay.spacering.net/#pair=${b64uEncode(utf8Encode(text))}`
+  return `https://relay.codeg.app/#pair=${b64uEncode(utf8Encode(text))}`
 }
 
 function rawLink(json: unknown): string {
@@ -82,10 +82,10 @@ describe("pairing secrets", () => {
 describe("pairing link", () => {
   it("round-trips", () => {
     const p = payload()
-    const link = buildPairingLink("HTTPS://Relay.SpaceRing.net/", p)
-    expect(link.startsWith("https://relay.spacering.net/#pair=")).toBe(true)
+    const link = buildPairingLink("HTTPS://Relay.Codeg.app/", p)
+    expect(link.startsWith("https://relay.codeg.app/#pair=")).toBe(true)
     const parsed = parsePairingLink(link)
-    expect(parsed.shellOrigin).toBe("https://relay.spacering.net")
+    expect(parsed.shellOrigin).toBe("https://relay.codeg.app")
     expect(parsed.payload).toEqual(p)
     const hash = link.slice(link.indexOf("#"))
     expect(isPairingFragment(hash)).toBe(true)
@@ -96,7 +96,7 @@ describe("pairing link", () => {
   })
 
   it("serializes keys in protocol order", () => {
-    const link = buildPairingLink("https://relay.spacering.net", payload())
+    const link = buildPairingLink("https://relay.codeg.app", payload())
     const fragment = parsePairingFragment(link.slice(link.indexOf("#")))
     expect(Object.keys(fragment)).toEqual([
       "v",
@@ -115,9 +115,9 @@ describe("pairing link", () => {
   })
 
   it.each([
-    ["no fragment", "https://relay.spacering.net/"],
-    ["other fragment", "https://relay.spacering.net/#key=crk_x"],
-    ["bad base64", "https://relay.spacering.net/#pair=***"],
+    ["no fragment", "https://relay.codeg.app/"],
+    ["other fragment", "https://relay.codeg.app/#key=crk_x"],
+    ["bad base64", "https://relay.codeg.app/#pair=***"],
     ["padded base64", `${rawLink(payload())}=`],
     ["not JSON", linkWithText("x")],
     ["bad origin", rawLink(payload()).replace("https://", "ftp://")],

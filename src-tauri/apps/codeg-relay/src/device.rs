@@ -16,11 +16,11 @@ use codeg_relay_proto::{
 };
 use tokio::time::Instant;
 
-use crate::hub::{killed, AdmitError, Admitted, CtlCmd};
-use crate::limits::PreAuthPermit;
+use crate::hub::{killed, AdmitError, Admitted, CtlCmd, HostData};
+use crate::limits::{PreAuthPermit, Slot};
 use crate::metrics::{DATA_TICKETS, DEVICE_CONNECTS, RATE_LIMITED};
 use crate::splice::{splice, Counters};
-use crate::ws::{close_ws, read_frame, send_json, Inbound};
+use crate::ws::{close_ws, read_frame, refuse_ws, send_json, Inbound};
 use crate::{unix_now, Relay};
 
 fn kind_label(kind: ConnKind) -> &'static str {
@@ -46,7 +46,7 @@ pub(crate) async fn device_socket(
     };
     if relay.is_draining() {
         count("unknown", "draining");
-        close_ws(&mut ws, close::DRAINING, "relay draining").await;
+        refuse_ws(&mut ws, close::DRAINING, "relay draining").await;
         return;
     }
 
@@ -54,7 +54,7 @@ pub(crate) async fn device_socket(
     let hello = match first {
         Err(_) => {
             count("unknown", "timeout");
-            close_ws(&mut ws, close::TIMEOUT, "timeout").await;
+            refuse_ws(&mut ws, close::TIMEOUT, "timeout").await;
             return;
         }
         Ok(Inbound::Closed) => return,
@@ -65,7 +65,7 @@ pub(crate) async fn device_socket(
         DeviceHello::Pair { v, .. } | DeviceHello::Resume { v, .. } => *v == PROTOCOL_VERSION,
     }) else {
         count("unknown", "protocol");
-        close_ws(&mut ws, close::PROTOCOL, "expected pair or resume").await;
+        refuse_ws(&mut ws, close::PROTOCOL, "expected pair or resume").await;
         return;
     };
     let kind = match hello {
@@ -79,12 +79,12 @@ pub(crate) async fn device_socket(
         relay
             .metrics
             .inc(RATE_LIMITED, &[("scope", "gate_failures")]);
-        close_ws(&mut ws, close::RATE_LIMITED, "too many pairing attempts").await;
+        refuse_ws(&mut ws, close::RATE_LIMITED, "too many pairing attempts").await;
         return;
     }
     if !is_valid_host_id(&host_id) {
         count(label, "host_offline");
-        close_ws(&mut ws, close::HOST_OFFLINE, "host offline").await;
+        refuse_ws(&mut ws, close::HOST_OFFLINE, "host offline").await;
         return;
     }
 
@@ -108,7 +108,7 @@ pub(crate) async fn device_socket(
                 AdmitError::OverLimit => ("over_limit", close::OVER_LIMIT, "connection limit"),
             };
             count(label, result);
-            close_ws(&mut ws, code, reason).await;
+            refuse_ws(&mut ws, code, reason).await;
             return;
         }
     };
@@ -124,7 +124,7 @@ enum Unspliced {
     Killed(u16),
 }
 
-type Waited = Result<Box<WebSocket>, Unspliced>;
+type Waited = Result<Box<HostData>, Unspliced>;
 
 async fn run_admitted(
     relay: &Relay,
@@ -157,7 +157,7 @@ async fn run_admitted(
     let mut waited: Waited = loop {
         tokio::select! {
             data = &mut data_rx => break match data {
-                Ok(socket) => Ok(Box::new(socket)),
+                Ok(data) => Ok(Box::new(data)),
                 // The pending entry was dropped: the Host's session ended.
                 Err(_) => Err(Unspliced::Killed(close::GOING_AWAY)),
             },
@@ -175,7 +175,7 @@ async fn run_admitted(
     {
         // A data connection claimed the ticket just as the wait ran out.
         waited = match (&mut data_rx).await {
-            Ok(socket) => Ok(Box::new(socket)),
+            Ok(data) => Ok(Box::new(data)),
             Err(_) => Err(Unspliced::Killed(close::GOING_AWAY)),
         };
     }
@@ -189,7 +189,7 @@ async fn run_admitted(
             // A data connection may have claimed the ticket after the wait
             // ended; its socket would otherwise be dropped without a close.
             if let Ok(mut late) = data_rx.try_recv() {
-                close_ws(&mut late, close::GOING_AWAY, "").await;
+                close_ws(&mut late.ws, close::GOING_AWAY, "").await;
             }
             match why {
                 Unspliced::Timeout => {
@@ -215,6 +215,11 @@ async fn run_admitted(
         }
     };
 
+    // The data socket's slot stays taken until the splice has dropped it.
+    let HostData {
+        ws: mut host,
+        socket: _host_socket,
+    } = *host;
     let accepted = DeviceAccepted {
         conn_id: conn_id.clone(),
     };
@@ -222,19 +227,19 @@ async fn run_admitted(
         count("accepted");
         let end = splice(
             ws,
-            *host,
+            host,
             &bucket,
             &mut kill,
             Counters {
                 up: &relay.metrics.bytes_up,
                 down: &relay.metrics.bytes_down,
             },
+            relay.tuning.splice_write_timeout,
         )
         .await;
         end.device_side
     } else {
         count("gone");
-        let mut host = host;
         close_ws(&mut host, close::GOING_AWAY, "").await;
         true
     };
@@ -246,19 +251,20 @@ async fn run_admitted(
     }
 }
 
-/// Handles one upgraded `/v1/host/data/{connId}` socket.
+/// Handles one upgraded `/v1/host/data/{connId}` socket (one whose
+/// `connId` was pending when it arrived; see `http.rs`).
 pub(crate) async fn data_socket(
     relay: Arc<Relay>,
     mut ws: WebSocket,
     conn_id: String,
-    permit: PreAuthPermit,
+    socket: Slot,
 ) {
     let _live = relay.live_guard();
     let first = tokio::time::timeout(relay.tuning.host_first_frame, read_frame(&mut ws)).await;
     let ticket = match first {
         Err(_) => {
             relay.metrics.inc(DATA_TICKETS, &[("result", "timeout")]);
-            close_ws(&mut ws, close::TIMEOUT, "timeout").await;
+            refuse_ws(&mut ws, close::TIMEOUT, "timeout").await;
             return;
         }
         Ok(Inbound::Closed) => return,
@@ -267,18 +273,17 @@ pub(crate) async fn data_socket(
     };
     let Some(ticket) = ticket else {
         relay.metrics.inc(DATA_TICKETS, &[("result", "protocol")]);
-        close_ws(&mut ws, close::PROTOCOL, "expected ticket").await;
+        refuse_ws(&mut ws, close::PROTOCOL, "expected ticket").await;
         return;
     };
     let Some(deliver) = relay.hub.claim(&conn_id, &ticket.ticket, Instant::now()) else {
         relay.metrics.inc(DATA_TICKETS, &[("result", "rejected")]);
-        close_ws(&mut ws, close::BAD_CREDENTIAL, "invalid ticket").await;
+        refuse_ws(&mut ws, close::BAD_CREDENTIAL, "invalid ticket").await;
         return;
     };
-    drop(permit);
     relay.metrics.inc(DATA_TICKETS, &[("result", "ok")]);
-    if let Err(mut ws) = deliver.send(ws) {
+    if let Err(mut data) = deliver.send(HostData { ws, socket }) {
         // The Device left between the ticket check and the hand-over.
-        close_ws(&mut ws, close::GOING_AWAY, "").await;
+        close_ws(&mut data.ws, close::GOING_AWAY, "").await;
     }
 }
