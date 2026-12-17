@@ -3612,7 +3612,10 @@ mod tests {
                 "statusBar": [{ "id": "gpu", "popover": "quick" }]
             }),
         );
-        assert!(errors_at(&ok_manifest).is_empty(), "valid popover panel with empty placements should pass");
+        assert!(
+            errors_at(&ok_manifest).is_empty(),
+            "valid popover panel with empty placements should pass"
+        );
 
         let bad_manifest = with(
             with(
@@ -3627,7 +3630,8 @@ mod tests {
         );
         let errs = errors_at(&bad_manifest);
         assert!(
-            errs.iter().any(|(p, _)| p == "/contributes/statusBar/0/popover"),
+            errs.iter()
+                .any(|(p, _)| p == "/contributes/statusBar/0/popover"),
             "undeclared popover panel must fail validation: {errs:?}"
         );
     }

@@ -103,11 +103,19 @@ function StatusBarExtensionItem({
   const iconOnly = compact && !!item.icon && !compactText
   // Extension text, shown as text: React escapes it, `title` never parses it.
   const title =
-    [tooltip ?? (iconOnly || (compact && compactText && text !== compactText) ? text : null), name]
+    [
+      tooltip ??
+        (iconOnly || (compact && compactText && text !== compactText)
+          ? text
+          : null),
+      name,
+    ]
       .filter((part): part is string => !!part)
       .join("\n") || undefined
   const accessibleName =
-    [text || compactText, tooltip].filter((part): part is string => !!part).join(" · ") || name
+    [text || compactText, tooltip]
+      .filter((part): part is string => !!part)
+      .join(" · ") || name
 
   const icon = item.icon ? (
     <ExtensionIcon
@@ -129,7 +137,7 @@ function StatusBarExtensionItem({
   )
 
   const popoverPanel = item.popover
-    ? extension.panels.find((p) => p.panel.id === item.popover) ?? null
+    ? (extension.panels.find((p) => p.panel.id === item.popover) ?? null)
     : null
 
   if (popoverPanel) {
