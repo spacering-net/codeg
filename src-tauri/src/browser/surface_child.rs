@@ -324,6 +324,8 @@ fn drop_surface(id: &str) -> bool {
     SURFACES.with(|s| {
         let removed = s.borrow_mut().remove(id);
         if let Some(webview) = &removed {
+            #[cfg(target_os = "macos")]
+            shim::release_focus(webview);
             shim::forget_navigation_delegate(webview);
         }
         removed.is_some()
@@ -411,7 +413,13 @@ impl ChildHandle {
     }
 
     pub fn set_visible(&self, visible: bool) -> Result<(), ChildError> {
-        self.op(move |wv| wv.set_visible(visible))
+        self.op(move |wv| {
+            #[cfg(target_os = "macos")]
+            if !visible {
+                shim::release_focus(wv);
+            }
+            wv.set_visible(visible)
+        })
     }
 
     pub fn focus(&self) -> Result<(), ChildError> {
