@@ -1369,11 +1369,7 @@ fn select_rows<P: rusqlite::Params>(
     params: P,
 ) -> rusqlite::Result<AccessRows> {
     let mut stmt = conn.prepare(sql)?;
-    let columns: Vec<String> = stmt
-        .column_names()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let count = columns.len();
     let rows = stmt
         .query_map(params, |row| {

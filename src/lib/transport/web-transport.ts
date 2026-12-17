@@ -317,8 +317,8 @@ export class WebTransport implements Transport {
     // JSON at position 80865` — that names neither the endpoint nor anything
     // else a user could report. Exactly that error was reported against the
     // Agents settings page (#736) and could not be traced to a source.
-    const body = await res.text()
-    return parseJsonOrThrow<T>(body, `API ${command}`)
+    const text = await res.text()
+    return parseJsonOrThrow<T>(text, `API ${command}`)
   }
 
   async subscribe<T>(

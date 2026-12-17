@@ -280,7 +280,7 @@ function SettingsButton() {
       type="button"
       size="sm"
       variant="outline"
-      onClick={openRemoteAccessSettings}
+      onClick={() => openRemoteAccessSettings()}
     >
       {t("openSettings")}
     </Button>

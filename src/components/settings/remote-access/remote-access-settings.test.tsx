@@ -72,6 +72,7 @@ const env = vi.hoisted(() => ({
   refreshDirectDevices: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/remote-access/use-remote-access", () => ({
+  REMOTE_ACCESS_REQUEST_TTL_MS: 5 * 60_000,
   hasRemoteAccessUi: () => env.ui,
   useRelayStatus: () => ({
     status: env.relayStatus,

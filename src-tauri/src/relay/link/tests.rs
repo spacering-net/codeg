@@ -959,14 +959,15 @@ async fn a_relay_refusing_the_upgrade_with_429_is_waited_for() {
                       Cache-Control: no-store\r\nContent-Length: 0\r\n\r\n";
         let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, answer.as_bytes()).await;
     });
-    let fail = dial_with(
+    let Err(fail) = dial_with(
         &format!("ws://{addr}/v1/host"),
         control_config(),
         &Matcher::builder().build(),
     )
     .await
-    .err()
-    .expect("refused");
+    else {
+        panic!("the dial should be refused");
+    };
     let (error, _) = fail.for_link(CredKind::AccessKey, false);
     assert_eq!(error.status, Some(429));
     assert_eq!(error.retry_after, Some(Duration::from_secs(5)));

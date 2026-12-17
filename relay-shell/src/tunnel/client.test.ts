@@ -300,7 +300,7 @@ describe("pair", () => {
   it.each([
     [4401, "gate_rejected"],
     [4404, "host_offline"],
-    [4429, "unreachable"],
+    [4429, "rate_limited"],
   ] as const)("maps relay close %i to %s", async (closeCode, code) => {
     const h = await testHost([RELAY_A])
     relay = (ws) => ws.server.close(closeCode, "")
