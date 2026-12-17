@@ -518,8 +518,14 @@ pub const QODER_CLI_CMD: &str = "qodercli";
 pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
     // The Qoder rule is about the CLI, not about the enum arm: a custom agent
     // that launches the `qoder` package on Linux/macOS hits the very same
-    // `qoder`-is-also-the-IDE collision (see `acp::agent_family`).
-    if crate::acp::agent_family::builtin_family(agent_type) == AgentType::Qoder && !cfg!(windows) {
+    // `qoder`-is-also-the-IDE collision (see `acp::agent_family`). Only the
+    // bare `qoder` is rewritten: a custom recipe that names its command by
+    // path (`/opt/company/qodercli`, `./bin/qoder`) chose that executable, and
+    // the built-in's `cmd` is exactly `qoder`, so it is unaffected.
+    if !cfg!(windows)
+        && cmd == "qoder"
+        && crate::acp::agent_family::builtin_family(agent_type) == AgentType::Qoder
+    {
         QODER_CLI_CMD
     } else {
         cmd
@@ -529,10 +535,20 @@ pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
 /// The native-installer copy of an npx agent's command, for the agents whose
 /// vendor also ships an installer of its own that puts the command where no
 /// other probe looks.
+///
+/// Only for a bare command name: a custom recipe that names its executable by
+/// path chose that file, and a vendor install elsewhere is not a stand-in for
+/// it. Qoder's fallback is its CLI, so it answers only for `qodercli` (what
+/// [`npx_command_name`] resolves the built-in's `qoder` to).
 fn npx_native_install(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
+    if cmd.contains(['/', '\\']) {
+        return None;
+    }
     match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Grok => grok_native_install(&home_dir_or_default(), cmd),
-        AgentType::Qoder if !cfg!(windows) => qoder_native_install(&home_dir_or_default()),
+        AgentType::Qoder if !cfg!(windows) && cmd == QODER_CLI_CMD => {
+            qoder_native_install(&home_dir_or_default())
+        }
         _ => None,
     }
 }
@@ -5399,6 +5415,48 @@ pub fn grok_launch_permission_mode() -> Option<String> {
     load_grok_config_toml_raw().and_then(|raw| grok_config_permission_mode(&raw))
 }
 
+/// The data home a launched agent resolves from `home_var` (`CODEX_HOME`,
+/// `GROK_HOME`), given the variables its launch sets (`launch_env`, the
+/// recipe's env overlaid by the settings row's). Same three states the spawn
+/// layer gives the child (`acp::agent_process`): `""` removes the variable, any
+/// other value is passed verbatim, absent is inherited from codeg. Unset, the
+/// home is `<child home>/<leaf>`, the child's home resolved by
+/// [`crate::acp::file_system_runtime::child_home_dir`].
+///
+/// `None` when the answer is not one codeg can stand behind: a relative path
+/// (the child resolves it against the session's working directory, not
+/// codeg's) or a child home that cannot be located. A launch preset read from
+/// the wrong file is worse than none — the caller then leaves the adapter's own
+/// default.
+fn launched_agent_home(
+    launch_env: &BTreeMap<String, String>,
+    home_var: &str,
+    leaf: &str,
+) -> Option<PathBuf> {
+    let configured = match launch_env.get(home_var) {
+        Some(value) => Some(std::ffi::OsString::from(value)),
+        None => std::env::var_os(home_var),
+    }
+    .filter(|value| !value.is_empty());
+    let path = match configured {
+        Some(value) => PathBuf::from(value),
+        None => crate::acp::file_system_runtime::child_home_dir(launch_env)?.join(leaf),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// [`grok_launch_permission_mode`] for a CUSTOM agent: read from the home the
+/// launched grok reads (see [`launched_agent_home`]), so a custom agent on a
+/// second home never takes the built-in's permission mode.
+pub fn grok_launch_permission_mode_for_env(
+    launch_env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let home = launched_agent_home(launch_env, "GROK_HOME", ".grok")?;
+    fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|raw| grok_config_permission_mode(&raw))
+}
+
 /// Map a `~/.codex/config.toml` sandbox/approval pair onto the `INITIAL_AGENT_MODE`
 /// preset id codex-acp accepts (`read-only` / `workspace-write` / `agent` /
 /// `agent-full-access`).
@@ -5569,6 +5627,20 @@ fn codex_initial_agent_mode(settings: &CodexSandboxSettings) -> Option<&'static 
 /// unmappable config yields `None`, leaving codex-acp's default preset in place.
 pub fn codex_launch_initial_agent_mode() -> Option<String> {
     let raw = load_codex_config_toml_raw()?;
+    let settings = parse_codex_sandbox_settings(&raw);
+    codex_initial_agent_mode(&settings).map(str::to_string)
+}
+
+/// [`codex_launch_initial_agent_mode`] for a CUSTOM agent: the config read is
+/// the one the launched codex reads (see [`launched_agent_home`]). A custom
+/// agent pointed at a second home must not take the permission preset of the
+/// built-in's `config.toml` (which may grant full access the second home never
+/// did); a home that cannot be resolved here yields no preset at all.
+pub fn codex_launch_initial_agent_mode_for_env(
+    launch_env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let home = launched_agent_home(launch_env, "CODEX_HOME", ".codex")?;
+    let raw = fs::read_to_string(home.join("config.toml")).ok()?;
     let settings = parse_codex_sandbox_settings(&raw);
     codex_initial_agent_mode(&settings).map(str::to_string)
 }
@@ -12949,9 +13021,12 @@ pub async fn build_runtime_env_for_agent(
         }
     }
 
-    if crate::acp::agent_family::builtin_family(agent_type) == AgentType::OpenClaw
-        && session_id.is_none()
-    {
+    // Built-in only: codeg owns the built-in's session key, so a new
+    // conversation starts a fresh transcript. A custom agent's session policy
+    // is its owner's (a recipe may pin `--session` to a shared gateway session,
+    // and the options probe launches with no session id too) — codeg forcing
+    // a reset there would wipe a transcript it never created.
+    if agent_type == AgentType::OpenClaw && session_id.is_none() {
         runtime_env.insert("OPENCLAW_RESET_SESSION".into(), "1".into());
     }
 
@@ -18796,6 +18871,83 @@ mod tests {
         assert!(grok_config_permission_mode("").is_none());
         assert!(grok_config_permission_mode("== not toml ==").is_none());
         assert!(grok_config_permission_mode("[ui]\npermission_mode = \"bogus\"\n").is_none());
+    }
+
+    /// A custom agent's launch preset is read from the home its OWN env row
+    /// names, not codeg's: a second Codex/Grok home with its own config must
+    /// not take the built-in's permission mode.
+    #[test]
+    fn custom_launch_presets_read_the_home_the_agent_launches_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let codex_home = tmp.path().join("codex-b");
+        let grok_home = tmp.path().join("grok-b");
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::create_dir_all(&grok_home).unwrap();
+        fs::write(codex_home.join("config.toml"), "sandbox_mode = \"read-only\"\n").unwrap();
+        fs::write(
+            grok_home.join("config.toml"),
+            "[ui]\npermission_mode = \"dontAsk\"\n",
+        )
+        .unwrap();
+        let env = BTreeMap::from([
+            (
+                "CODEX_HOME".to_string(),
+                codex_home.to_string_lossy().into_owned(),
+            ),
+            (
+                "GROK_HOME".to_string(),
+                grok_home.to_string_lossy().into_owned(),
+            ),
+        ]);
+        assert_eq!(
+            codex_launch_initial_agent_mode_for_env(&env).as_deref(),
+            Some("read-only")
+        );
+        assert_eq!(
+            grok_launch_permission_mode_for_env(&env).as_deref(),
+            Some("dontAsk")
+        );
+
+        // A home with no config yields no preset (the adapter's own default).
+        let empty = tmp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let bare = BTreeMap::from([
+            ("CODEX_HOME".to_string(), empty.to_string_lossy().into_owned()),
+            ("GROK_HOME".to_string(), empty.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(codex_launch_initial_agent_mode_for_env(&bare), None);
+        assert_eq!(grok_launch_permission_mode_for_env(&bare), None);
+
+        // A HOME the launch sets moves the default home with it.
+        let home = tmp.path().join("home-b");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(
+            home.join(".codex").join("config.toml"),
+            "sandbox_mode = \"read-only\"\n",
+        )
+        .unwrap();
+        let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let moved = BTreeMap::from([
+            ("CODEX_HOME".to_string(), String::new()),
+            (home_key.to_string(), home.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(
+            codex_launch_initial_agent_mode_for_env(&moved).as_deref(),
+            Some("read-only")
+        );
+
+        // A relative home resolves against the child's cwd, which codeg does
+        // not know here: no preset rather than a guess.
+        let relative = BTreeMap::from([("CODEX_HOME".to_string(), "codex-b".to_string())]);
+        assert_eq!(launched_agent_home(&relative, "CODEX_HOME", ".codex"), None);
+        assert_eq!(codex_launch_initial_agent_mode_for_env(&relative), None);
+
+        // A home the launch removes cannot be located from here: no preset.
+        let removed = BTreeMap::from([
+            ("CODEX_HOME".to_string(), String::new()),
+            (home_key.to_string(), String::new()),
+        ]);
+        assert_eq!(launched_agent_home(&removed, "CODEX_HOME", ".codex"), None);
     }
 
     fn touch(path: &Path) {

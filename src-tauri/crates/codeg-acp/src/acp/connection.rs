@@ -390,11 +390,11 @@ fn antigravity_launch_args_with(
     inherited_gemini_home: Option<std::ffi::OsString>,
 ) {
     for arg in antigravity_knob_args(runtime_env) {
-        if !cmd_args.iter().any(|existing| existing == &arg) {
+        if !args_carry_flag(cmd_args, &arg) {
             cmd_args.push(arg);
         }
     }
-    if cmd_args.iter().any(|a| a == "--gemini-dir") {
+    if args_carry_flag(cmd_args, "--gemini-dir") {
         return;
     }
     if let Some(dir) =
@@ -2345,6 +2345,17 @@ fn npx_launch_extra_args(agent_type: AgentType) -> &'static [&'static str] {
     }
 }
 
+/// Whether `args` already pass `flag`, in either spelling a CLI accepts:
+/// `--flag [value]` or `--flag=value`.
+fn args_carry_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| {
+        arg == flag
+            || arg
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
+}
+
 /// Append `extra` to `args`, skipping any `--flag value` pair the recipe
 /// already carries. A custom agent's `args` are hand-edited, so one can pin
 /// its own `--settings`, `--model`, `--force` or `--gemini-dir`; appending a
@@ -2358,7 +2369,7 @@ fn push_missing_launch_args(args: &mut Vec<String>, extra: &[String]) {
         let takes_value = extra
             .get(index + 1)
             .is_some_and(|value| !value.starts_with('-'));
-        if args.iter().any(|existing| existing == flag) {
+        if args_carry_flag(args, flag) {
             index += if takes_value { 2 } else { 1 };
             continue;
         }
@@ -2404,10 +2415,21 @@ fn apply_launch_env_policy_for_custom(
 /// it (npx/uvx, where `acp` is the first arg), the same way the `Binary` branch
 /// inserts them. A recipe that pins one of its own keeps it — the CLI reads the
 /// last occurrence, so codeg's copy would override the user's.
-fn prepend_cursor_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<String, String>) {
+///
+/// Only for the Cursor family: `CURSOR_MODEL`/`CURSOR_FORCE` in any other
+/// agent's env (a custom agent codeg cannot identify included) are not knobs
+/// of the CLI it launches, so they add nothing.
+fn prepend_cursor_launch_args(
+    family: AgentType,
+    cmd_args: &mut Vec<String>,
+    runtime_env: &BTreeMap<String, String>,
+) {
+    if family != AgentType::Cursor {
+        return;
+    }
     let mut root: Vec<String> = Vec::new();
     if cursor_force_enabled(runtime_env.get("CURSOR_FORCE").map(String::as_str))
-        && !cmd_args.iter().any(|a| a == "--force")
+        && !args_carry_flag(cmd_args, "--force")
     {
         root.push("--force".to_string());
     }
@@ -2416,7 +2438,7 @@ fn prepend_cursor_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
     {
-        if !cmd_args.iter().any(|a| a == "--model") {
+        if !args_carry_flag(cmd_args, "--model") {
             root.push("--model".to_string());
             root.push(model.to_string());
         }
@@ -2447,12 +2469,100 @@ fn append_knob_launch_args(
         AgentType::Kiro
             if kiro_trust_all_tools_enabled(
                 runtime_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
-            ) && !cmd_args.iter().any(|a| a == "--trust-all-tools") =>
+            ) && !args_carry_flag(cmd_args, "--trust-all-tools") =>
         {
             cmd_args.push("--trust-all-tools".to_string());
         }
         _ => {}
     }
+}
+
+/// The value a recipe pins for `flag`, as `--flag value` or `--flag=value`.
+/// The LAST occurrence, which is the one the CLI acts on.
+fn recipe_flag_value(args: &[&str], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    args.iter().enumerate().rev().find_map(|(index, arg)| {
+        if *arg == flag {
+            args.get(index + 1).map(|value| (*value).to_string())
+        } else {
+            arg.strip_prefix(prefix.as_str()).map(str::to_string)
+        }
+    })
+}
+
+/// The variables a launch's codeg-side knobs are read from.
+///
+/// For a built-in that is its settings row (`runtime_env`), unchanged. A custom
+/// agent's owner writes variables in two places — the recipe's own `env` and
+/// the settings row — and both reach the child, so its knobs are read from both
+/// (the row wins, as it does in the child's environment).
+///
+/// For the Antigravity family the map also names the tree the launch really
+/// opens as `GEMINI_HOME`: a recipe-pinned `--gemini-dir`, else what the env
+/// names, else `""` (a custom agent never takes codeg's own inherited
+/// `GEMINI_HOME`, see [`antigravity_custom_launch_args`]). The launch flags and
+/// the handshake's cached-auth read then agree on one directory.
+fn launch_knob_env<'a>(
+    agent_type: AgentType,
+    family: AgentType,
+    distribution: &AgentDistribution,
+    runtime_env: &'a BTreeMap<String, String>,
+) -> std::borrow::Cow<'a, BTreeMap<String, String>> {
+    if !agent_type.is_custom() {
+        return std::borrow::Cow::Borrowed(runtime_env);
+    }
+    let (env, args): (&[(&str, &str)], &[&str]) = match distribution {
+        AgentDistribution::Npx { env, args, .. }
+        | AgentDistribution::Binary { env, args, .. }
+        | AgentDistribution::Uvx { env, args, .. }
+        | AgentDistribution::System { env, args, .. } => (env, args),
+    };
+    let mut knobs: BTreeMap<String, String> = env
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    knobs.extend(
+        runtime_env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    if family == AgentType::Antigravity {
+        match recipe_flag_value(args, "--gemini-dir") {
+            Some(dir) => {
+                knobs.insert("GEMINI_HOME".to_string(), dir);
+            }
+            None => {
+                knobs.entry("GEMINI_HOME".to_string()).or_default();
+            }
+        }
+    }
+    std::borrow::Cow::Owned(knobs)
+}
+
+/// The adapter policies the `npx` branch runs for every Codex/DeepSeek launch,
+/// for a CUSTOM agent that reaches the same adapter through a `Binary`,
+/// `System` or `uvx` recipe (no built-in Codex or DeepSeek ships that way, so
+/// built-ins are untouched): codeg-mcp kept, `CODEX_CONFIG` merged, the launch
+/// preset from the agent's own home, and the prediction switch.
+fn apply_custom_adapter_env_policy(
+    agent_type: AgentType,
+    family: AgentType,
+    merged: &mut Vec<(String, String)>,
+    knob_env: &BTreeMap<String, String>,
+    prompt_suggestions: bool,
+) {
+    if !agent_type.is_custom() {
+        return;
+    }
+    if family == AgentType::Codex {
+        apply_codex_env_policy(
+            family,
+            merged,
+            crate::commands::acp::codex_launch_initial_agent_mode_for_env(knob_env).as_deref(),
+            std::env::var(CODEX_CONFIG_ENV).ok().as_deref(),
+        );
+    }
+    apply_prompt_suggestion_env_policy(family, merged, prompt_suggestions);
 }
 
 async fn build_agent(
@@ -2502,13 +2612,18 @@ async fn build_agent(
     // Everything that identifies the AGENT — cache and scratch directories,
     // transcripts, settings rows, metadata — keeps using `agent_type`.
     let family = crate::acp::agent_family::builtin_family(agent_type);
+    // Where this launch's knobs are read from: `runtime_env` itself for a
+    // built-in, the recipe's env plus the row for a custom agent (see
+    // `launch_knob_env`).
+    let knob_env = launch_knob_env(agent_type, family, &meta.distribution, runtime_env);
+    let knob_env: &BTreeMap<String, String> = &knob_env;
 
     let agent = match meta.distribution {
         AgentDistribution::Npx { cmd, args, env, .. } => {
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
             let mut zcode_runtime = None;
             if family == AgentType::ZCode {
-                let runtime = crate::acp::zcode::resolve_runtime(runtime_env, cwd)
+                let runtime = crate::acp::zcode::resolve_runtime(knob_env, cwd)
                     .await
                     .map_err(|error| AcpError::protocol(error.to_string()))?;
                 runtime.apply(&mut merged_env);
@@ -2541,14 +2656,19 @@ async fn build_agent(
                 // immediately, an unconfirmed grant has to stop the launch here —
                 // a notice shown once the connection is up comes after the code it
                 // warns about has already run.
-                if let Some(message) =
-                    crate::commands::acp::pi_project_trust_launch_block(cwd, runtime_env)
-                {
-                    // The grant this refuses lives in pi's user-level store and
-                    // covers every directory under it, so a custom agent that
-                    // launches pi-acp is exposed exactly as the built-in one
-                    // is: the repo's `.pi/extensions` run at startup.
-                    return Err(AcpError::PiProjectTrustRequired(message));
+                //
+                // Built-in Pi only, as before the family lookup: the way past
+                // this refusal is the in-chat trust banner (shown for the
+                // built-in `pi` agent only) and Settings → Agents → Pi (which
+                // lists the built-in's own `trust.json`). A custom agent that
+                // launches pi-acp has neither, so refusing it would leave the
+                // folder unusable with nothing on screen to answer.
+                if !agent_type.is_custom() {
+                    if let Some(message) =
+                        crate::commands::acp::pi_project_trust_launch_block(cwd, runtime_env)
+                    {
+                        return Err(AcpError::PiProjectTrustRequired(message));
+                    }
                 }
             }
             // Resolve the config-derived preset HERE (like Grok's
@@ -2556,7 +2676,14 @@ async fn build_agent(
             // pure function over the env list.
             let (codex_initial_mode, inherited_codex_config) = if family == AgentType::Codex {
                 (
-                    crate::commands::acp::codex_launch_initial_agent_mode(),
+                    // A custom agent's preset comes from the `config.toml` the
+                    // codex it launches reads (its own `CODEX_HOME`), never the
+                    // built-in's.
+                    if agent_type.is_custom() {
+                        crate::commands::acp::codex_launch_initial_agent_mode_for_env(knob_env)
+                    } else {
+                        crate::commands::acp::codex_launch_initial_agent_mode()
+                    },
                     std::env::var(CODEX_CONFIG_ENV).ok(),
                 )
             } else {
@@ -2569,7 +2696,7 @@ async fn build_agent(
                 inherited_codex_config.as_deref(),
             );
             apply_prompt_suggestion_env_policy(family, &mut merged_env, prompt_suggestions);
-            apply_launch_env_policy_for_custom(agent_type, family, &mut merged_env, runtime_env);
+            apply_launch_env_policy_for_custom(agent_type, family, &mut merged_env, knob_env);
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
             // codex-acp 1.0.0 honors APP_SERVER_LOGS as a directory for its
             // adapter-side logs. Surface it only under CODEG_ACP_DEBUG so
@@ -2654,9 +2781,26 @@ async fn build_agent(
             //    `session/set_mode`, is the control point;
             //    since 1.0.98 a `plan` launch alone advertises `default`/`plan`
             //    modes, which codeg does not drive.)
+            //
+            // A recipe that already carries either flag keeps its own: grok
+            // rejects a repeated root flag (1.0.97, see the registry entry), so
+            // a second copy would stop a custom agent from starting at all.
             if family == AgentType::Grok {
-                parts.push("--no-auto-update".into());
-                if let Some(mode) = crate::commands::acp::grok_launch_permission_mode() {
+                let recipe_has = |flag: &str| {
+                    let prefix = format!("{flag}=");
+                    args.iter().any(|a| *a == flag || a.starts_with(prefix.as_str()))
+                };
+                if !recipe_has("--no-auto-update") {
+                    parts.push("--no-auto-update".into());
+                }
+                // Same rule as Codex's preset above: a custom agent reads the
+                // `config.toml` of the `GROK_HOME` it launches with.
+                let mode = if agent_type.is_custom() {
+                    crate::commands::acp::grok_launch_permission_mode_for_env(knob_env)
+                } else {
+                    crate::commands::acp::grok_launch_permission_mode()
+                };
+                if let Some(mode) = mode.filter(|_| !recipe_has("--permission-mode")) {
                     parts.push("--permission-mode".into());
                     parts.push(mode);
                 }
@@ -2676,33 +2820,44 @@ async fn build_agent(
             // The knobs whose flags ride at the end of the recipe (Antigravity's
             // `acp` flags, Kiro's `--trust-all-tools`), and Cursor's root-level
             // ones (which must precede whatever subcommand the recipe carries).
-            append_knob_launch_args(agent_type, family, &mut recipe_args, runtime_env);
-            prepend_cursor_launch_args(&mut recipe_args, runtime_env);
+            append_knob_launch_args(agent_type, family, &mut recipe_args, knob_env);
+            prepend_cursor_launch_args(family, &mut recipe_args, knob_env);
+            // OpenClaw's flags below are skipped when the recipe pins its own.
+            let recipe_flags = recipe_args.clone();
+            let recipe_has = |flag: &str| {
+                let prefix = format!("{flag}=");
+                recipe_flags
+                    .iter()
+                    .any(|a| a == flag || a.starts_with(prefix.as_str()))
+            };
             for a in recipe_args {
                 parts.push(a);
             }
             // Translate OpenClaw-specific env vars to CLI flags
             if family == AgentType::OpenClaw {
-                if let Some(url) = runtime_env
+                if let Some(url) = knob_env
                     .get("OPENCLAW_GATEWAY_URL")
-                    .filter(|v| !v.is_empty())
+                    .filter(|v| !v.is_empty() && !recipe_has("--url"))
                 {
                     parts.push("--url".into());
                     parts.push(url.clone());
                 }
-                if let Some(key) = runtime_env
+                if let Some(key) = knob_env
                     .get("OPENCLAW_SESSION_KEY")
-                    .filter(|v| !v.is_empty())
+                    .filter(|v| !v.is_empty() && !recipe_has("--session"))
                 {
                     parts.push("--session".into());
                     parts.push(key.clone());
                 }
                 // When creating a new conversation (no session_id to resume),
                 // pass --reset-session so OpenClaw mints a fresh transcript
-                // instead of appending to the previous one.
-                if runtime_env
+                // instead of appending to the previous one. (Set by codeg for
+                // the built-in only — `build_runtime_env_for_agent`; a custom
+                // agent gets it only from its own env.)
+                if knob_env
                     .get("OPENCLAW_RESET_SESSION")
                     .is_some_and(|v| v == "1")
+                    && !recipe_has("--reset-session")
                 {
                     parts.push("--reset-session".into());
                 }
@@ -2805,12 +2960,12 @@ async fn build_agent(
                 // CLI reads the last occurrence, so prepending codeg's would
                 // silently override the user's (`insert(0, ..)` below keeps the
                 // built-in order untouched).
-                if let Some(model) = runtime_env
+                if let Some(model) = knob_env
                     .get("CURSOR_MODEL")
                     .map(|v| v.trim())
                     .filter(|v| !v.is_empty())
                 {
-                    if !cmd_args.iter().any(|a| a == "--model") {
+                    if !args_carry_flag(&cmd_args, "--model") {
                         cmd_args.insert(0, "--model".to_string());
                         cmd_args.insert(1, model.to_string());
                     }
@@ -2823,8 +2978,8 @@ async fn build_agent(
                 // control (env_json key CURSOR_FORCE — codeg-side knob; the
                 // CLI reads no such env var). Unset means Ask; see
                 // `cursor_force_enabled`.
-                if cursor_force_enabled(runtime_env.get("CURSOR_FORCE").map(String::as_str))
-                    && !cmd_args.iter().any(|a| a == "--force")
+                if cursor_force_enabled(knob_env.get("CURSOR_FORCE").map(String::as_str))
+                    && !args_carry_flag(&cmd_args, "--force")
                 {
                     cmd_args.insert(0, "--force".to_string());
                 }
@@ -2869,13 +3024,24 @@ async fn build_agent(
             // default-off semantics as the `System` branch below.
             if family == AgentType::Antigravity {
                 if agent_type.is_custom() {
-                    // A custom agent's tree comes from its own env row only, so
+                    // A custom agent's tree comes from its own env only, so
                     // nothing is inherited from codeg's process (see
                     // `antigravity_custom_launch_args`).
-                    antigravity_custom_launch_args(&mut cmd_args, runtime_env);
+                    antigravity_custom_launch_args(&mut cmd_args, knob_env);
                 } else {
                     antigravity_launch_args(&mut cmd_args, runtime_env);
                 }
+            }
+            // Kiro's `--trust-all-tools`, for a custom agent that runs kiro-cli
+            // from a binary recipe (the built-in is a `System` agent; see that
+            // branch).
+            if family == AgentType::Kiro
+                && kiro_trust_all_tools_enabled(
+                    knob_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
+                )
+                && !args_carry_flag(&cmd_args, "--trust-all-tools")
+            {
+                cmd_args.push("--trust-all-tools".to_string());
             }
             let cmd_args_for_log = cmd_args.clone();
             if !cmd_args.is_empty() {
@@ -2888,16 +3054,23 @@ async fn build_agent(
             // desktop launch never inherits the shell rc line the vendor's
             // installer appended.
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
+            apply_custom_adapter_env_policy(
+                agent_type,
+                family,
+                &mut merged_env,
+                knob_env,
+                prompt_suggestions,
+            );
             if family == AgentType::Cursor {
-                apply_cursor_env_policy(&mut merged_env, runtime_env);
+                apply_cursor_env_policy(&mut merged_env, knob_env);
             } else if family == AgentType::Grok {
-                apply_grok_env_policy(&mut merged_env, runtime_env);
+                apply_grok_env_policy(&mut merged_env, knob_env);
             } else if family == AgentType::Antigravity {
                 // Same policy as the system-install fallback: the panel's auth
                 // method decides which credential the CLI may see, and
                 // `GEMINI_HOME` is translated to `--gemini-dir` (the CLI
                 // rejects the variable outright).
-                apply_antigravity_env_policy(&mut merged_env, runtime_env);
+                apply_antigravity_env_policy(&mut merged_env, knob_env);
             }
             let env_key_list: Vec<&str> = merged_env.iter().map(|(k, _)| k.as_str()).collect();
             if !merged_env.is_empty() {
@@ -2961,7 +3134,14 @@ async fn build_agent(
             // it. No built-in ships through uvx today, so `family` here is a
             // custom agent's CLI identity (or the custom agent itself).
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
-            apply_launch_env_policy_for_custom(agent_type, family, &mut merged_env, runtime_env);
+            apply_launch_env_policy_for_custom(agent_type, family, &mut merged_env, knob_env);
+            apply_custom_adapter_env_policy(
+                agent_type,
+                family,
+                &mut merged_env,
+                knob_env,
+                prompt_suggestions,
+            );
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
             // The end-of-recipe flags the knob asks for (Antigravity's `acp`
             // flags, Kiro's `--trust-all-tools`), and Qoder's `--settings`.
@@ -2969,7 +3149,7 @@ async fn build_agent(
                 .iter()
                 .map(|a| (*a).to_string())
                 .collect();
-            append_knob_launch_args(agent_type, family, &mut extra_args, runtime_env);
+            append_knob_launch_args(agent_type, family, &mut extra_args, knob_env);
             let mut parts: Vec<String> = Vec::new();
             for (k, v) in &merged_env {
                 parts.push(format!("{k}={v}"));
@@ -2986,7 +3166,7 @@ async fn build_agent(
                 parts.push(cmd.to_string());
                 let mut recipe_args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
                 push_missing_launch_args(&mut recipe_args, &extra_args);
-                prepend_cursor_launch_args(&mut recipe_args, runtime_env);
+                prepend_cursor_launch_args(family, &mut recipe_args, knob_env);
                 for a in recipe_args {
                     parts.push(a);
                 }
@@ -3006,7 +3186,7 @@ async fn build_agent(
                 let mut recipe_args: Vec<String> =
                     sys_args.iter().map(|a| (*a).to_string()).collect();
                 push_missing_launch_args(&mut recipe_args, &extra_args);
-                prepend_cursor_launch_args(&mut recipe_args, runtime_env);
+                prepend_cursor_launch_args(family, &mut recipe_args, knob_env);
                 for a in recipe_args {
                     parts.push(a);
                 }
@@ -3059,14 +3239,21 @@ async fn build_agent(
             // reads no such env var). Unset means ask, the CLI's own default.
             if family == AgentType::Kiro
                 && kiro_trust_all_tools_enabled(
-                    runtime_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
+                    knob_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
                 )
-                && !cmd_args.iter().any(|a| a == "--trust-all-tools")
+                && !args_carry_flag(&cmd_args, "--trust-all-tools")
             {
                 cmd_args.push("--trust-all-tools".to_string());
             }
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
+            apply_custom_adapter_env_policy(
+                agent_type,
+                family,
+                &mut merged_env,
+                knob_env,
+                prompt_suggestions,
+            );
             // Antigravity's panel choice decides which credential the CLI is
             // allowed to see. `agy acp` itself reads `GEMINI_API_KEY` /
             // `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` for the
@@ -3075,15 +3262,15 @@ async fn build_agent(
             // drops `GEMINI_HOME`, which the CLI rejects; the tree's location
             // rides on `--gemini-dir` below.
             if family == AgentType::Antigravity {
-                apply_antigravity_env_policy(&mut merged_env, runtime_env);
+                apply_antigravity_env_policy(&mut merged_env, knob_env);
                 // Panel knobs: Turbo (`--dangerously-skip-permissions`; explicit
                 // deny rules and the system denylist still apply), the terminal
                 // sandbox and telemetry — see `antigravity_knob_args`.
                 if agent_type.is_custom() {
-                    // A custom agent's tree comes from its own env row only, so
+                    // A custom agent's tree comes from its own env only, so
                     // nothing is inherited from codeg's process (see
                     // `antigravity_custom_launch_args`).
-                    antigravity_custom_launch_args(&mut cmd_args, runtime_env);
+                    antigravity_custom_launch_args(&mut cmd_args, knob_env);
                 } else {
                     antigravity_launch_args(&mut cmd_args, runtime_env);
                 }
@@ -3228,15 +3415,30 @@ pub async fn spawn_agent_connection(
     // identifies the AGENT (`agent_type`, the scratch dir, the settings row)
     // keeps the custom identity.
     let family = crate::acp::agent_family::builtin_family(agent_type);
+    // The same knob view `build_agent` launches with (the recipe's env plus the
+    // row for a custom agent, `runtime_env` itself for a built-in), so what
+    // the handshake assumes matches what the child was started with.
+    //
+    // For a custom agent that view starts from the env `build_agent` is handed
+    // (the row plus the launch's extension overrides, `ext_launch::agent_env`),
+    // so the auth method the handshake asks for is the one the child was
+    // started with.
+    let knob_env = if agent_type.is_custom() {
+        let meta = registry::get_agent_meta(agent_type);
+        let launch_env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch);
+        launch_knob_env(agent_type, family, &meta.distribution, &launch_env).into_owned()
+    } else {
+        runtime_env.clone()
+    };
     // Record what this launch's environment freezes before the state is shared:
     // the emit path and the preference replay both read it, and both run after
     // this point.
     initial_state.env_pinned_config_option_ids =
-        env_pinned_config_option_ids(agent_type, &runtime_env);
+        env_pinned_config_option_ids(agent_type, &knob_env);
     initial_state.trae_pat_sign_in =
-        family == AgentType::Trae && crate::acp::trae::pat_sign_in_requested(&runtime_env);
+        family == AgentType::Trae && crate::acp::trae::pat_sign_in_requested(&knob_env);
     initial_state.antigravity_auth_method = if family == AgentType::Antigravity {
-        antigravity_handshake_auth_method_for_env(&runtime_env)
+        antigravity_handshake_auth_method_for_env(&knob_env)
     } else {
         None
     };
@@ -3244,7 +3446,7 @@ pub async fn spawn_agent_connection(
     // session request of the connection.
     if family == AgentType::ClaudeCode {
         initial_state.claude_settings =
-            crate::acp::claude_model_picker::launch_settings(&runtime_env);
+            crate::acp::claude_model_picker::launch_settings(&knob_env);
     }
     // Deliberately the built-in type, not the family: this locates the
     // built-in agent's own conversation store for history readback, which a
@@ -3274,7 +3476,7 @@ pub async fn spawn_agent_connection(
         // enabled-model knob). Read from the launch env's agent dir, so a custom
         // agent running pi-acp follows it too.
         initial_state.pi_enabled_model_patterns =
-            crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
+            crate::commands::acp::pi_enabled_model_patterns_for_env(&knob_env, &launch_cwd);
     }
     // Fixed by the owner at creation; codex reads it from its launch
     // environment (`apply_prompt_suggestion_env_policy`).
@@ -5618,9 +5820,12 @@ pub fn config_option_never_replayed(
     env_pinned: &[String],
     config_id: &str,
 ) -> bool {
+    // The unconditional half is the BUILT-IN Cline's only: it exists because
+    // that agent's settings panel owns the provider. A custom agent running
+    // cline has no such panel, so its saved pick is replayed unless its own
+    // launch env pinned the provider (the first half).
     env_pinned.iter().any(|id| id == config_id)
-        || (crate::acp::agent_family::builtin_family(agent_type) == AgentType::Cline
-            && config_id == CLINE_PROVIDER_CONFIG_OPTION_ID)
+        || (agent_type == AgentType::Cline && config_id == CLINE_PROVIDER_CONFIG_OPTION_ID)
 }
 
 /// The advertised options minus the ones this launch pinned through the
@@ -26937,7 +27142,7 @@ mod kiro_ext_tests {
             ("CURSOR_FORCE".to_string(), "1".to_string()),
         ]);
         let mut args: Vec<String> = vec!["acp".to_string()];
-        prepend_cursor_launch_args(&mut args, &runtime);
+        prepend_cursor_launch_args(AgentType::Cursor, &mut args, &runtime);
         assert_eq!(
             args,
             vec!["--force", "--model", "claude-5", "acp"],
@@ -26951,7 +27156,7 @@ mod kiro_ext_tests {
             "--force".to_string(),
             "acp".to_string(),
         ];
-        prepend_cursor_launch_args(&mut pinned, &runtime);
+        prepend_cursor_launch_args(AgentType::Cursor, &mut pinned, &runtime);
         assert_eq!(
             pinned,
             vec!["--model", "my-model", "--force", "acp"],
@@ -26959,12 +27164,20 @@ mod kiro_ext_tests {
         );
         let mut pinned_model_only: Vec<String> =
             vec!["--model".to_string(), "mine".to_string(), "acp".to_string()];
-        prepend_cursor_launch_args(&mut pinned_model_only, &runtime);
+        prepend_cursor_launch_args(AgentType::Cursor, &mut pinned_model_only, &runtime);
         assert_eq!(
             pinned_model_only,
             vec!["--force", "--model", "mine", "acp"],
             "one pinned flag does not suppress the other"
         );
+
+        // Not a Cursor launch (an unidentified custom agent, another family):
+        // the same variables are not its knobs, so nothing is prepended.
+        for family in [AgentType::Custom("no-such-agent"), AgentType::Kiro] {
+            let mut other: Vec<String> = vec!["acp".to_string()];
+            prepend_cursor_launch_args(family, &mut other, &runtime);
+            assert_eq!(other, vec!["acp"], "{family}");
+        }
     }
 
     /// `push_missing_launch_args` adds a `--flag value` pair only when the
@@ -27019,7 +27232,9 @@ mod kiro_ext_tests {
             .map(|(branch, _)| branch)
             .expect("the Binary launch branch is still in build_agent");
         assert!(
-            binary_branch.contains("apply_antigravity_env_policy(&mut merged_env, runtime_env)"),
+            // `knob_env` is `runtime_env` itself for a built-in (see
+            // `launch_knob_env`).
+            binary_branch.contains("apply_antigravity_env_policy(&mut merged_env, knob_env)"),
             "a managed Antigravity launch must filter credentials by the panel's auth method"
         );
         assert!(
@@ -39176,6 +39391,13 @@ mod tests {
         );
         assert!(config_option_never_replayed(
             AgentType::Custom("my-cline"),
+            &[CLINE_PROVIDER_CONFIG_OPTION_ID.to_string()],
+            CLINE_PROVIDER_CONFIG_OPTION_ID
+        ));
+        // Without a pin a custom cline's saved provider is replayed: there is
+        // no settings panel that owns it, unlike the built-in's.
+        assert!(!config_option_never_replayed(
+            AgentType::Custom("my-cline"),
             &[],
             CLINE_PROVIDER_CONFIG_OPTION_ID
         ));
@@ -39200,6 +39422,88 @@ mod tests {
         assert!(claude_raw_sdk_session_meta(anonymous, &ClaudeSessionOptions::new(true)).is_none());
 
         hydrate(&[]);
+    }
+
+    /// A custom agent's knobs are read from its recipe's env AND its settings
+    /// row (the row wins), and an Antigravity custom agent's tree is the one
+    /// the launch really opens: a recipe-pinned `--gemini-dir`, else its own
+    /// env, never codeg's inherited `GEMINI_HOME`. A built-in reads its row,
+    /// untouched.
+    #[test]
+    fn knob_env_reads_the_recipe_and_the_row_for_a_custom_agent() {
+        let recipe = AgentDistribution::Binary {
+            version: "1.0.0",
+            cmd: "agy",
+            args: &["acp", "--gemini-dir", "/srv/agy-b"],
+            env: &[
+                ("AGY_LLM_GATEWAY_URL", "http://gw.local"),
+                ("AGY_AUTH_METHOD", "gemini-api-key"),
+            ],
+            platforms: &[],
+            dir_entry: None,
+        };
+        let row = BTreeMap::from([(
+            "AGY_AUTH_METHOD".to_string(),
+            "oauth-personal".to_string(),
+        )]);
+        let custom = AgentType::Custom("agy-b");
+        let knobs = launch_knob_env(custom, AgentType::Antigravity, &recipe, &row);
+        assert_eq!(
+            knobs.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
+            Some("http://gw.local"),
+            "a knob in the recipe's env counts"
+        );
+        assert_eq!(
+            knobs.get("AGY_AUTH_METHOD").map(String::as_str),
+            Some("oauth-personal"),
+            "the row wins over the recipe, as in the child's env"
+        );
+        assert_eq!(
+            knobs.get("GEMINI_HOME").map(String::as_str),
+            Some("/srv/agy-b"),
+            "the recipe-pinned tree is the one the handshake reads"
+        );
+
+        // No pinned tree and none in its env: codeg's own is not inherited.
+        let unpinned = AgentDistribution::Binary {
+            version: "1.0.0",
+            cmd: "agy",
+            args: &["acp"],
+            env: &[],
+            platforms: &[],
+            dir_entry: None,
+        };
+        let empty = BTreeMap::new();
+        let knobs = launch_knob_env(custom, AgentType::Antigravity, &unpinned, &empty);
+        assert_eq!(knobs.get("GEMINI_HOME").map(String::as_str), Some(""));
+
+        // A built-in reads its row and nothing else.
+        let knobs = launch_knob_env(AgentType::Antigravity, AgentType::Antigravity, &recipe, &row);
+        assert!(matches!(knobs, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(*knobs, row);
+    }
+
+    #[test]
+    fn recipe_flag_value_reads_both_spellings() {
+        assert_eq!(
+            recipe_flag_value(&["acp", "--gemini-dir", "/a"], "--gemini-dir").as_deref(),
+            Some("/a")
+        );
+        assert_eq!(
+            recipe_flag_value(&["acp", "--gemini-dir=/b"], "--gemini-dir").as_deref(),
+            Some("/b")
+        );
+        assert_eq!(
+            recipe_flag_value(&["--gemini-dir=/a", "--gemini-dir", "/b"], "--gemini-dir").as_deref(),
+            Some("/b"),
+            "the last occurrence is the one the CLI uses"
+        );
+        assert_eq!(recipe_flag_value(&["acp", "--gemini-dir"], "--gemini-dir"), None);
+        let args = vec!["acp".to_string(), "--gemini-dir=/a".to_string()];
+        assert!(args_carry_flag(&args, "--gemini-dir"));
+        assert!(!args_carry_flag(&args, "--gemini"));
+        assert!(!args_carry_flag(&args, "--model"));
+        assert_eq!(recipe_flag_value(&["acp"], "--gemini-dir"), None);
     }
 
     /// The family lookup must never touch the identity the rest of the app

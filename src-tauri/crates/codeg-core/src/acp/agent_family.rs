@@ -68,9 +68,12 @@ fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType>
 /// registry entry launches them (see `registry::builtin_acp_agents`).
 ///
 /// `qodercli` is the name `commands::acp::npx_command_name` resolves Qoder to
-/// outside Windows; `agy` / `agy_acp_server` are the Antigravity CLI and its
-/// retired standalone server, the two other names `binary_system_dirs` and
-/// `scratch_dir` recognize for the same product.
+/// outside Windows; `agy` is the Antigravity CLI's own name.
+///
+/// The retired standalone Antigravity server (`agy_acp_server`) is deliberately
+/// absent: it is a different adapter that reads `GEMINI_HOME` and takes none of
+/// `agy acp`'s flags, so the native CLI's launch policy (which strips
+/// `GEMINI_HOME` and appends `acp` flags) would break it.
 const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("claude-agent-acp", AgentType::ClaudeCode),
     ("codex-acp", AgentType::Codex),
@@ -90,7 +93,6 @@ const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("qodercli", AgentType::Qoder),
     ("antigravity", AgentType::Antigravity),
     ("agy", AgentType::Antigravity),
-    ("agy_acp_server", AgentType::Antigravity),
     ("kiro-cli", AgentType::Kiro),
     ("traecli", AgentType::Trae),
     ("traex", AgentType::Trae),
@@ -98,9 +100,11 @@ const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("command-code", AgentType::CommandCode),
 ];
 
-/// The family of a launch command: its file name without directory or `.exe`,
-/// compared case-insensitively (Windows and macOS installs both ship the same
-/// binary under different casings, and a custom agent may carry a full path).
+/// The family of a launch command: its file name without directory or an
+/// executable suffix (`.exe`, `.cmd`, `.bat`), compared case-insensitively
+/// (Windows and macOS installs both ship the same binary under different
+/// casings, and a custom agent may carry a full path). Any other suffix is part
+/// of the name — `qoder.dev` or `agy.backup` is not the CLI codeg knows.
 fn family_of_command(cmd: &str) -> Option<AgentType> {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
@@ -109,9 +113,13 @@ fn family_of_command(cmd: &str) -> Option<AgentType> {
     // Split on both separators: a recipe written on Windows keeps its
     // backslashes even when the registry is hydrated on another platform.
     let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    let name = std::path::Path::new(leaf)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
+    let name = [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|suffix| {
+            let cut = leaf.len().checked_sub(suffix.len())?;
+            (leaf.is_char_boundary(cut) && leaf[cut..].eq_ignore_ascii_case(suffix))
+                .then(|| &leaf[..cut])
+        })
         .unwrap_or(leaf);
     COMMAND_FAMILIES
         .iter()
@@ -216,7 +224,10 @@ mod tests {
             "@agentclientprotocol/claude-agent-acp@0.117.1",
         ))
         .unwrap();
-        assert_eq!(family_of_distribution(&meta.distribution), Some(AgentType::ClaudeCode));
+        assert_eq!(
+            family_of_distribution(&meta.distribution),
+            Some(AgentType::ClaudeCode)
+        );
         assert!(meta.agent_type.is_custom());
     }
 
@@ -234,8 +245,15 @@ mod tests {
         );
         assert_eq!(family_of_command("traex"), Some(AgentType::Trae));
         assert_eq!(family_of_command("qodercli"), Some(AgentType::Qoder));
+        assert_eq!(family_of_command("qoder.cmd"), Some(AgentType::Qoder));
         // Not a name codeg knows, and not a substring match either.
         assert_eq!(family_of_command("agy-cli"), None);
+        // Only executable suffixes are stripped: anything else names another
+        // program.
+        assert_eq!(family_of_command("qoder.dev"), None);
+        assert_eq!(family_of_command("/opt/agy.backup"), None);
+        // The retired standalone server is a different adapter.
+        assert_eq!(family_of_command("agy_acp_server.exe"), None);
         assert_eq!(family_of_command(""), None);
     }
 
