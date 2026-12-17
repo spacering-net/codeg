@@ -1651,6 +1651,161 @@
       "valid": false,
       "claims": null,
       "error": "bad_claims"
+    },
+    {
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "M24daZKb-gpWjfkDe57u9k53N6okwItkOCtRuD_sgtE",
+            "kid": "k1",
+            "alg": "EdDSA",
+            "use": "sig"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "ZmcImkQ65y2Nbbf0aiCJIuyU-VKL9veyxcbf-xBiu8c",
+            "kid": "k2",
+            "alg": "EdDSA",
+            "use": "sig"
+          }
+        ]
+      },
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjo5MDA3MTk5MjU0NzQwOTkxfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjE3OTcyOTY0MDAsImp0aSI6InJ0XzAwMDEifQ.Hz26VjIRizOuJfkJNVXtpRRbfozM3D7wmjVCZjvuQmxK9zMsHsUpAaIMIdi5nzBsK2lVh9jM0SgXvliecaGKDg",
+      "now": 1797292900,
+      "issuer": "https://spacering.net",
+      "valid": true,
+      "claims": {
+        "iss": "https://spacering.net",
+        "aud": "codeg-relay",
+        "sub": "1234",
+        "hid": "fvyrmqvxe2yeialcpsu7xlbs6u",
+        "tier": "free",
+        "lim": {
+          "hosts": 2,
+          "devices": 4,
+          "conns": 4,
+          "bps": 9007199254740991
+        },
+        "iat": 1797292800,
+        "exp": 1797296400,
+        "jti": "rt_0001"
+      },
+      "error": null
+    },
+    {
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "M24daZKb-gpWjfkDe57u9k53N6okwItkOCtRuD_sgtE",
+            "kid": "k1",
+            "alg": "EdDSA",
+            "use": "sig"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "ZmcImkQ65y2Nbbf0aiCJIuyU-VKL9veyxcbf-xBiu8c",
+            "kid": "k2",
+            "alg": "EdDSA",
+            "use": "sig"
+          }
+        ]
+      },
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjo5MDA3MTk5MjU0NzQwOTkyfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjE3OTcyOTY0MDAsImp0aSI6InJ0XzAwMDEifQ.PpZFD11bmt85EsC-RgYsnw9wN7i4L5BU08OAmS9ahfC_GxlQaW7gN33QVqKpBQ-fTOQJf8G9_wgO_3r2UUuMBw",
+      "now": 1797292900,
+      "issuer": "https://spacering.net",
+      "valid": false,
+      "claims": null,
+      "error": "bad_claims"
+    },
+    {
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "M24daZKb-gpWjfkDe57u9k53N6okwItkOCtRuD_sgtE",
+            "kid": "k1",
+            "alg": "EdDSA",
+            "use": "sig"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "ZmcImkQ65y2Nbbf0aiCJIuyU-VKL9veyxcbf-xBiu8c",
+            "kid": "k2",
+            "alg": "EdDSA",
+            "use": "sig"
+          }
+        ]
+      },
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjo0Mjk0OTY3Mjk2LCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjowfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjE3OTcyOTY0MDAsImp0aSI6InJ0XzAwMDEifQ.UX62uszayR7_L39AmneYjB90Iforf7hLB57ELzgqPy-RAMyERg6-i4ylGZEVqtbqGqbg7lyFloD2ZYFih40iCA",
+      "now": 1797292900,
+      "issuer": "https://spacering.net",
+      "valid": false,
+      "claims": null,
+      "error": "bad_claims"
+    },
+    {
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "M24daZKb-gpWjfkDe57u9k53N6okwItkOCtRuD_sgtE",
+            "kid": "k1",
+            "alg": "EdDSA",
+            "use": "sig"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "ZmcImkQ65y2Nbbf0aiCJIuyU-VKL9veyxcbf-xBiu8c",
+            "kid": "k2",
+            "alg": "EdDSA",
+            "use": "sig"
+          }
+        ]
+      },
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjoyMDk3MTUyfSwiaWF0IjotMSwiZXhwIjozNjAwLCJqdGkiOiJydF8wMDAxIn0.Mnvy9h94mxU7JfsxfhL_Af8ypsvjcWIifpaDndGnGxWTN1HnUWSycda_6kL_IGNWXvcPVqIBHc-OJnPD8_pLDw",
+      "now": 0,
+      "issuer": "https://spacering.net",
+      "valid": false,
+      "claims": null,
+      "error": "bad_claims"
+    },
+    {
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "M24daZKb-gpWjfkDe57u9k53N6okwItkOCtRuD_sgtE",
+            "kid": "k1",
+            "alg": "EdDSA",
+            "use": "sig"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "ZmcImkQ65y2Nbbf0aiCJIuyU-VKL9veyxcbf-xBiu8c",
+            "kid": "k2",
+            "alg": "EdDSA",
+            "use": "sig"
+          }
+        ]
+      },
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjoyMDk3MTUyfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjkwMDcxOTkyNTQ3NDA5OTIsImp0aSI6InJ0XzAwMDEifQ.7ZN42boXJfsIBYVWkjvHBastiaQGllOfYl9V-8zYZJJdEfJl3W_epcRhUbwLONIZhuIjQ1n4h7kts93SpiQwDA",
+      "now": 1797292900,
+      "issuer": "https://spacering.net",
+      "valid": false,
+      "claims": null,
+      "error": "bad_claims"
     }
   ],
   "noise": [

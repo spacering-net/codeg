@@ -20,7 +20,7 @@ use codeg_relay_proto::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::limits::TokenBucket;
+use crate::limits::{Slot, TokenBucket};
 use crate::metrics::{host_tag, Gauges};
 use crate::random_b64u;
 
@@ -112,7 +112,16 @@ struct PendingConn {
     session: u64,
     ticket: String,
     expires_at: Instant,
-    deliver: oneshot::Sender<WebSocket>,
+    deliver: oneshot::Sender<HostData>,
+}
+
+/// A Host data socket on its way to the waiting Device, with its place
+/// among the relay's open sockets (`--max-sockets`): the place is given
+/// back when the splice drops both, not when the data socket's own task
+/// ends at the hand-over.
+pub(crate) struct HostData {
+    pub ws: WebSocket,
+    pub socket: Slot,
 }
 
 #[derive(Default)]
@@ -206,7 +215,7 @@ pub(crate) enum SyncOutcome {
 pub(crate) struct Admitted {
     pub conn_id: String,
     pub session: u64,
-    pub data_rx: oneshot::Receiver<WebSocket>,
+    pub data_rx: oneshot::Receiver<HostData>,
     pub kill: KillRx,
     pub ctl: mpsc::UnboundedSender<CtlCmd>,
     pub bucket: Arc<TokenBucket>,
@@ -640,7 +649,7 @@ impl Hub {
         conn_id: &str,
         ticket: &str,
         now: Instant,
-    ) -> Option<oneshot::Sender<WebSocket>> {
+    ) -> Option<oneshot::Sender<HostData>> {
         let mut guard = self.lock();
         let inner = &mut *guard;
         let (host_id, session) = {

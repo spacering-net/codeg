@@ -324,23 +324,31 @@ reject. Claims:
 Valid iff signature verifies with the JWKS key `kid`, `iss` equals the
 configured issuer, `aud == "codeg-relay"` (a single string; an array is
 rejected), `sub` is a canonical decimal u64 (no sign, no leading zeros), `hid`
-is a well-formed hostId, `exp > iat`, `iat - 60 ≤ now < exp + 60`, and
+is a well-formed hostId, `iat`, `exp` and `lim.bps` are integers in
+`0..=2^53-1` (JavaScript's safe integers) and `lim.hosts`, `lim.devices`,
+`lim.conns` integers in `0..=2^32-1`, `exp > iat`, `iat - 60 ≤ now < exp + 60`, and
 `exp - iat ≤ 21600` (`TOKEN_MAX_LIFETIME_SECS`; SpaceRing issues tokens for
-6 h). A token with `exp ≤ iat` is rejected as malformed claims.
+6 h). A token with `exp ≤ iat` is rejected as malformed claims. Integer
+claims must be written as JSON integer literals: `1.0` or `1e3` is not an
+integer, even where a JSON parser would read it as one.
 `tier` is informational: unknown values are accepted. JWKS: `GET https://spacering.net/.well-known/codeg-relay/jwks.json`
 → `{"keys":[{"kty":"OKP","crv":"Ed25519","x":"<b64u>","kid":"…","alg":"EdDSA","use":"sig"}]}`.
 The relay refetches it every 10 min, and at most once a minute on an
 unknown `kid`, and keeps the previous copy on fetch failure. A relay with a
-data directory keeps the last successfully fetched copy, with the time it
-was fetched, in `<data-dir>/jwks.json` and loads it at start (due for a
-refetch at once). A copy whose last successful fetch is more than 7 days
-old, or that has no keys, is not usable for new logins: they get
-`unavailable` and close 1013 (§3.1). `auth.refresh` on an open session is
-not subject to the 7-day limit, and an empty JWKS closes no session.
+data directory keeps the last successfully fetched copy that has keys,
+with the time it was fetched, in `<data-dir>/jwks.json` and loads it at
+start (due for a refetch at once). New logins get `unavailable` and close
+1013 (§3.1) while the copy's last successful fetch is more than 7 days old,
+or while the latest fetch returned a JWKS without keys. An empty JWKS is
+never written to `jwks.json` and closes no session: open sessions keep
+going, and their `auth.refresh` is verified against the last copy that had
+keys and answered `auth.ok` as usual. `auth.refresh` is not subject to the
+7-day limit either.
 A login is checked once; revoking a signing key means removing its `kid`
-from the JWKS. After every JWKS refresh the relay closes each Host control
-session whose `kid` — of its login, or of its latest accepted
-`auth.refresh` — is no longer listed: it sends
+from the JWKS. After every JWKS refresh that returned keys the relay closes
+each Host control session whose `kid` — of its login, or of its latest
+accepted `auth.refresh` — is no longer listed (a refresh that returned no
+keys skips this check): it sends
 `{"t":"error","code":"bad_token",…}` and closes with 4401; connections kept
 for that Host in a grace period (§3.2) end with 1001. So a revocation takes
 effect at the next refresh, within 10 min (relays before 0.1.2 keep such

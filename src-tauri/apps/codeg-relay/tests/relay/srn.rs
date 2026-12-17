@@ -43,6 +43,17 @@ impl JwksServer {
     fn hits(&self) -> usize {
         self.state.hits.load(Ordering::SeqCst)
     }
+
+    /// Waits until a fetch that started after this call has finished
+    /// (fetches run one after another).
+    async fn wait_fetch(&self) {
+        let start = self.hits();
+        let deadline = tokio::time::Instant::now() + STEP;
+        while self.hits() < start + 2 {
+            assert!(tokio::time::Instant::now() < deadline, "no fetch");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
 }
 
 async fn serve_jwks(State(state): State<JwksState>) -> Json<Jwks> {
@@ -660,4 +671,41 @@ async fn withdrawn_signing_keys_disconnect_their_hosts() {
     // The Host whose key is still listed stays online.
     other.sync().await;
     wait_hosts_online(&relay, 1).await;
+}
+
+#[tokio::test]
+async fn an_empty_jwks_disconnects_nobody_and_admits_nobody_new() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let mut config = srn_config(server.url());
+    config.tuning.jwks_ttl = Duration::from_millis(100);
+    config.tuning.jwks_min_refetch = Duration::ZERO;
+    let relay = start(config).await;
+    let id = identity();
+    let host_id = id.host_id();
+    let mut host = login_as(&relay, id, srn(token(&claims(&host_id, "1")))).await;
+
+    // A broken publish: SpaceRing serves no keys at all.
+    server.set_keys(Vec::new());
+    server.wait_fetch().await;
+    // The Host stays online and its token refresh still verifies.
+    host.sync().await;
+    let mut next = claims(&host_id, "1");
+    next.exp += 60;
+    next.jti = "after-empty".into();
+    send(
+        &mut host.ws,
+        &HostToRelay::AuthRefresh {
+            token: token(&next),
+        },
+    )
+    .await;
+    match recv_relay(&mut host.ws).await {
+        RelayToHost::AuthOk { expires_at } => assert_eq!(expires_at, next.exp),
+        other => panic!("expected auth.ok, got {other:?}"),
+    }
+    // New logins wait for keys.
+    let other = identity();
+    let mut ws = refused(&relay, &other, srn(token(&claims(&other.host_id(), "2")))).await;
+    expect_error(&mut ws, "unavailable", 1013).await;
+    host.sync().await;
 }

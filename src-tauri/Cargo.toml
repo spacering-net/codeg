@@ -353,7 +353,8 @@ futures = "0.3"
 futures-lite = "2"
 # gzip/brotli: send Accept-Encoding and transparently decompress on the
 # remote-workspace proxy path, matching the server's CompressionLayer.
-reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
+# socks: a SOCKS5 system proxy also carries the relay probes (`relay::link::probe`).
+reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli", "socks"] }
 flate2 = "1"
 bzip2 = "0.5"
 # DeepSeek Harness session logs (`~/.dsh/sessions/**/session.jsonl.zstd`) are a

@@ -17,7 +17,7 @@
   "landing.step2": "用這台裝置的相機掃描 QR 碼",
   "landing.step3": "在電腦上核對數字並點「允許」",
   "landing.trust": "這個頁面來自中繼網站，只負責配對、加密和轉送；你看到的 Codeg 介面來自你自己的電腦。",
-  "landing.safariStorage": "Safari 會在 7 天未造訪後刪除此頁面的資料，之後需要重新配對。加入主畫面後配對會一直保留。",
+  "landing.safariStorage": "如果連續使用 Safari 7 天都沒有開啟過此頁面，Safari 會刪除它的資料，之後需要重新配對。加入主畫面後配對會一直保留。",
   "storage.volatile": "此瀏覽器無法儲存配對（處於私密瀏覽，或網站資料被封鎖）。重新整理後需要重新配對。",
   "paste.placeholder": "貼上配對連結",
   "paste.submit": "配對",

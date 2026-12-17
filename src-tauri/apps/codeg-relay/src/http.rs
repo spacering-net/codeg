@@ -24,7 +24,6 @@ use include_dir::{include_dir, Dir};
 use serde::{Deserialize, Serialize};
 
 use crate::config::is_dns_label;
-use crate::limits::PreAuthPermit;
 use crate::metrics::{DATA_TICKETS, RATE_LIMITED};
 use crate::ws::refuse_ws;
 use crate::{control, device, Admission, Relay};
@@ -435,6 +434,8 @@ fn refused(relay: &Relay, refusal: crate::Refusal) -> Response {
 /// Admits a socket before upgrading it (`preauth`: the client address whose
 /// pre-auth limits it counts under, `None` for an exempt one). A refused
 /// socket is answered in HTTP and never upgraded, so it costs no task.
+/// `run` owns the admission: its socket slot must live exactly as long as
+/// the WebSocket (a Host data socket hands both over to its Device).
 fn upgrade<F, Fut>(
     relay: Arc<Relay>,
     preauth: Option<IpAddr>,
@@ -442,18 +443,14 @@ fn upgrade<F, Fut>(
     run: F,
 ) -> Response
 where
-    F: FnOnce(Arc<Relay>, axum::extract::ws::WebSocket, PreAuthPermit) -> Fut + Send + 'static,
+    F: FnOnce(Arc<Relay>, axum::extract::ws::WebSocket, Admission) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    let Admission { socket, preauth } = match relay.admit_socket(preauth) {
+    let admission = match relay.admit_socket(preauth) {
         Ok(admission) => admission,
         Err(refusal) => return refused(&relay, refusal),
     };
-    limit(ws).on_upgrade(move |ws| async move {
-        // Counts the socket for as long as it is open.
-        let _socket = socket;
-        run(relay, ws, preauth).await;
-    })
+    limit(ws).on_upgrade(move |ws| run(relay, ws, admission))
 }
 
 async fn ws_host(
@@ -461,7 +458,14 @@ async fn ws_host(
     ClientIp(ip): ClientIp,
     ws: WebSocketUpgrade,
 ) -> Response {
-    upgrade(relay, Some(ip), ws, control::control_socket)
+    upgrade(relay, Some(ip), ws, |relay, ws, admission| async move {
+        // The socket counts for as long as the control connection runs.
+        let Admission {
+            socket: _socket,
+            preauth,
+        } = admission;
+        control::control_socket(relay, ws, preauth).await;
+    })
 }
 
 /// A Host data connection is worth upgrading only for a Device that waits
@@ -475,7 +479,7 @@ async fn ws_data(
 ) -> Response {
     if !relay.hub.has_pending(&conn_id) {
         relay.metrics.inc(DATA_TICKETS, &[("result", "rejected")]);
-        return upgrade(relay, None, ws, |relay, mut socket, _permit| async move {
+        return upgrade(relay, None, ws, |relay, mut socket, _admission| async move {
             let _live = relay.live_guard();
             refuse_ws(
                 &mut socket,
@@ -485,8 +489,8 @@ async fn ws_data(
             .await;
         });
     }
-    upgrade(relay, None, ws, move |relay, socket, permit| {
-        device::data_socket(relay, socket, conn_id, permit)
+    upgrade(relay, None, ws, move |relay, socket, admission| {
+        device::data_socket(relay, socket, conn_id, admission.socket)
     })
 }
 
@@ -497,8 +501,13 @@ async fn ws_device(
     ws: WebSocketUpgrade,
 ) -> Response {
     let key = crate::limits::ip_key(ip);
-    upgrade(relay, Some(ip), ws, move |relay, socket, permit| {
-        device::device_socket(relay, socket, host_id, key, permit)
+    upgrade(relay, Some(ip), ws, move |relay, socket, admission| async move {
+        // Held through the splice: `device_socket` returns when it ends.
+        let Admission {
+            socket: _socket,
+            preauth,
+        } = admission;
+        device::device_socket(relay, socket, host_id, key, preauth).await;
     })
 }
 

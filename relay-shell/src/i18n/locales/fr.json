@@ -17,7 +17,7 @@
   "landing.step2": "Scannez le code QR avec l’appareil photo de cet appareil",
   "landing.step3": "Vérifiez les chiffres sur votre ordinateur et cliquez sur « Autoriser »",
   "landing.trust": "Cette page provient du site du relais et se limite à l’association, au chiffrement et au transfert. Le Codeg que vous voyez vient de votre propre ordinateur.",
-  "landing.safariStorage": "Safari supprime les données de cette page après 7 jours sans visite ; il faudra alors coupler à nouveau. Ajoutée à l’écran d’accueil, elle garde le couplage.",
+  "landing.safariStorage": "Si vous utilisez Safari pendant 7 jours sans ouvrir cette page, Safari supprime ses données et il faudra coupler à nouveau. Ajoutée à l’écran d’accueil, elle garde le couplage.",
   "storage.volatile": "Ce navigateur ne peut pas enregistrer le couplage (navigation privée ou données de site bloquées). Après un rechargement, il faudra coupler à nouveau.",
   "paste.placeholder": "Collez un lien d’association",
   "paste.submit": "Associer",

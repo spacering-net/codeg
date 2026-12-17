@@ -332,6 +332,61 @@ describe("hidden page", () => {
     expect(tunnelMocks.resume).toHaveBeenCalledTimes(2)
   })
 
+  /** A running Shell whose push report first finds the computer busy. */
+  async function busyPushReport() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    await markPushResync()
+    const tunnel = fakeTunnel()
+    // 503 once; then an answer without a subscription, which ends it.
+    tunnel.fetch = vi.fn(async () => ({
+      status: 200,
+      headers: [] as [string, string][],
+      body: null,
+    }))
+    vi.mocked(tunnel.fetch).mockResolvedValueOnce({
+      status: 503,
+      headers: [],
+      body: null,
+    })
+    tunnelMocks.resume.mockResolvedValueOnce(tunnel as unknown as Tunnel)
+    const shell = startController()
+    await shell.started
+    await vi.waitFor(() => expect(tunnel.fetch).toHaveBeenCalledTimes(1))
+    return { ...shell, tunnel }
+  }
+
+  it("retries a push report the computer did not answer", async () => {
+    const { tunnel } = await busyPushReport()
+    expect(await pushResyncMark()).not.toBeNull()
+    // The first retry comes after 30 s ± 20 %.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(2)
+    await vi.waitFor(async () => expect(await pushResyncMark()).toBeNull())
+  })
+
+  it("holds that retry while the page is hidden", async () => {
+    const { tunnel } = await busyPushReport()
+    visibility = "hidden"
+    document.dispatchEvent(new Event("visibilitychange"))
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+    show()
+    // Shown again: the next delay (1 min ± 20 %), not at once.
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("holds that retry until the tunnel is back", async () => {
+    const { tunnel } = await busyPushReport()
+    tunnelMocks.resume.mockReturnValueOnce(new Promise(() => {}))
+    tunnel.onclose?.({ code: 1006, reason: "" })
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(tunnel.fetch).toHaveBeenCalledTimes(1)
+  })
+
   it("reconnects a lost tunnel once shown again", async () => {
     const { view, tunnel } = await running()
     visibility = "hidden"

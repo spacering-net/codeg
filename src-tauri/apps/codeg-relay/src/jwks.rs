@@ -6,6 +6,11 @@
 //! was fetched, so a relay restarted while SpaceRing is unreachable still
 //! admits Hosts. Keys older than `max_stale` (counted from that fetch) no
 //! longer admit new logins; with no keys at all, new logins are refused too.
+//!
+//! An empty JWKS (more likely a broken publish than every key withdrawn)
+//! admits no new login, but token refreshes of sessions already running
+//! are still checked against the last non-empty key set, so it disconnects
+//! nobody. It is not written to `jwks.json`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -59,6 +64,9 @@ struct CacheState {
     /// earlier one.
     fetched_unix: Option<i64>,
     last_attempt: Option<Instant>,
+    /// The last non-empty key set (= `jwks` unless the latest fetch was
+    /// empty): what token refreshes verify against.
+    last_keys: Option<Arc<Jwks>>,
 }
 
 impl JwksCache {
@@ -86,7 +94,11 @@ impl JwksCache {
                         age_secs = unix_now().saturating_sub(stored.fetched_at),
                         "loaded the stored SpaceRing JWKS"
                     );
-                    state.jwks = Some(Arc::new(stored.jwks));
+                    let jwks = Arc::new(stored.jwks);
+                    if !jwks.keys.is_empty() {
+                        state.last_keys = Some(Arc::clone(&jwks));
+                    }
+                    state.jwks = Some(jwks);
                     state.fetched_unix = Some(stored.fetched_at);
                 }
                 _ => tracing::warn!(
@@ -148,8 +160,9 @@ impl JwksCache {
     }
 
     /// The keys to verify a token signed with `kid` against; `None` while no
-    /// JWKS was ever fetched, when it has no keys, and for a new login
-    /// (`login`) when the last successful fetch is older than `max_stale`.
+    /// JWKS was ever fetched, and for a new login (`login`) when the JWKS has
+    /// no keys or the last successful fetch is older than `max_stale`. A
+    /// refresh (`!login`) of an empty JWKS gets the last non-empty one.
     pub async fn keys_for(
         &self,
         kid: Option<&str>,
@@ -169,12 +182,13 @@ impl JwksCache {
             }
         }
         let state = self.lock();
+        if !login {
+            return state.last_keys.clone();
+        }
         let jwks = state.jwks.clone().filter(|jwks| !jwks.keys.is_empty())?;
-        if login {
-            let age = unix_now().saturating_sub(state.fetched_unix.unwrap_or(i64::MIN / 2));
-            if age > i64::try_from(self.max_stale.as_secs()).unwrap_or(i64::MAX) {
-                return None;
-            }
+        let age = unix_now().saturating_sub(state.fetched_unix.unwrap_or(i64::MIN / 2));
+        if age > i64::try_from(self.max_stale.as_secs()).unwrap_or(i64::MAX) {
+            return None;
         }
         Some(jwks)
     }
@@ -199,13 +213,21 @@ impl JwksCache {
                 );
                 metrics.inc(JWKS_FETCHES, &[("result", "ok")]);
                 let fetched_unix = unix_now();
+                let empty = jwks.keys.is_empty();
                 {
                     let mut state = self.lock();
-                    state.jwks = Some(Arc::new(jwks.clone()));
+                    let fetched = Arc::new(jwks.clone());
+                    if !empty {
+                        state.last_keys = Some(Arc::clone(&fetched));
+                    }
+                    state.jwks = Some(fetched);
                     state.fetched_at = Some(Instant::now());
                     state.fetched_unix = Some(fetched_unix);
                 }
-                self.persist(jwks, fetched_unix).await;
+                // The stored copy is the last good key set.
+                if !empty {
+                    self.persist(jwks, fetched_unix).await;
+                }
             }
             Err(error) => {
                 metrics.inc(JWKS_FETCHES, &[("result", "error")]);
@@ -339,7 +361,22 @@ mod tests {
         store(dir.path(), unix_now(), &[]);
         let cache = offline_cache(Some(dir.path().to_owned()), Duration::from_secs(60));
         assert_eq!(cache.key_count(), Some(0));
+        assert!(cache.keys_for(None, true, &metrics).await.is_none());
+        // Nothing non-empty ever seen: refreshes have nothing either.
         assert!(cache.keys_for(None, false, &metrics).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_empty_jwks_still_verifies_refreshes_with_the_last_keys() {
+        let metrics = Metrics::default();
+        let dir = tempfile::tempdir().unwrap();
+        store(dir.path(), unix_now(), &["k1"]);
+        let cache = offline_cache(Some(dir.path().to_owned()), Duration::from_secs(60));
+        // As after a fetch that returned no keys.
+        cache.lock().jwks = Some(Arc::new(jwks(&[])));
+        assert!(cache.keys_for(Some("k1"), true, &metrics).await.is_none());
+        let kept = cache.keys_for(Some("k1"), false, &metrics).await;
+        assert!(kept.is_some_and(|keys| keys.find("k1").is_some()));
     }
 
     #[test]

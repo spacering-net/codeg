@@ -191,12 +191,21 @@ impl Slots {
     }
 
     pub fn try_take(self: &Arc<Self>) -> Option<Slot> {
-        let taken = self
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                (self.max == 0 || used < self.max).then_some(used.saturating_add(1))
-            });
-        taken.ok().map(|_| Slot(Arc::clone(self)))
+        let mut used = self.used.load(Ordering::Acquire);
+        loop {
+            if self.max != 0 && used >= self.max {
+                return None;
+            }
+            match self.used.compare_exchange_weak(
+                used,
+                used.saturating_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Slot(Arc::clone(self))),
+                Err(now) => used = now,
+            }
+        }
     }
 
     pub fn used(&self) -> u32 {

@@ -82,7 +82,7 @@ describe("pairing secrets", () => {
 describe("pairing link", () => {
   it("round-trips", () => {
     const p = payload()
-    const link = buildPairingLink("HTTPS://Relay.SpaceRing.net/", p)
+    const link = buildPairingLink("HTTPS://Relay.Codeg.app/", p)
     expect(link.startsWith("https://relay.codeg.app/#pair=")).toBe(true)
     const parsed = parsePairingLink(link)
     expect(parsed.shellOrigin).toBe("https://relay.codeg.app")

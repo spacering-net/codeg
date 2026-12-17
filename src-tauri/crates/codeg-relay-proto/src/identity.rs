@@ -68,16 +68,22 @@ impl HostIdentity {
         identity
     }
 
+    /// The by-value copies of both secrets are wiped on every return path.
     pub fn from_parts(
-        ed25519_seed: [u8; 32],
-        noise_private: [u8; 32],
+        mut ed25519_seed: [u8; 32],
+        mut noise_private: [u8; 32],
     ) -> Result<Self, IdentityError> {
-        let noise_public = x25519_public_key(&noise_private).map_err(|_| IdentityError::X25519)?;
-        Ok(HostIdentity {
-            signing: SigningKey::from_bytes(&ed25519_seed),
-            noise_private,
-            noise_public,
-        })
+        let identity = match x25519_public_key(&noise_private) {
+            Ok(noise_public) => Ok(HostIdentity {
+                signing: SigningKey::from_bytes(&ed25519_seed),
+                noise_private,
+                noise_public,
+            }),
+            Err(_) => Err(IdentityError::X25519),
+        };
+        ed25519_seed.zeroize();
+        noise_private.zeroize();
+        identity
     }
 
     /// See the module documentation for the layout.

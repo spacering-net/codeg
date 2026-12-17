@@ -17,6 +17,10 @@
  * whole response (JSON documents, bounded by `HTTP_MAX_RESPONSE`). The
  * request has no deadline here: the App's own timeout cancels it
  * (`http-cancel`), which resets the tunnel stream so the Host stops too.
+ * Nor does a request outlive the App document that sent it: the App cancels
+ * its requests on `pagehide`, and the bridge drops a port (cancelling its
+ * requests) when the port reports itself closed, when the frame has loaded
+ * a document other than the one that said hello, and on a new hello.
  *
  * The Shell ships with the relay and the App with the Host, so either may be
  * newer. The hello-ack lists what this Shell understands beyond contract
@@ -224,15 +228,29 @@ function detach(socket: TunnelSocket): void {
 class PortSession {
   private readonly port: PortLike
   private readonly options: BridgeOptions
+  /** The App document that said hello (null if it could not be read). */
+  readonly document: unknown
   private readonly sockets = new Map<string, SocketEntry>()
   private readonly uploads = new Map<string, AbortController>()
   private readonly requests = new Map<string, AbortController>()
   private disposed = false
 
-  constructor(port: PortLike, options: BridgeOptions) {
+  constructor(
+    port: PortLike,
+    options: BridgeOptions,
+    document: unknown,
+    onClosed: (session: PortSession) => void
+  ) {
     this.port = port
     this.options = options
+    this.document = document
     port.onmessage = (event: MessageEvent) => this.receive(event.data)
+    // Browsers that have the port `close` event fire it when the App's end
+    // goes away with its document.
+    const target = port as {
+      addEventListener?: (type: string, listener: () => void) => void
+    }
+    target.addEventListener?.("close", () => onClosed(this))
   }
 
   private post(message: unknown, transfer: Transferable[] = []): void {
@@ -589,6 +607,24 @@ class PortSession {
     }
   }
 
+  /**
+   * The Shell page is going away (or into the back/forward cache): the
+   * requests in flight are cancelled in the tunnel and failed to the App.
+   * Sockets are left alone; they end with the tunnel.
+   */
+  abortRequests(): void {
+    for (const [id, controller] of [...this.requests]) {
+      this.requests.delete(id)
+      controller.abort()
+      this.post({
+        type: "http-error",
+        id,
+        code: "tunnel",
+        message: "The relay page went away",
+      })
+    }
+  }
+
   /** The App document went away (reload, new frame): drop everything. */
   dispose(): void {
     if (this.disposed) return
@@ -616,8 +652,35 @@ interface OpenRequest {
   conversationId: number
 }
 
+/** The document of the App frame's window, or null if it cannot be read. */
+function frameDocument(frame: unknown): unknown {
+  try {
+    return (frame as { document?: unknown }).document ?? null
+  } catch {
+    // Cross-origin (the frame navigated away from the App).
+    return null
+  }
+}
+
+/** The App frame's element, to hear its `load` events. */
+function frameElement(frame: unknown): EventTarget | null {
+  try {
+    const element = (frame as { frameElement?: unknown }).frameElement
+    return element &&
+      typeof (element as EventTarget).addEventListener === "function"
+      ? (element as EventTarget)
+      : null
+  } catch {
+    return null
+  }
+}
+
 /** The bridge `announceTunnelReady` speaks through (the newest one). */
 let activeBridge: AppBridge | null = null
+
+function setActiveBridge(bridge: AppBridge): void {
+  activeBridge = bridge
+}
 
 /**
  * Tells the App in the frame that the tunnel is (again) ready, so it
@@ -635,11 +698,14 @@ export class AppBridge {
   private session: PortSession | null = null
   /** An "open conversation" waiting for an App document to say hello. */
   private pendingOpen: OpenRequest | null = null
+  /** The frame element whose `load` events are watched. */
+  private watched: EventTarget | null = null
+  private readonly onFrameLoad = () => this.checkFrameDocument()
 
   constructor(options: BridgeOptions) {
     this.options = options
     // One Shell page has one bridge; the newest wins (tests make several).
-    activeBridge = this
+    setActiveBridge(this)
   }
 
   /**
@@ -661,7 +727,13 @@ export class AppBridge {
     // A new hello means a new App document in the frame (it reloaded): the
     // old one's sockets and uploads end with it.
     this.session?.dispose()
-    this.session = new PortSession(port, this.options)
+    this.session = new PortSession(
+      port,
+      this.options,
+      frameDocument(frame),
+      (session) => this.release(session)
+    )
+    this.watchFrame(frame)
     const info = this.options.hostInfo()
     try {
       port.postMessage({
@@ -727,5 +799,39 @@ export class AppBridge {
   reset(): void {
     this.session?.dispose()
     this.session = null
+  }
+
+  /**
+   * The Shell page is going away: cancels the App's requests in flight
+   * over the port (see `PortSession.abortRequests`).
+   */
+  abortRequests(): void {
+    this.session?.abortRequests()
+  }
+
+  private release(session: PortSession): void {
+    if (this.session !== session) return
+    session.dispose()
+    this.session = null
+  }
+
+  // The frame navigated without a new hello (to a page that is not the App,
+  // or the App's document unloaded for good): its port is dead and its
+  // requests would otherwise run on in the Host. A reload says hello again,
+  // which replaces the session by itself.
+  private watchFrame(frame: unknown): void {
+    const element = frameElement(frame)
+    if (!element || element === this.watched) return
+    this.watched?.removeEventListener("load", this.onFrameLoad)
+    this.watched = element
+    element.addEventListener("load", this.onFrameLoad)
+  }
+
+  private checkFrameDocument(): void {
+    const session = this.session
+    if (!session) return
+    const frame = this.options.frameWindow()
+    const document = frame ? frameDocument(frame) : null
+    if (document !== session.document) this.release(session)
   }
 }

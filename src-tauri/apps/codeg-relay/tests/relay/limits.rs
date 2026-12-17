@@ -198,3 +198,28 @@ async fn zero_per_host_limits_mean_no_limit() {
     let (_device, _data, _conn_id) = splice_pairing(&relay, &mut host).await;
     let (_device2, _data2, _conn_id2) = splice_pairing(&relay, &mut host).await;
 }
+
+/// A Host data connection is handed to its Device's task for the splice;
+/// its place among the open sockets goes with it and comes back only when
+/// the splice ends.
+#[tokio::test]
+async fn spliced_data_connections_keep_their_socket_place() {
+    let mut config = config();
+    config.max_sockets = 3;
+    let relay = start(config).await;
+    let mut host = login(&relay).await;
+    let (mut device, mut data, _conn_id) = splice_pairing(&relay, &mut host).await;
+    // The Host's control connection, the Device and the data connection.
+    wait_metric(&relay, "codeg_relay_sockets 3").await;
+    // Long after the data connection's own task handed it over.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gauge = relay.relay().render_metrics();
+    assert!(gauge.lines().any(|line| line == "codeg_relay_sockets 3"), "{gauge}");
+    assert_eq!(connect_refused(&relay, DEVICE_PATH, &[]).await, 503);
+
+    // The splice ends: both of its places come back.
+    close_client(&mut device, 1000).await;
+    expect_end(&mut data).await;
+    wait_metric(&relay, "codeg_relay_sockets 1").await;
+    let _next = connect(&relay, DEVICE_PATH).await;
+}

@@ -75,12 +75,7 @@ vi.mock("qrcode.react", () => ({
     role?: string
     "aria-label"?: string
   }) => (
-    <div
-      data-testid="qr"
-      data-value={value}
-      role={role}
-      aria-label={label}
-    />
+    <div data-testid="qr" data-value={value} role={role} aria-label={label} />
   ),
 }))
 

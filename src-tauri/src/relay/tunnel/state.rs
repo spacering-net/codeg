@@ -56,11 +56,19 @@ impl SharedBudget {
 
     /// Takes `n` bytes; `false` (nothing taken) when they do not fit.
     fn take(&self, n: usize) -> bool {
-        self.used
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-                used.checked_add(n).filter(|total| *total <= self.max)
-            })
-            .is_ok()
+        let mut used = self.used.load(Ordering::SeqCst);
+        loop {
+            let Some(total) = used.checked_add(n).filter(|total| *total <= self.max) else {
+                return false;
+            };
+            match self
+                .used
+                .compare_exchange_weak(used, total, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(now) => used = now,
+            }
+        }
     }
 
     /// Gives back `n` bytes taken earlier.

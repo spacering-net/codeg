@@ -10,11 +10,7 @@ import {
   verifyRelayToken,
   type Jwks,
 } from "./jws.ts"
-import {
-  ed25519Sign,
-  generateEd25519,
-  type Ed25519KeyPair,
-} from "./keys.ts"
+import { ed25519Sign, generateEd25519, type Ed25519KeyPair } from "./keys.ts"
 import type { JsonObject } from "./wire.ts"
 
 const ISSUER = "https://spacering.net"

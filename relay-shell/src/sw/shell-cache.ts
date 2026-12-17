@@ -174,9 +174,7 @@ export async function serveShellAsset(
   }
   const refresh = deps.fetch(deps.request(asset)).then((response) => {
     if (cache) {
-      deps.waitUntil(
-        store(cache, asset, response, deps).catch(() => undefined)
-      )
+      deps.waitUntil(store(cache, asset, response, deps).catch(() => undefined))
     }
     return response
   })

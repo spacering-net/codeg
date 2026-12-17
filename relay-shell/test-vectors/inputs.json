@@ -642,6 +642,52 @@
         "claims": { "exp": 1797292799 },
         "now": 1797292800,
         "expect": "bad_claims"
+      },
+      {
+        "name": "valid-bps-max-safe-integer",
+        "claims": {
+          "lim": {
+            "hosts": 2,
+            "devices": 4,
+            "conns": 4,
+            "bps": 9007199254740991
+          }
+        },
+        "now": 1797292900,
+        "expect": null
+      },
+      {
+        "name": "bps-above-max-safe-integer",
+        "claims": {
+          "lim": {
+            "hosts": 2,
+            "devices": 4,
+            "conns": 4,
+            "bps": 9007199254740992
+          }
+        },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "hosts-above-u32",
+        "claims": {
+          "lim": { "hosts": 4294967296, "devices": 4, "conns": 4, "bps": 0 }
+        },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "iat-negative",
+        "claims": { "iat": -1, "exp": 3600 },
+        "now": 0,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "exp-above-max-safe-integer",
+        "claims": { "exp": 9007199254740992 },
+        "now": 1797292900,
+        "expect": "bad_claims"
       }
     ]
   },

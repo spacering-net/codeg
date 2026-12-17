@@ -469,8 +469,8 @@ struct State {
     last_switch: Option<RegionSwitchResult>,
     /// SpaceRing's link was online once in this process.
     srn_ready_once: bool,
-    /// Links stopped by slot id, until they have ended: a new link of the
-    /// slot waits for them (`wait_retired`).
+    /// Links stopped, by [`retire_key`], until they have ended: a new link
+    /// to the same relays waits for them (`wait_retired`).
     retiring: Vec<(String, watch::Receiver<bool>)>,
     /// The last `reconcile` failed; retried until one succeeds.
     reconcile_failed: bool,
@@ -944,6 +944,13 @@ impl RelayRuntime {
                     }
                     old
                 });
+                // Retiring from now on, though stopped only a moment later:
+                // a quick switch back to its region waits for it to end.
+                if let Some(old) = &retired {
+                    let key = retire_key(SRN_LINK_ID, old.region.as_deref());
+                    let finished = old.handle.as_ref().map(|handle| handle.finished());
+                    retire(&mut state, key, finished);
+                }
                 state.slots.insert(SRN_LINK_ID.to_string(), slot);
                 state.srn_region = Some(to.clone());
                 state.last_switch = Some(RegionSwitchResult {
@@ -1261,14 +1268,15 @@ impl RelayRuntime {
         }
     }
 
-    /// The stopped links of slot `id` that have not ended yet.
-    fn retiring(&self, id: &str) -> Vec<watch::Receiver<bool>> {
+    /// The stopped links under `key` ([`retire_key`]) that have not ended
+    /// yet.
+    fn retiring(&self, key: &str) -> Vec<watch::Receiver<bool>> {
         let mut state = self.state();
         state.retiring.retain(|(_, finished)| !*finished.borrow());
         state
             .retiring
             .iter()
-            .filter(|(slot, _)| slot == id)
+            .filter(|(retired, _)| retired == key)
             .map(|(_, finished)| finished.clone())
             .collect()
     }
@@ -1474,7 +1482,7 @@ impl RelayRuntime {
                     Want::Srn(region) => self.start_srn_slot(region),
                     Want::Own(endpoint) => {
                         // The slot's stopped link logs out first (B3.2).
-                        wait_retired(self.retiring(&id)).await;
+                        wait_retired(self.retiring(&retire_key(&id, None))).await;
                         let key = self.deps.identity.relay_key(endpoint.id).await;
                         let mut state = self.state();
                         let generation = self.next_generation(&mut state);
@@ -2446,8 +2454,9 @@ fn close_tunnels(state: &mut State, code: u16, bye: &str, which: impl Fn(&LiveTu
 /// region switch under way.
 fn remove_slot(state: &mut State, id: &str) {
     if let Some(mut slot) = state.slots.remove(id) {
+        let key = retire_key(id, slot.region.as_deref());
         let finished = slot.stop();
-        retire(state, id, finished);
+        retire(state, key, finished);
     }
     if id == SRN_LINK_ID {
         cancel_switch(state, false);
@@ -2463,22 +2472,32 @@ fn stop_all_slots(state: &mut State) {
         .slots
         .drain()
         .map(|(id, mut slot)| {
-            let finished = slot.stop();
-            (id, finished)
+            let key = retire_key(&id, slot.region.as_deref());
+            (key, slot.stop())
         })
         .collect();
-    for (id, finished) in stopped {
-        retire(state, &id, finished);
+    for (key, finished) in stopped {
+        retire(state, key, finished);
     }
 }
 
-/// Remembers a stopped link of slot `id` until it has ended (B3.2): the
-/// slot's next link logs in only then, so the old one cannot log in late
-/// and replace it.
-fn retire(state: &mut State, id: &str, finished: Option<watch::Receiver<bool>>) {
+/// Which successors a stopped link holds up: those of its slot logging in
+/// to the same relays — for SpaceRing, the same region's nodes (another
+/// region's are other relays).
+fn retire_key(slot_id: &str, region: Option<&str>) -> String {
+    match region {
+        Some(region) => format!("{slot_id}@{region}"),
+        None => slot_id.to_string(),
+    }
+}
+
+/// Remembers a stopped link under `key` ([`retire_key`]) until it has ended
+/// (B3.2): the next link to the same relays logs in only then, so the old
+/// one cannot log in late and replace it.
+fn retire(state: &mut State, key: String, finished: Option<watch::Receiver<bool>>) {
     state.retiring.retain(|(_, finished)| !*finished.borrow());
     if let Some(finished) = finished.filter(|finished| !*finished.borrow()) {
-        state.retiring.push((id.to_string(), finished));
+        state.retiring.push((key, finished));
     }
 }
 
@@ -2511,8 +2530,9 @@ fn cancel_switch(state: &mut State, failed: bool) {
         return;
     };
     let generation = switch.slot.generation;
+    let key = retire_key(SRN_LINK_ID, switch.slot.region.as_deref());
     let finished = switch.stop();
-    retire(state, SRN_LINK_ID, finished);
+    retire(state, key, finished);
     close_tunnels(state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
         tunnel.link_id == SRN_LINK_ID && tunnel.generation == generation
     });
@@ -2880,7 +2900,7 @@ impl SrnDriver {
     async fn run(mut self) {
         // The slot's stopped link logs out first (B3.2).
         let retiring = match self.me.upgrade() {
-            Some(runtime) => runtime.retiring(SRN_LINK_ID),
+            Some(runtime) => runtime.retiring(&retire_key(SRN_LINK_ID, Some(&self.region))),
             None => return,
         };
         wait_retired(retiring).await;

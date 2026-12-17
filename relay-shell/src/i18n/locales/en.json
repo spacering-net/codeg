@@ -17,7 +17,7 @@
   "landing.step2": "Scan the QR code with this device's camera",
   "landing.step3": "Check the numbers on your computer and click “Allow”",
   "landing.trust": "This page comes from the relay site and only pairs, encrypts and forwards. The Codeg you see comes from your own computer.",
-  "landing.safariStorage": "Safari deletes this page's data after 7 days without a visit, and you'd then have to pair again. Added to your Home Screen, it keeps the pairing.",
+  "landing.safariStorage": "If you use Safari for 7 days without opening this page, Safari deletes its data, and you'd then have to pair again. Added to your Home Screen, it keeps the pairing.",
   "storage.volatile": "This browser can't save the pairing (private browsing, or site data is blocked). After a reload you'll have to pair again.",
   "paste.placeholder": "Paste a pairing link",
   "paste.submit": "Pair",

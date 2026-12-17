@@ -715,7 +715,9 @@ mod tests {
         let backend = Arc::new(FakeRegionsBackend::default());
         let regions = store(&backend).await;
         let mut changes = regions.subscribe();
-        let newer = config_json(3, &[("jp", MAIN), ("cn", "https://cn.spacering.net")]);
+        // Newer than the built-in configuration, whatever its rev is.
+        let rev = builtin_config().rev + 1;
+        let newer = config_json(rev, &[("jp", MAIN), ("cn", "https://cn.spacering.net")]);
         backend.push_answer(Ok(newer.clone().into_bytes()));
         regions.refresh(RefreshTrigger::Manual, Some("jp")).await;
         assert_eq!(*regions.current(), parsed(&newer));
@@ -733,9 +735,9 @@ mod tests {
         assert!(!changes.has_changed().unwrap());
 
         // an older one is not adopted
-        backend.push_answer(Ok(config_json(2, &[("kr", MAIN)]).into_bytes()));
-        regions.refresh(RefreshTrigger::RegionsRev(4), None).await;
-        assert_eq!(regions.current().rev, 3);
+        backend.push_answer(Ok(config_json(rev - 1, &[("kr", MAIN)]).into_bytes()));
+        regions.refresh(RefreshTrigger::RegionsRev(rev + 1), None).await;
+        assert_eq!(regions.current().rev, rev);
         assert!(!changes.has_changed().unwrap());
         assert_eq!(backend.saved().len(), 2);
     }

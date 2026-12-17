@@ -14,7 +14,9 @@
 //
 // Cancelling (the caller's signal, or the transport's own timeout) tells the
 // Shell to drop the request, which resets it in the tunnel so the Host stops
-// working on it.
+// working on it. So does this document going away (`pagehide`): the Shell
+// page outlives the app's frame, and the tunnel sets no deadline of its own,
+// so a request nobody waits for any more would otherwise run on in the Host.
 
 import {
   SHELL_FEATURE_HTTP,
@@ -105,6 +107,26 @@ function encodeBody(body: string | null): ArrayBuffer | null {
 
 let nextRequestId = 0
 
+/** Requests in flight: id → drop it (tell the Shell, fail the caller). */
+const inFlight = new Map<string, () => void>()
+let pagehideInstalled = false
+
+/**
+ * Drops every request in flight: a document going away (or frozen in the
+ * back/forward cache) waits for none of them, and each is cancelled in the
+ * Shell so its tunnel stream is reset. Best effort: the port may already be
+ * closed.
+ */
+export function abandonShellHttp(): void {
+  for (const abandon of [...inFlight.values()]) abandon()
+}
+
+function installPagehide(): void {
+  if (pagehideInstalled || typeof window === "undefined") return
+  pagehideInstalled = true
+  window.addEventListener("pagehide", abandonShellHttp)
+}
+
 /**
  * Sends a request through the Shell and resolves with the Host's response,
  * whatever its status, like `fetch`. Rejects with an `AbortError`
@@ -123,19 +145,21 @@ export function shellHttp(
     const settle = (action: () => void) => {
       if (settled) return
       settled = true
+      inFlight.delete(id)
       unlisten()
       signal?.removeEventListener("abort", onAbort)
       action()
     }
-    const onAbort = () => {
+    const cancel = (error: Error) => {
       if (settled) return
       try {
         link.post({ type: "http-cancel", id })
       } catch {
         // The Shell is gone; nothing left to cancel.
       }
-      settle(() => reject(abortError()))
+      settle(() => reject(error))
     }
+    const onAbort = () => cancel(abortError())
     const unlisten = link.listen(id, (message) => {
       switch (message.type) {
         case "http-done":
@@ -178,6 +202,9 @@ export function shellHttp(
       }
     })
     signal?.addEventListener("abort", onAbort, { once: true })
+    installPagehide()
+    // Fails like a fetch the browser dropped with its document.
+    inFlight.set(id, () => cancel(networkError()))
     const target = splitPath(request.path)
     try {
       link.post({

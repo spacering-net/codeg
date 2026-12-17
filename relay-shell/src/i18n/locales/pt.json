@@ -17,7 +17,7 @@
   "landing.step2": "Escaneie o código QR com a câmera deste dispositivo",
   "landing.step3": "Confira os números no computador e clique em “Permitir”",
   "landing.trust": "Esta página vem do site do relay e só faz o pareamento, a criptografia e o encaminhamento. O Codeg que você vê vem do seu próprio computador.",
-  "landing.safariStorage": "O Safari apaga os dados desta página após 7 dias sem visita, e então será preciso parear de novo. Adicionada à Tela de Início, ela mantém o pareamento.",
+  "landing.safariStorage": "Se você usar o Safari por 7 dias sem abrir esta página, o Safari apaga os dados dela e será preciso parear de novo. Adicionada à Tela de Início, ela mantém o pareamento.",
   "storage.volatile": "Este navegador não consegue salvar o pareamento (navegação privada ou dados de sites bloqueados). Ao recarregar, será preciso parear de novo.",
   "paste.placeholder": "Cole um link de pareamento",
   "paste.submit": "Parear",

@@ -585,4 +585,22 @@ mod tests {
         drop(socket);
         assert!(heads.lock().unwrap()[0].starts_with("CONNECT relay.invalid:80 HTTP/1.1\r\n"));
     }
+
+    #[tokio::test]
+    async fn the_relay_check_reads_v1_through_a_socks5_proxy() {
+        let relay = FakeRelay::start(Auth::Srn).await;
+        let relay_port: u16 = relay.origin.rsplit(':').next().unwrap().parse().unwrap();
+        let (port, asked) = socks_proxy(None, relay_port).await;
+        // `socks5h`: the proxy resolves the name, which this computer need
+        // not know.
+        let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).unwrap();
+        let info = super::super::probe::fetch_info_via("http://relay.invalid", Some(proxy))
+            .await
+            .expect("GET /v1 through the proxy");
+        assert_eq!((info.protocol, info.auth.as_str()), (1, "srn"));
+        let mut expected = vec![3];
+        expected.extend_from_slice(b"relay.invalid");
+        expected.extend_from_slice(&80u16.to_be_bytes());
+        assert_eq!(asked.lock().unwrap()[0], expected);
+    }
 }

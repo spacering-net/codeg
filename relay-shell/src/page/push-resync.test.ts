@@ -11,6 +11,7 @@ import {
 } from "../store/push-resync.ts"
 import type { TunnelRequest } from "../tunnel/client.ts"
 import {
+  pushResyncDelay,
   resyncPush,
   tunnelCall,
   type HostAnswer,
@@ -198,6 +199,17 @@ describe("resyncPush", () => {
     }
     expect(await resyncPush(d)).toBe("done")
     expect(await pushResyncMark()).toBe(2)
+  })
+})
+
+describe("pushResyncDelay", () => {
+  it("waits 30 s doubling up to 10 min, with jitter", () => {
+    const middle = () => 0.5
+    const delays = [0, 1, 2, 3, 4, 5, 9].map((n) => pushResyncDelay(n, middle))
+    const seconds = [30, 60, 120, 240, 480, 600, 600]
+    expect(delays).toEqual(seconds.map((s) => s * 1_000))
+    expect(pushResyncDelay(0, () => 0)).toBe(24_000)
+    expect(pushResyncDelay(0, () => 1)).toBe(36_000)
   })
 })
 

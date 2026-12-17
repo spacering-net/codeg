@@ -57,9 +57,7 @@ export function CliAccessSettings() {
     async (enabled: boolean) => {
       setSaving(true)
       try {
-        setStatus(
-          await confirmed((...o) => setCliAccessEnabled(enabled, ...o))
-        )
+        setStatus(await confirmed((...o) => setCliAccessEnabled(enabled, ...o)))
       } catch (err) {
         if (isSharedTokenCancel(err)) return
         toast.error(t("cliAccessSaveFailed", { message: toErrorMessage(err) }))

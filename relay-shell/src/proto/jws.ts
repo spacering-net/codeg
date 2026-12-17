@@ -93,8 +93,17 @@ function decodeJsonPart(part: string): JsonObject | null {
   }
 }
 
+/**
+ * An integer claim in 0..=2^53-1, the range the Rust verifier accepts too
+ * (`iat`, `exp`, `lim.bps`).
+ */
 function isUint(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+}
+
+/** `lim.hosts`, `lim.devices` and `lim.conns` are u32 on the relay. */
+function isU32(v: unknown): v is number {
+  return isUint(v) && v <= 0xffffffff
 }
 
 const U64_MAX = BigInt("18446744073709551615")
@@ -122,7 +131,7 @@ function parseClaims(o: JsonObject): RelayClaims | null {
     return null
   }
   const { hosts, devices, conns, bps } = lim
-  if (!isUint(hosts) || !isUint(devices) || !isUint(conns) || !isUint(bps)) {
+  if (!isU32(hosts) || !isU32(devices) || !isU32(conns) || !isUint(bps)) {
     return null
   }
   return {

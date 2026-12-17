@@ -16,8 +16,8 @@ use codeg_relay_proto::{
 };
 use tokio::time::Instant;
 
-use crate::hub::{killed, AdmitError, Admitted, CtlCmd};
-use crate::limits::PreAuthPermit;
+use crate::hub::{killed, AdmitError, Admitted, CtlCmd, HostData};
+use crate::limits::{PreAuthPermit, Slot};
 use crate::metrics::{DATA_TICKETS, DEVICE_CONNECTS, RATE_LIMITED};
 use crate::splice::{splice, Counters};
 use crate::ws::{close_ws, read_frame, refuse_ws, send_json, Inbound};
@@ -124,7 +124,7 @@ enum Unspliced {
     Killed(u16),
 }
 
-type Waited = Result<Box<WebSocket>, Unspliced>;
+type Waited = Result<Box<HostData>, Unspliced>;
 
 async fn run_admitted(
     relay: &Relay,
@@ -157,7 +157,7 @@ async fn run_admitted(
     let mut waited: Waited = loop {
         tokio::select! {
             data = &mut data_rx => break match data {
-                Ok(socket) => Ok(Box::new(socket)),
+                Ok(data) => Ok(Box::new(data)),
                 // The pending entry was dropped: the Host's session ended.
                 Err(_) => Err(Unspliced::Killed(close::GOING_AWAY)),
             },
@@ -175,7 +175,7 @@ async fn run_admitted(
     {
         // A data connection claimed the ticket just as the wait ran out.
         waited = match (&mut data_rx).await {
-            Ok(socket) => Ok(Box::new(socket)),
+            Ok(data) => Ok(Box::new(data)),
             Err(_) => Err(Unspliced::Killed(close::GOING_AWAY)),
         };
     }
@@ -189,7 +189,7 @@ async fn run_admitted(
             // A data connection may have claimed the ticket after the wait
             // ended; its socket would otherwise be dropped without a close.
             if let Ok(mut late) = data_rx.try_recv() {
-                close_ws(&mut late, close::GOING_AWAY, "").await;
+                close_ws(&mut late.ws, close::GOING_AWAY, "").await;
             }
             match why {
                 Unspliced::Timeout => {
@@ -215,6 +215,11 @@ async fn run_admitted(
         }
     };
 
+    // The data socket's slot stays taken until the splice has dropped it.
+    let HostData {
+        ws: mut host,
+        socket: _host_socket,
+    } = *host;
     let accepted = DeviceAccepted {
         conn_id: conn_id.clone(),
     };
@@ -222,7 +227,7 @@ async fn run_admitted(
         count("accepted");
         let end = splice(
             ws,
-            *host,
+            host,
             &bucket,
             &mut kill,
             Counters {
@@ -235,7 +240,6 @@ async fn run_admitted(
         end.device_side
     } else {
         count("gone");
-        let mut host = host;
         close_ws(&mut host, close::GOING_AWAY, "").await;
         true
     };
@@ -253,7 +257,7 @@ pub(crate) async fn data_socket(
     relay: Arc<Relay>,
     mut ws: WebSocket,
     conn_id: String,
-    permit: PreAuthPermit,
+    socket: Slot,
 ) {
     let _live = relay.live_guard();
     let first = tokio::time::timeout(relay.tuning.host_first_frame, read_frame(&mut ws)).await;
@@ -277,10 +281,9 @@ pub(crate) async fn data_socket(
         refuse_ws(&mut ws, close::BAD_CREDENTIAL, "invalid ticket").await;
         return;
     };
-    drop(permit);
     relay.metrics.inc(DATA_TICKETS, &[("result", "ok")]);
-    if let Err(mut ws) = deliver.send(ws) {
+    if let Err(mut data) = deliver.send(HostData { ws, socket }) {
         // The Device left between the ticket check and the hand-over.
-        close_ws(&mut ws, close::GOING_AWAY, "").await;
+        close_ws(&mut data.ws, close::GOING_AWAY, "").await;
     }
 }

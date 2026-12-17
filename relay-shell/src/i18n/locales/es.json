@@ -17,7 +17,7 @@
   "landing.step2": "Escanea el código QR con la cámara de este dispositivo",
   "landing.step3": "Comprueba los números en tu equipo y haz clic en «Permitir»",
   "landing.trust": "Esta página procede del sitio del relé y solo empareja, cifra y reenvía. El Codeg que ves viene de tu propio equipo.",
-  "landing.safariStorage": "Safari borra los datos de esta página tras 7 días sin visitarla, y entonces tendrías que volver a emparejar. Añadida a la pantalla de inicio, conserva el emparejamiento.",
+  "landing.safariStorage": "Si usas Safari durante 7 días sin abrir esta página, Safari borra sus datos y tendrías que volver a emparejar. Añadida a la pantalla de inicio, conserva el emparejamiento.",
   "storage.volatile": "Este navegador no puede guardar el emparejamiento (navegación privada o datos de sitios bloqueados). Al recargar tendrás que volver a emparejar.",
   "paste.placeholder": "Pega un enlace de emparejamiento",
   "paste.submit": "Emparejar",

@@ -436,14 +436,14 @@ impl Inner {
             other => other,
         };
         let answer = answer.map_err(|error| relay_api_error(&error))?;
+        if self.account.current_sign_in() != Some(sign_in) {
+            // Signed out (or in again) while asking: the answer is not the
+            // sign-in now in effect's (nor is its clock reading taken).
+            return Err(account_changed());
+        }
         let jitter = rand::thread_rng().gen_range(0..=AUTH_REFRESH_JITTER_SECS);
         note_server_time(token_issued_at(&answer.token), unix_now());
         let token = SrnToken::new(answer, server_now(), jitter);
-        if self.account.current_sign_in() != Some(sign_in) {
-            // Signed out (or in again) while asking: the answer is not the
-            // sign-in now in effect's.
-            return Err(account_changed());
-        }
         *lock(&self.cache) = Some(CachedToken {
             sign_in,
             token: token.clone(),

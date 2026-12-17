@@ -21,10 +21,9 @@ pub const TTL_SECS: u32 = 6 * 3_600;
 /// person has most likely answered at the computer, or the agent stopped
 /// waiting.
 pub const URGENT_TTL_SECS: u32 = 3_600;
-/// The longest `Retry-After` a push is held for; a push service asking for
-/// more is not tried again (the news would come late, and the notifier does
-/// not queue).
-pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(4);
+/// The longest `Retry-After` a push waits for; a push service asking for
+/// more (or for longer than the push's TTL) is not tried again.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// `Topic` is at most this many base64url characters (RFC 8030 §5.4).
 const TOPIC_MAX_CHARS: usize = 32;
 /// One request, connection included.
@@ -188,6 +187,9 @@ pub enum Delivery {
     Expired { status: u16 },
     /// Anything else; `status` is `None` for a network or local error.
     Failed { status: Option<u16>, error: String },
+    /// Never posted: relay access was switched off, or the subscription was
+    /// replaced or removed, before the first try. Nothing to record.
+    Withdrawn,
 }
 
 impl Delivery {
@@ -195,6 +197,7 @@ impl Delivery {
         match self {
             Self::Delivered { status } | Self::Expired { status } => Some(*status),
             Self::Failed { status, .. } => *status,
+            Self::Withdrawn => None,
         }
     }
 
@@ -204,13 +207,16 @@ impl Delivery {
             Self::Delivered { .. } => None,
             Self::Expired { status } => Some(status_summary(*status)),
             Self::Failed { error, .. } => Some(error.clone()),
+            Self::Withdrawn => {
+                Some("not sent: relay access is off or the subscription changed".to_string())
+            }
         }
     }
 }
 
 /// Retries after a temporary refusal (429, 5xx), waiting what the push
 /// service asks for (`Retry-After`) when it asks for at most
-/// [`MAX_RETRY_AFTER`].
+/// [`MAX_RETRY_AFTER`] and the waits stay within the push's TTL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub retries: u32,
@@ -286,21 +292,28 @@ pub fn status_summary(status: u16) -> String {
     }
 }
 
-/// Posts `request`, retrying per `policy` while `still_current` says the
-/// subscription is still the one to push to (a device that subscribed
-/// again or unsubscribed meanwhile gets no more tries).
+/// Posts `request`, retrying per `policy`. `may_post` is asked before every
+/// try, the first included: relay access still on and the subscription still
+/// the one to push to. Refused before the first try it is
+/// [`Delivery::Withdrawn`]; before a retry, the last answer stands.
 pub async fn deliver<F, Fut>(
     transport: &dyn PushTransport,
     request: &PushRequest,
     policy: RetryPolicy,
-    mut still_current: F,
+    mut may_post: F,
 ) -> Delivery
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
+    let ttl = Duration::from_secs(request.options.ttl.into());
     let mut retry = 0;
+    let mut waited = Duration::ZERO;
+    let mut last = None;
     loop {
+        if !may_post().await {
+            return last.unwrap_or(Delivery::Withdrawn);
+        }
         match classify(transport.post(request).await) {
             Step::Done(delivery) => return delivery,
             Step::Retry { delivery, after } => {
@@ -308,15 +321,16 @@ where
                     return delivery;
                 }
                 let wait = match after {
-                    // Later than the news is worth: give this push up.
-                    Some(after) if after > MAX_RETRY_AFTER => return delivery,
+                    // Later than the push is worth: give it up.
+                    Some(after) if after > MAX_RETRY_AFTER || waited + after > ttl => {
+                        return delivery;
+                    }
                     Some(after) => after.max(policy.wait(retry)),
                     None => policy.wait(retry),
                 };
                 tokio::time::sleep(wait).await;
-                if !still_current().await {
-                    return delivery;
-                }
+                waited += wait;
+                last = Some(delivery);
                 retry += 1;
             }
         }
@@ -390,15 +404,9 @@ pub async fn send_with(
     policy: RetryPolicy,
 ) -> Delivery {
     let now = chrono::Utc::now().timestamp();
-    let (device_id, created_at) = (subscription.device_id, subscription.created_at);
-    // A failed check does not show the subscription was replaced.
-    let still_current = move || async move {
-        relay_service::push_subscription_is_current(db, device_id, created_at)
-            .await
-            .unwrap_or(true)
-    };
+    let may_post = move || may_post_to(db, subscription);
     let delivery = match build_request(subscription, payload, options, subject, now).await {
-        Ok(request) => deliver(transport, &request, policy, still_current).await,
+        Ok(request) => deliver(transport, &request, policy, may_post).await,
         Err(error) => Delivery::Failed {
             status: None,
             error,
@@ -406,6 +414,31 @@ pub async fn send_with(
     };
     record(db, subscription, &delivery).await;
     delivery
+}
+
+/// Whether a push may (still) be posted to `subscription`: relay access is
+/// on, and the device's subscription is still this one (same `created_at`
+/// and endpoint, not expired). A check that fails says no.
+async fn may_post_to(
+    db: &DatabaseConnection,
+    subscription: &relay_push_subscription::Model,
+) -> bool {
+    if !crate::relay::runtime().is_some_and(|runtime| runtime.relay_enabled()) {
+        return false;
+    }
+    let device_id = subscription.device_id;
+    match relay_service::get_push_subscription(db, device_id).await {
+        Ok(Some(current)) => {
+            current.created_at == subscription.created_at
+                && current.endpoint == subscription.endpoint
+                && current.expired_at.is_none()
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::warn!(device_id, "[relay] push subscription not checked: {error}");
+            false
+        }
+    }
 }
 
 /// Writes the outcome to the subscription it was sent to: `last_ok_at`, or
@@ -435,6 +468,7 @@ pub async fn record(
         Delivery::Failed { error, .. } => {
             relay_service::record_push_error(db, device_id, created_at, error, false).await
         }
+        Delivery::Withdrawn => return,
     };
     if let Err(error) = result {
         tracing::warn!(device_id, "[relay] push result not recorded: {error}");
@@ -597,13 +631,18 @@ mod tests {
         assert_eq!(delivery, Delivery::Delivered { status: 201 });
         assert_eq!(transport.posts(), 2);
         // Retry-After over the first backoff (1 s).
-        assert_eq!(started.elapsed(), Duration::from_secs(3));
+        // The paused clock may add a tick on top of the wait.
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(3) && waited < Duration::from_secs(3) + Duration::from_millis(100),
+            "waited {waited:?}"
+        );
     }
 
     #[tokio::test]
-    async fn a_long_retry_after_gives_the_push_up() {
+    async fn a_retry_after_over_a_minute_gives_the_push_up() {
         tokio::time::pause();
-        for answer in [asking(429, 5), asking(503, 3_600)] {
+        for answer in [asking(429, 61), asking(503, 3_600)] {
             let transport = Scripted::answering(vec![answer]);
             let delivery = deliver(&transport, &request(), FAST, current).await;
             assert!(matches!(
@@ -615,9 +654,33 @@ mod tests {
             ));
             assert_eq!(transport.posts(), 1);
         }
-        let transport = Scripted::answering(vec![asking(429, 4), Ok(PushResponse::from(201))]);
+        let transport = Scripted::answering(vec![asking(429, 60), Ok(PushResponse::from(201))]);
+        let started = tokio::time::Instant::now();
         let delivery = deliver(&transport, &request(), FAST, current).await;
         assert_eq!(delivery, Delivery::Delivered { status: 201 });
+        // The paused clock may add a tick on top of the wait.
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(60) && waited < Duration::from_secs(60) + Duration::from_millis(100),
+            "waited {waited:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_after_waits_stay_within_the_ttl() {
+        tokio::time::pause();
+        let mut short = request();
+        short.options.ttl = 50;
+        // 30 s, then 30 s more would outlive the push.
+        let transport = Scripted::answering(vec![asking(503, 30), asking(503, 30)]);
+        let delivery = deliver(&transport, &short, FAST, current).await;
+        assert_eq!(delivery.status(), Some(503));
+        assert_eq!(transport.posts(), 2);
+
+        let transport = Scripted::answering(vec![asking(429, 51)]);
+        let delivery = deliver(&transport, &short, FAST, current).await;
+        assert_eq!(delivery.status(), Some(429));
+        assert_eq!(transport.posts(), 1);
     }
 
     #[test]
@@ -666,9 +729,27 @@ mod tests {
     #[tokio::test]
     async fn a_replaced_subscription_is_not_retried() {
         let transport = Scripted::new(vec![Ok(503)]);
-        let delivery = deliver(&transport, &request(), FAST, || async { false }).await;
+        // Still current for the first try, no longer for the retry.
+        let mut asked = 0;
+        let may_post = || {
+            asked += 1;
+            let first = asked == 1;
+            async move { first }
+        };
+        let delivery = deliver(&transport, &request(), FAST, may_post).await;
         assert_eq!(delivery.status(), Some(503));
         assert_eq!(transport.posts(), 1);
+        assert_eq!(asked, 2);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_posted_once_relay_access_is_off_or_the_subscription_changed() {
+        let transport = Scripted::new(vec![]);
+        let delivery = deliver(&transport, &request(), FAST, || async { false }).await;
+        assert_eq!(delivery, Delivery::Withdrawn);
+        assert_eq!(delivery.status(), None);
+        assert!(delivery.error().is_some());
+        assert_eq!(transport.posts(), 0);
     }
 
     #[tokio::test]

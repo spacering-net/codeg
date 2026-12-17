@@ -35,6 +35,10 @@ pub const PER_KIND_GAP: Duration = Duration::from_secs(3);
 /// push, whatever kind. A permission or question request is not held back
 /// by it.
 pub const ANY_GAP: Duration = Duration::from_millis(400);
+/// A held push whose subscriptions could not be read is tried again this
+/// much later, doubling, at most [`RELEASE_TRIES`] times in all.
+const RELEASE_RETRY: Duration = Duration::from_secs(2);
+const RELEASE_TRIES: u32 = 3;
 
 /// Error codes the Codeg page does not notify for (`acp-error-presentation.ts`):
 /// warnings, answers to something the person just clicked, and errors a
@@ -175,6 +179,7 @@ async fn dispatch(
             title: title.clone(),
             agent: agent.clone(),
             at,
+            release_tries: 0,
         };
         if let Some(push) = throttle.offer(device_id, kind, Some(conversation_id), push, now) {
             spawn_send(db, push);
@@ -199,6 +204,17 @@ async fn release(
         Ok(subscriptions) => subscriptions,
         Err(error) => {
             tracing::warn!("[relay] push subscriptions not read: {error}");
+            // Hold them a little longer rather than lose them.
+            let now = Instant::now();
+            for mut push in due {
+                push.release_tries += 1;
+                if push.release_tries >= RELEASE_TRIES {
+                    continue;
+                }
+                let later = now + RELEASE_RETRY * (1 << push.release_tries);
+                let key = (push.subscription.device_id, push.kind, Some(push.conversation_id));
+                throttle.hold(key, push, later);
+            }
             return;
         }
     };
@@ -269,6 +285,8 @@ struct Push {
     agent: Option<String>,
     /// When the event came, Unix seconds.
     at: i64,
+    /// How often its release found the subscriptions unreadable.
+    release_tries: u32,
 }
 
 /// Whether a push of `kind` about a conversation of `conversation_kind`
@@ -498,6 +516,12 @@ impl<T> Throttle<T> {
                 None
             }
         }
+    }
+
+    /// Holds `push` under `key` until `due`, unless a newer push already
+    /// waits there (it says the same, later).
+    pub(super) fn hold(&mut self, key: GapKey, push: T, due: Instant) {
+        self.held.entry(key).or_insert(Held { due, push });
     }
 
     /// When the next held push is due.
@@ -839,6 +863,21 @@ mod tests {
         );
         assert_eq!(throttle.next_due(), Some(at(t0, 3_410)));
         assert_eq!(throttle.take_due(at(t0, 3_410)), vec!["later"]);
+    }
+
+    #[test]
+    fn a_push_held_again_yields_to_a_newer_one() {
+        let mut throttle = Throttle::default();
+        let t0 = Instant::now();
+        let done = PushKind::TurnComplete;
+        let key = (1, done, Some(7));
+        throttle.hold(key, "retry", at(t0, 2_000));
+        assert_eq!(throttle.next_due(), Some(at(t0, 2_000)));
+        assert_eq!(throttle.take_due(at(t0, 2_000)), vec!["retry"]);
+
+        assert_eq!(throttle.offer(1, done, Some(7), "newer", at(t0, 2_100)), None);
+        throttle.hold(key, "retry", at(t0, 9_000));
+        assert_eq!(throttle.take_due(at(t0, 9_000)), vec!["newer"]);
     }
 
     #[test]

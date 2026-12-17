@@ -770,7 +770,8 @@ that Codeg ignore every production list until production's `rev` passed it.
   `bad_token`, close code 4401), and ends their kept tunnels. Hosts in good
   standing fetch a new token by themselves and reconnect. An empty JWKS is
   taken for a broken publish, not a withdrawal of every key: it stops new
-  sign-ins but disconnects nobody.
+  sign-ins but disconnects nobody, and Hosts online keep refreshing their
+  tokens against the last keys that were not empty.
 - A Host removed in the SpaceRing console stops getting tokens; it is cut off
   when its current token expires (at most 6 hours later). Plan changes take
   effect at the Host's next token, also at most 6 hours later; turning the

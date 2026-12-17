@@ -162,3 +162,35 @@ describe("shellHttp", () => {
     expect(link.sent).toHaveLength(0)
   })
 })
+
+describe("abandoning on pagehide", () => {
+  it("cancels every request in flight and fails it like a dropped fetch", async () => {
+    const link = new FakeShellLink()
+    const first = shellHttp(link, request()).catch((e: unknown) => e)
+    const second = shellHttp(link, request()).catch((e: unknown) => e)
+    const done = shellHttp(link, request())
+    const ids = link.posted("http").map((m) => m.id)
+    link.deliver({
+      type: "http-done",
+      id: ids[2],
+      status: 200,
+      headers: [],
+      body: null,
+    })
+    await done
+
+    window.dispatchEvent(new Event("pagehide"))
+
+    expect(await first).toBeInstanceOf(TypeError)
+    expect(await second).toBeInstanceOf(TypeError)
+    expect(link.posted("http-cancel")).toEqual([
+      { type: "http-cancel", id: ids[0] },
+      { type: "http-cancel", id: ids[1] },
+    ])
+    expect(link.isListening(ids[0])).toBe(false)
+
+    // Nothing left to drop.
+    window.dispatchEvent(new Event("pagehide"))
+    expect(link.posted("http-cancel")).toHaveLength(2)
+  })
+})

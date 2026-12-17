@@ -582,9 +582,7 @@ describe("resume", () => {
     const h = await testHost()
     relay = (ws) =>
       ws.server.close(ws.relayHost === "relay-a.example" ? code : 4404, "")
-    return resume(storedRecord(h, [RELAY_A, RELAY_B])).catch(
-      (e: unknown) => e
-    )
+    return resume(storedRecord(h, [RELAY_A, RELAY_B])).catch((e: unknown) => e)
   }
 
   it("puts the Host's relay's answer before another's offline", async () => {

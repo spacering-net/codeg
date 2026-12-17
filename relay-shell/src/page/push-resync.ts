@@ -155,6 +155,23 @@ export async function resyncPush(
   return "done"
 }
 
+const RETRY_BASE_MS = 30_000
+const RETRY_MAX_MS = 10 * 60_000
+
+/**
+ * Delay before retrying a report the computer did not answer, after
+ * `failures` such reports in a row: 30 s doubling up to 10 min, ±20 %
+ * jitter.
+ */
+export function pushResyncDelay(
+  failures: number,
+  random: () => number = Math.random
+): number {
+  const exp = Math.min(Math.max(failures, 0), 5)
+  const base = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** exp)
+  return Math.round(base * (0.8 + 0.4 * random()))
+}
+
 // ---------------------------------------------------------------------------
 // Calls through the tunnel.
 

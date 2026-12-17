@@ -17,7 +17,7 @@
   "landing.step2": "用这台设备的相机扫描二维码",
   "landing.step3": "在电脑上核对数字并点「允许」",
   "landing.trust": "这个页面来自中继网站，只负责配对、加密和转发；你看到的 Codeg 界面来自你自己的电脑。",
-  "landing.safariStorage": "Safari 会在 7 天未访问后删除此页面的数据，之后需要重新配对。添加到主屏幕后配对会一直保留。",
+  "landing.safariStorage": "如果连续使用 Safari 7 天都没有打开过此页面，Safari 会删除它的数据，之后需要重新配对。添加到主屏幕后配对会一直保留。",
   "storage.volatile": "此浏览器无法保存配对（处于无痕浏览，或网站数据被禁用）。刷新后需要重新配对。",
   "paste.placeholder": "粘贴配对链接",
   "paste.submit": "配对",

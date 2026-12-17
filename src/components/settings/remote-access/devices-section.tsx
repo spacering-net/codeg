@@ -7,14 +7,7 @@
 // for 90 days (of this computer being on) go on their own.
 
 import { useState } from "react"
-import {
-  Laptop,
-  Loader2,
-  Pencil,
-  Plus,
-  Smartphone,
-  Trash2,
-} from "lucide-react"
+import { Laptop, Loader2, Pencil, Plus, Smartphone, Trash2 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 

@@ -184,7 +184,13 @@ describe("serveShellAsset", () => {
 
   it("never serves an asset the hash table does not list from the cache", async () => {
     const mem = memoryCache([["/x", basic("cached")]])
-    const s = serving(deps(async () => mem.cache, async () => basic("net"), {}))
+    const s = serving(
+      deps(
+        async () => mem.cache,
+        async () => basic("net"),
+        {}
+      )
+    )
     expect(await (await serveShellAsset("/x", s.deps)).text()).toBe("net")
   })
 })

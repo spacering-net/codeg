@@ -76,7 +76,12 @@ import {
   pageHostId,
   pastedPairingFragment,
 } from "./pairing-link.ts"
-import { browserPushManager, resyncPush, tunnelCall } from "./push-resync.ts"
+import {
+  browserPushManager,
+  pushResyncDelay,
+  resyncPush,
+  tunnelCall,
+} from "./push-resync.ts"
 import {
   SwLink,
   setFlag,
@@ -191,6 +196,11 @@ export class ShellController {
   private storageVolatile = false
   /** A push subscription report is under way (`push-resync.ts`). */
   private pushResyncing = false
+  /** The last report could not reach the computer: it is tried again. */
+  private pushResyncDue = false
+  /** Reports in a row that could not reach the computer. */
+  private pushResyncFailures = 0
+  private pushResyncTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(view: ShellView, t: Translate, env: Partial<ControllerEnv> = {}) {
     this.view = view
@@ -265,6 +275,11 @@ export class ShellController {
     }
     if (location.pathname !== "/") history.replaceState(null, "", "/")
     this.listen()
+    document.addEventListener("visibilitychange", () => {
+      // A report waiting to be retried waits while nobody looks.
+      if (pageVisible()) this.schedulePushResync()
+      else this.clearPushResyncTimer()
+    })
 
     // Said before pairing, while the user can still choose another browser.
     const persistent = await this.env.storagePersistent().catch(() => true)
@@ -303,7 +318,11 @@ export class ShellController {
       probe()
       this.wake()
     })
-    window.addEventListener("pagehide", () => this.fetches.abortAll())
+    window.addEventListener("pagehide", () => {
+      this.fetches.abortAll()
+      // Long App calls over the port: reset in the tunnel, not left running.
+      this.bridge.abortRequests()
+    })
     this.env.listenPushResync(() => this.resyncPush())
     document.addEventListener("visibilitychange", () => {
       const visible = pageVisible()
@@ -773,20 +792,51 @@ export class ShellController {
   /**
    * Tells the computer about a push subscription the browser replaced, if
    * the worker saw that happen (`push-resync.ts`). Runs on every ready
-   * tunnel and when the worker reports a change while one is up.
+   * tunnel, when the worker reports a change while one is up, and again
+   * later when the computer did not answer (`schedulePushResync`).
    */
   private resyncPush(): void {
     const tunnel = this.tunnel
     if (!tunnel || this.phase !== "app" || this.pushResyncing) return
+    this.clearPushResyncTimer()
     this.pushResyncing = true
     void resyncPush({
       mark: pushResyncMark,
       clear: clearPushResync,
       call: (command, args) => tunnelCall(tunnel, command, args),
       pushManager: browserPushManager,
-    }).finally(() => {
+    }).then((outcome) => {
       this.pushResyncing = false
+      if (outcome === "retry") {
+        this.pushResyncDue = true
+        this.schedulePushResync()
+      } else {
+        this.pushResyncDue = false
+        this.pushResyncFailures = 0
+      }
     })
+  }
+
+  /**
+   * Retries a report the computer did not answer (`pushResyncDelay`), only
+   * while the tunnel is up and the page visible: a lost tunnel retries on
+   * its next ready, a hidden page once it is shown again.
+   */
+  private schedulePushResync(): void {
+    this.clearPushResyncTimer()
+    if (!this.pushResyncDue || this.pushResyncing) return
+    if (!this.tunnel || this.phase !== "app" || !pageVisible()) return
+    const delay = pushResyncDelay(this.pushResyncFailures)
+    this.pushResyncFailures += 1
+    this.pushResyncTimer = setTimeout(() => {
+      this.pushResyncTimer = null
+      if (pageVisible()) this.resyncPush()
+    }, delay)
+  }
+
+  private clearPushResyncTimer(): void {
+    if (this.pushResyncTimer !== null) clearTimeout(this.pushResyncTimer)
+    this.pushResyncTimer = null
   }
 
   private renameStoredHost(record: HostRecord): void {
@@ -817,6 +867,8 @@ export class ShellController {
   private onTunnelClosed(tunnel: Tunnel): void {
     if (this.tunnel !== tunnel) return
     this.tunnel = null
+    // A report waiting to be retried goes again on the next ready.
+    this.clearPushResyncTimer()
     this.bridge.tunnelLost()
     this.fetches.abortAll()
     const bye = this.byeReason
@@ -857,6 +909,7 @@ export class ShellController {
     this.attempt?.abort()
     this.attempt = null
     this.clearRetry()
+    this.clearPushResyncTimer()
     const tunnel = this.tunnel
     this.tunnel = null
     tunnel?.close()

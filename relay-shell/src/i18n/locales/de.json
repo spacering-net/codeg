@@ -17,7 +17,7 @@
   "landing.step2": "Scanne den QR-Code mit der Kamera dieses Geräts",
   "landing.step3": "Prüfe die Zahlen auf deinem Computer und klicke auf „Zulassen“",
   "landing.trust": "Diese Seite stammt von der Relay-Website und übernimmt nur Kopplung, Verschlüsselung und Weiterleitung. Das Codeg, das du siehst, kommt von deinem eigenen Computer.",
-  "landing.safariStorage": "Safari löscht die Daten dieser Seite nach 7 Tagen ohne Besuch; danach musst du neu koppeln. Auf dem Home-Bildschirm bleibt die Kopplung erhalten.",
+  "landing.safariStorage": "Nutzt du Safari 7 Tage lang, ohne diese Seite zu öffnen, löscht Safari ihre Daten, und du musst neu koppeln. Auf dem Home-Bildschirm bleibt die Kopplung erhalten.",
   "storage.volatile": "Dieser Browser kann die Kopplung nicht speichern (privater Modus oder blockierte Websitedaten). Nach dem Neuladen musst du neu koppeln.",
   "paste.placeholder": "Kopplungslink einfügen",
   "paste.submit": "Koppeln",

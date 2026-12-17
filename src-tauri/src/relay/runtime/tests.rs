@@ -2139,6 +2139,34 @@ async fn switching_regions_connects_the_new_one_before_leaving_the_old() {
 }
 
 #[tokio::test]
+async fn switching_straight_back_waits_for_the_old_regions_link_to_end() {
+    let h = harness().await;
+    h.links.hold.store(true, Ordering::SeqCst);
+    let cn = h.srn_online("cn").await;
+    h.runtime.set_srn_region("jp").await.unwrap();
+    wait_until("the jp link", || h.links.count(SRN_LINK_ID) == 2).await;
+    let jp = h.links.latest(SRN_LINK_ID);
+    jp.online(3, true);
+    wait_until("switched", || {
+        h.region_status().selected.as_deref() == Some("jp")
+    })
+    .await;
+
+    // Back to cn while its old link still has its moment to pass the list
+    // on: the new cn link must not log in next to it (the old one could
+    // replace it).
+    h.runtime.set_srn_region("cn").await.unwrap();
+    wait_until("the old cn link stopped", || cn.stopped()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.links.count(SRN_LINK_ID), 2, "the old cn link still runs");
+
+    cn.finish();
+    wait_until("the new cn link", || h.links.count(SRN_LINK_ID) == 3).await;
+    assert_eq!(h.links.latest(SRN_LINK_ID).origin, h.node_order("cn")[0].url);
+    assert!(!jp.stopped(), "jp keeps working meanwhile");
+}
+
+#[tokio::test]
 async fn a_switch_not_online_in_time_keeps_the_old_region() {
     let timing = Timing {
         region_switch: Duration::from_millis(200),

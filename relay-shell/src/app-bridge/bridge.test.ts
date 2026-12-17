@@ -706,6 +706,82 @@ describe("http over the port", () => {
   })
 })
 
+describe("requests outliving their App document", () => {
+  function longCall(id = "h1") {
+    return {
+      type: "http",
+      id,
+      method: "POST",
+      path: "/api/long_call",
+      query: "",
+      headers: [],
+      body: null,
+    }
+  }
+
+  it("drops the port when the frame loads another document", async () => {
+    const h = harness()
+    const element = new EventTarget()
+    const frame = { document: {}, frameElement: element }
+    h.state.frame = frame as unknown as Window
+    const { app } = hello(h, { source: frame })
+    app.postMessage(longCall())
+    await flush()
+    const signal = h.tunnel.fetches[0].request.signal
+
+    // The same document finishing its load changes nothing.
+    element.dispatchEvent(new Event("load"))
+    expect(signal?.aborted).toBe(false)
+
+    frame.document = {}
+    element.dispatchEvent(new Event("load"))
+    expect(signal?.aborted).toBe(true)
+    announceTunnelReady()
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
+  })
+
+  it("drops the port when it reports itself closed", async () => {
+    const h = harness()
+    const { port1: app, port2: shell } = fakeChannel()
+    const onClose: (() => void)[] = []
+    Object.assign(shell, {
+      addEventListener: (type: string, listener: () => void) => {
+        if (type === "close") onClose.push(listener)
+      },
+    })
+    h.bridge.handleWindowMessage({
+      source: h.frame,
+      origin: location.origin,
+      data: HELLO,
+      ports: [shell],
+    })
+    app.postMessage(longCall())
+    await flush()
+    expect(onClose).toHaveLength(1)
+    onClose[0]()
+    expect(h.tunnel.fetches[0].request.signal?.aborted).toBe(true)
+  })
+
+  it("cancels requests in flight when the Shell page goes away", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    const socket = await openSocket(h, app)
+    app.postMessage(longCall())
+    await flush()
+    h.bridge.abortRequests()
+    await flush()
+    expect(h.tunnel.fetches[0].request.signal?.aborted).toBe(true)
+    expect(app.received.at(-1)).toMatchObject({
+      type: "http-error",
+      id: "h1",
+      code: "tunnel",
+    })
+    // Sockets end with the tunnel, not here.
+    expect(socket.closes).toEqual([])
+  })
+})
+
 describe("tunnel ready", () => {
   it("tells the App that has said hello", async () => {
     const h = harness()
