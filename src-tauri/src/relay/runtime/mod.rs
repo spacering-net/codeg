@@ -1569,6 +1569,7 @@ impl RelayRuntime {
             kick: self.kick.subscribe(),
             host_name: self.deps.host_name.clone(),
             timing: self.deps.timing,
+            round_floor: None,
         };
         tokio::spawn(driver.run())
     }
@@ -2901,6 +2902,9 @@ struct SrnDriver {
     kick: watch::Receiver<u64>,
     host_name: String,
     timing: Timing,
+    /// Not before then: the next round, when a node failed with a
+    /// `Retry-After` (a relay at its socket cap answers 503 with one).
+    round_floor: Option<tokio::time::Instant>,
 }
 
 impl SrnDriver {
@@ -3062,7 +3066,9 @@ impl SrnDriver {
             match chooser.next(std::time::Instant::now()) {
                 NextNode::Try(node) => return Some(node),
                 NextNode::RoundDone => {
-                    tokio::time::sleep(backoff_delay(*round)).await;
+                    let backoff = tokio::time::Instant::now() + backoff_delay(*round);
+                    let floor = self.round_floor.take().unwrap_or(backoff);
+                    tokio::time::sleep_until(backoff.max(floor)).await;
                     *round = round.saturating_add(1);
                     chooser.new_round();
                 }
@@ -3170,6 +3176,7 @@ impl SrnDriver {
                             deadline = None;
                             token = None;
                             *round = 0;
+                            self.round_floor = None;
                             // Online ends the round: a node that failed in it
                             // may be back by the time this one is left.
                             chooser.new_round();
@@ -3180,7 +3187,17 @@ impl SrnDriver {
                                 // Not the node's doing: no clock on it.
                                 deadline = None;
                                 token = None;
-                            } else if last_error.as_ref().is_some_and(node_is_down) {
+                            } else if let Some(err) =
+                                last_error.as_ref().filter(|err| node_is_down(err))
+                            {
+                                // Gone at once, but its `Retry-After` holds
+                                // the next round back.
+                                if let Some(after) = err.retry_after {
+                                    let until = tokio::time::Instant::now() + after;
+                                    self.round_floor = Some(
+                                        self.round_floor.map_or(until, |at| at.max(until)),
+                                    );
+                                }
                                 chooser.failed(&node.id);
                                 return Some(Leave::Failed);
                             } else if deadline.is_none() && token.is_none() {

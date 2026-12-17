@@ -1883,6 +1883,35 @@ async fn a_node_whose_front_answers_5xx_is_left_at_once() {
 }
 
 #[tokio::test]
+async fn a_full_nodes_retry_after_holds_the_next_round_back() {
+    // PATIENT: only the refusals end a node's turn.
+    let h = harness().await;
+    let first = h.srn_on("jp").await;
+    let full = || LinkState::Connecting {
+        last_error: Some(
+            LinkError::new(error_code::UNREACHABLE, "HTTP 503")
+                .with_status(503)
+                .with_retry_after(Duration::from_secs(2)),
+        ),
+    };
+
+    // Both nodes at their socket cap: each is left at once…
+    first.send(full());
+    wait_until("the second node", || h.links.count(SRN_LINK_ID) == 2).await;
+    h.links.latest(SRN_LINK_ID).send(full());
+
+    // …but the next round waits out their two seconds, not just its own
+    // backoff (at most one second here).
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(h.links.count(SRN_LINK_ID), 2, "held back");
+    wait_until("the next round", || h.links.count(SRN_LINK_ID) == 3).await;
+    assert_eq!(
+        h.links.latest(SRN_LINK_ID).origin,
+        h.node_order("jp")[0].url
+    );
+}
+
+#[tokio::test]
 async fn refusals_about_the_token_or_the_plan_keep_the_link_on_its_node() {
     let h = harness_with(QUICK, test_regions()).await;
     let first = h.srn_online("cn").await;
