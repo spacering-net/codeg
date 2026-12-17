@@ -7229,7 +7229,7 @@ fn trae_max_mode_support(options: &[SessionConfigOption]) -> Option<Option<u64>>
 
 /// A token count the way TRAE's model picker writes it: `1M`, `256K`.
 fn short_token_count(tokens: u64) -> String {
-    if tokens >= 1_000_000 && tokens % 1_000_000 == 0 {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
         format!("{}M", tokens / 1_000_000)
     } else if tokens >= 1_000 {
         format!("{}K", tokens / 1_000)
