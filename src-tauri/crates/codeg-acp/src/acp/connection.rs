@@ -5804,12 +5804,14 @@ async fn emit_config_options(
         .await;
         return;
     }
+    let mut config_options = map_session_config_options(&visible);
+    if agent_type == AgentType::Trae {
+        attach_trae_max_mode(state, &visible, &mut config_options).await;
+    }
     emit_with_state(
         state,
         emitter,
-        AcpEvent::SessionConfigOptions {
-            config_options: map_session_config_options(&visible),
-        },
+        AcpEvent::SessionConfigOptions { config_options },
     )
     .await;
 }
@@ -7045,6 +7047,9 @@ async fn set_config_option_for_agent(
         AgentType::Hermes => {
             set_hermes_config_option(cx, session_id, state, emitter, config_id, value_id).await
         }
+        AgentType::Trae => {
+            set_trae_config_option(cx, session_id, state, emitter, config_id, value_id).await
+        }
         _ => set_session_config_option(cx, session_id, state, emitter, config_id, value_id).await,
     }
 }
@@ -7110,6 +7115,335 @@ async fn set_kiro_config_option(
     };
     update_emitted_option(state, emitter, &config_id, &value_id).await;
     Ok(outcome)
+}
+
+/// TRAE CLI's Max Mode switch (#1503): the long-context backend variant of a
+/// model (`max`: 1M tokens where the standard variant has 200K), which
+/// `traecli` itself takes as `model_backend_variant = "max"` in
+/// `traecli.toml` or as `/model … --context-window=max`.
+///
+/// Its ACP server keeps the variant out of `configOptions`: the `model`
+/// selector lists bare models and marks the ones that have the variant with
+/// `_meta.trae.supportsMaxMode` (beside `contextWindow` / `maxContextWindow`),
+/// and the variant is reachable only through the legacy session-model API —
+/// the session reply's `models.availableModels` lists `<model>/<effort>` and
+/// `<model>/max/<effort>`, its `currentModelId` names the one in force (the
+/// `max` one when `traecli.toml` asks for it), and `session/set_model` takes
+/// either (verified against 0.223.0). So codeg builds the switch itself, after
+/// the reasoning-effort selector, sends it as `session/set_model`, and keeps
+/// the session's variant in [`SessionState::trae_max_mode`].
+const TRAE_MAX_MODE_OPTION_ID: &str = "max_mode";
+const TRAE_MAX_MODE_ON: &str = "on";
+const TRAE_MAX_MODE_OFF: &str = "off";
+/// The variant segment of a TRAE session-model id.
+const TRAE_MAX_VARIANT: &str = "max";
+
+/// The parts of a TRAE session-model id the composer's selectors hold: the
+/// bare model, and the reasoning effort when the model takes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TraeModelSelection {
+    model: String,
+    effort: Option<String>,
+}
+
+impl TraeModelSelection {
+    /// Read off the selectors: the model selector's value and the
+    /// thought-level selector's, if there is one.
+    fn from_options(options: &[SessionConfigOptionInfo]) -> Option<Self> {
+        let current = |option: &SessionConfigOptionInfo| match &option.kind {
+            SessionConfigKindInfo::Select(select) => {
+                Some(select.current_value.clone()).filter(|value| !value.is_empty())
+            }
+            SessionConfigKindInfo::Boolean(_) => None,
+        };
+        let model = options
+            .iter()
+            .find(|o| o.id == MODEL_CONFIG_OPTION_ID || o.category.as_deref() == Some("model"))
+            .and_then(current)?;
+        let effort = options
+            .iter()
+            .find(|o| o.category.as_deref() == Some("thought_level"))
+            .and_then(current);
+        Some(Self { model, effort })
+    }
+
+    /// The `session/set_model` id of this selection in the standard or the
+    /// max variant: `<model>[/max][/<effort>]`.
+    fn session_model_id(&self, max: bool) -> String {
+        let mut id = self.model.clone();
+        if max {
+            id.push('/');
+            id.push_str(TRAE_MAX_VARIANT);
+        }
+        if let Some(effort) = &self.effort {
+            id.push('/');
+            id.push_str(effort);
+        }
+        id
+    }
+
+    /// Whether `current_model_id` (the reply's `models.currentModelId`) runs
+    /// this selection's model in its max variant.
+    fn runs_max(&self, current_model_id: &str) -> bool {
+        let Some(rest) = current_model_id
+            .strip_prefix(self.model.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return false;
+        };
+        match rest.split_once('/') {
+            Some((variant, _effort)) => variant == TRAE_MAX_VARIANT,
+            // A lone `max` is the variant only for a model without an effort;
+            // with one it is the standard variant at effort `max`.
+            None => self.effort.is_none() && rest == TRAE_MAX_VARIANT,
+        }
+    }
+}
+
+/// The max variant's context window when the model the session's `model`
+/// selector holds offers one (`_meta.trae.supportsMaxMode`); `None` when it
+/// does not, or the agent is not TRAE CLI. The inner `None` is a window the
+/// agent did not state.
+fn trae_max_mode_support(options: &[SessionConfigOption]) -> Option<Option<u64>> {
+    let select = options.iter().find_map(|option| match &option.kind {
+        SessionConfigKind::Select(select) if is_model_config_option(option) => Some(select),
+        _ => None,
+    })?;
+    let current = select.current_value.to_string();
+    let row = match &select.options {
+        SessionConfigSelectOptions::Ungrouped(rows) => {
+            rows.iter().find(|row| row.value.to_string() == current)
+        }
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|group| group.options.iter())
+            .find(|row| row.value.to_string() == current),
+        _ => None,
+    }?;
+    let trae = row.meta.as_ref()?.get("trae")?;
+    if trae.get("supportsMaxMode").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(trae.get("maxContextWindow").and_then(serde_json::Value::as_u64))
+}
+
+/// A token count the way TRAE's model picker writes it: `1M`, `256K`.
+fn short_token_count(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens % 1_000_000 == 0 {
+        format!("{}M", tokens / 1_000_000)
+    } else if tokens >= 1_000 {
+        format!("{}K", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// The Max Mode switch: an `on`/`off` select, which the composer shows as a
+/// switch (as it does Claude's and Codex's fast mode).
+fn trae_max_mode_option(on: bool, max_context_window: Option<u64>) -> SessionConfigOptionInfo {
+    let choice = |value: &str, name: &str| SessionConfigSelectOptionInfo {
+        value: value.to_string(),
+        name: name.to_string(),
+        description: None,
+        reasoning_efforts: None,
+    };
+    let description = match max_context_window {
+        Some(tokens) => format!(
+            "Long-context variant of the model, up to {} tokens",
+            short_token_count(tokens)
+        ),
+        None => "Long-context variant of the model".to_string(),
+    };
+    SessionConfigOptionInfo {
+        id: TRAE_MAX_MODE_OPTION_ID.to_string(),
+        name: "Max mode".to_string(),
+        description: Some(description),
+        category: None,
+        kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+            current_value: if on { TRAE_MAX_MODE_ON } else { TRAE_MAX_MODE_OFF }.to_string(),
+            options: vec![
+                choice(TRAE_MAX_MODE_ON, "On"),
+                choice(TRAE_MAX_MODE_OFF, "Off"),
+            ],
+            groups: Vec::new(),
+        }),
+        recommended_value: None,
+    }
+}
+
+/// Append the Max Mode switch to a TRAE option list on its way out, or — when
+/// the model now in the list has no max variant — record that the session
+/// runs the standard one, as TRAE CLI itself falls back to it.
+async fn attach_trae_max_mode(
+    state: &Arc<RwLock<SessionState>>,
+    raw: &[SessionConfigOption],
+    options: &mut Vec<SessionConfigOptionInfo>,
+) {
+    match trae_max_mode_support(raw) {
+        Some(max_context_window) => {
+            let on = state.read().await.trae_max_mode;
+            options.push(trae_max_mode_option(on, max_context_window));
+        }
+        None => state.write().await.trae_max_mode = false,
+    }
+}
+
+/// Apply a composer selector change for TRAE CLI. The Max Mode switch goes out
+/// as `session/set_model`; every other selector is a standard config option.
+/// A model or effort change re-sends the max variant afterwards while it is
+/// on: `set_config_option` names neither the variant nor the session-model id
+/// it lands on, so codeg does not rely on the variant surviving it.
+async fn set_trae_config_option(
+    cx: &ConnectionTo<Agent>,
+    session_id: &SessionId,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    config_id: String,
+    value_id: String,
+) -> Result<SetterOutcome, agent_client_protocol::Error> {
+    if config_id == TRAE_MAX_MODE_OPTION_ID {
+        let on = match value_id.as_str() {
+            TRAE_MAX_MODE_ON => true,
+            TRAE_MAX_MODE_OFF => false,
+            _ => return Ok(SetterOutcome::NotExecuted),
+        };
+        let selection = {
+            let guard = state.read().await;
+            guard
+                .config_options
+                .as_deref()
+                .and_then(TraeModelSelection::from_options)
+        };
+        let Some(selection) = selection else {
+            return Ok(SetterOutcome::NotExecuted);
+        };
+        // TRAE answers `{}`; an id it cannot run is an error.
+        set_legacy_session_model(cx, session_id, &selection.session_model_id(on)).await?;
+        state.write().await.trae_max_mode = on;
+        update_emitted_option(state, emitter, TRAE_MAX_MODE_OPTION_ID, &value_id).await;
+        return Ok(SetterOutcome::Accepted);
+    }
+    let reassert_max = {
+        let guard = state.read().await;
+        guard.trae_max_mode
+            && guard.config_options.as_deref().is_some_and(|options| {
+                options.iter().any(|o| {
+                    o.id == config_id
+                        && (o.id == MODEL_CONFIG_OPTION_ID
+                            || matches!(o.category.as_deref(), Some("model" | "thought_level")))
+                })
+            })
+    };
+    let outcome =
+        set_session_config_option(cx, session_id, state, emitter, config_id, value_id).await?;
+    // The answer's list has been emitted by now: when its model has no max
+    // variant, `attach_trae_max_mode` has already switched the session to the
+    // standard one, and there is nothing to re-send.
+    if reassert_max {
+        let selection = {
+            let guard = state.read().await;
+            guard
+                .trae_max_mode
+                .then(|| {
+                    guard
+                        .config_options
+                        .as_deref()
+                        .and_then(TraeModelSelection::from_options)
+                })
+                .flatten()
+        };
+        if let Some(selection) = selection {
+            let model_id = selection.session_model_id(true);
+            if let Err(e) = set_legacy_session_model(cx, session_id, &model_id).await {
+                tracing::warn!(target: "codeg_lib::acp::connection",
+                    "[ACP][{}] failed to keep max mode on as '{model_id}': {e}",
+                    AgentType::Trae
+                );
+                state.write().await.trae_max_mode = false;
+                update_emitted_option(state, emitter, TRAE_MAX_MODE_OPTION_ID, TRAE_MAX_MODE_OFF)
+                    .await;
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Establish TRAE CLI's selectors: replay the saved standard options, then put
+/// the session in the variant the user asked for — the saved Max Mode pick,
+/// or else the one TRAE CLI started in (`traecli.toml`'s
+/// `model_backend_variant`, which `session/new` honours) — re-sending it when
+/// the replay moved the model or effort under it.
+#[allow(clippy::too_many_arguments)]
+async fn apply_and_emit_trae_config_options(
+    cx: &ConnectionTo<Agent>,
+    session: &mut AgentSession,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    session_models: Option<&serde_json::Value>,
+    preferred_mode_id: Option<&str>,
+    preferred_config_values: &BTreeMap<String, String>,
+    initial_config_options: Vec<SessionConfigOption>,
+) {
+    let initial = map_session_config_options(&initial_config_options);
+    let initial_selection = TraeModelSelection::from_options(&initial);
+    let started_max = trae_max_mode_support(&initial_config_options).is_some()
+        && initial_selection.as_ref().is_some_and(|selection| {
+            session_models
+                .and_then(|models| models.get("currentModelId"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|current| selection.runs_max(current))
+        });
+    // What the agent picked on its own, read before the replay below rewrites
+    // it (see `SessionState::agent_chosen_config_values`), its variant
+    // included.
+    let mut agent_chosen = current_config_option_values(&initial);
+    if trae_max_mode_support(&initial_config_options).is_some() {
+        let value = if started_max { TRAE_MAX_MODE_ON } else { TRAE_MAX_MODE_OFF };
+        agent_chosen.insert(TRAE_MAX_MODE_OPTION_ID.to_string(), value.to_string());
+    }
+    state.write().await.agent_chosen_config_values = agent_chosen;
+    // The switch is no TRAE config option: replayed by the shared pipeline it
+    // would go out as a `session/set_config_option` TRAE rejects.
+    let standard_prefs: BTreeMap<String, String> = preferred_config_values
+        .iter()
+        .filter(|(id, _)| id.as_str() != TRAE_MAX_MODE_OPTION_ID)
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect();
+    let updated = apply_preferred_session_options(
+        cx,
+        session,
+        state,
+        emitter,
+        preferred_mode_id,
+        &standard_prefs,
+        session_models,
+        initial_config_options,
+    )
+    .await;
+    let want_max = preferred_config_values
+        .get(TRAE_MAX_MODE_OPTION_ID)
+        .map_or(started_max, |value| value == TRAE_MAX_MODE_ON);
+    let selection = TraeModelSelection::from_options(&map_session_config_options(&updated));
+    let moved = selection != initial_selection;
+    let on = match selection.filter(|_| trae_max_mode_support(&updated).is_some()) {
+        Some(selection) if want_max != started_max || (want_max && moved) => {
+            let model_id = selection.session_model_id(want_max);
+            match set_legacy_session_model(cx, session.session_id(), &model_id).await {
+                Ok(()) => want_max,
+                Err(e) => {
+                    tracing::error!(target: "codeg_lib::acp::connection",
+                        "[ACP][{}] failed to apply max mode as '{model_id}' on connect: {e}",
+                        AgentType::Trae
+                    );
+                    started_max && !moved
+                }
+            }
+        }
+        Some(_) => want_max,
+        None => false,
+    };
+    state.write().await.trae_max_mode = on;
+    emit_session_config_options_values(state, emitter, updated).await;
 }
 
 /// Hermes' model selector id — the shared `model` id, like Kiro's.
@@ -8193,6 +8527,20 @@ async fn apply_and_emit_session_config_options(
         // No model listed at all: the standard path, legacy mode selector
         // included.
     }
+    if agent_type == AgentType::Trae {
+        apply_and_emit_trae_config_options(
+            cx,
+            session,
+            state,
+            emitter,
+            session_models,
+            preferred_mode_id,
+            preferred_config_values,
+            initial_config_options,
+        )
+        .await;
+        return;
+    }
     // What the agent picked on its own, read before the replay below rewrites
     // any of it (see `SessionState::agent_chosen_config_values`).
     state.write().await.agent_chosen_config_values =
@@ -9040,15 +9388,16 @@ fn resume_request_with_system_prompt(
 /// through the same serde impl (whose `configOptions` already skips an option
 /// kind this build does not know, one entry at a time), and a JSON-RPC error
 /// comes back as the same `Err(agent_client_protocol::Error)` with `.code` /
-/// `.to_string()` intact. `session/load` goes through here for Kiro and Hermes
-/// only; every other agent's load is a plain typed send.
+/// `.to_string()` intact. `session/load` goes through here for Kiro, Hermes
+/// and TRAE CLI only; every other agent's load is a plain typed send.
 ///
 /// `models` is `None` when the reply carries none. Other agents can send one too
-/// (codex-acp reports its model state there), but only four readers use it,
+/// (codex-acp reports its model state there), but only five readers use it,
 /// and each checks the agent first: grok's effort data, Kiro's and Hermes'
 /// model catalogs (`synthesize_kiro_model_option`,
-/// `synthesize_hermes_model_option`), and Antigravity's flat model list
-/// (`session_model_list_offers`).
+/// `synthesize_hermes_model_option`), Antigravity's flat model list
+/// (`session_model_list_offers`), and TRAE CLI's model variant
+/// (`apply_and_emit_trae_config_options`).
 pub async fn send_capturing_models<Resp: serde::de::DeserializeOwned>(
     cx: &ConnectionTo<Agent>,
     method: &str,
@@ -11293,9 +11642,11 @@ async fn run_connection(
                 // stays exactly as it was.
                 let attempted_load = init_resp.agent_capabilities.load_session;
                 // Kiro and Hermes report their model catalogs only in the reply's
-                // top-level `models` (see `synthesize_kiro_model_option`), which
-                // the typed response drops — so their loads go out untyped and
-                // keep it. Every other agent keeps the plain typed send.
+                // top-level `models` (see `synthesize_kiro_model_option`), and
+                // TRAE CLI the variant its model runs in (see
+                // `TRAE_MAX_MODE_OPTION_ID`), which the typed response drops — so
+                // their loads go out untyped and keep it. Every other agent keeps
+                // the plain typed send.
                 let mut load_models_raw: Option<serde_json::Value> = None;
                 let load_result = if attempted_load {
                     let load_req = load_request_with_system_prompt(
@@ -11308,7 +11659,7 @@ async fn run_connection(
                         ),
                         ext_system_prompt.as_ref(),
                     );
-                    if matches!(agent_type, AgentType::Kiro | AgentType::Hermes) {
+                    if matches!(agent_type, AgentType::Kiro | AgentType::Hermes | AgentType::Trae) {
                         retry_session_establishment(&handshake, startup_deadline, || {
                             send_capturing_models::<LoadSessionResponse>(
                                 &cx,
@@ -17751,10 +18102,16 @@ async fn run_conversation_loop(
                 );
                 let cx = session.connection();
                 let sid = session.session_id().clone();
-                if let Err(e) =
+                // TRAE's own setter re-sends the max variant a model or effort
+                // change may have dropped.
+                let reasserted = if agent_type == AgentType::Trae {
+                    set_trae_config_option(&cx, &sid, state, emitter, config_id.clone(), value_id)
+                        .await
+                } else {
                     set_session_config_option(&cx, &sid, state, emitter, config_id.clone(), value_id)
                         .await
-                {
+                };
+                if let Err(e) = reasserted {
                     // Advisory: the agent is running what it pushed and has already
                     // told the frontend so. Failing the connection over a selector
                     // would be far worse than the value not being restored.
@@ -27403,6 +27760,340 @@ mod kiro_ext_tests {
             panic!("select expected");
         };
         assert_eq!(sel.current_value, "auto");
+    }
+}
+
+#[cfg(test)]
+mod trae_max_mode_tests {
+    use super::*;
+    use agent_client_protocol::schema::v1::SetSessionConfigOptionResponse;
+    use agent_client_protocol::Channel;
+
+    /// `session/set_model`, as the agent side of a test pipe receives it.
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
+    #[request(method = "session/set_model", response = serde_json::Value)]
+    #[serde(transparent)]
+    struct FakeTraeSetModel(serde_json::Value);
+
+    /// TRAE CLI 0.223.0's `configOptions` (trimmed) on `model` / `effort`:
+    /// bare models, the ones with a max variant marked in `_meta.trae`.
+    fn trae_options(model: &str, effort: &str) -> Vec<SessionConfigOption> {
+        let row = |value: &str, max: bool| {
+            serde_json::json!({
+                "value": value,
+                "name": value,
+                "_meta": {"trae": {
+                    "contextWindow": 200000,
+                    "maxContextWindow": if max { 1_000_000 } else { 200_000 },
+                    "supportsMaxMode": max,
+                    "isEnterpriseCustomModel": false,
+                    "isUserCustomModel": false
+                }}
+            })
+        };
+        serde_json::from_value(serde_json::json!([
+            {"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+             "currentValue": "default",
+             "options": [{"value": "default", "name": "Workspace Edit"},
+                         {"value": "plan", "name": "Plan"}]},
+            {"id": "model", "name": "Model", "category": "model", "type": "select",
+             "currentValue": model,
+             "options": [row("DeepSeek-V4.1-Flash-1214", true), row("Doubao-Seed-3", false)]},
+            {"id": "reasoning_effort", "name": "Reasoning effort",
+             "category": "thought_level", "type": "select", "currentValue": effort,
+             "options": [{"value": "high", "name": "High"},
+                         {"value": "xhigh", "name": "Xhigh"}]}
+        ]))
+        .expect("TRAE config options")
+    }
+
+    /// The reply's legacy `models`, with `current` in force.
+    fn trae_models(current: &str) -> serde_json::Value {
+        serde_json::json!({"currentModelId": current, "availableModels": []})
+    }
+
+    fn trae_state() -> Arc<RwLock<SessionState>> {
+        Arc::new(RwLock::new(SessionState::new(
+            "conn-trae".to_string(),
+            AgentType::Trae,
+            None,
+            "trae".to_string(),
+            None,
+        )))
+    }
+
+    fn shown(state: &SessionState) -> BTreeMap<String, String> {
+        current_config_option_values(state.config_options.as_deref().unwrap_or_default())
+    }
+
+    /// Establish a session over a pipe to a fake TRAE CLI that starts on
+    /// `model` / `effort` running `current_model_id`, replaying `prefs`; then
+    /// make each composer pick in `picks`. The fake answers
+    /// `set_config_option` with the list for the new value, and `set_model`
+    /// with `{}`, as 0.223.0 does. Returns what it was sent, in order
+    /// (`set_model:<id>` or `<configId>=<value>`).
+    async fn run_against_fake_trae(
+        state: &Arc<RwLock<SessionState>>,
+        (model, effort, current_model_id): (&str, &str, &str),
+        prefs: BTreeMap<String, String>,
+        picks: Vec<(&'static str, &'static str)>,
+    ) -> Vec<String> {
+        let sent: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let selection = Arc::new(std::sync::Mutex::new((model.to_string(), effort.to_string())));
+        let (client_end, agent_end) = Channel::duplex();
+        let agent = tokio::spawn({
+            let model_log = Arc::clone(&sent);
+            let option_log = Arc::clone(&sent);
+            Agent
+                .builder()
+                .on_receive_request(
+                    async move |req: FakeTraeSetModel,
+                                responder: Responder<serde_json::Value>,
+                                _cx: ConnectionTo<Client>| {
+                        let id = req.0["modelId"].as_str().unwrap_or_default();
+                        model_log.lock().unwrap().push(format!("set_model:{id}"));
+                        responder.respond(serde_json::json!({}))
+                    },
+                    on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: SetSessionConfigOptionRequest,
+                                responder: Responder<SetSessionConfigOptionResponse>,
+                                _cx: ConnectionTo<Client>| {
+                        let wire = serde_json::to_value(&req).expect("serializes");
+                        let id = wire["configId"].as_str().unwrap_or_default().to_string();
+                        let value = wire["value"].as_str().unwrap_or_default().to_string();
+                        option_log.lock().unwrap().push(format!("{id}={value}"));
+                        let options = {
+                            let mut selection = selection.lock().unwrap();
+                            match id.as_str() {
+                                "model" => selection.0 = value,
+                                "reasoning_effort" => selection.1 = value,
+                                _ => {}
+                            }
+                            trae_options(&selection.0, &selection.1)
+                        };
+                        responder.respond(SetSessionConfigOptionResponse::new(options))
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+        });
+        let initial = trae_options(model, effort);
+        let models = trae_models(current_model_id);
+        let state = Arc::clone(state);
+        Client
+            .builder()
+            .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                let response =
+                    NewSessionResponse::new(SessionId::new("s1")).config_options(initial.clone());
+                let mut session = AgentSession::attach(&cx, response)?;
+                apply_and_emit_session_config_options(
+                    &cx,
+                    &mut session,
+                    &state,
+                    &EventEmitter::Noop,
+                    AgentType::Trae,
+                    None,
+                    None,
+                    Some(&models),
+                    None,
+                    &prefs,
+                    initial,
+                )
+                .await;
+                for (config_id, value_id) in picks {
+                    set_config_option_for_agent(
+                        AgentType::Trae,
+                        &cx,
+                        &SessionId::new("s1"),
+                        &state,
+                        &EventEmitter::Noop,
+                        config_id.to_string(),
+                        value_id.to_string(),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("the session runs");
+        agent.abort();
+        let sent = sent.lock().unwrap().clone();
+        sent
+    }
+
+    #[test]
+    fn a_session_model_id_names_the_variant_between_model_and_effort() {
+        let selection = TraeModelSelection {
+            model: "DeepSeek-V4.1-Flash-1214".to_string(),
+            effort: Some("xhigh".to_string()),
+        };
+        assert_eq!(selection.session_model_id(true), "DeepSeek-V4.1-Flash-1214/max/xhigh");
+        assert_eq!(selection.session_model_id(false), "DeepSeek-V4.1-Flash-1214/xhigh");
+        assert!(selection.runs_max("DeepSeek-V4.1-Flash-1214/max/xhigh"));
+        assert!(!selection.runs_max("DeepSeek-V4.1-Flash-1214/xhigh"));
+        assert!(!selection.runs_max("Doubao-Seed-3/max/xhigh"));
+        // With an effort, a lone `max` is the standard variant at effort `max`.
+        assert!(!selection.runs_max("DeepSeek-V4.1-Flash-1214/max"));
+        let no_effort = TraeModelSelection {
+            model: "m".to_string(),
+            effort: None,
+        };
+        assert_eq!(no_effort.session_model_id(true), "m/max");
+        assert!(no_effort.runs_max("m/max"));
+        assert!(!no_effort.runs_max("m"));
+    }
+
+    #[test]
+    fn only_a_model_marked_with_max_mode_offers_the_switch() {
+        assert_eq!(
+            trae_max_mode_support(&trae_options("DeepSeek-V4.1-Flash-1214", "high")),
+            Some(Some(1_000_000))
+        );
+        assert_eq!(trae_max_mode_support(&trae_options("Doubao-Seed-3", "high")), None);
+        let option = trae_max_mode_option(true, Some(1_000_000));
+        assert_eq!(option.id, "max_mode");
+        assert_eq!(
+            option.description.as_deref(),
+            Some("Long-context variant of the model, up to 1M tokens")
+        );
+        let SessionConfigKindInfo::Select(select) = option.kind else {
+            panic!("select expected");
+        };
+        assert_eq!(select.current_value, "on");
+        let values: Vec<_> = select.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, ["on", "off"]);
+        assert_eq!(short_token_count(256_000), "256K");
+    }
+
+    // `traecli.toml` asks for the max variant, which `session/new` honours:
+    // the switch shows it, and nothing is sent.
+    #[tokio::test]
+    async fn the_variant_trae_starts_in_is_shown_and_kept() {
+        let state = trae_state();
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/max/xhigh"),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .await;
+        assert!(sent.is_empty(), "{sent:?}");
+        let state = state.read().await;
+        assert!(state.trae_max_mode);
+        assert_eq!(shown(&state).get("max_mode").map(String::as_str), Some("on"));
+        assert_eq!(
+            state.agent_chosen_config_values.get("max_mode").map(String::as_str),
+            Some("on")
+        );
+    }
+
+    // A saved effort replayed over a max session: the variant is re-sent with
+    // the new effort instead of trusting `set_config_option` to keep it.
+    #[tokio::test]
+    async fn a_replayed_effort_keeps_the_max_variant() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("reasoning_effort".to_string(), "high".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/max/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(
+            sent,
+            ["reasoning_effort=high", "set_model:DeepSeek-V4.1-Flash-1214/max/high"]
+        );
+        assert!(state.read().await.trae_max_mode);
+    }
+
+    // The saved pick wins over the variant TRAE started in, and goes out on
+    // `session/set_model`, never as a config option TRAE does not have.
+    #[tokio::test]
+    async fn a_saved_max_mode_is_replayed_as_a_session_model() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "on".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(sent, ["set_model:DeepSeek-V4.1-Flash-1214/max/xhigh"]);
+        let state = state.read().await;
+        assert!(state.trae_max_mode);
+        assert_eq!(shown(&state).get("max_mode").map(String::as_str), Some("on"));
+
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "off".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/max/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(sent, ["set_model:DeepSeek-V4.1-Flash-1214/xhigh"]);
+        assert!(!state.read().await.trae_max_mode);
+    }
+
+    // A model without the variant shows no switch, and a saved `on` for it is
+    // left alone.
+    #[tokio::test]
+    async fn a_model_without_max_mode_has_no_switch() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "on".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("Doubao-Seed-3", "high", "Doubao-Seed-3/high"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert!(sent.is_empty(), "{sent:?}");
+        let state = state.read().await;
+        assert!(!state.trae_max_mode);
+        assert!(!shown(&state).contains_key("max_mode"));
+    }
+
+    // Composer picks: the switch goes out as `set_model`; while it is on, an
+    // effort change re-sends the variant; a model without it drops the switch,
+    // and coming back to one that has it does not turn max mode on by itself.
+    #[tokio::test]
+    async fn composer_picks_go_out_on_the_channel_trae_takes_them() {
+        let state = trae_state();
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/xhigh"),
+            BTreeMap::new(),
+            vec![
+                ("max_mode", "on"),
+                ("reasoning_effort", "high"),
+                ("mode", "plan"),
+                ("model", "Doubao-Seed-3"),
+                ("model", "DeepSeek-V4.1-Flash-1214"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            sent,
+            [
+                "set_model:DeepSeek-V4.1-Flash-1214/max/xhigh",
+                "reasoning_effort=high",
+                "set_model:DeepSeek-V4.1-Flash-1214/max/high",
+                "mode=plan",
+                "model=Doubao-Seed-3",
+                "model=DeepSeek-V4.1-Flash-1214",
+            ]
+        );
+        let state = state.read().await;
+        assert!(!state.trae_max_mode);
+        assert_eq!(shown(&state).get("max_mode").map(String::as_str), Some("off"));
     }
 }
 
