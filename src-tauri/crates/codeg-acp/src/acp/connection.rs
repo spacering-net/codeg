@@ -8378,18 +8378,27 @@ fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]
 }
 
 /// The `initialize` request codeg opens every ACP connection with: the
-/// capabilities from [`build_client_capabilities`] plus `clientInfo`. Some
-/// agents (e.g. doubao-cli) refuse an `initialize` without a non-empty
-/// `clientInfo.name`, and codex-acp forwards it to the Codex app-server as the
-/// client identity, so it carries the same `codeg` / `Codeg` pair codeg's own
-/// app-server handshakes send (`usage_limits::sources::codex`).
+/// capabilities from [`build_client_capabilities`] plus `clientInfo`, which
+/// some agents (e.g. doubao-cli) require to carry a non-empty name.
+///
+/// Codex gets no `clientInfo`. codex-acp forwards it field by field to the
+/// Codex app-server's `initialize`, where `clientInfo.name` becomes the
+/// process originator and, with the version, the User-Agent suffix on every
+/// request to OpenAI — `codeg` there turned
+/// `@agentclientprotocol/codex-acp/<codex> (…) (@agentclientprotocol/codex-acp; <acp>)`
+/// into `codeg/<codex> (…) (codeg; <codeg>)`, a UA with no trace of Codex or
+/// its adapter. Left out, codex-acp falls back to its own package identity.
 fn build_initialize_request(
     agent_type: AgentType,
     host_tools: HostToolsPolicy,
 ) -> InitializeRequest {
-    InitializeRequest::new(ProtocolVersion::V1)
-        .client_capabilities(build_client_capabilities(agent_type, host_tools))
-        .client_info(Implementation::new("codeg", env!("CARGO_PKG_VERSION")).title("Codeg"))
+    let request = InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(build_client_capabilities(agent_type, host_tools));
+    match agent_type {
+        AgentType::Codex => request,
+        _ => request
+            .client_info(Implementation::new("codeg", env!("CARGO_PKG_VERSION")).title("Codeg")),
+    }
 }
 
 /// The client capabilities codeg advertises on Initialize, with per-agent
@@ -36259,20 +36268,26 @@ mod tests {
     #[test]
     fn initialize_request_identifies_codeg_as_the_client() {
         // Agents such as doubao-cli reject `initialize` without a non-empty
-        // `clientInfo.name`; every agent gets the same identity.
-        for agent in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Gemini] {
+        // `clientInfo.name`; every agent but Codex gets the same identity.
+        // codex-acp turns `clientInfo` into the Codex originator and
+        // User-Agent, so Codex gets none and keeps codex-acp's own.
+        for agent in [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Gemini,
+            AgentType::OpenCode,
+        ] {
             let request =
                 serde_json::to_value(build_initialize_request(agent, HostToolsPolicy::Default))
                     .unwrap();
-            assert_eq!(
-                request.get("clientInfo"),
-                Some(&serde_json::json!({
+            let expected = (agent != AgentType::Codex).then(|| {
+                serde_json::json!({
                     "name": "codeg",
                     "title": "Codeg",
                     "version": env!("CARGO_PKG_VERSION"),
-                })),
-                "{agent:?}"
-            );
+                })
+            });
+            assert_eq!(request.get("clientInfo"), expected.as_ref(), "{agent:?}");
             assert_eq!(
                 request.get("clientCapabilities"),
                 Some(
