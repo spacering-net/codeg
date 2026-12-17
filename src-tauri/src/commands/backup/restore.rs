@@ -1333,8 +1333,11 @@ pub fn finish_restored_access(data_dir: &Path) -> std::io::Result<()> {
             })?;
         }
     }
-    std::fs::remove_file(data_dir.join(PENDING_ACCESS))?;
-    Ok(())
+    // Another process starting on the same data dir may have finished first.
+    match std::fs::remove_file(data_dir.join(PENDING_ACCESS)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
 }
 
 fn table_exists(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<bool> {
