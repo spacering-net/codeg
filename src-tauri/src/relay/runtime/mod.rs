@@ -139,6 +139,13 @@ fn stays_on_node(err: &LinkError) -> bool {
     matches!(err.status, Some(4401 | 4403 | 4409 | 4413 | 4429))
 }
 
+/// The node's own front answered that the relay behind it is down, full
+/// (`--max-sockets`) or not answering: a refused upgrade with a 5xx. The
+/// node fails at once rather than when its time runs out (§13.2).
+fn node_is_down(err: &LinkError) -> bool {
+    matches!(err.status, Some(500..=599))
+}
+
 /// Turning SpaceRing's relay on before a region was chosen.
 fn region_unset_error() -> AppCommandError {
     AppCommandError::configuration_missing("Choose a SpaceRing region first")
@@ -1562,6 +1569,7 @@ impl RelayRuntime {
             kick: self.kick.subscribe(),
             host_name: self.deps.host_name.clone(),
             timing: self.deps.timing,
+            round_floor: None,
         };
         tokio::spawn(driver.run())
     }
@@ -2894,6 +2902,9 @@ struct SrnDriver {
     kick: watch::Receiver<u64>,
     host_name: String,
     timing: Timing,
+    /// Not before then: the next round, when a node failed with a
+    /// `Retry-After` (a relay at its socket cap answers 503 with one).
+    round_floor: Option<tokio::time::Instant>,
 }
 
 impl SrnDriver {
@@ -3055,9 +3066,31 @@ impl SrnDriver {
             match chooser.next(std::time::Instant::now()) {
                 NextNode::Try(node) => return Some(node),
                 NextNode::RoundDone => {
-                    tokio::time::sleep(backoff_delay(*round)).await;
-                    *round = round.saturating_add(1);
-                    chooser.new_round();
+                    let backoff = tokio::time::Instant::now() + backoff_delay(*round);
+                    let until = self
+                        .round_floor
+                        .take()
+                        .map_or(backoff, |floor| floor.max(backoff));
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(until) => {
+                            *round = round.saturating_add(1);
+                            chooser.new_round();
+                        }
+                        changed = self.regions.changed() => {
+                            if changed.is_err() {
+                                tokio::time::sleep_until(until).await;
+                                *round = round.saturating_add(1);
+                                chooser.new_round();
+                            } else {
+                                // A node this round has not tried goes at
+                                // once; the nodes that failed keep the rest
+                                // of the wait.
+                                self.round_floor = Some(until);
+                                let nodes = self.nodes()?;
+                                chooser.set_nodes(host_id, &nodes);
+                            }
+                        }
+                    }
                 }
                 NextNode::WaitUntil(until) => {
                     // Only draining nodes are left; a new config may bring
@@ -3163,6 +3196,7 @@ impl SrnDriver {
                             deadline = None;
                             token = None;
                             *round = 0;
+                            self.round_floor = None;
                             // Online ends the round: a node that failed in it
                             // may be back by the time this one is left.
                             chooser.new_round();
@@ -3173,6 +3207,19 @@ impl SrnDriver {
                                 // Not the node's doing: no clock on it.
                                 deadline = None;
                                 token = None;
+                            } else if let Some(err) =
+                                last_error.as_ref().filter(|err| node_is_down(err))
+                            {
+                                // Gone at once, but its `Retry-After` holds
+                                // the next round back.
+                                if let Some(after) = err.retry_after {
+                                    let until = tokio::time::Instant::now() + after;
+                                    self.round_floor = Some(
+                                        self.round_floor.map_or(until, |at| at.max(until)),
+                                    );
+                                }
+                                chooser.failed(&node.id);
+                                return Some(Leave::Failed);
                             } else if deadline.is_none() && token.is_none() {
                                 token = Some(self.token_wait(identity, Duration::ZERO));
                             }

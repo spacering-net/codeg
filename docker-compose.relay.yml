@@ -66,9 +66,10 @@ services:
         soft: 65536
         hard: 65536
     # A runaway process is restarted instead of taking the machine with it.
-    # Sized for the default --max-sockets (4096) on a 1 GB machine, next to
-    # Caddy's 256m; raise both together on a larger one.
-    mem_limit: 512m
+    # The relay needs about 21 KB per socket (under 90 MB at 4096); Caddy,
+    # below, needs several times that per proxied connection. Sized for a
+    # 1 GB machine; raise both together on a larger one.
+    mem_limit: 256m
     # The first start's access link is in these logs: rotated, never kept
     # forever (`docker compose logs` still shows it until rotated away).
     logging:
@@ -111,9 +112,10 @@ services:
       # requests a new certificate and runs into the CA's rate limits.
       - caddy-data:/data
       - caddy-config:/config
-    # Caddy keeps buffers for every proxied WebSocket; see the relay's
-    # mem_limit above.
-    mem_limit: 256m
+    # Caddy keeps buffers for every proxied WebSocket (about 80-120 KB
+    # each, two per device connection): the first thing to run short under
+    # load. See the relay's mem_limit above.
+    mem_limit: 512m
     logging:
       driver: json-file
       options:

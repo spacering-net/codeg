@@ -869,9 +869,13 @@ first, and the Hosts of a failed node spread over the others.
 - Each round tries the nodes in this order, skipping nodes that failed in
   this round and nodes that sent `drain` within the last
   `max(graceMs, 2 min)`.
-- A node fails when the link is not `ready` 10 s after the Host started to
-  dial it with a token in hand (time spent getting a token does not count).
-  `drain`, or the node leaving the configuration, moves the Host on at once.
+- A node fails when the link is not `ready` 35 s after the Host started to
+  dial it with a token in hand (longer than one whole login attempt, dial
+  15 s and login 15 s, so a slow network is not cut off; time spent getting
+  a token does not count), or at once when an attempt's upgrade is refused
+  with an HTTP 5xx (the node's front reaching no relay, or the relay at its
+  socket cap). `drain`, or the node leaving the configuration, moves the
+  Host on at once.
   4401, 4403, 4409, 4413 and 4429 are not node failures.
 - When the whole round failed, the Host backs off and starts a new round
   from the first node.
