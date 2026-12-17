@@ -38,7 +38,8 @@ const FORWARDED_REQUEST_HEADERS: &[&str] = &[
 ];
 
 /// Response headers passed back to the Device; everything else is dropped
-/// (`set-cookie`, `content-encoding` and the hop-by-hop headers among them).
+/// (`set-cookie` and the hop-by-hop headers among them). `content-encoding`
+/// passes only as the `gzip` the Device asked for (see [`asks_for_gzip`]).
 const FORWARDED_RESPONSE_HEADERS: &[&str] = &[
     "content-type",
     "content-length",
@@ -92,6 +93,26 @@ fn forwarded_response_header(name: &str) -> bool {
     FORWARDED_RESPONSE_HEADERS.contains(&name) || name.starts_with(CODEG_HEADER_PREFIX)
 }
 
+/// Whether a Device's `accept-encoding` takes `gzip` (and not with `q=0`).
+/// The Shell asks for it on every request but a range, and decodes the body
+/// itself: the router then compresses text answers as it does for a browser,
+/// which makes the App's first load through a relay several times smaller.
+/// Any other encoding is never asked of the router.
+fn asks_for_gzip(value: &str) -> bool {
+    value.split(',').any(|item| {
+        let mut parts = item.split(';');
+        let coding = parts.next().unwrap_or("").trim();
+        coding.eq_ignore_ascii_case("gzip")
+            && !parts.any(|param| {
+                param
+                    .trim()
+                    .strip_prefix("q=")
+                    .and_then(|q| q.trim().parse::<f32>().ok())
+                    .is_some_and(|q| q <= 0.0)
+            })
+    })
+}
+
 /// A header value as the JSON string the Shell hands to `Headers`.
 fn latin1_string(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| char::from(*byte)).collect()
@@ -133,10 +154,15 @@ pub(super) fn prepare(
     let uri = Uri::from(path_and_query);
 
     let mut headers = HeaderMap::new();
+    let mut gzip = false;
     for (name, value) in &open.headers {
         let name = name.to_ascii_lowercase();
         if name == "upgrade" {
             return Err(bad);
+        }
+        if name == "accept-encoding" {
+            gzip |= asks_for_gzip(value);
+            continue;
         }
         if !forwarded_request_header(&name) {
             continue;
@@ -164,9 +190,11 @@ pub(super) fn prepare(
     }
 
     headers.insert(header::AUTHORIZATION, bearer.clone());
+    // A part of an encoded body is no part of the file.
+    let gzip = gzip && !headers.contains_key(header::RANGE);
     headers.insert(
         header::ACCEPT_ENCODING,
-        HeaderValue::from_static("identity"),
+        HeaderValue::from_static(if gzip { "gzip" } else { "identity" }),
     );
     headers.insert(header::HOST, HeaderValue::from_static(RELAY_HOST));
 
@@ -184,11 +212,25 @@ pub(super) fn prepare(
     })
 }
 
-/// The headers of a response as `RESP_OPEN` carries them.
-pub(super) fn response_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+/// Whether `request` asks the router for a gzip body (set by [`prepare`]).
+fn gzip_requested<B>(request: &Request<B>) -> bool {
+    request
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .is_some_and(|value| value.as_bytes() == b"gzip")
+}
+
+/// The headers of a response as `RESP_OPEN` carries them. `gzip`: the
+/// request asked for a gzip body, so a `content-encoding: gzip` passes.
+pub(super) fn response_headers(headers: &HeaderMap, gzip: bool) -> Vec<(String, String)> {
     headers
         .iter()
-        .filter(|(name, _)| forwarded_response_header(name.as_str()))
+        .filter(|(name, value)| {
+            forwarded_response_header(name.as_str())
+                || (gzip
+                    && name.as_str() == header::CONTENT_ENCODING.as_str()
+                    && value.as_bytes() == b"gzip")
+        })
         .map(|(name, value)| {
             let value = latin1_string(value.as_bytes());
             let value = if *name == header::LOCATION {
@@ -262,6 +304,7 @@ async fn respond(
             return;
         }
     };
+    let gzip = gzip_requested(&request);
     let response = call_router(router, request).await;
     let (parts, body) = response.into_parts();
     let status = parts.status.as_u16();
@@ -277,7 +320,8 @@ async fn respond(
         return;
     }
     let no_body = head || matches!(status, 204 | 205 | 304);
-    if !send_head(inner, id, status, response_headers(&parts.headers), no_body) || no_body {
+    let headers = response_headers(&parts.headers, gzip);
+    if !send_head(inner, id, status, headers, no_body) || no_body {
         return;
     }
     pump_body(inner, id, body).await;

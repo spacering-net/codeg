@@ -10,3 +10,10 @@ export function formatRemaining(ms: number): string {
   const seconds = total % 60
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
 }
+
+/** A byte count as `"640 KB"` or `"3.4 MB"`. */
+export function formatBytes(bytes: number): string {
+  const mb = bytes / (1024 * 1024)
+  if (mb >= 1) return `${mb.toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}

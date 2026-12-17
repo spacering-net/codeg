@@ -464,9 +464,83 @@ export function OwnRelayRow({
   )
 }
 
-/** The row "Add self-hosted relay" opens at the end of the list: paste the
- *  link the relay printed, and it is checked before it is saved. */
+/** The last row of the list: "Add self-hosted relay" with an Add button,
+ *  which opens it in place to paste the link the relay printed; the link is
+ *  checked before it is saved. */
 export function AddOwnRelayRow({
+  count,
+  max,
+  disabled,
+  refresh,
+}: {
+  /** Self-hosted relays added so far. */
+  count: number
+  max: number
+  disabled: boolean
+  refresh: () => Promise<void>
+}) {
+  const [open, setOpen] = useState(false)
+  if (open && !disabled) {
+    return (
+      <AddOwnRelayForm
+        max={max}
+        onDone={() => setOpen(false)}
+        refresh={refresh}
+      />
+    )
+  }
+  return (
+    <AddOwnRelayIdle
+      count={count}
+      max={max}
+      disabled={disabled}
+      onOpen={() => setOpen(true)}
+    />
+  )
+}
+
+const ADD_ROW_ICON = (
+  <IconBox className="border border-dashed border-muted-foreground/50 bg-transparent">
+    <Plus className="size-[18px]" aria-hidden="true" />
+  </IconBox>
+)
+
+function AddOwnRelayIdle({
+  count,
+  max,
+  disabled,
+  onOpen,
+}: {
+  count: number
+  max: number
+  disabled: boolean
+  onOpen: () => void
+}) {
+  const t = useTranslations("RemoteAccessSettings")
+  return (
+    <ItemRow
+      icon={ADD_ROW_ICON}
+      title={t("relay.own.addTitle")}
+      line={<span>{t("methods.addOwnHint", { count, max })}</span>}
+      controls={
+        <>
+          <Slot />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            aria-label={t("relay.own.addTitle")}
+            onClick={onOpen}
+          >
+            {t("relay.own.add")}
+          </Button>
+        </>
+      }
+    />
+  )
+}
+
+function AddOwnRelayForm({
   max,
   onDone,
   refresh,
@@ -510,11 +584,7 @@ export function AddOwnRelayRow({
   return (
     <>
       <ItemRow
-        icon={
-          <IconBox className="border border-dashed border-muted-foreground/50 bg-transparent">
-            <Plus className="size-[18px]" aria-hidden="true" />
-          </IconBox>
-        }
+        icon={ADD_ROW_ICON}
         title={t("addTitle")}
         line={
           <span>

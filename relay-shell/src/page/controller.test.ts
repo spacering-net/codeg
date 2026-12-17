@@ -20,6 +20,7 @@ import type {
 import type { Action, Banner, Screen, ShellView } from "../ui/view.ts"
 import type { ControllerEnv } from "./controller.ts"
 import { MANIFEST_URL } from "./install.ts"
+import type { PortLike, SwFetchMessage } from "../sw/protocol.ts"
 import type { SwLinkHandlers } from "./sw-link.ts"
 
 const tunnelMocks = vi.hoisted(() => ({
@@ -132,11 +133,24 @@ class FakeView {
   show(screen: Screen): void {
     this.screens.push(screen)
   }
-  showApp(frame: HTMLIFrameElement): void {
+  /** What covers the frame while its App starts. */
+  cover: Screen | null = null
+  progress = 0
+
+  showApp(frame: HTMLIFrameElement, cover: Screen | null = null): void {
     if (!frame.isConnected) document.body.append(frame)
     if (!this.frames.includes(frame)) this.frames.push(frame)
+    this.cover = cover
   }
-  clearApp(): void {}
+  revealApp(): void {
+    this.cover = null
+  }
+  setOpeningProgress(bytes: number): void {
+    this.progress = bytes
+  }
+  clearApp(): void {
+    this.cover = null
+  }
   setBanner(banner: Banner | null): void {
     this.banner = banner
   }
@@ -233,6 +247,73 @@ async function running() {
   await vi.waitFor(() => expect(shell.view.frames).toHaveLength(1))
   return { ...shell, tunnel }
 }
+
+describe("App frame while it starts", () => {
+  it("covers a new frame until its App says hello", async () => {
+    const { view } = await running()
+    expect(view.cover).toMatchObject({ kind: "opening" })
+    appHello(view.frames[0]!)
+    expect(view.cover).toBeNull()
+  })
+
+  it("shows a frame that loaded without a hello a moment later", async () => {
+    const { view } = await running()
+    vi.useFakeTimers()
+    try {
+      view.frames[0]!.dispatchEvent(new Event("load"))
+      vi.advanceTimersByTime(2_999)
+      expect(view.cover).toMatchObject({ kind: "opening" })
+      vi.advanceTimersByTime(1)
+      expect(view.cover).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("counts what arrived for the App until it starts", async () => {
+    const { view, tunnel } = await running()
+    tunnel.fetch = vi.fn(async () => ({
+      status: 200,
+      headers: [],
+      body: new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new Uint8Array(1_500))
+          c.close()
+        },
+      }),
+    }))
+    const sent: unknown[] = []
+    const port: PortLike = {
+      onmessage: null,
+      postMessage: (m: unknown) => sent.push(m),
+    }
+    const fetch: SwFetchMessage = {
+      type: "fetch",
+      v: 1,
+      gen: 1,
+      method: "GET",
+      path: "/",
+      query: "",
+      headers: [],
+      body: "none",
+      bytes: null,
+    }
+    const pull = () =>
+      port.onmessage?.(new MessageEvent("message", { data: { type: "pull" } }))
+    swMocks.handlers!.onFetch(fetch, port as unknown as MessagePort)
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    pull()
+    await vi.waitFor(() => expect(view.progress).toBe(1_500))
+
+    // Once the App started, nothing more is counted.
+    appHello(view.frames[0]!)
+    swMocks.handlers!.onFetch(fetch, port as unknown as MessagePort)
+    await vi.waitFor(() => expect(sent).toHaveLength(3))
+    pull()
+    await vi.waitFor(() => expect(sent).toHaveLength(4))
+    expect(view.progress).toBe(1_500)
+  })
+})
 
 describe("App frame after a reconnection", () => {
   it("replaces a frame whose App never started", async () => {
@@ -729,7 +810,7 @@ describe("add to Home Screen offer", () => {
     const install = shell.view.current("pair-form").install
     expect(install).not.toBeNull()
     expect(await install?.onCopy()).toBe(true)
-    const link = `${location.origin}/${fragment}`
+    const link = `${location.origin}/?hl=en${fragment}`
     expect(shell.copyText).toHaveBeenCalledWith(link)
   })
 

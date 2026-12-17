@@ -117,7 +117,10 @@ describe("fetch", () => {
       method: "POST",
       path: "/api/save",
       query: "a=1",
-      headers: [["content-type", "application/octet-stream"]],
+      headers: [
+        ["content-type", "application/octet-stream"],
+        ["accept-encoding", "gzip"],
+      ],
     })
 
     // Without credit the Device stops within one stream window.
@@ -173,6 +176,63 @@ describe("fetch", () => {
     }
     expect((await reader.read()).done).toBe(true)
     expect(bytesEqual(concatBytes(...got), concatBytes(...chunks))).toBe(true)
+  })
+
+  it("asks for gzip and hands back the decoded body", async () => {
+    const { tunnel, host } = await setup()
+    const text = "const app = 1;\n".repeat(4_000)
+    const encoded = new Uint8Array(
+      await new Response(
+        new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))
+      ).arrayBuffer()
+    )
+    const responseP = tunnel.fetch(getRequest("/_next/static/app.js"))
+    const open = await host.next()
+    expect(parseHttpOpen(open.payload).headers).toEqual([
+      ["accept-encoding", "gzip"],
+    ])
+    await host.send(
+      respOpenFrame(
+        open.stream,
+        {
+          status: 200,
+          headers: [
+            ["content-type", "application/javascript"],
+            ["Content-Encoding", "gzip"],
+            ["content-length", String(encoded.length)],
+          ],
+        },
+        false
+      )
+    )
+    await host.send(dataFrame(open.stream, encoded, Flags.FIN))
+    const res = await responseP
+    expect(res.headers).toEqual([["content-type", "application/javascript"]])
+    const body = await new Response(res.body).text()
+    expect(body).toBe(text)
+  })
+
+  it("asks for no encoding with a range, and leaves other answers alone", async () => {
+    const { tunnel, host } = await setup()
+    const responseP = tunnel.fetch({
+      ...getRequest("/file.bin"),
+      headers: [["range", "bytes=0-3"]],
+    })
+    const open = await host.next()
+    expect(parseHttpOpen(open.payload).headers).toEqual([
+      ["range", "bytes=0-3"],
+    ])
+    await host.send(
+      respOpenFrame(
+        open.stream,
+        { status: 206, headers: [["content-length", "4"]] },
+        false
+      )
+    )
+    await host.send(dataFrame(open.stream, utf8Encode("abcd"), Flags.FIN))
+    const res = await responseP
+    expect(res.headers).toEqual([["content-length", "4"]])
+    expect(await new Response(res.body).text()).toBe("abcd")
   })
 
   it("returns a null body for HEAD and 204", async () => {

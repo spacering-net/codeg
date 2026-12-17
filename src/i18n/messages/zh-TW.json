@@ -4836,6 +4836,7 @@
         "added": "已新增 {name}",
         "badge": "自架",
         "menu": "{name} 的更多操作",
+        "add": "新增",
         "addTitle": "新增自架中繼",
         "linkHint": "貼上中繼首次啟動時印出的連結。"
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "連線方式",
       "description": "可以同時開啟多種，裝置會自動選能連上的那一個。",
-      "addOwn": "新增自架中繼",
       "addOwnHint": "部署在你自己的伺服器上，資料只經過你的機器（{count}/{max}）"
     },
     "status": {

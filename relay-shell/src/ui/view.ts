@@ -7,7 +7,7 @@
 import type { MessageKey, Translate } from "../i18n/index.ts"
 import type { ShellErrorKind } from "../page/errors.ts"
 import { h } from "./dom.ts"
-import { formatRemaining, formatSas } from "./format.ts"
+import { formatBytes, formatRemaining, formatSas } from "./format.ts"
 import { icon, type IconName } from "./icons.ts"
 
 export interface Action {
@@ -57,6 +57,8 @@ export type Screen =
       onCancel: () => void
     }
   | { kind: "connecting"; hostName: string; onCancel: (() => void) | null }
+  /** Over the App frame while the App's first page loads through the tunnel. */
+  | { kind: "opening"; hostName: string }
   | {
       kind: "sas"
       hostName: string
@@ -215,6 +217,8 @@ export class ShellView {
   private readonly banner: HTMLElement
   private readonly screen: HTMLElement
   private ticker: ReturnType<typeof setInterval> | null = null
+  /** The "opening" screen's progress line, while it is shown. */
+  private progress: HTMLElement | null = null
 
   constructor(root: HTMLElement, t: Translate) {
     this.t = t
@@ -234,25 +238,57 @@ export class ShellView {
     this.stopTicker()
     this.setBanner(null)
     this.appLayer.hidden = true
+    this.screen.classList.remove("screen-cover")
+    this.progress = null
     this.screen.replaceChildren(this.render(screen))
     this.screen.hidden = false
   }
 
-  /** Shows the App frame full-screen. Inserts it once: moving reloads it. */
-  showApp(frame: HTMLIFrameElement): void {
+  /**
+   * Shows the App frame full-screen. Inserts it once: moving reloads it.
+   * With `cover`, that screen stays over the frame, which loads underneath,
+   * until `revealApp()`.
+   */
+  showApp(frame: HTMLIFrameElement, cover: Screen | null = null): void {
     this.stopTicker()
     if (frame.parentNode !== this.appLayer) {
       this.appLayer.replaceChildren(frame)
     }
     this.appLayer.hidden = false
-    this.screen.hidden = true
-    this.screen.replaceChildren()
+    if (cover) {
+      this.screen.classList.add("screen-cover")
+      this.screen.replaceChildren(this.render(cover))
+      this.screen.hidden = false
+    } else {
+      this.hideScreen()
+    }
+  }
+
+  /** Takes away the screen covering the App frame, if there is one. */
+  revealApp(): void {
+    if (this.screen.classList.contains("screen-cover")) this.hideScreen()
+  }
+
+  /** How much of the App the "opening" screen says has arrived. */
+  setOpeningProgress(bytes: number): void {
+    if (!this.progress || bytes <= 0) return
+    this.progress.textContent = this.t("opening.loaded", {
+      size: formatBytes(bytes),
+    })
   }
 
   /** Removes the App frame. */
   clearApp(): void {
     this.appLayer.replaceChildren()
     this.appLayer.hidden = true
+    this.revealApp()
+  }
+
+  private hideScreen(): void {
+    this.screen.hidden = true
+    this.screen.classList.remove("screen-cover")
+    this.screen.replaceChildren()
+    this.progress = null
   }
 
   setBanner(banner: Banner | null): void {
@@ -406,6 +442,19 @@ export class ShellView {
           screen.hostName,
           spinner(),
           this.actions(cancel)
+        )
+      }
+
+      case "opening": {
+        const progress = h("p", { class: "card-sub opening-progress" })
+        this.progress = progress
+        return this.card(
+          "laptop",
+          t("opening.title"),
+          screen.hostName,
+          spinner(),
+          progress,
+          h("p", { class: "card-note", text: t("opening.note") })
         )
       }
 

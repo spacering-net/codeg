@@ -81,6 +81,75 @@ export function format(
   })
 }
 
+/** `tag` when it names one of the Shell's languages exactly (case aside). */
+export function supportedLocale(tag: unknown): Locale | null {
+  if (typeof tag !== "string") return null
+  const lower = tag.toLowerCase()
+  return LOCALES.find((l) => l.toLowerCase() === lower) ?? null
+}
+
+/** Where the language Codeg's App last used here is kept. */
+const LOCALE_KEY = "codeg-relay:locale"
+
+/** The language Codeg's App last used on this page, if any. */
+export function storedLocale(): Locale | null {
+  try {
+    return supportedLocale(localStorage.getItem(LOCALE_KEY))
+  } catch {
+    return null
+  }
+}
+
+let active: Locale = "en"
+
+export function activeLocale(): Locale {
+  return active
+}
+
+/**
+ * Shows the Shell in `locale` from its next screen on; `remember` keeps it
+ * for the next start (it is the language Codeg itself is shown in).
+ */
+export function setActiveLocale(locale: Locale, remember: boolean): void {
+  active = locale
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = locale
+    document.documentElement.dir = isRtl(locale) ? "rtl" : "ltr"
+  }
+  if (!remember) return
+  try {
+    localStorage.setItem(LOCALE_KEY, locale)
+  } catch {
+    // Storage refused: the next start goes by the browser's languages.
+  }
+}
+
+/** Translates in the active language, following it when it changes. */
+export const activeTranslator: Translate = (key, vars) =>
+  translator(active)(key, vars)
+
+/**
+ * The language a pairing link names (`?hl=`, the one Codeg is shown in on
+ * the computer), removed from the address; null when there is none.
+ */
+export function takeLinkLocale(
+  loc: Pick<Location, "search" | "pathname" | "hash">,
+  hist: Pick<History, "replaceState" | "state">
+): Locale | null {
+  if (!loc.search) return null
+  const params = new URLSearchParams(loc.search)
+  if (!params.has("hl")) return null
+  const locale = supportedLocale(params.get("hl"))
+  params.delete("hl")
+  const rest = params.toString()
+  hist.replaceState(
+    hist.state,
+    "",
+    loc.pathname + (rest ? `?${rest}` : "") + loc.hash
+  )
+  return locale
+}
+
 export function translator(locale: Locale): Translate {
   const messages = MESSAGES[locale]
   return (key, vars) => format(messages[key] ?? MESSAGES.en[key], vars)

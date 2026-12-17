@@ -724,12 +724,17 @@ the nonce counter is not reset.
 - Request headers forwarded: `content-type`, `content-length`, `accept`,
   `accept-language`, `range`, `if-none-match`, `if-modified-since`,
   `if-range`, `x-codeg-*`. Everything else is dropped, and the bridge sets
-  `authorization: Bearer <in-process relay token>`,
-  `accept-encoding: identity`, `host: relay.invalid`.
+  `authorization: Bearer <in-process relay token>`, `host: relay.invalid`
+  and `accept-encoding`: `gzip` when the Device's own `accept-encoding`
+  takes `gzip` (not with `q=0`) and the request has no `range`, otherwise
+  `identity`. The Shell asks for `gzip` on every other request and decodes
+  the body itself (`DecompressionStream`), dropping `content-encoding` and
+  `content-length` before anything else sees the response.
 - Response headers forwarded: `content-type`, `content-length`,
   `content-disposition`, `content-range`, `accept-ranges`, `etag`,
   `last-modified`, `cache-control`, `location` (made relative when it points
-  at the Host), `x-codeg-*`. `set-cookie`, `content-encoding` and hop-by-hop
+  at the Host), `x-codeg-*`, and `content-encoding: gzip` when the request
+  asked for it. `set-cookie`, any other `content-encoding` and hop-by-hop
   headers are dropped.
 - Routes that are forbidden through a relay answer 403: relay, device and
   SRN management, direct-access device management
@@ -756,10 +761,17 @@ and an App (versioned with the Host). It changes only with a new iframe name.
   The Shell accepts it only from its own iframe's window and answers on the
   port `{type:"hello-ack",v:1,hostVersion,hostName,features:[…]}`.
   `features` (absent from older Shells) lists what the Shell understands
-  beyond the messages below: `http` and `tunnel-ready`. The Shell and the
-  App ship separately (with the relay and with the Host), so an App uses a
-  capability only when the Shell lists it, and each side ignores message
-  types it does not know.
+  beyond the messages below: `http`, `tunnel-ready` and `locale`. The Shell
+  and the App ship separately (with the relay and with the Host), so an App
+  uses a capability only when the Shell lists it, and each side ignores
+  message types it does not know.
+- Language (`locale`): the App posts `{type:"locale",locale}` (`en`,
+  `zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `de`, `fr`, `pt`, `ar`) at start and
+  whenever its language changes; the Shell shows its own screens in it and
+  keeps it for its next start. A pairing link may also name it before the
+  fragment, `https://<shell origin>/?hl=<locale>#pair=…`: the Shell takes it
+  and removes it from the address. Until either has happened the Shell goes
+  by the browser's languages.
 - WebSocket over the port (`id` is a string chosen by the App):
 
 | App → Shell | Shell → App |

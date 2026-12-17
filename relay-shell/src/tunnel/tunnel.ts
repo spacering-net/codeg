@@ -340,6 +340,37 @@ function splitPath(path: string): { path: string; query: string } {
   return { path: path.slice(0, q), query: path.slice(q + 1) }
 }
 
+/**
+ * Whether a request asks the Host for a gzip body (§11): the App's scripts
+ * and JSON are several times smaller that way, and every byte crosses the
+ * relay. Not for a range (part of an encoded body is no part of the file),
+ * not when the caller chose an encoding, and not where the browser cannot
+ * decode one.
+ */
+function asksForGzip(headers: readonly [string, string][]): boolean {
+  if (typeof DecompressionStream === "undefined") return false
+  return !headers.some(([name]) => {
+    const lower = name.toLowerCase()
+    return lower === "range" || lower === "accept-encoding"
+  })
+}
+
+function isGzipEncoded(headers: readonly [string, string][]): boolean {
+  return headers.some(
+    ([name, value]) =>
+      name.toLowerCase() === "content-encoding" &&
+      value.trim().toLowerCase() === "gzip"
+  )
+}
+
+/** A response's headers once its gzip body is decoded. */
+function decodedHeaders(headers: [string, string][]): [string, string][] {
+  return headers.filter(([name]) => {
+    const lower = name.toLowerCase()
+    return lower !== "content-encoding" && lower !== "content-length"
+  })
+}
+
 function stripQuestionMark(query: string): string {
   return query.startsWith("?") ? query.slice(1) : query
 }
@@ -764,13 +795,16 @@ export class Tunnel {
     }
     const method = req.method
     const reqBody = req.body
+    const gzip = asksForGzip(req.headers)
     const open = httpOpenFrame(
       0,
       {
         method,
         path: req.path,
         query: stripQuestionMark(req.query),
-        headers: req.headers,
+        headers: gzip
+          ? [...req.headers, ["accept-encoding", "gzip"]]
+          : req.headers,
       },
       reqBody === null
     )
@@ -821,7 +855,14 @@ export class Tunnel {
               (discarded) => this.cancelResponse(st, discarded)
             )
           }
-          resolve({ status, headers, body: body ? body.stream : null })
+          let stream = body ? body.stream : null
+          // Decoded here, so every caller gets the body the App asked for.
+          if (gzip && isGzipEncoded(headers)) {
+            headers = decodedHeaders(headers)
+            stream =
+              stream?.pipeThrough(new DecompressionStream("gzip")) ?? null
+          }
+          resolve({ status, headers, body: stream })
         },
         data: (payload, fin) => {
           if (body) body.push(payload, fin)

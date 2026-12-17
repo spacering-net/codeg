@@ -167,6 +167,21 @@ input {
     max(24px, env(safe-area-inset-bottom, 0px));
 }
 
+/* A screen over the App frame while the frame loads underneath. */
+.screen-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  overflow-y: auto;
+  background: var(--background);
+}
+
+.opening-progress {
+  min-height: 1.5em;
+  margin-top: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
 .card {
   width: 100%;
   max-width: 380px;

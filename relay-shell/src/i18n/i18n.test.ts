@@ -1,11 +1,18 @@
-import { describe, expect, it } from "vitest"
+// @vitest-environment jsdom
+
+import { describe, expect, it, vi } from "vitest"
 
 import {
   LOCALES,
   MESSAGES,
+  activeTranslator,
   format,
   isRtl,
   pickLocale,
+  setActiveLocale,
+  storedLocale,
+  supportedLocale,
+  takeLinkLocale,
   translator,
   type MessageKey,
 } from "./index.ts"
@@ -63,6 +70,39 @@ describe("pickLocale", () => {
   it("marks Arabic as right-to-left", () => {
     expect(isRtl("ar")).toBe(true)
     expect(isRtl("en")).toBe(false)
+  })
+})
+
+describe("the language Codeg is shown in", () => {
+  it("takes only the Shell's own languages", () => {
+    expect(supportedLocale("zh-cn")).toBe("zh-CN")
+    expect(supportedLocale("ar")).toBe("ar")
+    expect(supportedLocale("zh")).toBeNull()
+    expect(supportedLocale(null)).toBeNull()
+  })
+
+  it("reads ?hl= from a pairing link and takes it out of the address", () => {
+    const hist = { state: null, replaceState: vi.fn() }
+    const loc = { pathname: "/", search: "?hl=ja&x=1", hash: "#pair=abc" }
+    expect(takeLinkLocale(loc, hist)).toBe("ja")
+    expect(hist.replaceState).toHaveBeenCalledWith(null, "", "/?x=1#pair=abc")
+
+    const plain = { state: null, replaceState: vi.fn() }
+    expect(takeLinkLocale({ ...loc, search: "" }, plain)).toBeNull()
+    expect(plain.replaceState).not.toHaveBeenCalled()
+  })
+
+  it("remembers the language it is told to keep", () => {
+    localStorage.clear()
+    setActiveLocale("fr", false)
+    expect(storedLocale()).toBeNull()
+    expect(activeTranslator("action.cancel")).toBe(
+      translator("fr")("action.cancel")
+    )
+    setActiveLocale("ko", true)
+    expect(storedLocale()).toBe("ko")
+    expect(document.documentElement.lang).toBe("ko")
+    localStorage.clear()
   })
 })
 
