@@ -247,9 +247,16 @@ async fn handle_event_with_retry(
 /// rows out would strand them at InProgress for good. `cancelled` is already
 /// written by `manager.cancel()` (eager CAS InProgress → Cancelled at the
 /// user-cancel entry point), so it — and any future reason — writes nothing.
-pub fn turn_complete_status(stop_reason: &str) -> Option<ConversationStatus> {
+pub fn turn_complete_status(stop_reason: &str, agent_busy_ack: bool) -> Option<ConversationStatus> {
     match stop_reason {
         "end_turn" => Some(ConversationStatus::PendingReview),
+        // A BUSY-ACK is an empty EndTurn that arrived while the agent was still
+        // running a turn of its own (CodeBuddy's goal loop): the prompt was
+        // never run, so there is nothing to fail and nobody to cancel — the
+        // agent's own turn is still going and the row stays `InProgress`. A
+        // later successful `TurnComplete` (or the `Disconnected` backstop) will
+        // settle the row.
+        "empty" if agent_busy_ack => None,
         "refusal" | "max_tokens" | "max_turn_requests" | "unknown" | "empty" | "auth_required"
         | "rejected" => Some(ConversationStatus::Cancelled),
         _ => None,
@@ -268,8 +275,9 @@ pub async fn write_turn_status(
     emitter: &EventEmitter,
     conversation_id: i32,
     stop_reason: &str,
+    agent_busy_ack: bool,
 ) -> Result<(), DbError> {
-    let Some(status) = turn_complete_status(stop_reason) else {
+    let Some(status) = turn_complete_status(stop_reason, agent_busy_ack) else {
         return Ok(());
     };
     conversation_service::update_status(db_conn, conversation_id, status.clone()).await?;
@@ -305,7 +313,7 @@ async fn write_dropped_turn_status(
     use crate::db::entities::conversation;
     use sea_orm::EntityTrait;
 
-    let Some(status) = turn_complete_status(stop_reason) else {
+    let Some(status) = turn_complete_status(stop_reason, false) else {
         return Ok(());
     };
     let row = conversation::Entity::find_by_id(conversation_id)
@@ -406,6 +414,14 @@ pub async fn handle_event(
             // gap, or — common with OpenCode — a silent EndTurn that produced no
             // output), so we flip to `Cancelled` and pair the transition with an
             // `AcpEvent::Error` toast emitted upstream by `connection.rs`.
+            // EXCEPTION — the BUSY-ACK: an empty EndTurn that arrived while the
+            // agent was still running a turn of its own (CodeBuddy's goal loop
+            // does not fold an incoming prompt into the running turn; it
+            // answers it with an immediate empty EndTurn, and the REAL turn
+            // keeps going) is not a failed turn at all. The prompt path marks
+            // these via `SessionState::pending_busy_ack` before the event is
+            // emitted; the flag maps `empty` to "no write" here so the row
+            // stays `InProgress` for the still-running turn.
             // `auth_required` and `rejected` are the ones whose CONNECTION
             // survives (the agent rejected the prompt — with ACP's -32000 when
             // it wants the user to sign in, with anything else when it simply
@@ -432,17 +448,25 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, last_text, turn_error, claimed) = {
+            let (conversation_id, last_text, turn_error, claimed, agent_busy_ack) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
                 // claims again and goes on. Only a CLI run's fallback that
                 // already wrote this turn's status makes it skip.
                 let claimed = snap.claim_turn_status(envelope.seq, TurnStatusWriter::Lifecycle);
+                // Consume a BUSY-ACK flag the prompt path left for THIS event:
+                // the flag is set immediately before the empty `TurnComplete`
+                // is emitted, and this worker mailbox is the only consumer, so
+                // the pairing is 1:1. A dropped-connection path below ignores
+                // the flag on purpose — if the connection died, the agent's
+                // own turn died with it and the row must still settle.
+                let agent_busy_ack = snap.take_pending_busy_ack();
                 (
                     snap.conversation_id,
                     snap.last_assistant_text.clone(),
                     snap.last_turn_error.clone(),
                     claimed,
+                    agent_busy_ack,
                 )
             };
             // No conversation row bound (defensive — should never happen in
@@ -459,7 +483,8 @@ pub async fn handle_event(
                 return Ok(());
             }
             if claimed {
-                write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
+                write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason, agent_busy_ack)
+                    .await?;
             }
 
             // If this conversation was spawned by a delegation, resolve the
@@ -2978,6 +3003,38 @@ mod tests {
     use crate::web::event_bridge::EventEmitter;
     use std::sync::Arc;
     use tokio::sync::{mpsc, RwLock};
+
+    #[test]
+    fn turn_complete_status_maps_stop_reasons() {
+        let cases = [
+            ("end_turn", false, Some(ConversationStatus::PendingReview)),
+            // A BUSY-ACK empty turn is not a failure: the agent's own turn is
+            // still running, so the row keeps `InProgress` (no write).
+            ("empty", true, None),
+            ("empty", false, Some(ConversationStatus::Cancelled)),
+            ("refusal", true, Some(ConversationStatus::Cancelled)),
+            ("max_tokens", false, Some(ConversationStatus::Cancelled)),
+            ("unknown", false, Some(ConversationStatus::Cancelled)),
+            ("auth_required", false, Some(ConversationStatus::Cancelled)),
+            ("rejected", false, Some(ConversationStatus::Cancelled)),
+            // Success is a success even when flagged busy.
+            (
+                "end_turn",
+                true,
+                Some(ConversationStatus::PendingReview),
+            ),
+            // The user already cancelled, and anything unknown writes nothing.
+            ("cancelled", false, None),
+            ("whatever", false, None),
+        ];
+        for (reason, busy, expected) in cases {
+            assert_eq!(
+                turn_complete_status(reason, busy),
+                expected,
+                "stop_reason={reason} busy={busy}"
+            );
+        }
+    }
 
     fn fake_connection_with_state(
         id: &str,

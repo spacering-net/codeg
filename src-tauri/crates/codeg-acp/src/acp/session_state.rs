@@ -893,6 +893,16 @@ pub struct SessionState {
     /// serialized: backend-internal, like `turn_in_flight`.
     pub agent_initiated_turn: bool,
 
+    /// One-shot flag for a BUSY-ACK: an empty `EndTurn` that arrived while the
+    /// agent was still running a turn of its own (CodeBuddy's goal loop), so
+    /// the prompt was enqueued but never actually run. The prompt path in
+    /// `connection.rs` sets this right before it emits that `TurnComplete`;
+    /// the lifecycle worker consumes it on the very next `TurnComplete` for
+    /// the connection (same worker mailbox, so the pairing is guaranteed) and
+    /// leaves the row `InProgress` instead of writing `Cancelled` — the real
+    /// turn is still going. Backend-internal, like `turn_in_flight`.
+    pub pending_busy_ack: bool,
+
     /// How many `TurnComplete`s this connection has applied — the turn's
     /// IDENTITY, paired with `turn_in_flight`. `turn_in_flight` alone only says
     /// "some turn is running"; a caller that admitted itself against turn N and
@@ -1169,6 +1179,7 @@ impl SessionState {
             pending_user_message_started_at: None,
             turn_in_flight: false,
             agent_initiated_turn: false,
+            pending_busy_ack: false,
             turns_completed: 0,
             cancel_applied_for_turn: None,
             turn_file_jobs: Vec::new(),
@@ -2400,6 +2411,28 @@ impl SessionState {
         true
     }
 
+    /// Whether the agent is running a turn it started itself right now: the
+    /// agent-initiated turn (Codex `/goal`, Grok follow-ups), or any turn that
+    /// is still streaming output into a live message. The prompt path uses
+    /// this to recognize a BUSY-ACK — an empty EndTurn that means "the prompt
+    /// was never run", not "the turn died".
+    pub(crate) fn agent_turn_active(&self) -> bool {
+        self.agent_initiated_turn || self.live_message.is_some()
+    }
+
+    /// Mark the next `TurnComplete` (already in flight, emitted by the same
+    /// prompt path) as a BUSY-ACK. See [`Self::pending_busy_ack`].
+    pub(crate) fn set_pending_busy_ack(&mut self) {
+        self.pending_busy_ack = true;
+    }
+
+    /// Consume the BUSY-ACK flag. The lifecycle worker calls this in its
+    /// `TurnComplete` arm; the pairing is guaranteed by the single worker
+    /// mailbox per connection.
+    pub(crate) fn take_pending_busy_ack(&mut self) -> bool {
+        std::mem::take(&mut self.pending_busy_ack)
+    }
+
     /// A single-line "what the sub-agent is doing right now" hint, used by the
     /// delegation broker so `get_delegation_status` can prove a running child is
     /// genuinely making progress instead of returning a bare "Running.".
@@ -3503,6 +3536,36 @@ mod tests {
             "win-test".to_string(),
             None,
         )
+    }
+
+    /// The BUSY-ACK query: an agent-initiated turn OR a streaming live message
+    /// means the agent is running a turn of its own; a fresh state does not.
+    #[test]
+    fn agent_turn_active_reflects_agent_turns_and_live_messages() {
+        let mut s = fresh_state();
+        assert!(!s.agent_turn_active(), "fresh state: nothing running");
+
+        s.agent_initiated_turn = true;
+        assert!(s.agent_turn_active(), "agent-initiated turn");
+
+        let mut s = fresh_state();
+        s.ensure_live_message();
+        assert!(s.agent_turn_active(), "turn still streaming output");
+    }
+
+    /// The BUSY-ACK flag is a one-shot: set before the empty `TurnComplete` is
+    /// emitted, consumed exactly once by the lifecycle worker.
+    #[test]
+    fn pending_busy_ack_is_a_one_shot_flag() {
+        let mut s = fresh_state();
+        assert!(!s.pending_busy_ack);
+        assert!(!s.take_pending_busy_ack(), "nothing pending → false");
+
+        s.set_pending_busy_ack();
+        assert!(s.pending_busy_ack);
+        assert!(s.take_pending_busy_ack(), "first take returns the flag");
+        assert!(!s.pending_busy_ack, "consumed");
+        assert!(!s.take_pending_busy_ack(), "second take is a no-op");
     }
 
     /// `ConversationLinked` must forget the live-title skip-cache.
