@@ -716,7 +716,7 @@ impl PersonalAgentEngine {
         } else {
             let st = self.state.lock().await;
             match st.dispatch_conns.get(conn) {
-                Some(c) if c.round_since.is_some() => Some(svc::RoundGuard {
+                Some(c) if c.round_live() => Some(svc::RoundGuard {
                     dispatch_id: d.id,
                     connection_id: conn.to_string(),
                     op: c.round_op.clone(),

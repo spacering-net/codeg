@@ -389,7 +389,35 @@ pub struct DispatchConn {
     /// `UserMessage` of this round carries it, so a turn running on the
     /// session is known to be this round's — not one the owner started.
     pub round_message_id: Option<String>,
+    /// The round's turn ended while its agent still had work going (a
+    /// background shell or sub-agent, the turn Claude Code starts on its own
+    /// to read its result, a delegation): the round is held open — the
+    /// dispatch still running — until that work is done (see
+    /// [`PersonalAgentEngine::hold_round`]). `round_since` is `None` then.
+    pub hold: Option<HeldRound>,
 }
+
+/// A round held open for its agent's background work: whose wait it is, and
+/// the way to end that wait early.
+#[derive(Debug, Clone)]
+pub struct HeldRound {
+    pub id: u64,
+    pub stop: tokio_util::sync::CancellationToken,
+    /// The turns the agent ran on its own while the round was held: the
+    /// newest answer, and how the first that did not end normally ended —
+    /// the round settles that way.
+    pub later: std::sync::Arc<std::sync::Mutex<crate::acp::turn_end_hold::LaterTurns>>,
+}
+
+impl DispatchConn {
+    /// A round is on this connection: open, or held for its agent's
+    /// background work — what the round's requests and failures are of.
+    pub fn round_live(&self) -> bool {
+        self.round_since.is_some() || self.hold.is_some()
+    }
+}
+
+static NEXT_HOLD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// How a round's end found its registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,6 +429,24 @@ pub(super) enum RoundOf {
     Untracked,
     /// The round open on the connection, run for `op`.
     Open { op: Option<String> },
+}
+
+/// How a held round waits ([`crate::acp::turn_end_hold::HoldTiming`]):
+/// `None` turns holding off (`CODEG_ACP_BACKGROUND_KEEPALIVE_MAX_SECS=0`).
+/// Tests wait a few hundred milliseconds, not fifteen seconds.
+fn hold_timing() -> Option<crate::acp::turn_end_hold::HoldTiming> {
+    #[cfg(test)]
+    {
+        Some(crate::acp::turn_end_hold::HoldTiming {
+            poll: std::time::Duration::from_millis(20),
+            quiet: std::time::Duration::from_millis(150),
+            cap: std::time::Duration::from_secs(30),
+        })
+    }
+    #[cfg(not(test))]
+    {
+        crate::acp::turn_end_hold::HoldTiming::from_env()
+    }
 }
 
 /// The failure a dispatched conversation's open round told as its reply
@@ -1563,6 +1609,7 @@ impl PersonalAgentEngine {
                 round_since: None,
                 round_op: None,
                 round_message_id: None,
+                hold: None,
             },
         )
         .await;
@@ -1651,6 +1698,7 @@ impl PersonalAgentEngine {
                 round_since: Some(since),
                 round_op,
                 round_message_id: message_id,
+                hold: None,
             },
         )
         .await;
@@ -1692,6 +1740,10 @@ impl PersonalAgentEngine {
     pub(super) async fn open_round_of(&self, conn_id: &str, seq: u64) -> Option<Option<String>> {
         let st = self.state.lock().await;
         let conn = st.dispatch_conns.get(conn_id)?;
+        if conn.hold.is_some() {
+            // Held: what its agent does now is still this round's.
+            return Some(conn.round_op.clone());
+        }
         conn.round_since
             .filter(|since| seq > *since)
             .map(|_| conn.round_op.clone())
@@ -2000,9 +2052,16 @@ impl PersonalAgentEngine {
                     super::guide::TurnEnd::Continued => {}
                     super::guide::TurnEnd::EndTurn => {
                         self.guide_dropped_turn_row(id).await;
-                        self.settle_conversation_turn(id, conn_id, RoundEnd::Stop("end_turn".into()), round)
-                            .await;
+                        if !Box::pin(self.hold_round(id, conn_id, "end_turn", &round)).await {
+                            self.settle_conversation_turn(id, conn_id, RoundEnd::Stop("end_turn".into()), round)
+                                .await;
+                        }
                     }
+                    // Its agent still working after the turn: the round is
+                    // held open, its result the one the agent gives once
+                    // that work is done.
+                    super::guide::TurnEnd::Settle(None)
+                        if Box::pin(self.hold_round(id, conn_id, stop_reason, &round)).await => {}
                     super::guide::TurnEnd::Settle(owed) => {
                         self.settle_conversation_turn(id, conn_id, RoundEnd::Stop(stop_reason.clone()), round)
                             .await;
@@ -2015,6 +2074,17 @@ impl PersonalAgentEngine {
                 }
                 super::guide::release_slot(conn_id, &slot, &held).await;
             }
+            // A turn the agent ran on its own while its round is held (the
+            // one that reads its background work's result): its answer, and
+            // how it ended, are the round's.
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::AgentInitiated,
+                stop_reason,
+                ..
+            } => {
+                // On the heap: this match's future is awaited deep in others.
+                Box::pin(self.held_turn_ended(&env.connection_id, stop_reason)).await;
+            }
             AcpEvent::SessionFailure { record } if record.echoed_in_reply => {
                 // Only the open round's: `session/load` replays a resumed
                 // conversation's still-active records of earlier rounds.
@@ -2024,11 +2094,9 @@ impl PersonalAgentEngine {
                 // Written under the engine's lock that the round is read
                 // under, so no settle can close the round in between.
                 let st = self.state.lock().await;
-                let in_round = st
-                    .dispatch_conns
-                    .get(&env.connection_id)
-                    .and_then(|c| c.round_since)
-                    .is_some_and(|since| env.seq > since);
+                let in_round = st.dispatch_conns.get(&env.connection_id).is_some_and(|c| {
+                    c.hold.is_some() || c.round_since.is_some_and(|since| env.seq > since)
+                });
                 if in_round {
                     set_round_failure(&env.connection_id, Some(text));
                 }
@@ -2122,15 +2190,39 @@ impl PersonalAgentEngine {
         end: RoundEnd,
         round: RoundOf,
     ) {
+        self.settle_conversation_round(id, conn_id, end, round, None).await
+    }
+
+    /// Settle round `round` of dispatch `id` on `conn_id` as a turn that
+    /// ended normally (`end_turn`).
+    pub(super) async fn settle_turn_ended(self: &std::sync::Arc<Self>, id: i32, conn_id: &str, round: RoundOf) {
+        self.settle_conversation_turn(id, conn_id, RoundEnd::Stop("end_turn".into()), round)
+            .await
+    }
+
+    /// [`Self::settle_conversation_turn`], with the answer the round ended
+    /// on when it is not the session's last turn's (a held round's: what the
+    /// agent wrote once its background work was done).
+    async fn settle_conversation_round(
+        self: &std::sync::Arc<Self>,
+        id: i32,
+        conn_id: &str,
+        end: RoundEnd,
+        round: RoundOf,
+        reply: Option<String>,
+    ) {
         // Whichever way the end was seen — its completion, the backstop, the
         // connection gone — a round that told a failure as its reply failed.
         let end = end.told(round_failure(conn_id));
         let Some(round_op) = self.round_op_of(id, conn_id, round).await else {
             return;
         };
-        let full = match self.manager.get_state(conn_id).await {
-            Some(state) => state.read().await.last_assistant_text.clone(),
-            None => None,
+        let full = match reply {
+            Some(reply) => Some(reply),
+            None => match self.manager.get_state(conn_id).await {
+                Some(state) => state.read().await.last_assistant_text.clone(),
+                None => None,
+            },
         };
         // A check's verdict comes last, past what an excerpt keeps (7.5,
         // 10.3).
@@ -2164,6 +2256,161 @@ impl PersonalAgentEngine {
         }
         // The slot is free: the next queued one may start.
         self.kick_queue();
+    }
+
+    /// Hold round `round` of dispatch `id` open when its turn on `conn_id`
+    /// ended (`stop_reason`) with its agent still working — a background
+    /// shell or sub-agent it started, the turn Claude Code starts on its own
+    /// to read their result, a delegation (`acp::turn_end_hold`, as the work
+    /// tasks and automations hold theirs). The dispatch stays running — in
+    /// the assistant's hand, its slot taken — and its result is the answer
+    /// the agent gives once that work is done, not the "I'll report when it
+    /// finishes" its turn ended on. Settling at once would hand the
+    /// assistant that sentence as the work's result, and the result itself,
+    /// written in a turn the agent started on its own, would reach nobody.
+    /// `true` when held; the round is settled from the hold's waiter then.
+    pub(super) async fn hold_round(
+        self: &std::sync::Arc<Self>,
+        id: i32,
+        conn_id: &str,
+        stop_reason: &str,
+        round: &RoundOf,
+    ) -> bool {
+        let RoundOf::Open { op } = round else {
+            return false;
+        };
+        let Some(timing) = hold_timing() else {
+            return false;
+        };
+        let Some(probe) =
+            crate::acp::turn_end_hold::should_hold(&self.manager, conn_id, stop_reason).await
+        else {
+            return false;
+        };
+        let hold = HeldRound {
+            id: NEXT_HOLD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            stop: tokio_util::sync::CancellationToken::new(),
+            later: Default::default(),
+        };
+        {
+            let mut st = self.state.lock().await;
+            let Some(conn) = st
+                .dispatch_conns
+                .get_mut(conn_id)
+                .filter(|c| c.id == id && &c.round_op == op && c.round_since.is_none())
+            else {
+                return false;
+            };
+            conn.hold = Some(hold.clone());
+        }
+        tracing::info!(target: "codeg_lib::personal_agent::dispatch",
+            "[personal_agent] dispatch d{id}: its turn ended with work still going ({}); \
+             holding the round until it finishes",
+            probe.running.join(", ")
+        );
+        let since = probe.turn_ended_at();
+        let engine = self.clone();
+        let conn_id = conn_id.to_string();
+        tokio::spawn(async move {
+            let result = crate::acp::turn_end_hold::wait_until_settled(
+                &engine.manager,
+                &conn_id,
+                timing,
+                &hold.stop,
+            )
+            .await;
+            engine.end_hold(&conn_id, hold.id, &result, since).await;
+        });
+        true
+    }
+
+    /// Hold `hold_id` on `conn_id` is over: the round settles as its turn
+    /// ended (`end_turn`) — or as a turn the agent ran on its own meanwhile
+    /// did, when that one did not end normally — on the newest answer the
+    /// agent gave since. Under
+    /// the session's guide slot, as a turn's end is handled: a guidance that
+    /// took the hold first (sending its words as the next turn) leaves
+    /// nothing to settle here — nor does a stop, a lost connection or a
+    /// take-over, which settle the round their own way. A hand-over (its
+    /// assistant deleted) moved the route, hold and all, to the primary.
+    async fn end_hold(
+        self: &std::sync::Arc<Self>,
+        conn_id: &str,
+        hold_id: u64,
+        result: &crate::acp::turn_end_hold::HoldResult,
+        since: chrono::DateTime<Utc>,
+    ) {
+        let (slot, held) = super::guide::hold_slot(conn_id).await;
+        let mut owner = None;
+        {
+            // Looked up with the routes still: a hand-over moves the route
+            // from one engine to the other under this lock.
+            let _routes = ROUTES.lock().await;
+            if let Some(taken) = self.take_hold(conn_id, Some(hold_id)).await {
+                owner = Some((self.clone(), taken));
+            } else if let Some(host) = self.host_ref() {
+                let primary = host.primary();
+                if !std::sync::Arc::ptr_eq(&primary, self) {
+                    if let Some(taken) = primary.take_hold(conn_id, Some(hold_id)).await {
+                        owner = Some((primary, taken));
+                    }
+                }
+            }
+        }
+        if let Some((engine, (id, op, hold))) = owner {
+            let later = std::mem::take(&mut *hold.later.lock().unwrap_or_else(|e| e.into_inner()));
+            let stop_reason = later.ended.clone().unwrap_or_else(|| "end_turn".into());
+            tracing::info!(target: "codeg_lib::personal_agent::dispatch",
+                "[personal_agent] dispatch d{id}: the hold on its round ended: {} ({stop_reason})",
+                result.outcome.as_str()
+            );
+            let reply = result.latest_reply(since, &later);
+            engine
+                .settle_conversation_round(
+                    id,
+                    conn_id,
+                    RoundEnd::Stop(stop_reason),
+                    RoundOf::Open { op },
+                    reply,
+                )
+                .await;
+        }
+        super::guide::release_slot(conn_id, &slot, &held).await;
+    }
+
+    /// A turn the agent ran on its own ended (`stop_reason`) on `conn_id`:
+    /// noted on the hold of its round, if held — ending the wait when it did
+    /// not end normally.
+    async fn held_turn_ended(&self, conn_id: &str, stop_reason: &str) {
+        let reply = crate::acp::turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
+        let st = self.state.lock().await;
+        if let Some(hold) = st.dispatch_conns.get(conn_id).and_then(|c| c.hold.as_ref()) {
+            if hold.later.lock().unwrap_or_else(|e| e.into_inner()).record(stop_reason, reply) {
+                hold.stop.cancel();
+            }
+        }
+    }
+
+    /// Take the hold on `conn_id`'s round (`hold_id`'s only, when given),
+    /// ending its wait: the dispatch, the operation of the held round, and
+    /// the hold.
+    pub(super) async fn take_hold(
+        &self,
+        conn_id: &str,
+        hold_id: Option<u64>,
+    ) -> Option<(i32, Option<String>, HeldRound)> {
+        let mut st = self.state.lock().await;
+        let conn = st.dispatch_conns.get_mut(conn_id)?;
+        if !conn
+            .hold
+            .as_ref()
+            .is_some_and(|h| hold_id.is_none_or(|id| h.id == id))
+        {
+            return None;
+        }
+        let hold = conn.hold.take()?;
+        hold.stop.cancel();
+        Some((conn.id, conn.round_op.clone(), hold))
     }
 
     /// The operation round `round` on `conn_id` of dispatch `id` ran for:

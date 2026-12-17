@@ -521,6 +521,9 @@ impl PersonalAgentEngine {
             (DispatchMode::Task, _, _) => {}
             _ => {
                 if let Some(conn) = d.connection_id.as_deref() {
+                    // A round held for its agent's background work waits
+                    // no longer: the stop settled it.
+                    let _ = self.take_hold(conn, None).await;
                     // Stopping only the turn would leave its delegated
                     // sub-agents running (an interrupt is not a stop); this
                     // stop is.

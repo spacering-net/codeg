@@ -271,3 +271,122 @@ async fn a_turn_the_owner_started_is_never_stopped_for_guidance() {
         }
     }
 }
+
+/// A background shell's row in the connection's async-task table, as
+/// claude-agent-acp publishes it.
+fn background_shell(state: &str, spawned: bool) -> AcpEvent {
+    let delta: crate::acp::types::AsyncTaskDelta = serde_json::from_value(json!({
+        "task_id": "b1",
+        "spawned": spawned,
+        "name": "shell b1",
+        "task_type": "shell",
+        "description": "run the test suite",
+        "state": state,
+    }))
+    .unwrap();
+    AcpEvent::AsyncTask { delta }
+}
+
+/// Dispatch `id` once it left `Running`, waiting up to a few seconds.
+async fn settled(engine: &PersonalAgentEngine, id: i32) -> crate::db::entities::personal_agent_dispatch::Model {
+    for _ in 0..250 {
+        let d = dispatch_state(engine, id).await;
+        if d.state != DispatchState::Running {
+            return d;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("dispatch d{id} never settled");
+}
+
+/// The work's turn ends on "I'll report when the tests finish" with its
+/// background shell still running: the round is held — the work still in its
+/// assistant's hand — and settles once that shell is done, on the answer the
+/// agent gave after reading its result, not on that sentence.
+#[tokio::test]
+async fn a_round_whose_agent_still_works_settles_once_its_background_work_is_done() {
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, _round) = running_round(&engine, &tmp, "g-held").await;
+    let turns = dispatch_state(&engine, id).await.turns;
+    emit(&engine, &st, "g-held", background_shell("running", true), false).await;
+    st.write().await.last_assistant_text = Some("Started the tests; I'll report when they finish.".into());
+    emit(&engine, &st, "g-held", turn_complete("end_turn"), true).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Running, "held while the shell runs");
+    assert_eq!(d.turns, turns);
+    assert_eq!(d.result_excerpt, None);
+
+    // The shell finishes; the agent reads its result in a turn of its own.
+    emit(&engine, &st, "g-held", background_shell("completed", false), false).await;
+    st.write().await.last_background_reply =
+        Some((chrono::Utc::now(), "All 214 tests pass.".into()));
+    let d = settled(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Completed);
+    assert_eq!(d.turns, turns + 1);
+    assert_eq!(d.result_excerpt.as_deref(), Some("All 214 tests pass."));
+}
+
+/// Guidance for a held round: no turn runs to stop, so it goes out as the
+/// next turn at once — and the hold it ended settles nothing afterwards.
+#[tokio::test]
+async fn guidance_for_a_held_round_goes_out_as_its_next_turn() {
+    let (engine, tmp) = configured().await;
+    let (id, mut rx, st, round) = running_round(&engine, &tmp, "g-held2").await;
+    emit(&engine, &st, "g-held2", background_shell("running", true), false).await;
+    emit(&engine, &st, "g-held2", turn_complete("end_turn"), true).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+
+    owner_turn(&engine, "pa-g-held2b").await;
+    let out = spawn_followup(&engine, id, "run the linter too").await.unwrap();
+    assert!(out.ok, "{}", out.text);
+    let (text, _, message_id, _) = take_followup(&mut rx);
+    assert!(text.starts_with(PA_GUIDE_HEAD), "{text}");
+    assert!(text.contains("run the linter too"), "{text}");
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Running);
+    assert_ne!(d.round_op_id.as_deref(), Some(round.as_str()));
+    assert_eq!(d.round_op_id, message_id);
+
+    // The shell the held round waited on finishes: the guidance's round,
+    // whose turn has not ended, is not settled by the hold it ended.
+    emit(&engine, &st, "g-held2", background_shell("completed", false), false).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+}
+
+/// What the agent asks while its round is held — a permission its own
+/// result-reading turn needs — is the round's: the work waits on input, as
+/// it would mid-turn, instead of the request being left alone.
+#[tokio::test]
+async fn a_request_raised_while_the_round_is_held_is_the_rounds() {
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, _round) = running_round(&engine, &tmp, "g-held3").await;
+    emit(&engine, &st, "g-held3", background_shell("running", true), false).await;
+    emit(&engine, &st, "g-held3", turn_complete("end_turn"), true).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+
+    emit(&engine, &st, "g-held3", permission("p-held"), true).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::WaitingInput);
+}
+
+/// The turn the agent runs on its own to read its result ends otherwise than
+/// normally: the held round settles as that turn ended, not as done.
+#[tokio::test]
+async fn a_held_round_whose_own_turn_failed_does_not_settle_as_done() {
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, _round) = running_round(&engine, &tmp, "g-held4").await;
+    emit(&engine, &st, "g-held4", background_shell("running", true), false).await;
+    emit(&engine, &st, "g-held4", turn_complete("end_turn"), true).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+
+    let mut own = turn_complete("max_tokens");
+    if let AcpEvent::TurnComplete { origin, .. } = &mut own {
+        *origin = crate::acp::types::TurnCompletionOrigin::AgentInitiated;
+    }
+    emit(&engine, &st, "g-held4", own, true).await;
+    let d = settled(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Failed);
+    assert!(d.error.as_deref().unwrap_or("").contains("max_tokens"), "{:?}", d.error);
+}
