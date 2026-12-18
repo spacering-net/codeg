@@ -41,6 +41,7 @@ import { readClipboardFiles } from "@/lib/clipboard-files"
 import {
   hasFileTreeDragType,
   readFileTreeDragPayload,
+  type FileTreeDragPayload,
 } from "@/lib/file-tree-dnd"
 import type { KnownInvocations } from "@/lib/invocation-token"
 import { isDesktop, openFileDialog } from "@/lib/platform"
@@ -158,11 +159,11 @@ export interface ComposerAttachments {
        *  (see `buildEmbeddedReferenceUri`). */
       ref?: string
     }>,
-    opts?: { atCaret?: boolean }
+    opts?: { atCaret?: boolean; kind?: "file" | "dir" }
   ) => void
   appendResourceAttachments: (
     paths: string[],
-    opts?: { atCaret?: boolean }
+    opts?: { atCaret?: boolean; kind?: "file" | "dir" }
   ) => void
   appendFileRangeAttachment: (
     path: string,
@@ -186,9 +187,14 @@ export interface ComposerAttachments {
   }
   handlePickFiles: () => Promise<void>
   handleUploadLocalFiles: () => Promise<void>
+  /** Attach whole folders by path. Local desktop only, like `handlePickFiles`. */
+  handlePickFolders: () => Promise<void>
   handleServerFilesSelected: (paths: string[]) => void
   serverFilePickerOpen: boolean
   setServerFilePickerOpen: (open: boolean) => void
+  handleServerFolderSelected: (path: string) => void
+  serverFolderPickerOpen: boolean
+  setServerFolderPickerOpen: (open: boolean) => void
 
   /** Replay a stored `PromptInputBlock[]` into this composer: prose + file
    *  badges inline, images into the strip, bytes-bearing resources re-registered
@@ -258,6 +264,7 @@ export function useComposerAttachments({
   const lastDomDropAtRef = useRef(0)
   const disabledRef = useRef(disabled)
   const [serverFilePickerOpen, setServerFilePickerOpen] = useState(false)
+  const [serverFolderPickerOpen, setServerFolderPickerOpen] = useState(false)
   // Read when a restore runs rather than closed over: `hydrateFromBlocks`
   // keeps one identity for the composer's lifetime (its hydration effects
   // re-run whenever it changes), and the names follow the app's language.
@@ -322,7 +329,7 @@ export function useComposerAttachments({
         realBlock?: PromptInputBlock
         ref?: string
       }>,
-      opts: { atCaret?: boolean } = {}
+      opts: { atCaret?: boolean; kind?: "file" | "dir" } = {}
     ) => {
       if (items.length === 0) return
       const editor = editorRef.current?.getEditor()
@@ -350,7 +357,7 @@ export function useComposerAttachments({
             id: refUri,
             label: item.name,
             uri: refUri,
-            meta: { fileKind: "file" },
+            meta: { fileKind: opts.kind ?? "file" },
           })
           .insertContent(" ")
         inserted++
@@ -368,7 +375,7 @@ export function useComposerAttachments({
         mimeType: string | null
         dedupeKey: string
       }>,
-      opts: { atCaret?: boolean } = {}
+      opts: { atCaret?: boolean; kind?: "file" | "dir" } = {}
     ) => {
       // `file://` links the agent can read directly become inline file badges
       // (uri used as-is); a non-fetchable `data:` link keeps its real block out
@@ -397,7 +404,10 @@ export function useComposerAttachments({
   )
 
   const appendResourceAttachments = useCallback(
-    (paths: string[], opts: { atCaret?: boolean } = {}) => {
+    (
+      paths: string[],
+      opts: { atCaret?: boolean; kind?: "file" | "dir" } = {}
+    ) => {
       const normalized = paths
         .filter(
           (path): path is string => typeof path === "string" && path.length > 0
@@ -1072,9 +1082,12 @@ export function useComposerAttachments({
   // the user released (native-textarea feel). Shared by the editor-level drop
   // (`onDropFiles`) and the container-chrome drop (`handleContainerDrop`).
   const insertTreeDropAtPoint = useCallback(
-    (absPath: string, clientX: number, clientY: number) => {
+    (entry: FileTreeDragPayload, clientX: number, clientY: number) => {
       editorRef.current?.focusAtCoords(clientX, clientY)
-      appendResourceAttachments([absPath], { atCaret: true })
+      appendResourceAttachments([entry.absPath], {
+        atCaret: true,
+        kind: entry.kind,
+      })
     },
     [appendResourceAttachments, editorRef]
   )
@@ -1097,7 +1110,7 @@ export function useComposerAttachments({
       // drop doesn't reliably emit `dragleave`. Clear it here so the overlay
       // can't get stuck covering the composer.
       setDragActiveIfChanged(false)
-      insertTreeDropAtPoint(payload.absPath, event.clientX, event.clientY)
+      insertTreeDropAtPoint(payload, event.clientX, event.clientY)
       return true
     },
     [disabled, insertTreeDropAtPoint, setDragActiveIfChanged]
@@ -1146,7 +1159,7 @@ export function useComposerAttachments({
       // surface is handled first by `handleEditorDrop`) becomes an inline file
       // reference at the drop point.
       if (treePayload) {
-        insertTreeDropAtPoint(treePayload.absPath, event.clientX, event.clientY)
+        insertTreeDropAtPoint(treePayload, event.clientX, event.clientY)
         return
       }
       const files = Array.from(event.dataTransfer.files ?? [])
@@ -1319,6 +1332,28 @@ export function useComposerAttachments({
     }
   }, [appendResourceAttachments, beginIntake, defaultPath, disabled, logLabel])
 
+  const handlePickFolders = useCallback(async () => {
+    if (disabled) return
+    const settle = beginIntake()
+    try {
+      const selected = await openFileDialog({
+        multiple: true,
+        directory: true,
+        defaultPath: defaultPath ?? undefined,
+      })
+      if (!selected) return
+      const picked = Array.isArray(selected) ? selected : [selected]
+      appendResourceAttachments(
+        picked.filter((item): item is string => !!item),
+        { kind: "dir" }
+      )
+    } catch (error) {
+      console.error(`[${logLabel}] pick folders failed:`, error)
+    } finally {
+      settle()
+    }
+  }, [appendResourceAttachments, beginIntake, defaultPath, disabled, logLabel])
+
   const handleUploadLocalFiles = useCallback(async () => {
     if (disabled) return
     // Open a hidden <input type="file"> to grab File objects (browsers and
@@ -1344,6 +1379,14 @@ export function useComposerAttachments({
     (paths: string[]) => {
       if (paths.length === 0) return
       appendResourceAttachments(paths)
+    },
+    [appendResourceAttachments]
+  )
+
+  const handleServerFolderSelected = useCallback(
+    (path: string) => {
+      if (!path) return
+      appendResourceAttachments([path], { kind: "dir" })
     },
     [appendResourceAttachments]
   )
@@ -1522,10 +1565,14 @@ export function useComposerAttachments({
       onDrop: handleContainerDrop,
     },
     handlePickFiles,
+    handlePickFolders,
     handleUploadLocalFiles,
     handleServerFilesSelected,
     serverFilePickerOpen,
     setServerFilePickerOpen,
+    handleServerFolderSelected,
+    serverFolderPickerOpen,
+    setServerFolderPickerOpen,
     hydrateFromBlocks,
     removeAttachment,
     clearAttachments,

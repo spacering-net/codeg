@@ -896,6 +896,7 @@ function RenderNode({
     emitAttachFileToSession({
       tabId: activeSessionTabId,
       path: absolutePath,
+      kind: "dir",
     })
   }
 
@@ -2028,6 +2029,7 @@ export function FileTreeTab() {
         emitAttachFileToSession({
           tabId: zone.tabId,
           path: joinFsPath(rootPath, src.relPath),
+          kind: src.kind,
         })
       }
     },

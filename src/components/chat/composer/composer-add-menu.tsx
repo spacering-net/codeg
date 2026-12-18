@@ -13,6 +13,7 @@ import {
   Command,
   FileStack,
   FlaskConical,
+  FolderPlus,
   FolderSearch,
   Lock,
   MessageSquarePlus,
@@ -64,8 +65,10 @@ export interface ComposerAddMenuProps {
     ComposerAttachments,
     | "showNativePaperclip"
     | "handlePickFiles"
+    | "handlePickFolders"
     | "handleUploadLocalFiles"
     | "setServerFilePickerOpen"
+    | "setServerFolderPickerOpen"
   > | null
   /** Quick messages and the skill families. Omitted with `attachOnly`. */
   shortcuts?: ComposerShortcuts | null
@@ -163,19 +166,34 @@ export function ComposerAddMenu({
       <DropdownMenuContent side="top" align="start" className="min-w-56 w-auto">
         {attachments ? (
           attachments.showNativePaperclip ? (
-            <DropdownMenuItem
-              onClick={() => {
-                attachments.handlePickFiles().catch((error) => {
-                  console.error(
-                    "[ComposerAddMenu] pick files from menu failed:",
-                    error
-                  )
-                })
-              }}
-            >
-              <Paperclip className="size-4" />
-              {t("attachFiles")}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                onClick={() => {
+                  attachments.handlePickFiles().catch((error) => {
+                    console.error(
+                      "[ComposerAddMenu] pick files from menu failed:",
+                      error
+                    )
+                  })
+                }}
+              >
+                <Paperclip className="size-4" />
+                {t("attachFiles")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  attachments.handlePickFolders().catch((error) => {
+                    console.error(
+                      "[ComposerAddMenu] pick folders from menu failed:",
+                      error
+                    )
+                  })
+                }}
+              >
+                <FolderPlus className="size-4" />
+                {t("attachFolders")}
+              </DropdownMenuItem>
+            </>
           ) : (
             <>
               <DropdownMenuItem
@@ -196,6 +214,12 @@ export function ComposerAddMenu({
               >
                 <FolderSearch className="size-4" />
                 {t("attachServerFile")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => attachments.setServerFolderPickerOpen(true)}
+              >
+                <FolderPlus className="size-4" />
+                {t("attachServerFolder")}
               </DropdownMenuItem>
             </>
           )
