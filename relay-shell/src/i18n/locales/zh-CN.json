@@ -89,5 +89,16 @@
   "error.wrongHost.title": "这个链接属于另一台电脑",
   "error.wrongHost.body": "这个页面地址属于另一台电脑，和配对链接不符。请扫码，或直接打开电脑上显示的链接。",
   "error.hostIdentity.title": "无法确认电脑身份",
-  "error.hostIdentity.body": "电脑没能证明自己就是配对链接里的那台，配对已中止，没有保存任何内容。请确认二维码来自你自己的电脑，再重新扫码。"
+  "error.hostIdentity.body": "电脑没能证明自己就是配对链接里的那台，配对已中止，没有保存任何内容。请确认二维码来自你自己的电脑，再重新扫码。",
+  "action.keepBoth": "保留并添加到列表",
+  "action.replaceHost": "替换 {host}",
+  "action.switchComputer": "切换电脑",
+  "action.addComputer": "添加新电脑",
+  "action.removeComputer": "移除",
+  "action.close": "关闭",
+  "replace.keepNote": "保留后可在同一个主屏幕应用里随时切换电脑。请仅添加你自己的电脑：它们共享当前站点的浏览器存储。",
+  "switcher.title": "我的电脑",
+  "switcher.current": "当前连接",
+  "chooser.title": "选择要连接的电脑",
+  "chooser.body": "选择你要连接哪台已配对的电脑。"
 }

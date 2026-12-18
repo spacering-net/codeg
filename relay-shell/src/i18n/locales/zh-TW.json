@@ -89,5 +89,16 @@
   "error.wrongHost.title": "這個連結屬於另一台電腦",
   "error.wrongHost.body": "這個頁面位址屬於另一台電腦，和配對連結不符。請掃描 QR 碼，或直接開啟電腦上顯示的連結。",
   "error.hostIdentity.title": "無法確認電腦身分",
-  "error.hostIdentity.body": "電腦沒能證明自己就是配對連結裡的那台，配對已中止，沒有儲存任何內容。請確認 QR 碼來自你自己的電腦，再重新掃描。"
+  "error.hostIdentity.body": "電腦沒能證明自己就是配對連結裡的那台，配對已中止，沒有儲存任何內容。請確認 QR 碼來自你自己的電腦，再重新掃描。",
+  "action.keepBoth": "保留並加入清單",
+  "action.replaceHost": "取代 {host}",
+  "action.switchComputer": "切換電腦",
+  "action.addComputer": "新增電腦",
+  "action.removeComputer": "移除",
+  "action.close": "關閉",
+  "replace.keepNote": "保留後可在同一個主畫面應用程式中隨時切換電腦。請僅加入你自己的電腦：它們共用此網站的瀏覽器儲存空間。",
+  "switcher.title": "我的電腦",
+  "switcher.current": "目前連線",
+  "chooser.title": "選擇要連線的電腦",
+  "chooser.body": "選擇你要連線哪台已配對的電腦。"
 }

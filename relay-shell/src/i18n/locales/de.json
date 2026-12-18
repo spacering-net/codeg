@@ -89,5 +89,16 @@
   "error.wrongHost.title": "Dieser Link gehört zu einem anderen Computer",
   "error.wrongHost.body": "Diese Seitenadresse gehört zu einem anderen Computer als der Kopplungslink. Scanne den QR-Code oder öffne direkt den Link, der auf deinem Computer angezeigt wird.",
   "error.hostIdentity.title": "Computer konnte nicht überprüft werden",
-  "error.hostIdentity.body": "Der Computer konnte nicht nachweisen, dass er der aus dem Kopplungslink ist. Die Kopplung wurde abgebrochen, und nichts wurde gespeichert. Stelle sicher, dass der QR-Code von deinem eigenen Computer stammt, und scanne ihn dann erneut."
+  "error.hostIdentity.body": "Der Computer konnte nicht nachweisen, dass er der aus dem Kopplungslink ist. Die Kopplung wurde abgebrochen, und nichts wurde gespeichert. Stelle sicher, dass der QR-Code von deinem eigenen Computer stammt, und scanne ihn dann erneut.",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }

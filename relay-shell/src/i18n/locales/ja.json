@@ -89,5 +89,16 @@
   "error.wrongHost.title": "このリンクは別のコンピューター用です",
   "error.wrongHost.body": "このページのアドレスは、ペアリングリンクとは別のコンピューターのものです。QR コードを読み取るか、コンピューターに表示されたリンクを直接開いてください。",
   "error.hostIdentity.title": "コンピューターを確認できませんでした",
-  "error.hostIdentity.body": "コンピューターがペアリングリンクのコンピューターであることを証明できなかったため、ペアリングを中止しました。何も保存されていません。QR コードが自分のコンピューターのものか確認してから、もう一度読み取ってください。"
+  "error.hostIdentity.body": "コンピューターがペアリングリンクのコンピューターであることを証明できなかったため、ペアリングを中止しました。何も保存されていません。QR コードが自分のコンピューターのものか確認してから、もう一度読み取ってください。",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }

@@ -89,5 +89,16 @@
   "error.wrongHost.title": "This link is for another computer",
   "error.wrongHost.body": "This page address belongs to a different computer than the pairing link. Scan the QR code or open the link shown on your computer directly.",
   "error.hostIdentity.title": "Couldn't verify the computer",
-  "error.hostIdentity.body": "The computer couldn't prove it is the one in the pairing link, so pairing stopped and nothing was saved. Make sure the QR code comes from your own computer, then scan it again."
+  "error.hostIdentity.body": "The computer couldn't prove it is the one in the pairing link, so pairing stopped and nothing was saved. Make sure the QR code comes from your own computer, then scan it again.",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }
