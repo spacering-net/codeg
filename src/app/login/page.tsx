@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { workspacePathAfterLogin } from "@/lib/harness-link"
+import { homeRoute, replaceInto } from "@/lib/mobile-ui"
 import { withSrnResultAfterLogin } from "@/lib/srn-account/web-result"
 import { isDesktop } from "@/lib/platform"
 import {
@@ -44,7 +45,8 @@ export default function LoginPage() {
     if (isDesktop()) return
     let cancelled = false
     void probeProxyAuthentication().then((result) => {
-      if (!cancelled && result === "proxy") router.replace(afterLogin())
+      if (!cancelled && result === "proxy")
+        replaceInto(afterLogin(), router.replace)
     })
     return () => {
       cancelled = true
@@ -53,7 +55,7 @@ export default function LoginPage() {
 
   // Desktop users skip login entirely
   if (isDesktop()) {
-    router.replace("/workspace")
+    replaceInto(homeRoute(), router.replace)
     return null
   }
 
@@ -75,7 +77,7 @@ export default function LoginPage() {
 
       if (res.ok) {
         localStorage.setItem("codeg_token", token)
-        router.replace(afterLogin())
+        replaceInto(afterLogin(), router.replace)
       } else if (
         res.status === 401 &&
         unauthorizedSource(res.headers.get("www-authenticate")) === "proxy"

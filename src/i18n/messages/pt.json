@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "Executando",
       "runningCountBadge": "{count, plural, one {# sessão em execução} other {# sessões em execução}}",
       "statusCancelledBadge": "Cancelado",
+      "unread": "Não lido",
       "awaitingCountBadge": "{count, plural, one {# sessão espera por você} other {# sessões esperam por você}}",
       "statusAwaiting": {
         "permission": "Espera sua permissão",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "Salvo nas configurações do usuário",
         "changeScopeProject": "Salvo nas configurações do projeto",
         "changeScopeProjectLocal": "Salvo nas configurações locais do projeto",
-        "changeScopePersistent": "Salvo permanentemente"
+        "changeScopePersistent": "Salvo permanentemente",
+        "respondFailed": "A resposta não foi enviada. Tente novamente."
       },
       "questionDialog": {
         "title": "O agente está fazendo uma pergunta",
         "placeholder": "Digite sua resposta...",
-        "send": "Enviar"
+        "send": "Enviar",
+        "sendFailed": "A resposta não foi enviada. Ela foi mantida aqui; tente novamente."
       },
       "messageBranch": {
         "previousBranchAria": "Branch anterior",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "Plano proposto",
         "planning": "A planear…"
+      },
+      "blockingCard": {
+        "expand": "Expandir",
+        "collapse": "Recolher"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "Caixa",
+      "sessions": "Sessões",
+      "assistant": "Assistente",
+      "tasks": "Tarefas",
+      "me": "Eu"
+    },
+    "tabBar": "Navegação principal",
+    "back": "Voltar",
+    "linkNotFound": "Conversa vinculada não encontrada",
+    "offer": {
+      "text": "Usando um celular? A versão móvel se adapta melhor.",
+      "switch": "Alternar",
+      "dismiss": "Fechar"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "Precisa de você",
+        "running": "Em execução",
+        "cancelled": "Cancelado",
+        "done": "Concluído"
+      },
+      "empty": "Nada precisa de você agora",
+      "loadFailed": "Não foi possível carregar a caixa de entrada",
+      "retry": "Tentar novamente",
+      "untitled": "Sessão sem título",
+      "unread": "Não lido",
+      "more": "Mais ações",
+      "blocking": {
+        "permission": "Permissão",
+        "question": "Pergunta",
+        "plan": "Aprovar plano",
+        "other": "Aguardando você"
+      },
+      "running": "Em execução",
+      "cancelled": "Cancelado",
+      "done": "Concluído",
+      "morePending": "+{count} mais",
+      "children": "{count, plural, one {# subtarefa} other {# subtarefas}}",
+      "open": "Abrir",
+      "markRead": "Marcar como lido",
+      "markReadFailed": "Não foi possível marcar como lido",
+      "delete": "Excluir",
+      "deleteTitle": "Excluir esta sessão?",
+      "deleteText": "A sessão e suas mensagens serão excluídas.",
+      "deleteFailed": "Não foi possível excluir a sessão",
+      "cancel": "Cancelar"
+    },
+    "conversation": {
+      "newTitle": "Nova conversa",
+      "untitled": "Conversa sem título",
+      "chat": "Chat",
+      "files": "Arquivos e alterações",
+      "more": "Mais ações",
+      "newConversation": "Nova conversa",
+      "rename": "Renomear",
+      "renameTitle": "Renomear conversa",
+      "renameFailed": "Não foi possível renomear a conversa",
+      "save": "Salvar",
+      "cancel": "Cancelar",
+      "pin": "Fixar",
+      "unpin": "Desafixar",
+      "delete": "Excluir",
+      "deleteTitle": "Excluir esta conversa?",
+      "deleteText": "A conversa e suas mensagens serão excluídas.",
+      "deleteFailed": "Não foi possível excluir a conversa",
+      "notFound": "Esta conversa não existe mais",
+      "folderNotFound": "Essa pasta não está no espaço de trabalho"
+    },
+    "files": {
+      "title": "Arquivos e alterações"
+    },
+    "me": {
+      "machine": "Máquina",
+      "thisMachine": "Esta máquina",
+      "current": "Atual",
+      "addMachine": "Adicionar outra máquina",
+      "addMachineHint": "Disponível quando o Relay for lançado",
+      "comingSoon": "Em breve",
+      "workbench": "Bancada",
+      "extensions": "Extensões",
+      "status": "Status dos serviços",
+      "projects": "Projetos",
+      "system": "Sistema",
+      "switchToDesktop": "Mudar para a interface de desktop",
+      "switchToDesktopHint": "Para tablets ou o layout completo"
+    }
   }
 }

@@ -117,7 +117,13 @@ export function TasksPageTitle() {
  * every mutation is fire-and-refetch — the engine's `task://changed` nudges
  * keep all clients converged.
  */
-export function TasksPage() {
+export function TasksPage({
+  onOpenSettings,
+}: {
+  /** Where the settings open instead of the dialog (with the board's folder
+   *  scope, `null` for all folders): the phone UI's own screen (plan S5). */
+  onOpenSettings?: (folderId: number | null) => void
+} = {}) {
   const t = useTranslations("Tasks")
   const { tasks, loading, refetch, viewMode } = useTasksView()
   const folders = useAppWorkspaceStore((s) => s.folders)
@@ -266,8 +272,16 @@ export function TasksPage() {
   // The settings entry lives in the chrome strip (TasksPageTitle), a separate
   // tree branch — it asks this page (which owns the dialog + folder scope) to
   // open via a window event.
+  const settingsTarget = useRef({ onOpenSettings, folderFilter })
   useEffect(() => {
-    const open = () => setSettingsOpen(true)
+    settingsTarget.current = { onOpenSettings, folderFilter }
+  })
+  useEffect(() => {
+    const open = () => {
+      const target = settingsTarget.current
+      if (target.onOpenSettings) target.onOpenSettings(target.folderFilter)
+      else setSettingsOpen(true)
+    }
     window.addEventListener(OPEN_TASK_SETTINGS_EVENT, open)
     return () => window.removeEventListener(OPEN_TASK_SETTINGS_EVENT, open)
   }, [])

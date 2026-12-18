@@ -52,7 +52,6 @@ import {
   trackConversationView,
 } from "@/stores/tab-store"
 import { computeRects, leafIds } from "@/lib/tab-group-layout"
-import { useTaskContext } from "@/contexts/task-context"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
 import { buildQuotedMarkdown } from "@/lib/message-quote"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
@@ -85,6 +84,7 @@ import { TileScrollContainer } from "@/components/conversations/tile-scroll-cont
 import { stableTabViewOrder } from "@/lib/tab-view-order"
 import { GroupSplitHandle } from "@/components/conversations/group-split-handle"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import { ConversationReadMarker } from "@/components/conversations/conversation-read-marker"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Popover,
@@ -112,11 +112,9 @@ import {
   createChatConversation,
   createChatDir,
   createConversation,
-  getFolderConversation,
   openSettingsWindow,
   type PromptRewindTarget,
 } from "@/lib/api"
-import { isWindowedDetail } from "@/lib/turn-window"
 import {
   flushRetryDelayMs,
   isConnectionReady,
@@ -201,13 +199,8 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
-import {
-  exportAsHtml,
-  exportAsImage,
-  exportAsMarkdown,
-  ExportTooLongError,
-} from "@/lib/export-conversation"
-import { useExportLabels } from "@/lib/use-export-labels"
+import { reportTabQueuedWork } from "@/lib/tab-queued-work"
+import { useConversationExport } from "./use-conversation-export"
 import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
@@ -420,7 +413,7 @@ export function UserTurnExtensionNotes({
   )
 }
 
-const ConversationTabView = memo(function ConversationTabView({
+export const ConversationTabView = memo(function ConversationTabView({
   tabId,
   conversationId,
   agentType,
@@ -940,6 +933,16 @@ const ConversationTabView = memo(function ConversationTabView({
     startEditing: mqStartEditing,
     cancelEditing: mqCancelEditing,
   } = messageQueue
+  // Told outside React, so a host that closes tabs on its own (the phone's
+  // kept-open few) leaves this one open while messages wait in its queue —
+  // or one is on its way out: a send (a dequeued head among them) holds
+  // "awaiting_persist" until it is in or has bounced back into the queue,
+  // and the bounce needs this view to land in.
+  const sendInFlight = runtimeSyncState === "awaiting_persist"
+  useEffect(() => {
+    reportTabQueuedWork(tabId, msgQueue.length + (sendInFlight ? 1 : 0))
+  }, [tabId, msgQueue.length, sendInFlight])
+  useEffect(() => () => reportTabQueuedWork(tabId, 0), [tabId])
   const connStatusRef = useRef(connStatus)
   useEffect(() => {
     connStatusRef.current = connStatus
@@ -2302,9 +2305,19 @@ const ConversationTabView = memo(function ConversationTabView({
     [effectiveModes, isDraftForDefaults, selectedAgent]
   )
 
+  // Resolves once the answer went out or was put back in the queue (it is
+  // there to edit), rejects when nothing went: not connected, no connection
+  // to send on, or the send failed (toasted by the lifecycle hook, an
+  // extension's refusal included). The question card waits on it — the
+  // answer stays in its box until it resolves, and a rejection shows there.
+  // Settled once, after the send: `lifecycleSend` never rejects and reports
+  // through its callbacks, which only note the failure.
   const handleAnswerQuestion = useCallback(
-    (answer: string) => {
-      if (connStatus !== "connected") return
+    async (answer: string): Promise<void> => {
+      if (connStatus !== "connected") {
+        throw new Error("not connected")
+      }
+      let failed = false
       const optimisticTurn: MessageTurn = {
         id: `optimistic-${randomUUID()}`,
         role: "user",
@@ -2322,10 +2335,16 @@ const ConversationTabView = memo(function ConversationTabView({
       )
       setSendSignal((prev) => prev + 1)
       setSyncState(effectiveConversationId, "awaiting_persist")
-      lifecycleSend(draft, null, {
+      // Pinned to the row like the composer's send (`handleSend`), so the
+      // backend adopts it whatever state the connection's link is in.
+      const persistedId = dbConvIdRef.current
+      await lifecycleSend(draft, null, {
+        ...(persistedId ? { folderId, conversationId: persistedId } : {}),
         clientMessageId: optimisticTurn.id,
         // Rejected because a turn was already in flight — roll back the
-        // optimistic turn and re-queue so it isn't stranded or lost.
+        // optimistic turn and re-queue so it isn't stranded or lost. (Held
+        // by the backend instead: no `onRerouted`, so that takes this path
+        // too.)
         onTurnInProgress: () => {
           lastFlushBounceAtRef.current = Date.now()
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
@@ -2336,14 +2355,18 @@ const ConversationTabView = memo(function ConversationTabView({
           mqEnqueue(draft, null)
         },
         // Nothing went out (no connection): noted, as on the composer path.
-        onNotSent: () =>
-          markOptimisticUnsent(effectiveConversationId, optimisticTurn.id),
+        onNotSent: () => {
+          failed = true
+          markOptimisticUnsent(effectiveConversationId, optimisticTurn.id)
+        },
         // Any other failure: settle the optimistic state (the lifecycle hook
         // already toasted). No re-queue — deterministic failures would loop.
         onSendFailed: () => {
+          failed = true
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         },
       })
+      if (failed) throw new Error("answer not sent")
     },
     [
       markOptimisticUnsent,
@@ -2352,6 +2375,7 @@ const ConversationTabView = memo(function ConversationTabView({
       mqEnqueue,
       connStatus,
       effectiveConversationId,
+      folderId,
       lifecycleSend,
       setSyncState,
     ]
@@ -3512,11 +3536,8 @@ export function ConversationDetailPanel() {
     return { workingDir, folderId: activeTab.folderId }
   }, [tabs, activeTabId, folder?.path])
   const { disconnectIfIdle } = useAcpActions()
-  const { addTask, updateTask } = useTaskContext()
   const [reloadByTabId, setReloadByTabId] = useState<Record<string, number>>({})
   const [detailsOpen, setDetailsOpen] = useState(false)
-
-  const exportLabels = useExportLabels()
 
   // Release the old connection as soon as a preview tab is replaced (the next
   // single-click in the sidebar takes its slot) instead of waiting for a sweep.
@@ -3663,76 +3684,11 @@ export function ConversationDetailPanel() {
     conversations
   )
 
-  const getExportData = useCallback(async () => {
-    if (!activeConversationTab?.conversationId) return null
-    const session = getRuntimeSession(activeConversationTab.conversationId)
-    if (!session?.detail) return null
-    let detail = session.detail
-    // The loaded detail may be a tail WINDOW (paginated loading); an export
-    // must cover the whole transcript, so fetch the legacy full response on
-    // demand. The window is full when it starts at offset 0.
-    if (isWindowedDetail(detail) && detail.turns_offset > 0) {
-      detail = await getFolderConversation(
-        session.dbConversationId ?? activeConversationTab.conversationId
-      )
-    }
-    return {
-      summary: detail.summary,
-      turns: detail.turns,
-      sessionStats: detail.session_stats,
-      labels: exportLabels,
-    }
-  }, [activeConversationTab, exportLabels])
-
-  const handleExportMarkdown = useCallback(async () => {
-    try {
-      const data = await getExportData()
-      if (!data) return
-      const result = await exportAsMarkdown(data)
-      if (result === "saved") toast.success(t("exportSuccess"))
-      // "cancelled": user dismissed the Save dialog — stay silent,
-      // matching the downloadImage / workspace-download conventions.
-    } catch (err) {
-      toast.error(t("exportFailed"))
-      console.error("[ConversationDetailPanel] export markdown:", err)
-    }
-  }, [getExportData, t])
-
-  const handleExportHtml = useCallback(async () => {
-    try {
-      const data = await getExportData()
-      if (!data) return
-      const result = await exportAsHtml(data)
-      if (result === "saved") toast.success(t("exportSuccess"))
-    } catch (err) {
-      toast.error(t("exportFailed"))
-      console.error("[ConversationDetailPanel] export html:", err)
-    }
-  }, [getExportData, t])
-
-  const handleExportImage = useCallback(async () => {
-    const taskId = `export-image-${Date.now()}`
-    addTask(taskId, t("exportImage"))
-    updateTask(taskId, { status: "running" })
-    try {
-      const data = await getExportData()
-      if (!data) {
-        updateTask(taskId, { status: "completed" })
-        return
-      }
-      const result = await exportAsImage(data)
-      updateTask(taskId, { status: "completed" })
-      if (result === "saved") toast.success(t("exportSuccess"))
-    } catch (err) {
-      updateTask(taskId, { status: "failed" })
-      if (err instanceof ExportTooLongError) {
-        toast.error(t("exportImageTooLong"))
-      } else {
-        toast.error(t("exportFailed"))
-      }
-      console.error("[ConversationDetailPanel] export image:", err)
-    }
-  }, [getExportData, t, addTask, updateTask])
+  const {
+    exportMarkdown: handleExportMarkdown,
+    exportHtml: handleExportHtml,
+    exportImage: handleExportImage,
+  } = useConversationExport(activeConversationTab?.conversationId ?? null)
 
   // Ensure no-tab state is immediately bridged to a real new-conversation tab.
   useEffect(() => {
@@ -3908,6 +3864,9 @@ export function ConversationDetailPanel() {
             covered workspace stays hidden. */}
         <OverlayHostHiddenProvider hidden={!visible}>
           {view}
+          {visible && tab.conversationId != null ? (
+            <ConversationReadMarker conversationId={tab.conversationId} />
+          ) : null}
         </OverlayHostHiddenProvider>
       </div>
     )

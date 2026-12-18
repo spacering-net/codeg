@@ -68,3 +68,12 @@ export function composerEditableMinHeight(
   if (hasStripAbove) return "min-h-0"
   return (tall ? COMPOSER_SIZING.tall : COMPOSER_SIZING.compact).editable
 }
+
+/**
+ * The editor's ceiling in the open box: the 15rem the box itself was capped
+ * at before it moved onto `ComposerFrame`, less the action row and the
+ * border. On the editor rather than the box because the frame eases to its
+ * grid's height — a cap on the box would clip the text instead of scrolling
+ * it — and never more than 40% of a short (phone) screen.
+ */
+export const COMPOSER_EDITOR_MAX_HEIGHT = "max-h-[min(12.375rem,40dvh)]"

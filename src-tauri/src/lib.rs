@@ -61,6 +61,7 @@ pub use codeg_core::office_watch;
 pub use codeg_acp::parsers;
 pub use codeg_base::paths;
 pub use codeg_personal_agent::personal_agent;
+pub mod inbox_sessions;
 pub mod pet_sessions;
 pub mod pet_state_mapper;
 pub mod pets;
@@ -1242,6 +1243,30 @@ mod tauri_app {
                     );
                 }
 
+                // The inbox's aggregator (`inbox://changed`), for every
+                // client's phone UI — a browser on the desktop's web service
+                // too.
+                {
+                    let bus = app
+                        .state::<std::sync::Arc<crate::acp::InternalEventBus>>()
+                        .inner()
+                        .clone();
+                    let broadcaster = app
+                        .state::<std::sync::Arc<web::event_bridge::WebEventBroadcaster>>()
+                        .inner()
+                        .clone();
+                    let emitter = web::event_bridge::EventEmitter::from_app(app.handle());
+                    let manager = app.state::<ConnectionManager>().inner().clone_ref();
+                    let db_conn = app.state::<db::AppDatabase>().conn.clone();
+                    tauri::async_runtime::spawn(crate::inbox_sessions::inbox_subscriber_task(
+                        bus,
+                        broadcaster,
+                        emitter,
+                        manager,
+                        db_conn,
+                    ));
+                }
+
                 // Delegation broker + UDS listener. Built from the managed
                 // ConnectionManager + DB so spawn / depth-lookup work against
                 // live state. Managed alongside the existing per-resource
@@ -1422,6 +1447,13 @@ mod tauri_app {
                     });
                     broker
                 };
+
+                // Broadcast every turn's end, so each client sees the
+                // conversation turn unread. Before anything can end a turn.
+                crate::commands::conversations::install_turn_end_broadcast(
+                    web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<db::AppDatabase>().conn.clone(),
+                );
 
                 // Spawn the LifecycleSubscriber: persists cross-connection DB state
                 // (currently `external_id` on conversation rows when SessionStarted fires)

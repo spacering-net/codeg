@@ -166,12 +166,38 @@ export function TaskSettingsDialog({
   )
 }
 
+/**
+ * The same settings as a page of their own (plan seam S5): the phone UI's
+ * pushed screen, whose header carries the title. The scope starts on
+ * `folderId` (`null`: the global defaults); saving or cancelling calls
+ * `onClose`.
+ */
+export function TaskSettingsPage({
+  folderId,
+  onClose,
+}: {
+  folderId: number | null
+  onClose: () => void
+}) {
+  return (
+    <TaskSettingsScoped
+      initialFolderId={folderId}
+      onClose={onClose}
+      variant="page"
+    />
+  )
+}
+
+type TaskSettingsVariant = "dialog" | "page"
+
 function TaskSettingsScoped({
   initialFolderId,
   onClose,
+  variant = "dialog",
 }: {
   initialFolderId: number | null
   onClose: () => void
+  variant?: TaskSettingsVariant
 }) {
   // Mounted fresh per dialog open, so the scope re-seeds from the board's
   // selection every time; switching remounts the body wholesale (clean load).
@@ -182,6 +208,7 @@ function TaskSettingsScoped({
       folderId={scope}
       onScopeChange={setScope}
       onClose={onClose}
+      variant={variant}
     />
   )
 }
@@ -190,11 +217,16 @@ function TaskSettingsBody({
   folderId,
   onScopeChange,
   onClose,
+  variant,
 }: {
   /** `GLOBAL_SCOPE` (0) edits the global-defaults row. */
   folderId: number
   onScopeChange: (folderId: number) => void
   onClose: () => void
+  /** In a dialog (its header and footer), or a page: the title is the
+   *  page's, the description a line above the settings, and the buttons a
+   *  bar at the bottom. */
+  variant: TaskSettingsVariant
 }) {
   const t = useTranslations("Tasks")
   const folders = useAppWorkspaceStore((s) => s.folders)
@@ -367,22 +399,37 @@ function TaskSettingsBody({
     }
   }
 
+  // Keyed off the scope, not off whether the folder resolves: a folder that
+  // left the workspace while the dialog was open still owns the row `save`
+  // writes to, so calling that "global defaults" would name the wrong scope.
+  // It falls back to the id, like the picker.
+  const description = isGlobal
+    ? t("settingsScopeGlobalHint")
+    : t("settingsDescription", {
+        folder: folder?.name ?? `#${folderId}`,
+      })
+  const page = variant === "page"
+  const buttons = (
+    <>
+      <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+        {t("cancel")}
+      </Button>
+      <Button type="button" onClick={save} disabled={saving || loaded == null}>
+        {t("save")}
+      </Button>
+    </>
+  )
+
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>{t("settingsTitle")}</DialogTitle>
-        <DialogDescription>
-          {/* Keyed off the scope, not off whether the folder resolves: a folder
-              that left the workspace while the dialog was open still owns the
-              row `save` writes to, so calling that "global defaults" would name
-              the wrong scope. It falls back to the id, like the picker. */}
-          {isGlobal
-            ? t("settingsScopeGlobalHint")
-            : t("settingsDescription", {
-                folder: folder?.name ?? `#${folderId}`,
-              })}
-        </DialogDescription>
-      </DialogHeader>
+      {page ? (
+        <p className="text-sm text-muted-foreground">{description}</p>
+      ) : (
+        <DialogHeader>
+          <DialogTitle>{t("settingsTitle")}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+      )}
 
       <div className="flex flex-col gap-3">
         {/* Which settings row is on screen — chrome, not a setting. Left
@@ -800,23 +847,14 @@ function TaskSettingsBody({
         ) : null}
       </div>
 
-      <DialogFooter>
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={onClose}
-          disabled={saving}
-        >
-          {t("cancel")}
-        </Button>
-        <Button
-          type="button"
-          onClick={save}
-          disabled={saving || loaded == null}
-        >
-          {t("save")}
-        </Button>
-      </DialogFooter>
+      {page ? (
+        // Kept in view at the bottom of the page's scroll.
+        <div className="sticky bottom-0 -mx-4 flex justify-end gap-2 border-t border-border/60 bg-background px-4 py-3">
+          {buttons}
+        </div>
+      ) : (
+        <DialogFooter>{buttons}</DialogFooter>
+      )}
     </>
   )
 }

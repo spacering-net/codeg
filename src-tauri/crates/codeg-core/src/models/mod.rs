@@ -7,6 +7,7 @@ pub mod chat_channel;
 pub mod conversation;
 pub mod folder;
 pub use codeg_history::models::message;
+pub mod inbox;
 pub mod model_provider;
 pub mod personal_agent;
 pub mod personal_agent_bots;

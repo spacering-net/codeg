@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "執行中",
       "runningCountBadge": "{count} 個會話進行中",
       "statusCancelledBadge": "已取消",
+      "unread": "未讀",
       "awaitingCountBadge": "{count, plural, other {# 個會話在等你}}",
       "statusAwaiting": {
         "permission": "待你授權",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "儲存至使用者設定",
         "changeScopeProject": "儲存至專案設定",
         "changeScopeProjectLocal": "儲存至本機專案設定",
-        "changeScopePersistent": "永久儲存"
+        "changeScopePersistent": "永久儲存",
+        "respondFailed": "沒有回應成功，請重試。"
       },
       "questionDialog": {
         "title": "代理正在提問",
         "placeholder": "輸入你的回答...",
-        "send": "傳送"
+        "send": "傳送",
+        "sendFailed": "回答沒有送出，已保留在這裡，請重試。"
       },
       "messageBranch": {
         "previousBranchAria": "上一個分支",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "計劃提案",
         "planning": "規劃中…"
+      },
+      "blockingCard": {
+        "expand": "展開",
+        "collapse": "收合"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "收件匣",
+      "sessions": "會話",
+      "assistant": "助理",
+      "tasks": "任務",
+      "me": "我的"
+    },
+    "tabBar": "主導覽",
+    "back": "返回",
+    "linkNotFound": "找不到連結指向的會話",
+    "offer": {
+      "text": "正在用手機？手機版介面更合適。",
+      "switch": "切換",
+      "dismiss": "關閉"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "需要你處理",
+        "running": "執行中",
+        "cancelled": "已取消",
+        "done": "已完成"
+      },
+      "empty": "目前沒有需要你處理的事",
+      "loadFailed": "收件匣載入失敗",
+      "retry": "重試",
+      "untitled": "未命名工作階段",
+      "unread": "未讀",
+      "more": "更多操作",
+      "blocking": {
+        "permission": "請求權限",
+        "question": "等待回答",
+        "plan": "等待核准計畫",
+        "other": "等待你處理"
+      },
+      "running": "執行中",
+      "cancelled": "已取消",
+      "done": "已完成",
+      "morePending": "還有 {count} 項",
+      "children": "{count} 個子任務",
+      "open": "開啟",
+      "markRead": "標為已讀",
+      "markReadFailed": "標為已讀失敗",
+      "delete": "刪除",
+      "deleteTitle": "刪除這個工作階段？",
+      "deleteText": "工作階段及其訊息將被刪除。",
+      "deleteFailed": "刪除工作階段失敗",
+      "cancel": "取消"
+    },
+    "conversation": {
+      "newTitle": "新工作階段",
+      "untitled": "未命名工作階段",
+      "chat": "對話",
+      "files": "檔案與變更",
+      "more": "更多操作",
+      "newConversation": "新增工作階段",
+      "rename": "重新命名",
+      "renameTitle": "重新命名工作階段",
+      "renameFailed": "重新命名工作階段失敗",
+      "save": "儲存",
+      "cancel": "取消",
+      "pin": "置頂",
+      "unpin": "取消置頂",
+      "delete": "刪除",
+      "deleteTitle": "刪除這個工作階段？",
+      "deleteText": "工作階段及其訊息將被刪除。",
+      "deleteFailed": "刪除工作階段失敗",
+      "notFound": "這個工作階段已經不存在了",
+      "folderNotFound": "工作區中沒有這個資料夾"
+    },
+    "files": {
+      "title": "檔案與變更"
+    },
+    "me": {
+      "machine": "機器",
+      "thisMachine": "這台機器",
+      "current": "目前",
+      "addMachine": "新增其他機器",
+      "addMachineHint": "Relay 上線後開放",
+      "comingSoon": "即將推出",
+      "workbench": "工作台",
+      "extensions": "擴充功能",
+      "status": "服務狀態",
+      "projects": "專案",
+      "system": "系統",
+      "switchToDesktop": "切換到桌面版介面",
+      "switchToDesktopHint": "平板或想用完整版面時"
+    }
   }
 }

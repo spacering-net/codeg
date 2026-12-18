@@ -1,0 +1,351 @@
+"use client"
+
+import {
+  useEffect,
+  useSyncExternalStore,
+  type ComponentType,
+  type ReactNode,
+} from "react"
+import {
+  ChartNoAxesColumn,
+  ChevronRight,
+  DraftingCompass,
+  FolderGit2,
+  FolderOpenDot,
+  Gauge,
+  LayoutTemplate,
+  Map as MapIcon,
+  Monitor,
+  Puzzle,
+  QrCode,
+  Rocket,
+  Settings,
+  Smartphone,
+  Zap,
+} from "lucide-react"
+import { useTranslations } from "next-intl"
+
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import {
+  ExtensionNavBadge,
+  useExtensionNavRows,
+  useOpenExtensionPage,
+} from "@/components/extensions/nav-rows"
+import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
+import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
+import { CommandDropdown } from "@/components/layout/command-dropdown"
+import {
+  QuickActionsDialogs,
+  useQuickActions,
+} from "@/components/layout/quick-actions-menu"
+import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
+import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
+import { SrnAccountCard } from "@/components/layout/status-bar-srn"
+import { StatusBarStats } from "@/components/layout/status-bar-stats"
+import { StatusBarTasks } from "@/components/layout/status-bar-tasks"
+import { StatusBarUpdate } from "@/components/layout/status-bar-update"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { useHarnessView } from "@/contexts/harness-view-context"
+import { useAutomationsView } from "@/contexts/automations-view-context"
+import { DESKTOP_UI_PATH, goToUi, writeUiModePref } from "@/lib/mobile-ui"
+import { cn } from "@/lib/utils"
+
+import type { MobilePageRoute } from "../mobile-location"
+import { useMobileNavigator } from "../mobile-navigator"
+import { MobileTopBar } from "../mobile-top-bar"
+
+/** Where the phone's settings open: the settings pages, told to lead back
+ *  here (plan §2.4, seam S8). A full load, as every move between the UIs. */
+export const MOBILE_SETTINGS_HREF = "/settings/appearance?from=mobile"
+
+const noSubscribe = () => () => {}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="px-4 pt-5">
+      <h2 className="px-1 pb-1.5 text-xs font-medium text-muted-foreground">
+        {title}
+      </h2>
+      <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
+        {children}
+      </div>
+    </section>
+  )
+}
+
+function Row({
+  icon: Icon,
+  iconNode,
+  label,
+  hint,
+  trailing,
+  onClick,
+  disabled = false,
+}: {
+  icon?: ComponentType<{ className?: string }>
+  iconNode?: ReactNode
+  label: ReactNode
+  hint?: ReactNode
+  trailing?: ReactNode
+  onClick?: () => void
+  disabled?: boolean
+}) {
+  const body = (
+    <>
+      <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+        {iconNode ?? (Icon ? <Icon className="size-5" /> : null)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm">{label}</span>
+        {hint ? (
+          <span className="block truncate text-xs text-muted-foreground">
+            {hint}
+          </span>
+        ) : null}
+      </span>
+      {trailing}
+      {onClick ? (
+        <ChevronRight
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+        />
+      ) : null}
+    </>
+  )
+  const className = cn(
+    "flex min-h-12 w-full items-center gap-3 border-b border-border/50 px-4 py-2.5 text-start last:border-b-0",
+    disabled && "opacity-60"
+  )
+  return onClick ? (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(className, "hover:bg-muted/60 active:bg-muted/60")}
+    >
+      {body}
+    </button>
+  ) : (
+    <div className={className}>{body}</div>
+  )
+}
+
+function Tag({ children }: { children: ReactNode }) {
+  return (
+    <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
+      {children}
+    </span>
+  )
+}
+
+function ExtensionRows() {
+  const rows = useExtensionNavRows()
+  if (rows.length === 0) return null
+  return <ExtensionSection rows={rows} />
+}
+
+// The page opener needs the workspace shell: only once there are rows.
+function ExtensionSection({
+  rows,
+}: {
+  rows: ReturnType<typeof useExtensionNavRows>
+}) {
+  const t = useTranslations("Mobile.me")
+  const open = useOpenExtensionPage()
+  return (
+    <Section title={t("extensions")}>
+      {rows.map((row) => (
+        <Row
+          key={row.key}
+          iconNode={
+            <ExtensionIcon
+              icon={row.icon}
+              extension={row.extension}
+              fallback={Puzzle}
+              className="size-5"
+            />
+          }
+          label={row.title}
+          hint={row.hint}
+          trailing={
+            row.badge ? (
+              <ExtensionNavBadge
+                count={row.badge.count}
+                tone={row.badge.tone}
+              />
+            ) : null
+          }
+          onClick={() => open(row.key)}
+        />
+      ))}
+    </Section>
+  )
+}
+
+/**
+ * The fifth tab (plan §6.6): the account, this machine, the workbench's
+ * pages, the extensions' pages, how the services are, the project actions,
+ * settings and the way back to the desktop layout. Everything here opens
+ * what the desktop has — its pages pushed as screens, its status items and
+ * their popovers, its dialogs.
+ */
+export function MobileMeScreen() {
+  const t = useTranslations("Mobile")
+  const tMe = useTranslations("Mobile.me")
+  const tSidebar = useTranslations("Folder.sidebar")
+  const tFolder = useTranslations("Folder.folderNameDropdown")
+  const tTokens = useTranslations("TokenUsage")
+  const tLimits = useTranslations("UsageLimits")
+  const tSettings = useTranslations("SettingsShell")
+  const nav = useMobileNavigator()
+  const quick = useQuickActions()
+  const { updatesCount: harnessUpdates } = useHarnessView()
+  const { unseenFailures } = useAutomationsView()
+  // Kept, hidden, behind another tab or a pushed screen: the menus and
+  // popovers below portal to the page's body, where hiding this tab does not
+  // reach — so they go while it is hidden (the account and the status items
+  // are mounted again, closed, when it is back), and its dialogs close.
+  const hidden = useOverlayHostHidden()
+  const { setFolderDialogOpen, setCloneOpen } = quick
+  useEffect(() => {
+    if (!hidden) return
+    setFolderDialogOpen(false)
+    setCloneOpen(false)
+  }, [hidden, setFolderDialogOpen, setCloneOpen])
+  const host = useSyncExternalStore(
+    noSubscribe,
+    () => window.location.host,
+    () => ""
+  )
+
+  const page = (route: MobilePageRoute) => () =>
+    nav.push({ v: "page", route, ext: null })
+
+  return (
+    <>
+      <MobileTopBar title={t("tabs.me")} />
+      <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+        <div className="min-h-[4.375rem] px-4 pt-4">
+          {hidden ? null : <SrnAccountCard />}
+        </div>
+
+        <Section title={tMe("machine")}>
+          <Row
+            icon={Monitor}
+            label={tMe("thisMachine")}
+            hint={host || undefined}
+            trailing={<Tag>{tMe("current")}</Tag>}
+          />
+          <Row
+            icon={QrCode}
+            label={tMe("addMachine")}
+            hint={tMe("addMachineHint")}
+            trailing={<Tag>{tMe("comingSoon")}</Tag>}
+            disabled
+          />
+        </Section>
+
+        <Section title={tMe("workbench")}>
+          <Row
+            icon={LayoutTemplate}
+            label={tSidebar("forge")}
+            onClick={page("forge")}
+          />
+          <Row
+            icon={Zap}
+            label={tSidebar("automations")}
+            trailing={
+              unseenFailures > 0 ? (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive/15 px-1.5 text-2xs font-medium text-destructive">
+                  {unseenFailures}
+                </span>
+              ) : null
+            }
+            onClick={page("automations")}
+          />
+          <Row
+            icon={MapIcon}
+            label={tSidebar("canvas")}
+            onClick={page("canvas")}
+          />
+          <Row
+            icon={DraftingCompass}
+            label={tSidebar("harness")}
+            hint={tSidebar("harnessHint")}
+            trailing={
+              harnessUpdates > 0 ? (
+                <HarnessUpdatesBadge count={harnessUpdates} />
+              ) : null
+            }
+            onClick={page("harness")}
+          />
+          <Row
+            icon={ChartNoAxesColumn}
+            label={tTokens("title")}
+            onClick={page("tokenUsage")}
+          />
+          <Row
+            icon={Gauge}
+            label={tLimits("tabLimits")}
+            onClick={page("usageLimits")}
+          />
+        </Section>
+
+        <ExtensionRows />
+
+        <Section title={tMe("status")}>
+          {/* The status bar's own items, each with its popover: the phone
+              layout of the workspace shows the same row. */}
+          <div className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-xs text-muted-foreground">
+            {hidden ? null : (
+              <>
+                <StatusBarStats />
+                <StatusBarTasks />
+                <StatusBarExtensions compact />
+                <StatusBarUpdate />
+                <CommandDropdown />
+                <StatusBarMcp />
+                <StatusBarAlerts />
+              </>
+            )}
+          </div>
+        </Section>
+
+        <Section title={tMe("projects")}>
+          <Row
+            icon={FolderOpenDot}
+            label={tFolder("openFolder")}
+            onClick={() => quick.setFolderDialogOpen(true)}
+          />
+          <Row
+            icon={FolderGit2}
+            label={tFolder("cloneRepository")}
+            onClick={() => quick.setCloneOpen(true)}
+          />
+          <Row
+            icon={Rocket}
+            label={tFolder("projectBoot")}
+            onClick={quick.handleProjectBoot}
+          />
+        </Section>
+
+        <Section title={tMe("system")}>
+          <Row
+            icon={Settings}
+            label={tSettings("title")}
+            onClick={() => goToUi(MOBILE_SETTINGS_HREF)}
+          />
+          <Row
+            icon={Smartphone}
+            label={tMe("switchToDesktop")}
+            hint={tMe("switchToDesktopHint")}
+            onClick={() => {
+              writeUiModePref("desktop")
+              goToUi(DESKTOP_UI_PATH)
+            }}
+          />
+        </Section>
+      </div>
+      <QuickActionsDialogs actions={quick} />
+    </>
+  )
+}

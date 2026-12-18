@@ -81,6 +81,14 @@ pub struct DbConversationSummary {
     /// folder group. Serialized as `null` when absent so the frontend's
     /// `pinned_at: string | null` always sees the field.
     pub pinned_at: Option<DateTime<Utc>>,
+    /// Mirror of `conversation.turn_ended_at`: when the latest turn ended,
+    /// Unix milliseconds. With `read_through_at` it decides [`is_unread`];
+    /// the client reports this value back as what it saw. Always serialized
+    /// (`null` before any turn ended).
+    pub turn_ended_at: Option<i64>,
+    /// Mirror of `conversation.read_through_at`: the read watermark. Always
+    /// serialized.
+    pub read_through_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,6 +124,26 @@ pub struct DbConversationSummary {
     /// the wire when empty, so the frontend reads an absent field as "no tags".
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tag_ids: Vec<i32>,
+}
+
+/// Whether a turn ended that the user has not seen: a turn end is on record
+/// and the read watermark is unset or behind it. A conversation from before
+/// read state has no turn end on record, so it reads as read. The frontend's
+/// `isUnread` (`src/lib/conversation-read.ts`) is the same rule, held to the
+/// same table of cases.
+pub fn is_unread(turn_ended_at: Option<i64>, read_through_at: Option<i64>) -> bool {
+    match (turn_ended_at, read_through_at) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(ended), Some(read)) => read < ended,
+    }
+}
+
+impl DbConversationSummary {
+    /// [`is_unread`] of this row.
+    pub fn unread(&self) -> bool {
+        is_unread(self.turn_ended_at, self.read_through_at)
+    }
 }
 
 /// A conversation tag as the UI sees it. `folder_id` is the scope: `None` for
@@ -382,4 +410,30 @@ pub struct ImportSelectedResult {
     pub folders: Vec<ImportFolderOutcome>,
     /// Human-readable per-folder failure messages, capped by the command.
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod read_state_tests {
+    use super::is_unread;
+
+    /// Shared with `src/lib/conversation-read.test.ts`: the same cases, the
+    /// same answers.
+    #[test]
+    fn is_unread_matches_the_shared_table() {
+        let cases: &[(Option<i64>, Option<i64>, bool)] = &[
+            (None, None, false),
+            (None, Some(5), false),
+            (Some(5), None, true),
+            (Some(5), Some(4), true),
+            (Some(5), Some(5), false),
+            (Some(5), Some(6), false),
+        ];
+        for &(turn_ended_at, read_through_at, unread) in cases {
+            assert_eq!(
+                is_unread(turn_ended_at, read_through_at),
+                unread,
+                "{turn_ended_at:?} / {read_through_at:?}"
+            );
+        }
+    }
 }

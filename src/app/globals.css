@@ -3763,6 +3763,31 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   pointer-events: none;
 }
 
+/* The conversation box folded to one line (`codeg-composer-line`, set by
+   MessageInput while it is left empty without the focus): the one line of
+   placeholder stands the buttons' 2rem high, starts where the text will, and
+   is cut short with an ellipsis rather than wrapping under the buttons. */
+.codeg-composer-line .codeg-composer-scroll {
+  padding-block: 0;
+  padding-inline: 0.25rem 0;
+  overflow: hidden;
+}
+.codeg-composer-line .ProseMirror {
+  line-height: 2rem;
+}
+.codeg-composer-line .ProseMirror p.is-editor-empty:first-child {
+  position: relative;
+}
+.codeg-composer-line .ProseMirror p.is-editor-empty:first-child::before {
+  position: absolute;
+  inset-inline: 0;
+  float: none;
+  height: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Inline reference badges (atom node view). */
 .codeg-composer .codeg-reference {
   cursor: default;

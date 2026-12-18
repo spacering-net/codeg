@@ -200,6 +200,7 @@ import type {
   WorktreeResolution,
   GitWorktreeRemoval,
   DbConversationSummary,
+  InboxSummary,
   MoveConversationsResult,
   ImportResult,
   ImportSelectedResult,
@@ -4963,6 +4964,24 @@ export async function updateConversationPinned(
   return getTransport().call("update_conversation_pinned", {
     conversationId,
     pinned,
+  })
+}
+
+/** The user saw the turn that ended at `seenTurnEndedAt` (the summary's
+ *  `turn_ended_at` as shown): move the read watermark up to it. A late or
+ *  repeated report is a no-op; a move is broadcast as a `read` change. */
+/** The phone UI's inbox, as `inbox://changed` publishes it. */
+export async function getInboxSummary(): Promise<InboxSummary> {
+  return getTransport().call("get_inbox_summary")
+}
+
+export async function markConversationRead(
+  conversationId: number,
+  seenTurnEndedAt: number
+): Promise<void> {
+  return getTransport().call("mark_conversation_read", {
+    conversationId,
+    seenTurnEndedAt,
   })
 }
 

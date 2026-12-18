@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "실행 중",
       "runningCountBadge": "{count}개 세션 실행 중",
       "statusCancelledBadge": "취소됨",
+      "unread": "읽지 않음",
       "awaitingCountBadge": "{count, plural, other {#개 세션이 답변을 기다리는 중}}",
       "statusAwaiting": {
         "permission": "권한 대기",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "사용자 설정에 저장",
         "changeScopeProject": "프로젝트 설정에 저장",
         "changeScopeProjectLocal": "로컬 프로젝트 설정에 저장",
-        "changeScopePersistent": "영구 저장"
+        "changeScopePersistent": "영구 저장",
+        "respondFailed": "응답하지 못했습니다. 다시 시도하세요."
       },
       "questionDialog": {
         "title": "에이전트가 질문하고 있습니다",
         "placeholder": "답변을 입력하세요...",
-        "send": "전송"
+        "send": "전송",
+        "sendFailed": "답변을 보내지 못했습니다. 내용은 그대로 두었으니 다시 시도하세요."
       },
       "messageBranch": {
         "previousBranchAria": "이전 브랜치",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "제안된 계획",
         "planning": "계획 중…"
+      },
+      "blockingCard": {
+        "expand": "펼치기",
+        "collapse": "접기"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "받은함",
+      "sessions": "대화",
+      "assistant": "어시스턴트",
+      "tasks": "작업",
+      "me": "내 정보"
+    },
+    "tabBar": "기본 탐색",
+    "back": "뒤로",
+    "linkNotFound": "링크된 대화를 찾을 수 없습니다",
+    "offer": {
+      "text": "휴대폰을 사용 중이신가요? 모바일 화면이 더 잘 맞습니다.",
+      "switch": "전환",
+      "dismiss": "닫기"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "처리 필요",
+        "running": "실행 중",
+        "cancelled": "취소됨",
+        "done": "완료"
+      },
+      "empty": "지금 처리할 일이 없습니다",
+      "loadFailed": "받은 편지함을 불러오지 못했습니다",
+      "retry": "다시 시도",
+      "untitled": "제목 없는 세션",
+      "unread": "읽지 않음",
+      "more": "더 보기",
+      "blocking": {
+        "permission": "권한 요청",
+        "question": "답변 대기",
+        "plan": "계획 승인 대기",
+        "other": "처리 대기"
+      },
+      "running": "실행 중",
+      "cancelled": "취소됨",
+      "done": "완료",
+      "morePending": "외 {count}건",
+      "children": "하위 작업 {count}개",
+      "open": "열기",
+      "markRead": "읽음으로 표시",
+      "markReadFailed": "읽음으로 표시하지 못했습니다",
+      "delete": "삭제",
+      "deleteTitle": "이 세션을 삭제할까요?",
+      "deleteText": "세션과 메시지가 삭제됩니다.",
+      "deleteFailed": "세션을 삭제하지 못했습니다",
+      "cancel": "취소"
+    },
+    "conversation": {
+      "newTitle": "새 세션",
+      "untitled": "제목 없는 세션",
+      "chat": "채팅",
+      "files": "파일 및 변경 사항",
+      "more": "더 보기",
+      "newConversation": "새 세션",
+      "rename": "이름 바꾸기",
+      "renameTitle": "세션 이름 바꾸기",
+      "renameFailed": "이름을 바꾸지 못했습니다",
+      "save": "저장",
+      "cancel": "취소",
+      "pin": "고정",
+      "unpin": "고정 해제",
+      "delete": "삭제",
+      "deleteTitle": "이 세션을 삭제할까요?",
+      "deleteText": "세션과 메시지가 삭제됩니다.",
+      "deleteFailed": "세션을 삭제하지 못했습니다",
+      "notFound": "이 세션은 더 이상 없습니다",
+      "folderNotFound": "작업 공간에 그 폴더가 없습니다"
+    },
+    "files": {
+      "title": "파일 및 변경 사항"
+    },
+    "me": {
+      "machine": "머신",
+      "thisMachine": "이 머신",
+      "current": "현재",
+      "addMachine": "다른 머신 추가",
+      "addMachineHint": "Relay 출시 후 이용할 수 있습니다",
+      "comingSoon": "곧 제공",
+      "workbench": "워크벤치",
+      "extensions": "확장",
+      "status": "서비스 상태",
+      "projects": "프로젝트",
+      "system": "시스템",
+      "switchToDesktop": "데스크톱 화면으로 전환",
+      "switchToDesktopHint": "태블릿이거나 전체 레이아웃이 필요할 때"
+    }
   }
 }

@@ -332,6 +332,10 @@ pub fn build_router_with_srn(
             post(handlers::conversations::update_conversation_pinned),
         )
         .route(
+            "/mark_conversation_read",
+            post(handlers::conversations::mark_conversation_read),
+        )
+        .route(
             "/delete_conversation",
             post(handlers::conversations::delete_conversation),
         )
@@ -1539,6 +1543,10 @@ pub fn build_router_with_srn(
         .route(
             "/acp_list_connections",
             post(handlers::acp::acp_list_connections),
+        )
+        .route(
+            "/get_inbox_summary",
+            post(handlers::acp::get_inbox_summary),
         )
         .route(
             "/acp_get_session_snapshot",

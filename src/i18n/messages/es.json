@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "Ejecutando",
       "runningCountBadge": "{count, plural, one {# sesión en ejecución} other {# sesiones en ejecución}}",
       "statusCancelledBadge": "Cancelado",
+      "unread": "No leído",
       "awaitingCountBadge": "{count, plural, one {# sesión te espera} other {# sesiones te esperan}}",
       "statusAwaiting": {
         "permission": "Espera tu permiso",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "Guardado en la configuración del usuario",
         "changeScopeProject": "Guardado en la configuración del proyecto",
         "changeScopeProjectLocal": "Guardado en la configuración local del proyecto",
-        "changeScopePersistent": "Guardado permanentemente"
+        "changeScopePersistent": "Guardado permanentemente",
+        "respondFailed": "No se pudo enviar la respuesta. Inténtalo de nuevo."
       },
       "questionDialog": {
         "title": "El agente está haciendo una pregunta",
         "placeholder": "Escribe tu respuesta...",
-        "send": "Enviar"
+        "send": "Enviar",
+        "sendFailed": "La respuesta no se envió. Se ha conservado aquí; inténtalo de nuevo."
       },
       "messageBranch": {
         "previousBranchAria": "Rama anterior",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "Plan propuesto",
         "planning": "Planificando…"
+      },
+      "blockingCard": {
+        "expand": "Expandir",
+        "collapse": "Contraer"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "Bandeja",
+      "sessions": "Sesiones",
+      "assistant": "Asistente",
+      "tasks": "Tareas",
+      "me": "Yo"
+    },
+    "tabBar": "Navegación principal",
+    "back": "Atrás",
+    "linkNotFound": "No se encontró la conversación enlazada",
+    "offer": {
+      "text": "¿Estás en un teléfono? La vista móvil se adapta mejor.",
+      "switch": "Cambiar",
+      "dismiss": "Cerrar"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "Te necesita",
+        "running": "En curso",
+        "cancelled": "Cancelado",
+        "done": "Terminado"
+      },
+      "empty": "Nada te necesita ahora",
+      "loadFailed": "No se pudo cargar la bandeja",
+      "retry": "Reintentar",
+      "untitled": "Sesión sin título",
+      "unread": "No leído",
+      "more": "Más acciones",
+      "blocking": {
+        "permission": "Permiso",
+        "question": "Pregunta",
+        "plan": "Aprobar plan",
+        "other": "Esperándote"
+      },
+      "running": "En curso",
+      "cancelled": "Cancelado",
+      "done": "Terminado",
+      "morePending": "+{count} más",
+      "children": "{count, plural, one {# subtarea} other {# subtareas}}",
+      "open": "Abrir",
+      "markRead": "Marcar como leído",
+      "markReadFailed": "No se pudo marcar como leído",
+      "delete": "Eliminar",
+      "deleteTitle": "¿Eliminar esta sesión?",
+      "deleteText": "Se eliminarán la sesión y sus mensajes.",
+      "deleteFailed": "No se pudo eliminar la sesión",
+      "cancel": "Cancelar"
+    },
+    "conversation": {
+      "newTitle": "Nueva conversación",
+      "untitled": "Conversación sin título",
+      "chat": "Chat",
+      "files": "Archivos y cambios",
+      "more": "Más acciones",
+      "newConversation": "Nueva conversación",
+      "rename": "Renombrar",
+      "renameTitle": "Renombrar conversación",
+      "renameFailed": "No se pudo renombrar la conversación",
+      "save": "Guardar",
+      "cancel": "Cancelar",
+      "pin": "Fijar",
+      "unpin": "Desfijar",
+      "delete": "Eliminar",
+      "deleteTitle": "¿Eliminar esta conversación?",
+      "deleteText": "Se eliminarán la conversación y sus mensajes.",
+      "deleteFailed": "No se pudo eliminar la conversación",
+      "notFound": "Esta conversación ya no existe",
+      "folderNotFound": "Esa carpeta no está en el espacio de trabajo"
+    },
+    "files": {
+      "title": "Archivos y cambios"
+    },
+    "me": {
+      "machine": "Equipo",
+      "thisMachine": "Este equipo",
+      "current": "Actual",
+      "addMachine": "Añadir otro equipo",
+      "addMachineHint": "Disponible cuando se lance Relay",
+      "comingSoon": "Próximamente",
+      "workbench": "Banco de trabajo",
+      "extensions": "Extensiones",
+      "status": "Estado de los servicios",
+      "projects": "Proyectos",
+      "system": "Sistema",
+      "switchToDesktop": "Cambiar a la interfaz de escritorio",
+      "switchToDesktopHint": "Para una tableta o el diseño completo"
+    }
   }
 }

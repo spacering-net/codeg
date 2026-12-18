@@ -420,6 +420,31 @@ describe("PersonalAgentComposer", () => {
     )
   })
 
+  it("folds to one line while empty without the focus, and opens on focus or text", () => {
+    draw(null)
+    const editor = screen.getByRole("textbox", {
+      name: "Message to your personal agent",
+    }) as HTMLTextAreaElement
+    const shape = () =>
+      editor
+        .closest("[data-composer-shape]")!
+        .getAttribute("data-composer-shape")
+    expect(shape()).toBe("line")
+    // The "+" is there on one line too.
+    expect(screen.getByRole("button", { name: "add" })).toBeInTheDocument()
+    act(() => editor.focus())
+    expect(shape()).toBe("open")
+    // Same editor node in both shapes.
+    expect(
+      screen.getByRole("textbox", { name: "Message to your personal agent" })
+    ).toBe(editor)
+    fireEvent.change(editor, { target: { value: "hi" } })
+    act(() => editor.blur())
+    expect(shape()).toBe("open")
+    fireEvent.change(editor, { target: { value: "" } })
+    expect(shape()).toBe("line")
+  })
+
   /** The page's box, one per assistant (keyed by them), as the page
    *  draws it. */
   function Page({

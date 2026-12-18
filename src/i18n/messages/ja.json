@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "実行中",
       "runningCountBadge": "{count} 件の会話が実行中",
       "statusCancelledBadge": "キャンセル済み",
+      "unread": "未読",
       "awaitingCountBadge": "{count, plural, other {# 件があなたの対応待ち}}",
       "statusAwaiting": {
         "permission": "許可待ち",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "ユーザー設定に保存",
         "changeScopeProject": "プロジェクト設定に保存",
         "changeScopeProjectLocal": "ローカルプロジェクト設定に保存",
-        "changeScopePersistent": "永続的に保存"
+        "changeScopePersistent": "永続的に保存",
+        "respondFailed": "応答できませんでした。もう一度お試しください。"
       },
       "questionDialog": {
         "title": "エージェントが質問しています",
         "placeholder": "回答を入力...",
-        "send": "送信"
+        "send": "送信",
+        "sendFailed": "回答を送信できませんでした。内容は残してあります。もう一度お試しください。"
       },
       "messageBranch": {
         "previousBranchAria": "前のブランチ",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "提案された計画",
         "planning": "計画中…"
+      },
+      "blockingCard": {
+        "expand": "展開",
+        "collapse": "折りたたむ"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "受信箱",
+      "sessions": "会話",
+      "assistant": "アシスタント",
+      "tasks": "タスク",
+      "me": "マイページ"
+    },
+    "tabBar": "メインナビゲーション",
+    "back": "戻る",
+    "linkNotFound": "リンク先の会話が見つかりません",
+    "offer": {
+      "text": "スマートフォンをお使いですか？モバイル版の画面が適しています。",
+      "switch": "切り替える",
+      "dismiss": "閉じる"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "対応が必要",
+        "running": "実行中",
+        "cancelled": "キャンセル済み",
+        "done": "完了"
+      },
+      "empty": "今対応が必要なものはありません",
+      "loadFailed": "受信箱を読み込めませんでした",
+      "retry": "再試行",
+      "untitled": "無題のセッション",
+      "unread": "未読",
+      "more": "その他の操作",
+      "blocking": {
+        "permission": "権限の要求",
+        "question": "回答待ち",
+        "plan": "プランの承認待ち",
+        "other": "対応待ち"
+      },
+      "running": "実行中",
+      "cancelled": "キャンセル済み",
+      "done": "完了",
+      "morePending": "ほか {count} 件",
+      "children": "サブタスク {count} 件",
+      "open": "開く",
+      "markRead": "既読にする",
+      "markReadFailed": "既読にできませんでした",
+      "delete": "削除",
+      "deleteTitle": "このセッションを削除しますか？",
+      "deleteText": "セッションとそのメッセージは削除されます。",
+      "deleteFailed": "セッションを削除できませんでした",
+      "cancel": "キャンセル"
+    },
+    "conversation": {
+      "newTitle": "新しいセッション",
+      "untitled": "無題のセッション",
+      "chat": "チャット",
+      "files": "ファイルと変更",
+      "more": "その他の操作",
+      "newConversation": "新しいセッション",
+      "rename": "名前を変更",
+      "renameTitle": "セッション名を変更",
+      "renameFailed": "名前を変更できませんでした",
+      "save": "保存",
+      "cancel": "キャンセル",
+      "pin": "ピン留め",
+      "unpin": "ピン留めを解除",
+      "delete": "削除",
+      "deleteTitle": "このセッションを削除しますか？",
+      "deleteText": "セッションとそのメッセージは削除されます。",
+      "deleteFailed": "セッションを削除できませんでした",
+      "notFound": "このセッションはもう存在しません",
+      "folderNotFound": "そのフォルダーはワークスペースにありません"
+    },
+    "files": {
+      "title": "ファイルと変更"
+    },
+    "me": {
+      "machine": "マシン",
+      "thisMachine": "このマシン",
+      "current": "現在",
+      "addMachine": "ほかのマシンを追加",
+      "addMachineHint": "Relay の公開後に利用できます",
+      "comingSoon": "近日公開",
+      "workbench": "ワークベンチ",
+      "extensions": "拡張機能",
+      "status": "サービスの状態",
+      "projects": "プロジェクト",
+      "system": "システム",
+      "switchToDesktop": "デスクトップ版の画面に切り替える",
+      "switchToDesktopHint": "タブレットや、すべてのレイアウトを使いたいときに"
+    }
   }
 }

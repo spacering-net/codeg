@@ -37,6 +37,8 @@ vi.mock("@/contexts/workbench-route-context", () => ({
   useOptionalWorkbenchRoute: () => ({ openConversations: h.openConversations }),
 }))
 
+import { __setTabStoreLocalModeForTests } from "@/stores/tab-store"
+
 import { DeepLinkBootstrap } from "./deep-link-bootstrap"
 
 const CONVERSATION = {
@@ -138,6 +140,41 @@ describe("DeepLinkBootstrap", () => {
     )
     expect(addFolderToWorkspaceById).toHaveBeenCalledWith(7)
     expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("clears the link off the address it is on", async () => {
+    useAppWorkspaceStore.setState({
+      foldersHydrated: true,
+      conversations: [CONVERSATION],
+      conversationsLoading: false,
+    })
+    render(<DeepLinkBootstrap />)
+    await waitFor(() => expect(tabs.openTab).toHaveBeenCalled())
+    expect(window.location.pathname + window.location.search).toBe("/workspace")
+  })
+
+  it("leaves the link to the phone UI in the tab store's local mode", async () => {
+    __setTabStoreLocalModeForTests(true)
+    try {
+      window.history.replaceState(
+        {},
+        "",
+        "/mobile?folderId=7&conversationId=42&agent=grok"
+      )
+      useAppWorkspaceStore.setState({
+        foldersHydrated: true,
+        conversations: [CONVERSATION],
+        conversationsLoading: false,
+      })
+      render(<DeepLinkBootstrap />)
+      await act(async () => {})
+      expect(tabs.openTab).not.toHaveBeenCalled()
+      expect(window.location.search).toBe(
+        "?folderId=7&conversationId=42&agent=grok"
+      )
+    } finally {
+      __setTabStoreLocalModeForTests(false)
+    }
   })
 
   it("does nothing without deep-link params", async () => {

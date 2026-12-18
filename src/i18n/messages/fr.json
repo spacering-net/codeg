@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "En cours",
       "runningCountBadge": "{count, plural, one {# session en cours} other {# sessions en cours}}",
       "statusCancelledBadge": "Annulé",
+      "unread": "Non lu",
       "awaitingCountBadge": "{count, plural, one {# session t'attend} other {# sessions t'attendent}}",
       "statusAwaiting": {
         "permission": "Attend ton autorisation",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "Enregistré dans les paramètres utilisateur",
         "changeScopeProject": "Enregistré dans les paramètres du projet",
         "changeScopeProjectLocal": "Enregistré dans les paramètres locaux du projet",
-        "changeScopePersistent": "Enregistré définitivement"
+        "changeScopePersistent": "Enregistré définitivement",
+        "respondFailed": "La réponse n'a pas abouti. Réessayez."
       },
       "questionDialog": {
         "title": "L'agent pose une question",
         "placeholder": "Tapez votre réponse...",
-        "send": "Envoyer"
+        "send": "Envoyer",
+        "sendFailed": "La réponse n'a pas été envoyée. Elle est conservée ici ; réessayez."
       },
       "messageBranch": {
         "previousBranchAria": "Branche précédente",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "Plan proposé",
         "planning": "Planification…"
+      },
+      "blockingCard": {
+        "expand": "Déplier",
+        "collapse": "Replier"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "Boîte",
+      "sessions": "Sessions",
+      "assistant": "Assistant",
+      "tasks": "Tâches",
+      "me": "Moi"
+    },
+    "tabBar": "Navigation principale",
+    "back": "Retour",
+    "linkNotFound": "Conversation liée introuvable",
+    "offer": {
+      "text": "Sur un téléphone ? La version mobile convient mieux.",
+      "switch": "Basculer",
+      "dismiss": "Fermer"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "Vous attend",
+        "running": "En cours",
+        "cancelled": "Annulé",
+        "done": "Terminé"
+      },
+      "empty": "Rien ne vous attend pour l'instant",
+      "loadFailed": "Impossible de charger la boîte de réception",
+      "retry": "Réessayer",
+      "untitled": "Session sans titre",
+      "unread": "Non lu",
+      "more": "Plus d'actions",
+      "blocking": {
+        "permission": "Autorisation",
+        "question": "Question",
+        "plan": "Approbation du plan",
+        "other": "Vous attend"
+      },
+      "running": "En cours",
+      "cancelled": "Annulé",
+      "done": "Terminé",
+      "morePending": "+{count} autres",
+      "children": "{count, plural, one {# sous-tâche} other {# sous-tâches}}",
+      "open": "Ouvrir",
+      "markRead": "Marquer comme lu",
+      "markReadFailed": "Impossible de marquer comme lu",
+      "delete": "Supprimer",
+      "deleteTitle": "Supprimer cette session ?",
+      "deleteText": "La session et ses messages seront supprimés.",
+      "deleteFailed": "Impossible de supprimer la session",
+      "cancel": "Annuler"
+    },
+    "conversation": {
+      "newTitle": "Nouvelle conversation",
+      "untitled": "Conversation sans titre",
+      "chat": "Discussion",
+      "files": "Fichiers et modifications",
+      "more": "Plus d'actions",
+      "newConversation": "Nouvelle conversation",
+      "rename": "Renommer",
+      "renameTitle": "Renommer la conversation",
+      "renameFailed": "Impossible de renommer la conversation",
+      "save": "Enregistrer",
+      "cancel": "Annuler",
+      "pin": "Épingler",
+      "unpin": "Désépingler",
+      "delete": "Supprimer",
+      "deleteTitle": "Supprimer cette conversation ?",
+      "deleteText": "La conversation et ses messages seront supprimés.",
+      "deleteFailed": "Impossible de supprimer la conversation",
+      "notFound": "Cette conversation n'existe plus",
+      "folderNotFound": "Ce dossier n'est pas dans l'espace de travail"
+    },
+    "files": {
+      "title": "Fichiers et modifications"
+    },
+    "me": {
+      "machine": "Machine",
+      "thisMachine": "Cette machine",
+      "current": "Actuelle",
+      "addMachine": "Ajouter une autre machine",
+      "addMachineHint": "Disponible au lancement de Relay",
+      "comingSoon": "Bientôt",
+      "workbench": "Atelier",
+      "extensions": "Extensions",
+      "status": "État des services",
+      "projects": "Projets",
+      "system": "Système",
+      "switchToDesktop": "Passer à l’interface de bureau",
+      "switchToDesktopHint": "Pour une tablette ou la mise en page complète"
+    }
   }
 }

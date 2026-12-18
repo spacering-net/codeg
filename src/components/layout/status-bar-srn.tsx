@@ -1112,3 +1112,111 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
     </>
   )
 }
+
+/**
+ * The account as the phone UI's "me" tab shows it (plan §6.6): a card — the
+ * picture, the name, the state — opening the status bar entry's own menu,
+ * without its quick actions (the tab lists them as rows of their own).
+ */
+export function SrnAccountCard() {
+  const tTrigger = useTranslations("SrnAccount.trigger")
+  const [open, setOpen] = useState(false)
+  const account = useSrnAccount({
+    onBrowserOutcome: () => {
+      if (getCurrentWindowLabel() === MAIN_WINDOW_LABEL) setOpen(true)
+    },
+  })
+  const { state } = account
+  const remoteWindow = isRemoteDesktopWindow()
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (next) {
+      account.clearFailure()
+      account.refresh()
+    } else {
+      account.dismissResult()
+    }
+  }
+  const parts = useAccountParts(
+    account,
+    () => handleOpenChange(false),
+    remoteWindow
+  )
+
+  const label = triggerLabelOf(state, tTrigger)
+  const signedIn = state.status === "signedIn" ? state.account : null
+  const look = ringLook(state)
+
+  return (
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          data-srn-status={state.status}
+          className="flex w-full min-w-0 items-center gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 text-start outline-none transition-colors hover:bg-muted/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 active:bg-muted/60"
+        >
+          <span className="relative flex size-11 shrink-0 items-center justify-center">
+            {signedIn ? (
+              <SrnAvatar
+                account={signedIn}
+                fetch={account.avatar}
+                className="size-11 text-base ring-1 ring-foreground/10"
+              />
+            ) : (
+              <SrnRingIcon
+                className={cn(
+                  "size-7 text-muted-foreground",
+                  look.dim && "opacity-70"
+                )}
+              />
+            )}
+            {look.mark && (
+              <span
+                aria-hidden="true"
+                data-srn-mark={look.mark}
+                className={cn(
+                  "absolute end-0.5 top-0.5 size-2 rounded-full",
+                  look.mark === "waiting"
+                    ? "bg-primary motion-safe:animate-pulse"
+                    : "bg-red-500"
+                )}
+              />
+            )}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[0.9375rem] font-semibold">
+              {signedIn ? displayNameOf(signedIn) : label}
+            </span>
+            {signedIn ? (
+              <span className="block truncate text-xs text-muted-foreground">
+                {label}
+              </span>
+            ) : null}
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="bottom"
+        align="start"
+        className={cn(
+          "w-76 max-w-[calc(100vw-1rem)]",
+          MENU_FADES_UNDER_SUBMENU
+        )}
+      >
+        <DropdownMenuGroup aria-label={label}>{parts.head}</DropdownMenuGroup>
+        {parts.footRow && (
+          <>
+            <DropdownMenuSeparator />
+            {parts.footRow}
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

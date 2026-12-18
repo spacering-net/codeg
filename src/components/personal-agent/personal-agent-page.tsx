@@ -64,6 +64,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import {
   Drawer,
@@ -528,7 +529,10 @@ export function PersonalAgentPage() {
   // Whose conversation this window shows the owner: the presence beat
   // says so, and that assistant is not notified (1.13).
   const setViewing = usePersonalAgentUi((s) => s.setViewing)
-  const viewingId = !pageOver && !loading ? (agent?.id ?? null) : null
+  // Not while it is kept, hidden, behind another screen (the phone's tabs).
+  const hostHidden = useOverlayHostHidden()
+  const viewingId =
+    !pageOver && !loading && !hostHidden ? (agent?.id ?? null) : null
   useEffect(() => {
     setViewing(viewingId)
   }, [viewingId, setViewing])

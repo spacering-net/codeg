@@ -29,6 +29,7 @@ import {
 } from "@/components/harness/harness-page"
 import { TasksChromeActions } from "@/components/tasks/tasks-chrome-actions"
 import { TasksPage, TasksPageTitle } from "@/components/tasks/tasks-page"
+import { WorkbenchTitleBackHidden } from "@/components/workbench/workbench-page-title"
 import { TokenUsageChromeActions } from "@/components/token-usage/token-usage-chrome-actions"
 import {
   TokenUsagePage,
@@ -103,26 +104,52 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
  * conversation workspace is active. WorkspaceContent overlays this on top of the
  * (kept-mounted, hidden) conversation surface so live sessions survive the swap.
  */
-export function WorkbenchRoutePage() {
+export function WorkbenchRoutePage({
+  routeId: shownRoute,
+}: {
+  /** Draw this route's page rather than the current route's: for a host
+   *  that keeps the page on screen by itself (the phone's pushed screen). */
+  routeId?: WorkbenchRouteId
+} = {}) {
   const { routeId } = useWorkbenchRoute()
-  const Page = WORKBENCH_ROUTES[routeId]
+  const Page = WORKBENCH_ROUTES[shownRoute ?? routeId]
   return Page ? <Page /> : null
 }
 
-/** The active route's strip content (page title), or nothing. */
-export function WorkbenchRouteStrip() {
+/** The active route's strip content (page title), or nothing. `hideBack`:
+ *  without the title's way back to the conversations, for a host whose own
+ *  back leaves the page (the phone's screens). */
+export function WorkbenchRouteStrip({
+  hideBack,
+  routeId: shownRoute,
+}: {
+  hideBack?: boolean
+  /** As `WorkbenchRoutePage`'s. */
+  routeId?: WorkbenchRouteId
+}) {
   const { routeId } = useWorkbenchRoute()
-  const Strip = WORKBENCH_ROUTE_STRIPS[routeId]
-  return Strip ? <Strip /> : null
+  const Strip = WORKBENCH_ROUTE_STRIPS[shownRoute ?? routeId]
+  if (!Strip) return null
+  return hideBack ? (
+    <WorkbenchTitleBackHidden>
+      <Strip />
+    </WorkbenchTitleBackHidden>
+  ) : (
+    <Strip />
+  )
 }
 
 /** The active route's chrome-cluster buttons, or nothing. Rendered by both
  *  chrome hosts (RightEdgeChrome on desktop, FolderTitleBar on mobile). */
-export function WorkbenchRouteChromeActions(
-  props: WorkbenchChromeActionsProps
-) {
+export function WorkbenchRouteChromeActions({
+  routeId: shownRoute,
+  ...props
+}: WorkbenchChromeActionsProps & {
+  /** As `WorkbenchRoutePage`'s. */
+  routeId?: WorkbenchRouteId
+}) {
   const { routeId } = useWorkbenchRoute()
-  const Actions = WORKBENCH_ROUTE_CHROME_ACTIONS[routeId]
+  const Actions = WORKBENCH_ROUTE_CHROME_ACTIONS[shownRoute ?? routeId]
   return Actions ? <Actions {...props} /> : null
 }
 

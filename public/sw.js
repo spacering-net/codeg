@@ -56,11 +56,11 @@ const SHELL_PATH = "/index.html"
 
 // Stored at install, before this worker can answer anything. The root shell
 // is what a route without a document of its own falls back to, and the root
-// page redirects to /workspace or /login (src/app/page.tsx). Those two must
-// be cached whenever the shell is: offline, the redirect's client-side
+// page redirects to /workspace, /mobile (a phone) or /login
+// (src/app/page.tsx). Those must be cached whenever the shell is: offline, the redirect's client-side
 // fetch fails and Next falls back to a full navigation, which would land
 // back on the shell — a reload loop for as long as the server is away.
-const BOOT_DOCUMENTS = [SHELL_PATH, "/workspace", "/login"]
+const BOOT_DOCUMENTS = [SHELL_PATH, "/workspace", "/mobile", "/login"]
 
 // Same-origin GETs under these prefixes may be cached: Next's hashed
 // export output, the bundled Monaco under public/vs, and the app's own

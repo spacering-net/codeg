@@ -35,6 +35,9 @@ export type WorkbenchRouteId =
   /** An extension's full page (plan deltas D44): which one is kept in
    *  memory by the extensions store (`pageTarget`), not in the route. */
   | "extension"
+  /** None of these on screen: the phone UI's own screens (its inbox, its
+   *  conversation list, "me") — no conversation and no page is shown. */
+  | "away"
 
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId
@@ -115,14 +118,56 @@ function keepHomeRoute(id: WorkbenchRouteId) {
   }
 }
 
-export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
-  const [routeId, setRouteId] = useState<WorkbenchRouteId>(() =>
-    typeof window === "undefined" ? "conversations" : lastHomeRoute()
-  )
-  useEffect(() => keepHomeRoute(routeId), [routeId])
+type RouteRequestListener = (id: WorkbenchRouteId) => void
+const routeRequestListeners = new Set<RouteRequestListener>()
 
-  const setRoute = useCallback((id: WorkbenchRouteId) => setRouteId(id), [])
-  const openConversations = useCallback(() => setRouteId("conversations"), [])
+/**
+ * Every request to change the route — `setRoute`, `openConversations` — as
+ * it is made, including one for the route already shown. For a host that
+ * navigates by itself (the phone UI, where the pages are screens on a stack
+ * and "the conversations" means the conversation just opened): the route
+ * still changes as asked; the listener moves its own navigation along.
+ */
+export function subscribeWorkbenchRouteRequests(
+  listener: RouteRequestListener
+): () => void {
+  routeRequestListeners.add(listener)
+  return () => {
+    routeRequestListeners.delete(listener)
+  }
+}
+
+function requestRoute(id: WorkbenchRouteId) {
+  for (const listener of [...routeRequestListeners]) listener(id)
+}
+
+export function WorkbenchRouteProvider({
+  children,
+  keepHome = true,
+}: {
+  children: ReactNode
+  /** Keep the home view shown last for the next opening (the workspace's
+   *  windows). Off for the phone UI, whose route follows its own tabs and
+   *  must not decide where the workspace opens next. */
+  keepHome?: boolean
+}) {
+  const [routeId, setRouteId] = useState<WorkbenchRouteId>(() =>
+    typeof window === "undefined" || !keepHome
+      ? "conversations"
+      : lastHomeRoute()
+  )
+  useEffect(() => {
+    if (keepHome) keepHomeRoute(routeId)
+  }, [keepHome, routeId])
+
+  const setRoute = useCallback((id: WorkbenchRouteId) => {
+    setRouteId(id)
+    requestRoute(id)
+  }, [])
+  const openConversations = useCallback(() => {
+    setRouteId("conversations")
+    requestRoute("conversations")
+  }, [])
   // Told outside React too: the presence heartbeat reports the session in
   // front only while the conversations are what this window shows.
   useEffect(() => {

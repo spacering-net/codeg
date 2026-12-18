@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, it, vi, type Mock } from "vitest"
 
+import { DESKTOP_UI_PATH, MOBILE_UI_PATH } from "@/lib/mobile-ui"
+
 /**
  * Behavior of public/sw.js itself, run against an in-memory Cache Storage
  * and a scripted network. The worker ships as a plain script outside the
@@ -25,7 +27,7 @@ const ROOT_PAGE_SOURCE = readFileSync(
 )
 
 const ORIGIN = "https://codeg.example"
-const BOOT_DOCUMENTS = ["/index.html", "/workspace", "/login"]
+const BOOT_DOCUMENTS = ["/index.html", "/workspace", "/mobile", "/login"]
 
 interface FakeRequest {
   method: string
@@ -321,14 +323,19 @@ describe("install", () => {
   it("covers every route src/app/page.tsx can redirect to", async () => {
     // The root shell is the fallback for routes without a document of their
     // own. If it redirects somewhere unseeded, an offline reload loops.
+    // Literal targets (the login page), and `homeRoute()` — one of the two
+    // UIs, the phone's or the desktop's, by device.
     const targets = new Set(
       [
         ...ROOT_PAGE_SOURCE.matchAll(
-          /router\.replace\(\s*["'`]([^"'`?]+)["'`?]/g
+          /(?:router|location)\.replace\(\s*["'`]([^"'`?]+)["'`?]/g
         ),
       ].map((m) => m[1])
     )
     expect(targets.size).toBeGreaterThan(0)
+    expect(ROOT_PAGE_SOURCE).toContain("homeRoute()")
+    targets.add(DESKTOP_UI_PATH)
+    targets.add(MOBILE_UI_PATH)
     const worker = loadWorker(bootNetwork)
     await install(worker)
     const seeded = worker.storage.paths(SHELL)

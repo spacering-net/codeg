@@ -94,6 +94,71 @@ describe("applyConversationUpsert — rows the sidebar doesn't list", () => {
   })
 })
 
+describe("read state", () => {
+  const row = (id: number) =>
+    useAppWorkspaceStore.getState().conversations.find((c) => c.id === id)
+
+  it("moves the watermark forward only, without touching updated_at", () => {
+    const store = useAppWorkspaceStore.getState()
+    store.applyConversationUpsert(
+      makeSummary({ id: 1, turn_ended_at: 20, read_through_at: null })
+    )
+    const before = useAppWorkspaceStore.getState().conversations
+    store.applyConversationRead(1, 20)
+    expect(row(1)?.read_through_at).toBe(20)
+    expect(row(1)?.updated_at).toBe("2026-01-01T00:00:00.000Z")
+    const after = useAppWorkspaceStore.getState().conversations
+    expect(after).not.toBe(before)
+    store.applyConversationRead(1, 10)
+    expect(useAppWorkspaceStore.getState().conversations).toBe(after)
+    store.applyConversationRead(99, 10)
+    expect(useAppWorkspaceStore.getState().conversations).toBe(after)
+  })
+
+  it("keeps a refresh fetched before a read from undoing it", async () => {
+    const api = await import("@/lib/api")
+    let answer!: (rows: DbConversationSummary[]) => void
+    vi.mocked(api.listAllConversations).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    const store = useAppWorkspaceStore.getState()
+    store.applyConversationUpsert(
+      makeSummary({ id: 1, turn_ended_at: 20, read_through_at: null })
+    )
+    const refreshing = store.refreshConversations()
+    store.applyConversationRead(1, 20)
+    answer([
+      makeSummary({ id: 1, turn_ended_at: 20, read_through_at: null }),
+      makeSummary({ id: 2, turn_ended_at: 5, read_through_at: null }),
+    ])
+    await refreshing
+    expect(row(1)).toMatchObject({ read_through_at: 20 })
+    expect(row(2)).toMatchObject({ turn_ended_at: 5, read_through_at: null })
+  })
+
+  it("keeps an upsert fetched before a read from undoing it", () => {
+    const store = useAppWorkspaceStore.getState()
+    store.applyConversationUpsert(
+      makeSummary({ id: 1, turn_ended_at: 20, read_through_at: null })
+    )
+    store.applyConversationRead(1, 20)
+    store.applyConversationUpsert(
+      makeSummary({
+        id: 1,
+        title: "renamed",
+        turn_ended_at: 20,
+        read_through_at: null,
+      })
+    )
+    expect(row(1)).toMatchObject({ title: "renamed", read_through_at: 20 })
+    // A newer turn still comes through.
+    store.applyConversationUpsert(
+      makeSummary({ id: 1, turn_ended_at: 30, read_through_at: 20 })
+    )
+    expect(row(1)).toMatchObject({ turn_ended_at: 30, read_through_at: 20 })
+  })
+})
+
 describe("updateConversationLocal — stats reference stability", () => {
   function seedTwo() {
     const store = useAppWorkspaceStore.getState()

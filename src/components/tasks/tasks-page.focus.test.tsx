@@ -75,7 +75,10 @@ vi.mock("./task-deliver-pr-dialog", () => ({
 vi.mock("./task-cancel-dialog", () => ({ TaskCancelDialog: () => null }))
 vi.mock("./task-restart-dialog", () => ({ TaskRestartDialog: () => null }))
 vi.mock("./task-schedule-dialog", () => ({ TaskScheduleDialog: () => null }))
-vi.mock("./task-settings-dialog", () => ({ TaskSettingsDialog: () => null }))
+vi.mock("./task-settings-dialog", () => ({
+  TaskSettingsDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="settings-dialog" /> : null,
+}))
 vi.mock("./task-transcript-dialog", () => ({
   TaskTranscriptDialog: () => null,
 }))
@@ -86,6 +89,7 @@ vi.mock("@/components/shared/folder-select", () => ({
   ),
 }))
 
+import { OPEN_TASK_SETTINGS_EVENT } from "./tasks-chrome-actions"
 import { TasksPage } from "./tasks-page"
 
 function task(overrides: Partial<WorkTask>): WorkTask {
@@ -217,5 +221,30 @@ describe("TasksPage opened from the aux panel", () => {
     const second = screen.getByTestId("task-detail")
     expect(second).toHaveTextContent("Redesign the landing page")
     expect(second.getAttribute("data-mount")).not.toBe(firstMount)
+  })
+})
+
+describe("TasksPage settings", () => {
+  it("opens its dialog when the corner button asks", () => {
+    mount()
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_TASK_SETTINGS_EVENT))
+    })
+    expect(screen.getByTestId("settings-dialog")).toBeInTheDocument()
+  })
+
+  it("hands them to the host instead, with the board's scope", () => {
+    requestTasksFocus({ folderId: 2 })
+    const onOpenSettings = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TasksPage onOpenSettings={onOpenSettings} />
+      </NextIntlClientProvider>
+    )
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_TASK_SETTINGS_EVENT))
+    })
+    expect(onOpenSettings).toHaveBeenCalledWith(2)
+    expect(screen.queryByTestId("settings-dialog")).toBeNull()
   })
 })

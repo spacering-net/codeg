@@ -34,6 +34,7 @@ import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { isUnread } from "@/lib/conversation-read"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
   ContextMenu,
@@ -70,6 +71,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConversationStatusDot } from "./conversation-status-dot"
+import { UnreadDot } from "./unread-dot"
 import {
   SidebarRelativeTime,
   type SidebarRelativeClock,
@@ -413,6 +415,10 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isCancelled = status === "cancelled" && !isAwaiting
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
+  // Sub-sessions take no part in unread; a session that is running or waiting
+  // already says more than the dot would.
+  const showUnread =
+    !isSubsession && !isAwaiting && !isRunning && isUnread(conversation)
 
   return (
     <>
@@ -679,6 +685,12 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         !isSubsession && "group-hover:hidden"
                       )}
                     >
+                      {showUnread ? (
+                        <UnreadDot
+                          label={tSidebar("unread")}
+                          className="me-1.5"
+                        />
+                      ) : null}
                       {awaiting != null ? (
                         // 最值得打断用户的一个状态，所以占用运行中转圈和时间
                         // 争的那一格。只画一个静态紫色的 Hand 图标：等待原因

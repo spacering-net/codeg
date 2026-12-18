@@ -4,12 +4,14 @@ import {
   useCallback,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type ReactNode,
 } from "react"
 import {
   Bot,
   Bubbles,
+  ChevronLeft,
   Compass,
   FileSpreadsheet,
   GitBranch,
@@ -38,6 +40,7 @@ import {
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { goToUi, MOBILE_UI_PATH } from "@/lib/mobile-ui"
 
 interface SettingsNavItem {
   href: string
@@ -160,6 +163,20 @@ function normalizePath(path: string): string {
   return noTrailingSlash || "/"
 }
 
+const noSubscribe = () => () => {}
+
+/** Opened from the phone UI's "me" tab (`?from=mobile`, kept across the
+ *  settings pages with the rest of the query): the shell leads back there
+ *  and keeps clear of the phone's notch and home indicator (plan §2.4,
+ *  seam S8). */
+function useFromMobile(): boolean {
+  return useSyncExternalStore(
+    noSubscribe,
+    () => new URLSearchParams(window.location.search).get("from") === "mobile",
+    () => false
+  )
+}
+
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
   const platform = navigator.platform.toLowerCase()
@@ -173,6 +190,8 @@ export function SettingsShell({ children }: SettingsShellProps) {
   const router = useRouter()
   const normalizedPathname = normalizePath(pathname)
   const isMobile = useIsMobile()
+  const fromMobile = useFromMobile()
+  const tMobile = useTranslations("Mobile")
   const [navOpen, setNavOpen] = useState(false)
 
   useEffect(() => {
@@ -246,18 +265,41 @@ export function SettingsShell({ children }: SettingsShellProps) {
   )
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-background text-foreground">
+    <div
+      className={cn(
+        "flex flex-col overflow-hidden bg-background text-foreground",
+        fromMobile
+          ? "h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+          : "h-screen"
+      )}
+    >
       <AppTitleBar
         left={
-          isMobile ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => setNavOpen(true)}
-            >
-              <Menu className="h-4 w-4" />
-            </Button>
+          fromMobile || isMobile ? (
+            <div className="flex items-center gap-1">
+              {fromMobile ? (
+                // A full load, as every move between the two UIs.
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  aria-label={tMobile("back")}
+                  onClick={() => goToUi(`${MOBILE_UI_PATH}?tab=me`)}
+                >
+                  <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
+                </Button>
+              ) : null}
+              {isMobile ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  onClick={() => setNavOpen(true)}
+                >
+                  <Menu className="h-4 w-4" />
+                </Button>
+              ) : null}
+            </div>
           ) : undefined
         }
         center={

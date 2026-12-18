@@ -3,7 +3,11 @@
 import {
   Fragment,
   useId,
+  useLayoutEffect,
+  useRef,
   useState,
+  type CSSProperties,
+  type RefObject,
   type FocusEvent,
   type KeyboardEvent,
 } from "react"
@@ -23,6 +27,7 @@ import { Switch } from "@/components/ui/switch"
 import { ModelOptionList } from "@/components/chat/model-option-list"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import { useScrollbarSafeDismiss } from "@/hooks/use-scrollbar-safe-dismiss"
+import { fitSummaryParts } from "@/lib/fit-summary-parts"
 import { flattenModelGroups } from "@/lib/model-config-groups"
 import type {
   SessionChoiceSetting,
@@ -43,6 +48,115 @@ interface SessionSettingsPickerProps {
    *  the placeholder held in their place. `null` when nothing is loading. */
   loadingLabel: string | null
   onChange: OnChange
+  /**
+   * Fit the chip to the room its slot has, dropping values by priority
+   * (`fitSummaryParts`) instead of squeezing them all. The picker then
+   * renders its own slot — a block taking `slotClassName` / `slotStyle`
+   * (a grid area, say) — and reads the slot's width. The slot asks for the
+   * chip's full natural width, so a host can size it with `fit-content()` or
+   * a flexible track and the chip never shrinks its own room.
+   */
+  fit?: boolean
+  slotClassName?: string
+  slotStyle?: CSSProperties
+}
+
+type Dismiss = ReturnType<typeof useScrollbarSafeDismiss<HTMLDivElement>>
+
+/** Width kept for a model name cut short: a few letters and the ellipsis. */
+const MIN_TRUNCATED_PX = 48
+
+/**
+ * Measures what `fitSummaryParts` needs: each value's natural width (from a
+ * hidden copy, again only when the texts change), the separator's, the chip's
+ * own icon / chevron / padding (its width minus the values'), and the slot's.
+ */
+interface FitRefs {
+  slotRef: RefObject<HTMLDivElement | null>
+  triggerRef: RefObject<HTMLButtonElement | null>
+  summaryRef: RefObject<HTMLSpanElement | null>
+  measureRef: RefObject<HTMLSpanElement | null>
+}
+
+function useSummaryFit(
+  enabled: boolean,
+  parts: readonly SessionSetting[],
+  { slotRef, triggerRef, summaryRef, measureRef }: FitRefs
+): {
+  shown: Set<string> | null
+  truncated: string | null
+  fullWidth: number | null
+} {
+  const [widths, setWidths] = useState<{
+    key: string
+    parts: number[]
+    separator: number
+  } | null>(null)
+  const [room, setRoom] = useState<{ slot: number; overhead: number } | null>(
+    null
+  )
+  const textKey = parts.map((part) => part.summary ?? "").join("\u0000")
+
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const measure = measureRef.current
+    if (!measure) return
+    const spans = Array.from(
+      measure.querySelectorAll<HTMLElement>("[data-measure-part]")
+    )
+    const separator =
+      measure.querySelector<HTMLElement>("[data-measure-separator]")
+        ?.offsetWidth ?? 0
+    setWidths({
+      key: textKey,
+      parts: spans.map((span) => span.offsetWidth),
+      separator,
+    })
+  }, [enabled, textKey, measureRef])
+
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const slot = slotRef.current
+    if (!slot || typeof ResizeObserver === "undefined") return
+    const read = () => {
+      const trigger = triggerRef.current
+      const summary = summaryRef.current
+      const overhead =
+        trigger && summary ? trigger.offsetWidth - summary.offsetWidth : 0
+      const next = { slot: slot.clientWidth, overhead }
+      setRoom((prev) =>
+        prev && prev.slot === next.slot && prev.overhead === next.overhead
+          ? prev
+          : next
+      )
+    }
+    const ro = new ResizeObserver(read)
+    ro.observe(slot)
+    read()
+    return () => ro.disconnect()
+  }, [enabled, slotRef, triggerRef, summaryRef])
+
+  if (!enabled || !widths || widths.key !== textKey || !room) {
+    return { shown: null, truncated: null, fullWidth: null }
+  }
+  const result = fitSummaryParts(
+    parts.map((part, index) => ({
+      key: part.key,
+      width: widths.parts[index] ?? 0,
+      priority: part.fitPriority ?? Number.MAX_SAFE_INTEGER,
+    })),
+    room.slot - room.overhead,
+    { separator: widths.separator, minTruncated: MIN_TRUNCATED_PX }
+  )
+  const fullWidth =
+    room.overhead +
+    widths.parts.reduce((sum, width) => sum + width, 0) +
+    widths.separator * Math.max(0, widths.parts.length - 1)
+  return {
+    shown: new Set(result.keys),
+    truncated: result.truncated,
+    fullWidth,
+  }
 }
 
 /**
@@ -56,16 +170,20 @@ interface SessionSettingsPickerProps {
  * a DropdownMenu, a Select, a Tooltip — inside this portal silently drops the
  * selection on WKWebView.
  *
- * The chip fits any composer width on its own: short values never truncate,
- * long ones share the squeeze in proportion to their width, and in a
- * `@container` narrower than 16rem (the chat composer's chrome is one) only the
- * icon is left. A host with no container always shows the values.
+ * With `fit` (the chat composer) the chip drops values by priority to fit
+ * its slot — the model last, then the mode, then the effort — and cuts the
+ * model short, or shows only the icon, when even that does not fit. Without
+ * it, short values never truncate and long ones share the squeeze in
+ * proportion to their width.
  */
 export function SessionSettingsPicker({
   agentType,
   settings,
   loadingLabel,
   onChange,
+  fit = false,
+  slotClassName,
+  slotStyle,
 }: SessionSettingsPickerProps) {
   const t = useTranslations("Folder.chat.messageInput")
   const [open, setOpen] = useState(false)
@@ -79,9 +197,22 @@ export function SessionSettingsPicker({
   if (open && settings.length === 0) setOpen(false)
 
   if (settings.length === 0) {
-    return loadingLabel ? (
+    if (!loadingLabel) return null
+    const placeholder = (
       <SettingsPlaceholder agentType={agentType} label={loadingLabel} />
-    ) : null
+    )
+    // In its slot too: the host places the slot, not the chip.
+    return fit ? (
+      <div
+        data-slot="settings-slot"
+        className={cn("flex min-w-0 flex-col items-end", slotClassName)}
+        style={slotStyle}
+      >
+        {placeholder}
+      </div>
+    ) : (
+      placeholder
+    )
   }
 
   // The accessible name carries every setting, including the ones the visible
@@ -100,14 +231,78 @@ export function SessionSettingsPicker({
     })
     .join(", ")}`
   const parts = settings.filter((setting) => setting.summary)
-
+  // The chip's measuring hooks live in `SettingsChip`, past the early returns.
   return (
+    <SettingsChip
+      agentType={agentType}
+      settings={settings}
+      parts={parts}
+      label={label}
+      open={open}
+      setOpen={setOpen}
+      onChange={onChange}
+      contentRef={contentRef}
+      onPointerDownOutside={onPointerDownOutside}
+      onFocusOutside={onFocusOutside}
+      fit={fit}
+      slotClassName={slotClassName}
+      slotStyle={slotStyle}
+    />
+  )
+}
+
+function SettingsChip({
+  agentType,
+  settings,
+  parts,
+  label,
+  open,
+  setOpen,
+  onChange,
+  contentRef,
+  onPointerDownOutside,
+  onFocusOutside,
+  fit,
+  slotClassName,
+  slotStyle,
+}: {
+  agentType: AgentType | null
+  settings: SessionSetting[]
+  parts: SessionSetting[]
+  label: string
+  open: boolean
+  setOpen: (open: boolean) => void
+  onChange: OnChange
+  contentRef: Dismiss["contentRef"]
+  onPointerDownOutside: Dismiss["onPointerDownOutside"]
+  onFocusOutside: Dismiss["onFocusOutside"]
+  fit: boolean
+  slotClassName?: string
+  slotStyle?: CSSProperties
+}) {
+  const t = useTranslations("Folder.chat.messageInput")
+  const slotRef = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const summaryRef = useRef<HTMLSpanElement | null>(null)
+  const measureRef = useRef<HTMLSpanElement | null>(null)
+  const fitting = useSummaryFit(fit, parts, {
+    slotRef,
+    triggerRef,
+    summaryRef,
+    measureRef,
+  })
+  const shownParts = fitting.shown
+    ? parts.filter((part) => fitting.shown?.has(part.key))
+    : parts
+
+  const chip = (
     <Popover open={open} onOpenChange={setOpen}>
       {/* Suppressed while the popover is open — it is non-modal, so the chip
           keeps taking hover underneath it (see SelectorTooltip). */}
       <SelectorTooltip label={t("agentSettings")} suppressed={open}>
         <PopoverTrigger asChild>
           <Button
+            ref={triggerRef}
             variant="ghost"
             // `sm` (32px tall): level with the "+" and the send button on the
             // composer's bottom bar. `text-xs` keeps the summary at the size
@@ -128,10 +323,11 @@ export function SessionSettingsPicker({
                 does not fit, the last ones are cut at the chevron rather
                 than drawn underneath it. */}
             <span
+              ref={summaryRef}
               data-slot="settings-summary"
-              className="flex min-w-0 items-center overflow-hidden @max-[16rem]:hidden"
+              className="flex min-w-0 items-center overflow-hidden"
             >
-              {parts.map((setting, index) => (
+              {shownParts.map((setting, index) => (
                 <Fragment key={setting.key}>
                   {index > 0 ? (
                     <span
@@ -143,9 +339,13 @@ export function SessionSettingsPicker({
                   ) : null}
                   <span
                     className={cn(
-                      [...(setting.summary ?? "")].length <= 8
-                        ? "shrink-0"
-                        : "min-w-12 shrink truncate"
+                      fitting.shown
+                        ? fitting.truncated === setting.key
+                          ? "min-w-0 shrink truncate"
+                          : "shrink-0"
+                        : [...(setting.summary ?? "")].length <= 8
+                          ? "shrink-0"
+                          : "min-w-12 shrink truncate"
                     )}
                   >
                     {setting.summary}
@@ -215,6 +415,44 @@ export function SessionSettingsPicker({
         </ScrollArea>
       </PopoverContent>
     </Popover>
+  )
+
+  if (!fit) return chip
+  return (
+    <div
+      ref={slotRef}
+      data-slot="settings-slot"
+      className={cn("relative flex min-w-0 flex-col items-end", slotClassName)}
+      style={slotStyle}
+    >
+      {chip}
+      {/* Asks the host for the chip's full natural width (its max-content),
+          capped by the slot (`max-w-full`), so the room the slot is given
+          never depends on how much of the chip is showing. */}
+      {fitting.fullWidth != null ? (
+        <span
+          aria-hidden
+          className="block h-0 max-w-full"
+          style={{ width: fitting.fullWidth }}
+        />
+      ) : null}
+      {/* Each value at its natural width, out of the layout and unseen, in
+          the chip's own text style. */}
+      <span
+        ref={measureRef}
+        aria-hidden
+        className="invisible pointer-events-none absolute top-0 start-0 flex h-0 items-center overflow-hidden text-xs whitespace-nowrap"
+      >
+        <span data-measure-separator className="px-1">
+          /
+        </span>
+        {parts.map((setting) => (
+          <span key={setting.key} data-measure-part>
+            {setting.summary}
+          </span>
+        ))}
+      </span>
+    </div>
   )
 }
 

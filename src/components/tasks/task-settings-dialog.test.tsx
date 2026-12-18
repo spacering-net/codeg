@@ -65,7 +65,7 @@ vi.mock("@/stores/app-workspace-store", () => {
   return { useAppWorkspaceStore: useStore }
 })
 
-import { TaskSettingsDialog } from "./task-settings-dialog"
+import { TaskSettingsDialog, TaskSettingsPage } from "./task-settings-dialog"
 
 function settings(
   overrides?: Partial<WorkTaskFolderSettings>
@@ -481,5 +481,28 @@ describe("TaskSettingsDialog scope", () => {
 
     await waitFor(() => expect(deleteMock).toHaveBeenCalledWith(1))
     expect(setMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("TaskSettingsPage", () => {
+  it("is the dialog's body on a page: description, then a bar that saves and closes", async () => {
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TaskSettingsPage folderId={null} onClose={onClose} />
+      </NextIntlClientProvider>
+    )
+    const save = await saveButton()
+    // No dialog around it, and no title of its own: the page has one.
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(
+      screen.getByText(enMessages.Tasks.settingsScopeGlobalHint)
+    ).toBeInTheDocument()
+    await user.click(save)
+    await waitFor(() =>
+      expect(setMock).toHaveBeenCalledWith(0, expect.anything())
+    )
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
 })

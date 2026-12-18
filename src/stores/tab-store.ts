@@ -18,6 +18,7 @@ import {
   type ResolveDefaultAgentResult,
 } from "@/lib/resolve-default-agent"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import { isMobileUiPath } from "@/lib/mobile-ui-path"
 import { isMobileViewport } from "@/hooks/use-mobile"
 import {
   firstLeafId,
@@ -398,6 +399,29 @@ function defaultRuntime(): TabRuntime {
 
 let runtime: TabRuntime = defaultRuntime()
 
+const activationListeners = new Set<() => void>()
+
+/**
+ * Every time a tab action brings the conversations forward — a conversation
+ * or a draft opened or switched to, the tab after a closed active one — as
+ * it happens (the store already holds the result). For a host that shows
+ * the conversations as a screen of its own (the phone UI) and has to follow
+ * what another component opens.
+ */
+export function subscribeConversationActivations(
+  listener: () => void
+): () => void {
+  activationListeners.add(listener)
+  return () => {
+    activationListeners.delete(listener)
+  }
+}
+
+function activateConversation() {
+  runtime.activateConversationPane()
+  for (const listener of [...activationListeners]) listener()
+}
+
 // ── Cross-client / coordination state (non-reactive; see original TabProvider) ──
 // `version` — last workspace tab version this client observed/applied; every
 //   save sends it as the CAS `expected_version`.
@@ -442,6 +466,18 @@ let orphanDraftPruneRan = false
 // backend hiccup). Both the invariant prune and the blob write wait for it; the
 // session self-heals the moment any snapshot lands.
 let tabsSnapshotLoaded = false
+// Local mode: the phone UI (/mobile) keeps its tabs to itself. Its tabs are
+// views it pushed onto its own stack, not the person's open tabs, so they are
+// never written to `opened_tabs` (which every client shares — a phone opening
+// a conversation would otherwise add a tab on the desktop, and its short list
+// would replace everyone's), never read from it, and never written into the
+// two localStorage entries the desktop workspace in the same browser reads
+// (the group layout and the last active context). Decided once, from the page
+// the module loads on, and never switched: moving between /workspace and
+// /mobile is always a full page load, and `TabProvider` reloads the page if
+// it ever finds the store in the other mode (see `assertTabStoreSyncMode`).
+let localMode =
+  typeof window !== "undefined" && isMobileUiPath(window.location.pathname)
 const childSummaryInFlight = new Set<number>()
 const childSeedBuffer = new Map<
   number,
@@ -855,6 +891,8 @@ function readPersistedGroupState(): {
     groupViews: {} as Record<string, GroupView>,
   })
   if (typeof window === "undefined") return fallback()
+  // The stored layout and drafts are the desktop workspace's, not the phone's.
+  if (localMode) return fallback()
   try {
     const raw = localStorage.getItem(TAB_GROUPS_STORAGE_KEY)
     if (raw) {
@@ -895,6 +933,8 @@ function persistGroupState() {
   // hydration it is missing every conversation tab — writing either would
   // replace the good blob with a collapsed layout.
   if (!st.tabsHydrated || !tabsSnapshotLoaded) return
+  // The blob is the desktop workspace's; the phone's layout is never kept.
+  if (localMode) return
   // The top level is always the normal-mode view, as a session with the mode
   // off reads it; folder views (while tabs follow the folder, or parked from
   // the last session until the stored mode is known) ride in `views`.
@@ -1756,7 +1796,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       } else {
         focusTab(activateTabId)
       }
-      runtime.activateConversationPane()
+      activateConversation()
       return
     }
 
@@ -1798,7 +1838,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         groupOf: { ...prevState.groupOf, [tabId]: targetGroup },
       })
       recomputeTabs()
-      runtime.activateConversationPane()
+      activateConversation()
       return
     }
 
@@ -1825,7 +1865,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         ],
       })
       recomputeTabs()
-      runtime.activateConversationPane()
+      activateConversation()
       return
     }
 
@@ -1835,7 +1875,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       groupOf: { ...prevState.groupOf, [tabId]: targetGroup },
     })
     recomputeTabs()
-    runtime.activateConversationPane()
+    activateConversation()
   },
 
   closeTab: (tabId, options) => {
@@ -1861,7 +1901,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       if (useFolderTabsStore.getState().enabled && !next.some(isTabInScope)) {
         set({ rawTabs: next, activeTabId: null })
       } else if (next.length === 0) {
-        if (useAppWorkspaceStore.getState().folders.length === 0) {
+        // The phone's tabs are the conversations it pushed; with none left it
+        // shows its own screens, not a blank draft (see `localMode`).
+        if (localMode || useAppWorkspaceStore.getState().folders.length === 0) {
           set({ rawTabs: [], activeTabId: null })
         } else {
           const replacementTab = makeReplacementDraftTab(closingTab)
@@ -1927,7 +1969,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
 
     if (shouldActivateConversation) {
-      runtime.activateConversationPane()
+      activateConversation()
     }
   },
 
@@ -1993,7 +2035,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       recomputeTabs()
       return
     }
-    if (useAppWorkspaceStore.getState().folders.length === 0) {
+    if (localMode || useAppWorkspaceStore.getState().folders.length === 0) {
       const prevState = get()
       if (prevState.rawTabs.length === 0 && prevState.activeTabId == null) {
         return
@@ -2017,7 +2059,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
     set({ rawTabs: [replacementTab], activeTabId: replacementTab.id })
     recomputeTabs()
-    runtime.activateConversationPane()
+    activateConversation()
   },
 
   closeTabsByFolder: (folderId) => {
@@ -2044,7 +2086,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const tab = get().rawTabs.find((t) => t.id === tabId)!
     useFolderTabsStore.getState().activateScope(folderScope(tab.folderId))
     focusTab(tabId)
-    runtime.activateConversationPane()
+    activateConversation()
   },
 
   pinTab: (tabId) => {
@@ -2098,7 +2140,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         activeTabId: tabId,
       })
       recomputeTabs()
-      runtime.activateConversationPane()
+      activateConversation()
       return
     }
 
@@ -2160,7 +2202,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       activeTabId: newTab.id,
     })
     recomputeTabs()
-    runtime.activateConversationPane()
+    activateConversation()
   },
 
   moveTabToGroup: (tabId, targetGroupId, opts) => {
@@ -2186,7 +2228,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         activeTabId: tabId,
       })
       recomputeTabs()
-      runtime.activateConversationPane()
+      activateConversation()
       return
     }
 
@@ -2224,7 +2266,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       activeTabId: tabId,
     })
     recomputeTabs()
-    runtime.activateConversationPane()
+    activateConversation()
   },
 
   updateTabDrag: (drag) => {
@@ -2424,7 +2466,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         groupOf: { ...prevState.groupOf, [tabId]: targetGroup },
       })
       recomputeTabs()
-      runtime.activateConversationPane()
+      activateConversation()
       return { tabId, agentType: resolved.agentType, folderId }
     }
 
@@ -2495,7 +2537,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     } else {
       focusTab(existingTab.id)
     }
-    runtime.activateConversationPane()
+    activateConversation()
     // Every branch above leaves the tab on `targetAgent` in `folderId` — either
     // already there, or once its queued retarget lands.
     return { tabId: existingTab.id, agentType: targetAgent, folderId }
@@ -2641,7 +2683,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         console.error("[TabStore] disconnect chat-mode draft:", err)
       })
     }
-    runtime.activateConversationPane()
+    activateConversation()
     // A reused chat draft that was NOT force-agented keeps its own agent (the
     // focus-only branch above), so report that rather than the resolved one.
     const settledAgent =
@@ -2798,6 +2840,16 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   hydrate: () => {
+    if (localMode) {
+      // Nothing to read: the phone starts with no tabs and opens its own. The
+      // set is known (empty) from the start, so the invariant pass prunes
+      // group entries of tabs the phone closes — the blob write that usually
+      // follows stays parked behind `localMode` in `persistGroupState`.
+      tabsSnapshotLoaded = true
+      set({ tabsHydrated: true })
+      applyGroupInvariants()
+      return () => {}
+    }
     let cancelled = false
     void (async () => {
       let snapshotLoaded = false
@@ -2937,6 +2989,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   runSaveEffect: () => {
+    // The phone's tabs never reach `opened_tabs` (see `localMode`).
+    if (localMode) return
     const st = get()
     if (!st.tabsHydrated) return
 
@@ -3078,6 +3132,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   handleChildConversationChange: (change) => {
+    // Sub-sessions take no part in unread.
+    if (change.kind === "read") return
     const id = change.kind === "upsert" ? change.summary.id : change.id
     if (get().childSummaries.has(id)) {
       if (change.kind === "upsert") {
@@ -3135,6 +3191,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   handleTabsChanged: (change) => {
+    // Other clients' tab sets are not the phone's (see `localMode`).
+    if (localMode) return
     if (change.origin === TAB_ORIGIN) {
       // Our own accepted save, echoed back: nothing to apply, but the snapshot
       // is authoritative — record it as the merge ancestor in case it beats the
@@ -3157,6 +3215,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   refetchTabs: async () => {
+    if (localMode) return
     try {
       const snap = await listOpenedTabs()
       const change: TabsChanged = {
@@ -3371,6 +3430,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   persistLastActiveContext: () => {
+    // The desktop workspace's cold-start context, not the phone's.
+    if (localMode) return
     const st = get()
     if (!st.tabsHydrated) return
     const active = st.rawTabs.find((t) => t.id === st.activeTabId)
@@ -3418,6 +3479,25 @@ function moveFocusPassively(change: () => void) {
   }
 }
 
+/** Whether this page's tab store runs in local mode (the phone UI). */
+export function isTabStoreLocalMode(): boolean {
+  return localMode
+}
+
+/**
+ * Whether the store runs in the mode `sync` asks for. False means the page
+ * got here by a client-side navigation from the other UI, carrying a store
+ * set up for that one; the caller must reload the page rather than run it.
+ */
+export function tabStoreSyncModeMatches(sync: "server" | "local"): boolean {
+  return localMode === (sync === "local")
+}
+
+/** Test-only: flips the mode a fresh page would have decided at load. */
+export function __setTabStoreLocalModeForTests(on: boolean) {
+  localMode = on
+}
+
 /**
  * Correction / recovery are one-shot per session (module flags). `TabProvider`
  * calls these gate wrappers when their conditions flip, replacing the former
@@ -3430,6 +3510,9 @@ export function runCorrectionOnce() {
 }
 
 export function runRecoveryOnce() {
+  // The phone opens a tab only for the conversation it pushes; a blank one
+  // seeded behind it would hold a connection nobody looks at.
+  if (localMode) return
   if (recoveryRan || useFolderTabsStore.getState().enabled) return
   recoveryRan = true
   moveFocusPassively(() => useTabStore.getState().recoverActiveContext())

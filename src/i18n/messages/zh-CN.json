@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "运行中",
       "runningCountBadge": "{count} 个会话进行中",
       "statusCancelledBadge": "已取消",
+      "unread": "未读",
       "awaitingCountBadge": "{count, plural, other {# 个会话在等你}}",
       "statusAwaiting": {
         "permission": "待你授权",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "保存到用户设置",
         "changeScopeProject": "保存到项目设置",
         "changeScopeProjectLocal": "保存到本地项目设置",
-        "changeScopePersistent": "永久保存"
+        "changeScopePersistent": "永久保存",
+        "respondFailed": "没有响应成功，请重试。"
       },
       "questionDialog": {
         "title": "代理正在提问",
         "placeholder": "输入你的回答...",
-        "send": "发送"
+        "send": "发送",
+        "sendFailed": "回答没有发出去，已保留在这里，请重试。"
       },
       "messageBranch": {
         "previousBranchAria": "上一分支",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "计划提案",
         "planning": "规划中…"
+      },
+      "blockingCard": {
+        "expand": "展开",
+        "collapse": "收起"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "收件箱",
+      "sessions": "会话",
+      "assistant": "助手",
+      "tasks": "任务",
+      "me": "我的"
+    },
+    "tabBar": "主导航",
+    "back": "返回",
+    "linkNotFound": "未找到链接指向的会话",
+    "offer": {
+      "text": "正在用手机？手机版界面更合适。",
+      "switch": "切换",
+      "dismiss": "关闭"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "需要你处理",
+        "running": "运行中",
+        "cancelled": "已取消",
+        "done": "已完成"
+      },
+      "empty": "暂时没有需要你处理的事",
+      "loadFailed": "收件箱加载失败",
+      "retry": "重试",
+      "untitled": "未命名会话",
+      "unread": "未读",
+      "more": "更多操作",
+      "blocking": {
+        "permission": "请求权限",
+        "question": "等待回答",
+        "plan": "等待批准计划",
+        "other": "等待你处理"
+      },
+      "running": "运行中",
+      "cancelled": "已取消",
+      "done": "已完成",
+      "morePending": "还有 {count} 项",
+      "children": "{count} 个子任务",
+      "open": "打开",
+      "markRead": "标为已读",
+      "markReadFailed": "标为已读失败",
+      "delete": "删除",
+      "deleteTitle": "删除这个会话？",
+      "deleteText": "会话及其消息将被删除。",
+      "deleteFailed": "删除会话失败",
+      "cancel": "取消"
+    },
+    "conversation": {
+      "newTitle": "新会话",
+      "untitled": "未命名会话",
+      "chat": "对话",
+      "files": "文件与改动",
+      "more": "更多操作",
+      "newConversation": "新建会话",
+      "rename": "重命名",
+      "renameTitle": "重命名会话",
+      "renameFailed": "重命名会话失败",
+      "save": "保存",
+      "cancel": "取消",
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "delete": "删除",
+      "deleteTitle": "删除这个会话？",
+      "deleteText": "会话及其消息将被删除。",
+      "deleteFailed": "删除会话失败",
+      "notFound": "这个会话已经不存在了",
+      "folderNotFound": "工作区里没有这个文件夹"
+    },
+    "files": {
+      "title": "文件与改动"
+    },
+    "me": {
+      "machine": "机器",
+      "thisMachine": "这台机器",
+      "current": "当前",
+      "addMachine": "添加其它机器",
+      "addMachineHint": "Relay 上线后开放",
+      "comingSoon": "即将推出",
+      "workbench": "工作台",
+      "extensions": "扩展",
+      "status": "服务状态",
+      "projects": "项目",
+      "system": "系统",
+      "switchToDesktop": "切换到桌面版界面",
+      "switchToDesktopHint": "平板或想用完整布局时"
+    }
   }
 }

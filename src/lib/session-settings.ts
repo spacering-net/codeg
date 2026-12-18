@@ -38,6 +38,13 @@ interface SessionSettingBase {
    * context) — except on the model picker, whose value is always shown.
    */
   summary: string | null
+  /**
+   * Which values the chip keeps when it is short of room, lower first: the
+   * model, then the mode, then the effort, then the rest, then the switches
+   * (`fitSummaryParts`). Only the dropping follows it — the chip still reads
+   * in display order. Absent: last.
+   */
+  fitPriority?: number
 }
 
 /** A select, rendered as a list (`list`) or a segmented control. */
@@ -109,6 +116,7 @@ function isDefaultValue(value: string): boolean {
 
 // Model first, then effort, then mode, then everything else in the agent's own
 // order, then the switches — the trigger reads like "Opus 5.5 / High / Plan".
+// (Short of room, the chip drops in another order — see `FIT_PRIORITY`.)
 function rankOf(
   setting: SessionSetting,
   option: SessionConfigOptionInfo | null
@@ -120,6 +128,10 @@ function rankOf(
   if (category === "mode") return 2
   return 3
 }
+
+/** Display rank → the order the chip keeps values in when short of room:
+ *  model (rank 0), mode (2), effort (1), the rest (3), the switches (4). */
+const FIT_PRIORITY: Record<number, number> = { 0: 0, 2: 1, 1: 2, 3: 3, 4: 4 }
 
 function configOptionSetting(
   option: SessionConfigOptionInfo,
@@ -246,7 +258,12 @@ export function buildSessionSettings({
   }
   const settings = ranked
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map((entry) => entry.setting)
+    .map(
+      (entry): SessionSetting => ({
+        ...entry.setting,
+        fitPriority: FIT_PRIORITY[entry.rank],
+      })
+    )
   // When every value was left out (Gemini, with only its `default` mode), the
   // trigger would be a bare icon that says nothing — show the first value.
   if (!settings.some((setting) => setting.summary)) {

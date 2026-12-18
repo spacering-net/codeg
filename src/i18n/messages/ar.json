@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "قيد التشغيل",
       "runningCountBadge": "{count} جلسة قيد التشغيل",
       "statusCancelledBadge": "ملغى",
+      "unread": "غير مقروء",
       "awaitingCountBadge": "{count, plural, other {# جلسات تنتظرك}}",
       "statusAwaiting": {
         "permission": "بانتظار إذنك",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "محفوظ في إعدادات المستخدم",
         "changeScopeProject": "محفوظ في إعدادات المشروع",
         "changeScopeProjectLocal": "محفوظ في إعدادات المشروع المحلية",
-        "changeScopePersistent": "محفوظ بشكل دائم"
+        "changeScopePersistent": "محفوظ بشكل دائم",
+        "respondFailed": "لم يتم إرسال الرد. حاول مرة أخرى."
       },
       "questionDialog": {
         "title": "الوكيل يطرح سؤالاً",
         "placeholder": "اكتب إجابتك...",
-        "send": "إرسال"
+        "send": "إرسال",
+        "sendFailed": "لم يتم إرسال الإجابة. تم الاحتفاظ بها هنا، حاول مرة أخرى."
       },
       "messageBranch": {
         "previousBranchAria": "الفرع السابق",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "الخطة المقترحة",
         "planning": "جارٍ التخطيط…"
+      },
+      "blockingCard": {
+        "expand": "توسيع",
+        "collapse": "طي"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "الوارد",
+      "sessions": "الجلسات",
+      "assistant": "المساعد",
+      "tasks": "المهام",
+      "me": "أنا"
+    },
+    "tabBar": "التنقل الرئيسي",
+    "back": "رجوع",
+    "linkNotFound": "لم يتم العثور على المحادثة المرتبطة",
+    "offer": {
+      "text": "تستخدم هاتفًا؟ واجهة الهاتف أنسب له.",
+      "switch": "تبديل",
+      "dismiss": "إغلاق"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "بحاجة إليك",
+        "running": "قيد التشغيل",
+        "cancelled": "ملغاة",
+        "done": "منتهية"
+      },
+      "empty": "لا شيء بحاجة إليك الآن",
+      "loadFailed": "تعذّر تحميل صندوق الوارد",
+      "retry": "إعادة المحاولة",
+      "untitled": "جلسة بلا عنوان",
+      "unread": "غير مقروءة",
+      "more": "إجراءات أخرى",
+      "blocking": {
+        "permission": "طلب إذن",
+        "question": "سؤال",
+        "plan": "اعتماد الخطة",
+        "other": "بانتظارك"
+      },
+      "running": "قيد التشغيل",
+      "cancelled": "ملغاة",
+      "done": "منتهية",
+      "morePending": "+{count} أخرى",
+      "children": "{count, plural, zero {لا مهام فرعية} one {مهمة فرعية واحدة} two {مهمتان فرعيتان} few {# مهام فرعية} many {# مهمة فرعية} other {# مهمة فرعية}}",
+      "open": "فتح",
+      "markRead": "تعليم كمقروءة",
+      "markReadFailed": "تعذّر التعليم كمقروءة",
+      "delete": "حذف",
+      "deleteTitle": "حذف هذه الجلسة؟",
+      "deleteText": "سيتم حذف الجلسة ورسائلها.",
+      "deleteFailed": "تعذّر حذف الجلسة",
+      "cancel": "إلغاء"
+    },
+    "conversation": {
+      "newTitle": "محادثة جديدة",
+      "untitled": "محادثة بلا عنوان",
+      "chat": "دردشة",
+      "files": "الملفات والتغييرات",
+      "more": "إجراءات أخرى",
+      "newConversation": "محادثة جديدة",
+      "rename": "إعادة التسمية",
+      "renameTitle": "إعادة تسمية المحادثة",
+      "renameFailed": "تعذّرت إعادة تسمية المحادثة",
+      "save": "حفظ",
+      "cancel": "إلغاء",
+      "pin": "تثبيت",
+      "unpin": "إلغاء التثبيت",
+      "delete": "حذف",
+      "deleteTitle": "حذف هذه المحادثة؟",
+      "deleteText": "سيتم حذف المحادثة ورسائلها.",
+      "deleteFailed": "تعذّر حذف المحادثة",
+      "notFound": "هذه المحادثة لم تعد موجودة",
+      "folderNotFound": "هذا المجلد غير موجود في مساحة العمل"
+    },
+    "files": {
+      "title": "الملفات والتغييرات"
+    },
+    "me": {
+      "machine": "الجهاز",
+      "thisMachine": "هذا الجهاز",
+      "current": "الحالي",
+      "addMachine": "إضافة جهاز آخر",
+      "addMachineHint": "متاح عند إطلاق Relay",
+      "comingSoon": "قريبًا",
+      "workbench": "منضدة العمل",
+      "extensions": "الإضافات",
+      "status": "حالة الخدمات",
+      "projects": "المشاريع",
+      "system": "النظام",
+      "switchToDesktop": "التبديل إلى واجهة سطح المكتب",
+      "switchToDesktopHint": "للأجهزة اللوحية أو التخطيط الكامل"
+    }
   }
 }

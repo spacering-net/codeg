@@ -131,7 +131,7 @@ export function UsageLimitsStatusSummary() {
         className={STATUS_BAR_CAPSULE}
       >
         <Gauge className="h-3 w-3" aria-hidden="true" />
-        <span>{t("tabLimits")}</span>
+        <span className="whitespace-nowrap">{t("tabLimits")}</span>
       </button>
     )
   }
@@ -153,7 +153,7 @@ export function UsageLimitsStatusSummary() {
           {tight.length === 0 ? (
             <>
               <Gauge className="h-3 w-3" aria-hidden="true" />
-              <span>{t("tabLimits")}</span>
+              <span className="whitespace-nowrap">{t("tabLimits")}</span>
             </>
           ) : (
             // As many accounts as the bar has room for: one that does not

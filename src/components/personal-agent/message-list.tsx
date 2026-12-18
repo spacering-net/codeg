@@ -69,6 +69,7 @@ import { ScrollToLatestButton } from "@/components/ai-elements/message-thread"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import {
   Dialog,
   DialogContent,
@@ -1216,7 +1217,9 @@ export function MessageList({
 
   // ── what is new to the owner ────────────────────────────────────────────
   const attended = useWindowAttended()
-  const watching = scrollReady && bottomed && attended
+  // Kept, hidden, behind another screen (the phone's tabs): not watched.
+  const hostHidden = useOverlayHostHidden()
+  const watching = scrollReady && bottomed && attended && !hostHidden
   const setWatching = usePersonalAgentUi((s) => s.setWatching)
   useEffect(() => {
     setWatching(watching)

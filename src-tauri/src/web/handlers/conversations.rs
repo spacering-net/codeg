@@ -485,6 +485,27 @@ pub async fn update_conversation_pinned(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MarkConversationReadParams {
+    pub conversation_id: i32,
+    pub seen_turn_ended_at: i64,
+}
+
+pub async fn mark_conversation_read(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<MarkConversationReadParams>,
+) -> Result<Json<()>, AppCommandError> {
+    conv_commands::mark_conversation_read_core(
+        &state.db.conn,
+        &state.emitter,
+        params.conversation_id,
+        params.seen_turn_ended_at,
+    )
+    .await?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeleteConversationParams {
     pub conversation_id: i32,
 }

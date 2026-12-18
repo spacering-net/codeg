@@ -1,6 +1,6 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { createContext, useContext, type ReactNode } from "react"
 import { ChevronRight, MessagesSquare } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -28,6 +28,25 @@ interface WorkbenchPageTitleProps {
   className?: string
 }
 
+const WorkbenchTitleBackContext = createContext(true)
+
+/**
+ * Leaves the titles below without their way back to the conversations (the
+ * breadcrumb's leading button): for a host with its own back — the phone's
+ * screens, where "back" is the stack's (plan seam S7).
+ */
+export function WorkbenchTitleBackHidden({
+  children,
+}: {
+  children: ReactNode
+}) {
+  return (
+    <WorkbenchTitleBackContext.Provider value={false}>
+      {children}
+    </WorkbenchTitleBackContext.Provider>
+  )
+}
+
 /**
  * Shared header for every full-page workbench route, rendered into the
  * window-chrome strip above the page (the h-10 band the fixed corner overlays
@@ -53,30 +72,36 @@ export function WorkbenchPageTitle({
 }: WorkbenchPageTitleProps) {
   const tTitleBar = useTranslations("Folder.folderTitleBar")
   const { openConversations } = useWorkbenchRoute()
+  const showBack = useContext(WorkbenchTitleBackContext)
 
   return (
     // pl-3, not pl-4: the icon button carries its own optical padding, so the
     // breadcrumb's glyph lands on the same rail a bare pl-4 title used to.
     <div
       className={cn(
-        "flex h-10 min-w-0 shrink-0 items-center gap-1 pl-3",
+        "flex h-10 min-w-0 shrink-0 items-center gap-1",
+        showBack ? "pl-3" : "pl-1",
         className
       )}
     >
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-6 w-6 shrink-0 text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10"
-        onClick={openConversations}
-        title={tTitleBar("backToConversations")}
-        aria-label={tTitleBar("backToConversations")}
-      >
-        <MessagesSquare className="h-3.5 w-3.5" />
-      </Button>
-      <ChevronRight
-        className="size-3 shrink-0 text-muted-foreground/50"
-        aria-hidden="true"
-      />
+      {showBack ? (
+        <>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0 text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10"
+            onClick={openConversations}
+            title={tTitleBar("backToConversations")}
+            aria-label={tTitleBar("backToConversations")}
+          >
+            <MessagesSquare className="h-3.5 w-3.5" />
+          </Button>
+          <ChevronRight
+            className="size-3 shrink-0 text-muted-foreground/50"
+            aria-hidden="true"
+          />
+        </>
+      ) : null}
       {leading ? (
         <span className="ms-0.5 inline-flex shrink-0">{leading}</span>
       ) : null}

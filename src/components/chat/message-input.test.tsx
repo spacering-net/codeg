@@ -2941,6 +2941,30 @@ describe("MessageInput right-click token selection", () => {
     return editor.state.doc.textBetween(from, to)
   }
 
+  it("keeps an empty box open while its right-click menu is open", async () => {
+    await mountWithEditor()
+    const shape = () =>
+      document
+        .querySelector("[data-composer-shape]")!
+        .getAttribute("data-composer-shape")
+    act(() => composerHandle.current!.focus())
+    await waitFor(() => expect(shape()).toBe("open"))
+    fireEvent.contextMenu(editingSurface(), { clientX: 40, clientY: 12 })
+    const item = await screen.findByRole("menuitem", { name: "Select all" })
+    // The menu takes the focus; the box must not fold behind it.
+    act(() => item.focus())
+    act(() => (editingSurface() as HTMLElement).blur())
+    expect(shape()).toBe("open")
+    fireEvent.keyDown(item, { key: "Escape" })
+    await waitFor(() =>
+      expect(screen.queryByRole("menuitem", { name: "Select all" })).toBeNull()
+    )
+    // Closed with nothing in the box focused: it folds on the next move.
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    fireEvent.pointerUp(document.body)
+    await waitFor(() => expect(shape()).toBe("line"))
+  })
+
   it("selects the address under the pointer and offers to write to it", async () => {
     const editor = await mountWithEditor()
     seed(editor, "ping adam@example.com today", 8)
@@ -3203,40 +3227,44 @@ describe("MessageInput prompt history", () => {
  * PR description.
  */
 describe("MessageInput composer box sizing (#746)", () => {
-  it("sizes the editor off a content basis so it cannot collapse to zero", async () => {
-    const { container } = renderInput({})
+  afterEach(() => cleanup())
+
+  // The box is a grid that sums its rows (`ComposerFrame`), so no row's
+  // height comes from flex free space — what #746 was: an engine that hands a
+  // min-height-only flex column's children none left the editor at 0px.
+  it("lays the box out on a grid whose rows sum to its height", async () => {
+    const { container } = renderInput({ tall: true })
     await waitFor(() =>
       expect(container.querySelector('[role="textbox"]')).not.toBeNull()
     )
-
-    const chrome = container.querySelector(".codeg-composer-chrome")
-    expect(chrome).not.toBeNull()
-    const chromeClasses = chrome!.className.split(/\s+/)
-    expect(chromeClasses).toContain("flex")
-    expect(chromeClasses).toContain("flex-col")
-
-    const editorRoot = chrome!.querySelector(".codeg-composer")
-    expect(editorRoot).not.toBeNull()
-    const editorClasses = editorRoot!.className.split(/\s+/)
-    // A zero basis (`flex-1`) only reaches its intended height by absorbing the
-    // box's free space. Engines that read a min-height-only flex column as
-    // main-size-indefinite hand out none, and the editor lands at 0px.
-    expect(editorClasses).not.toContain("flex-1")
-    expect(editorClasses).toContain("grow")
+    const chrome = container.querySelector(".codeg-composer-chrome")!
+    const frame = chrome.querySelector("[data-composer-shape]")!
+    expect(frame).toHaveAttribute("data-composer-shape", "open")
+    const grid = frame.firstElementChild as HTMLElement
+    expect(grid.className.split(/\s+/)).toContain("grid")
+    expect(grid.style.gridTemplateAreas).toContain("editor")
+    const editorRoot = chrome.querySelector(".codeg-composer")!
+    expect(editorRoot.className.split(/\s+/)).not.toContain("flex-1")
   })
 
-  // Both floors have to actually land, and on the right element: the box's on
-  // the box, the editable area's on the editor. Only then does the box reach
-  // its floor by summing its children, which is what makes the layout come out
-  // right on an engine that hands its flex-grow children no free space.
+  // Open, both floors land, and on the right element: the box's on the box,
+  // the editable area's on the editor. One line carries neither.
   for (const tall of [false, true]) {
-    it(`states both height floors on the ${tall ? "tall" : "compact"} box`, async () => {
-      const { container } = renderInput({ tall })
+    it(`states both height floors on the open ${tall ? "tall" : "compact"} box`, async () => {
+      const { container } = renderInput({ tall, autoFocus: true })
       await waitFor(() =>
         expect(container.querySelector('[role="textbox"]')).not.toBeNull()
       )
-
       const chrome = container.querySelector(".codeg-composer-chrome")!
+      if (!tall) {
+        act(() => composerHandle.current!.focus())
+      }
+      await waitFor(() =>
+        expect(chrome.querySelector("[data-composer-shape]")).toHaveAttribute(
+          "data-composer-shape",
+          "open"
+        )
+      )
       const editorRoot = chrome.querySelector(".codeg-composer")!
       expect(chrome.className.split(/\s+/)).toContain(
         composerBoxMinHeight(tall)
@@ -3247,30 +3275,117 @@ describe("MessageInput composer box sizing (#746)", () => {
     })
   }
 
-  it("keeps the action row a fixed-height last child, below the editor", async () => {
+  it("puts the action buttons after the editor, in the send cell", async () => {
     const { container } = renderInput({ isPrompting: true, onCancel: vi.fn() })
     await waitFor(() =>
       expect(container.querySelector('[role="textbox"]')).not.toBeNull()
     )
-
     const chrome = container.querySelector(".codeg-composer-chrome")!
     const editorRoot = chrome.querySelector(".codeg-composer")!
-    // The row holding the add menu / agent settings / stop button.
-    const actionRow = chrome.querySelector(":scope > .shrink-0.items-end")
-    expect(actionRow).not.toBeNull()
-
-    // Stop lives in that row (it is what appeared top-right in the report).
+    const stop = chrome.querySelector(
+      `button[title="${enMessages.Folder.chat.messageInput.cancel}"]`
+    ) as HTMLElement
+    expect(stop).not.toBeNull()
+    const cell = stop.closest<HTMLElement>("[style*='grid-area']")!
+    expect(cell.style.gridArea).toContain("send")
     expect(
-      actionRow!.querySelector(
-        `button[title="${enMessages.Folder.chat.messageInput.cancel}"]`
-      )
-    ).not.toBeNull()
-
-    // Document order: editor first, action row after it. Anything else and the
-    // controls render above the text, which is the reported symptom.
-    expect(
-      editorRoot.compareDocumentPosition(actionRow!) &
+      editorRoot.compareDocumentPosition(stop) &
         Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+})
+
+describe("MessageInput one line ⇄ open", () => {
+  afterEach(() => cleanup())
+
+  const shapeOf = (container: HTMLElement) =>
+    container
+      .querySelector("[data-composer-shape]")!
+      .getAttribute("data-composer-shape")
+  const addButton = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>("[style*='grid-area: plus'] button")
+
+  it("folds to one line while empty and unfocused, with the + still there", async () => {
+    const { container } = renderInput({})
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(shapeOf(container)).toBe("line")
+    expect(addButton(container)).not.toBeNull()
+    expect(container.querySelector(".codeg-composer-line")).not.toBeNull()
+    // No floor on one line: it is its own height.
+    const chrome = container.querySelector(".codeg-composer-chrome")!
+    expect(chrome.className.split(/\s+/)).not.toContain(
+      composerBoxMinHeight(false)
+    )
+  })
+
+  it("opens on focus and keeps the same editor node", async () => {
+    const { container } = renderInput({})
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const editorDom = composerHandle.current!.getEditor()!.view.dom
+    act(() => composerHandle.current!.focus())
+    await waitFor(() => expect(shapeOf(container)).toBe("open"))
+    expect(addButton(container)).not.toBeNull()
+    expect(composerHandle.current!.getEditor()!.view.dom).toBe(editorDom)
+    expect(container.querySelector(".codeg-composer-line")).toBeNull()
+  })
+
+  it("stays open with text after the focus leaves, and folds once emptied", async () => {
+    const { container } = renderInput({})
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const handle = composerHandle.current!
+    act(() => handle.focus())
+    act(() => handle.insertTextAtCursor("draft"))
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await waitFor(() => expect(shapeOf(container)).toBe("open"))
+    act(() => handle.clear())
+    await waitFor(() => expect(shapeOf(container)).toBe("line"))
+  })
+
+  it("keeps the welcome input open", async () => {
+    const { container } = renderInput({ tall: true })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(shapeOf(container)).toBe("open")
+  })
+
+  it("keeps a queued message being edited open", async () => {
+    const { container } = renderInput({
+      isEditingQueueItem: true,
+      editingItemId: "q1",
+      editingDraftText: "",
+      onSaveQueueEdit: vi.fn(),
+      onCancelQueueEdit: vi.fn(),
+    })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(shapeOf(container)).toBe("open")
+  })
+
+  it("sits the settings chip between the extension buttons and send", async () => {
+    const { container } = renderInput({
+      configOptions: [AUTO_APPROVE_OPTION],
+      onConfigOptionChange: vi.fn(),
+    })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const slot = container.querySelector<HTMLElement>(
+      '[data-slot="settings-slot"]'
+    )!
+    expect(slot.style.gridArea).toContain("capsule")
+    const send = container.querySelector<HTMLElement>(
+      "[style*='grid-area: send']"
+    )!
+    expect(
+      slot.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   })
 })

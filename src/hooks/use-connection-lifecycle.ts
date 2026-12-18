@@ -708,12 +708,15 @@ export function useConnectionLifecycle({
     [agentType, connAgentType, connSetConfigOption, contextKey, touchActivity]
   )
 
+  // Handed back, so the card can hold the request in flight and show a
+  // failure on itself (it waits on the promise); still logged here.
   const handleRespondPermission = useCallback(
-    (requestId: string, optionId: string) => {
+    (requestId: string, optionId: string): Promise<void> => {
       touchActivity(contextKey)
-      connRespondPermission(requestId, optionId).catch((e: unknown) =>
+      return connRespondPermission(requestId, optionId).catch((e: unknown) => {
         console.error("[ConnLifecycle] respondPermission:", e)
-      )
+        throw e
+      })
     },
     [connRespondPermission, contextKey, touchActivity]
   )

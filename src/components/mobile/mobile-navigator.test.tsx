@@ -1,0 +1,88 @@
+import { act, renderHook } from "@testing-library/react"
+import type { ReactNode } from "react"
+import { beforeEach, describe, expect, it } from "vitest"
+
+import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
+
+function wrapper({ children }: { children: ReactNode }) {
+  return <MobileNavigatorProvider>{children}</MobileNavigatorProvider>
+}
+
+const address = () => `${window.location.pathname}${window.location.search}`
+
+/** jsdom's `history.back()` traverses asynchronously and then fires
+ *  `popstate`; wait for it. */
+async function back(nav: { back: () => void }) {
+  await act(async () => {
+    const popped = new Promise((resolve) =>
+      window.addEventListener("popstate", resolve, { once: true })
+    )
+    nav.back()
+    await popped
+  })
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, "", "/mobile?tab=sessions")
+})
+
+describe("useMobileNavigator", () => {
+  it("writes an entry parameter's place into the address on arrival, before its bridge takes the parameter", () => {
+    window.history.replaceState({ kept: 1 }, "", "/mobile?pa=settings")
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    expect(address()).toBe("/mobile?tab=assistant&pa=settings")
+    expect(window.history.state).toEqual({ kept: 1 })
+    // The bridge takes `pa`; the place stays.
+    act(() => {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        "/mobile?tab=assistant"
+      )
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    expect(result.current.location).toEqual({ tab: "assistant", view: null })
+  })
+
+  it("reads the place from the address", () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    expect(result.current.location).toEqual({ tab: "sessions", view: null })
+  })
+
+  it("pushes a screen and goes back to the root it came from", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    expect(address()).toBe("/mobile?tab=sessions&v=conv&id=7")
+    expect(result.current.location.view).toEqual({ v: "conv", id: 7 })
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=sessions")
+    expect(result.current.location.view).toBeNull()
+  })
+
+  it("goes to the root in place from a screen opened cold", () => {
+    window.history.replaceState(null, "", "/mobile?tab=me&v=conv&id=7")
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    const length = window.history.length
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=me")
+    expect(window.history.length).toBe(length)
+  })
+
+  it("switches tabs without stacking them", () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    const length = window.history.length
+    act(() => result.current.switchTab("inbox"))
+    act(() => result.current.switchTab("me"))
+    expect(address()).toBe("/mobile?tab=me")
+    expect(window.history.length).toBe(length)
+  })
+
+  it("replaces the top screen", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "new", folderId: 3, chat: false }))
+    act(() => result.current.replace({ v: "conv", id: 9 }))
+    expect(address()).toBe("/mobile?tab=sessions&v=conv&id=9")
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=sessions")
+  })
+})

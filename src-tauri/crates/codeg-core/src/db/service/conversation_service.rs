@@ -353,6 +353,8 @@ async fn create_inner(
         bot_uid: Set(bot_uid),
         source: Set(None),
         selector_state: Set(None),
+        turn_ended_at: Set(None),
+        read_through_at: Set(None),
     };
     Ok(model.insert(conn).await?)
 }
@@ -366,10 +368,17 @@ pub async fn update_status(
         .one(conn)
         .await?
         .ok_or_else(|| DbError::Migration(format!("Conversation not found: {conversation_id}")))?;
+    let before = conv.turn_ended_at;
+    let may_end_turn = is_turn_end_status(&status);
     let mut active: conversation::ActiveModel = conv.into();
     active.status = Set(status);
     active.updated_at = Set(Utc::now());
     active.update(conn).await?;
+    // The row read above may be stale by now, so whether the
+    // `conversation_turn_ended` trigger fired is read back, not inferred.
+    if may_end_turn && turn_ended_at(conn, conversation_id).await? != before {
+        notify_turn_ended(conversation_id);
+    }
     Ok(())
 }
 
@@ -385,6 +394,8 @@ pub async fn update_status_if(
     new_status: conversation::ConversationStatus,
 ) -> Result<bool, DbError> {
     use sea_orm::sea_query::Expr;
+    let ends_turn = expected == conversation::ConversationStatus::InProgress
+        && is_turn_end_status(&new_status);
     let result = conversation::Entity::update_many()
         .col_expr(conversation::Column::Status, Expr::value(new_status))
         .col_expr(conversation::Column::UpdatedAt, Expr::value(Utc::now()))
@@ -392,7 +403,100 @@ pub async fn update_status_if(
         .filter(conversation::Column::Status.eq(expected))
         .exec(conn)
         .await?;
-    Ok(result.rows_affected > 0)
+    let written = result.rows_affected > 0;
+    // Written only from `expected`, so the trigger fired exactly when this is
+    // a turn's end.
+    if written && ends_turn {
+        notify_turn_ended(conversation_id);
+    }
+    Ok(written)
+}
+
+/// Observer of a turn's end: told the id of a conversation whose
+/// `turn_ended_at` the `conversation_turn_ended` trigger just stamped through
+/// [`update_status`] / [`update_status_if`]. Installed once by the root
+/// package at startup (desktop and server), which broadcasts the row so every
+/// client sees it turn unread — some callers of those two write the status
+/// and send nothing. Not installed (tests, a lower layer alone): nothing is
+/// told. A write that bypasses these two (an entity saved directly) is not
+/// seen here; those callers already broadcast the row themselves.
+pub type TurnEndSink = std::sync::Arc<dyn Fn(i32) + Send + Sync>;
+
+static TURN_END_SINK: std::sync::OnceLock<TurnEndSink> = std::sync::OnceLock::new();
+
+/// Install the [`TurnEndSink`]. Only the first install takes.
+pub fn install_turn_end_sink(sink: TurnEndSink) {
+    let _ = TURN_END_SINK.set(sink);
+}
+
+fn notify_turn_ended(conversation_id: i32) {
+    if let Some(sink) = TURN_END_SINK.get() {
+        sink(conversation_id);
+    }
+}
+
+/// The statuses whose arrival from `in_progress` ends a turn — the
+/// `conversation_turn_ended` trigger's `WHEN`.
+fn is_turn_end_status(status: &conversation::ConversationStatus) -> bool {
+    matches!(
+        status,
+        conversation::ConversationStatus::PendingReview
+            | conversation::ConversationStatus::Cancelled
+    )
+}
+
+async fn turn_ended_at(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Option<i64>, DbError> {
+    let row: Option<Option<i64>> = conversation::Entity::find_by_id(conversation_id)
+        .select_only()
+        .column(conversation::Column::TurnEndedAt)
+        .into_tuple()
+        .one(conn)
+        .await?;
+    Ok(row.flatten())
+}
+
+/// Move the read watermark up to `seen` — the `turn_ended_at` of the turn
+/// the user actually saw, as the client last had it. Clamped to the row's
+/// own `turn_ended_at`, so a value from the future never marks later turns
+/// read; never moves back, so a late, repeated or reordered report is a
+/// no-op. Returns the new watermark when it moved, `None` when nothing was
+/// written (already read that far, no turn ended yet, no such row).
+pub async fn mark_read(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    seen: i64,
+) -> Result<Option<i64>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let result = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::ReadThroughAt,
+            Expr::cust_with_values("MIN(?, \"turn_ended_at\")", [seen]),
+        )
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::TurnEndedAt.is_not_null())
+        .filter(
+            sea_orm::Condition::any()
+                .add(conversation::Column::ReadThroughAt.is_null())
+                .add(Expr::cust_with_values(
+                    "\"read_through_at\" < MIN(?, \"turn_ended_at\")",
+                    [seen],
+                )),
+        )
+        .exec(conn)
+        .await?;
+    if result.rows_affected == 0 {
+        return Ok(None);
+    }
+    let row: Option<Option<i64>> = conversation::Entity::find_by_id(conversation_id)
+        .select_only()
+        .column(conversation::Column::ReadThroughAt)
+        .into_tuple()
+        .one(conn)
+        .await?;
+    Ok(row.flatten())
 }
 
 /// Manual rename: set the title AND lock it. Once locked, the per-turn
@@ -1248,6 +1352,10 @@ impl CarriedOverRow {
             bot_uid: Set(self.bot_uid),
             source: Set(self.source),
             selector_state: Set(self.selector_state),
+            // Not carried: the preserved history reads as read, like every
+            // conversation from before read state — only the live row nags.
+            turn_ended_at: Set(None),
+            read_through_at: Set(None),
         }
     }
 }
@@ -1724,6 +1832,8 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         created_at: r.created_at,
         updated_at: r.updated_at,
         pinned_at: r.pinned_at,
+        turn_ended_at: r.turn_ended_at,
+        read_through_at: r.read_through_at,
         parent_id: r.parent_id,
         parent_tool_use_id: r.parent_tool_use_id,
         delegation_call_id: r.delegation_call_id,
@@ -2192,6 +2302,60 @@ pub async fn list_page_by_activity(
 /// is order-agnostic. Returns rows where `parent_id == parent_conversation_id`.
 /// Soft-deleted children are filtered out so a removed sub-session stays hidden
 /// in the parent's tool-call view too.
+/// The live (not deleted) conversations among `ids`, in no particular order;
+/// an id with no such row is left out.
+pub async fn list_by_ids(
+    conn: &DatabaseConnection,
+    ids: &[i32],
+) -> Result<Vec<DbConversationSummary>, DbError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = conversation::Entity::find()
+        .filter(conversation::Column::Id.is_in(ids.iter().copied()))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .all(conn)
+        .await?;
+    let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
+    fill_summary_extras(conn, &mut summaries).await?;
+    Ok(summaries)
+}
+
+/// The conversations the inbox lists as finished and unseen: top-level
+/// project or chat conversations (no sub-session, assistant, loop, ask or
+/// check) whose latest turn ended — waiting for review or cancelled — at or
+/// after `ended_since_ms`, and that nobody has read since. Latest first, at
+/// most `limit`. See `models::conversation::is_unread`.
+pub async fn list_unread_finished(
+    conn: &DatabaseConnection,
+    ended_since_ms: i64,
+    limit: u64,
+) -> Result<Vec<DbConversationSummary>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let rows = conversation::Entity::find()
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(conversation::Column::ParentId.is_null())
+        .filter(conversation::Column::Kind.is_in([ConversationKind::Regular, ConversationKind::Chat]))
+        .filter(conversation::Column::Status.is_in([
+            conversation::ConversationStatus::PendingReview,
+            conversation::ConversationStatus::Cancelled,
+        ]))
+        .filter(conversation::Column::TurnEndedAt.gte(ended_since_ms))
+        .filter(
+            sea_orm::Condition::any()
+                .add(conversation::Column::ReadThroughAt.is_null())
+                .add(Expr::cust("\"read_through_at\" < \"turn_ended_at\"")),
+        )
+        .order_by_desc(conversation::Column::TurnEndedAt)
+        .order_by_desc(conversation::Column::Id)
+        .limit(limit)
+        .all(conn)
+        .await?;
+    let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
+    fill_summary_extras(conn, &mut summaries).await?;
+    Ok(summaries)
+}
+
 pub async fn list_children(
     conn: &DatabaseConnection,
     parent_conversation_id: i32,
@@ -5063,5 +5227,124 @@ mod tests {
                 .expect("unknown"),
             None
         );
+    }
+
+    thread_local! {
+        /// The turn ends the sink was told of on this thread. The sink
+        /// installs once for the whole binary and is called synchronously
+        /// from the status write, and each `#[tokio::test]` runs on its own
+        /// thread — so a test sees only its own writes (ids repeat across the
+        /// tests' separate databases).
+        static TURN_ENDS_SEEN: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn install_recording_sink() {
+        install_turn_end_sink(std::sync::Arc::new(|id| {
+            TURN_ENDS_SEEN.with(|seen| seen.borrow_mut().push(id));
+        }));
+    }
+
+    fn told_of(id: i32) -> usize {
+        TURN_ENDS_SEEN.with(|seen| seen.borrow().iter().filter(|&&seen| seen == id).count())
+    }
+
+    async fn read_state(conn: &DatabaseConnection, id: i32) -> (Option<i64>, Option<i64>) {
+        let row = conversation::Entity::find_by_id(id)
+            .one(conn)
+            .await
+            .expect("query")
+            .expect("row");
+        (row.turn_ended_at, row.read_through_at)
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_is_stamped_told_and_kept_through_other_writes() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-turn-end").await;
+        let conv = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create");
+        let id = conv.id;
+        install_recording_sink();
+        assert_eq!(read_state(&db.conn, id).await, (None, None), "new: read");
+        assert!(!get_by_id(&db.conn, id).await.expect("row").unread());
+
+        // update_status: in_progress → pending_review ends a turn.
+        update_status(&db.conn, id, PendingReview).await.expect("end");
+        let (first, _) = read_state(&db.conn, id).await;
+        let first = first.expect("stamped");
+        assert_eq!(told_of(id), 1);
+        let summary = get_by_id(&db.conn, id).await.expect("row");
+        assert_eq!(summary.turn_ended_at, Some(first));
+        assert!(summary.unread());
+
+        // Not a turn end: told nothing, stamp kept.
+        update_status(&db.conn, id, Completed).await.expect("complete");
+        assert!(!update_status_if(&db.conn, id, InProgress, Cancelled)
+            .await
+            .expect("cas miss"));
+        assert_eq!(told_of(id), 1);
+        assert_eq!(read_state(&db.conn, id).await.0, Some(first));
+
+        // Title, pin, auto-title: the stamp survives.
+        update_title(&db.conn, id, "renamed".into()).await.expect("title");
+        update_pin(&db.conn, id, true).await.expect("pin");
+        refresh_auto_title(&db.conn, id, "auto".into()).await.expect("auto");
+        assert_eq!(read_state(&db.conn, id).await.0, Some(first));
+
+        // update_status_if: in_progress → cancelled ends the next one.
+        update_status(&db.conn, id, InProgress).await.expect("again");
+        assert!(update_status_if(&db.conn, id, InProgress, Cancelled)
+            .await
+            .expect("cas"));
+        let second = read_state(&db.conn, id).await.0.expect("stamped");
+        assert!(second > first, "{second} > {first}");
+        assert_eq!(told_of(id), 2);
+    }
+
+    #[tokio::test]
+    async fn the_read_watermark_only_moves_forward_and_never_past_the_turn() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-mark-read").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+
+        // No turn ended yet: nothing to mark.
+        assert_eq!(mark_read(&db.conn, id, 5).await.expect("mark"), None);
+        assert_eq!(read_state(&db.conn, id).await, (None, None));
+
+        update_status(&db.conn, id, PendingReview).await.expect("end");
+        let ended = read_state(&db.conn, id).await.0.expect("stamped");
+
+        // An older turn seen: forward to it, still unread.
+        assert_eq!(
+            mark_read(&db.conn, id, ended - 10).await.expect("mark"),
+            Some(ended - 10)
+        );
+        assert!(get_by_id(&db.conn, id).await.expect("row").unread());
+        // Late, repeated, or behind: no write.
+        assert_eq!(mark_read(&db.conn, id, ended - 20).await.expect("mark"), None);
+        assert_eq!(mark_read(&db.conn, id, ended - 10).await.expect("mark"), None);
+        assert_eq!(read_state(&db.conn, id).await.1, Some(ended - 10));
+
+        // From the future: clamped to the turn on record.
+        assert_eq!(
+            mark_read(&db.conn, id, ended + 1_000_000).await.expect("mark"),
+            Some(ended)
+        );
+        assert!(!get_by_id(&db.conn, id).await.expect("row").unread());
+        assert_eq!(mark_read(&db.conn, id, ended).await.expect("mark"), None);
+
+        // The next turn is unread again, whatever was sent before.
+        update_status(&db.conn, id, InProgress).await.expect("again");
+        update_status(&db.conn, id, PendingReview).await.expect("end");
+        assert!(get_by_id(&db.conn, id).await.expect("row").unread());
+
+        // No such row.
+        assert_eq!(mark_read(&db.conn, 9_999, 1).await.expect("mark"), None);
     }
 }

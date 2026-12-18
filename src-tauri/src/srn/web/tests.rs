@@ -266,7 +266,7 @@ impl Rig {
         location
             .to_str()
             .unwrap()
-            .strip_prefix("/workspace?srn=")
+            .strip_prefix("/?srn=")
             .unwrap_or_else(|| panic!("{location:?}"))
             .to_string()
     }
@@ -836,7 +836,7 @@ async fn the_account_states_are_the_account_domain_s_own() {
             "SrnAccount.errors.notEnabled"
         );
         let response = server.get(&format!("{CALLBACK_PATH}?code=x&state=y")).await;
-        assert_eq!(response.header("location"), "/workspace?srn=not_enabled");
+        assert_eq!(response.header("location"), "/?srn=not_enabled");
         // instance access is exactly as it was
         server
             .post("/api/health")
@@ -1455,10 +1455,7 @@ async fn the_callback_is_answered_before_the_static_pages() {
     let rig = rig().await;
     let response = rig.server.get(CALLBACK_PATH).await;
     assert_eq!(response.status_code(), 303);
-    assert_eq!(
-        response.header("location"),
-        "/workspace?srn=invalid_callback"
-    );
+    assert_eq!(response.header("location"), "/?srn=invalid_callback");
     assert!(!response.text().contains("index"));
     // and any other address still is the app
     assert!(rig

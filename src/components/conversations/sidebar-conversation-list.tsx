@@ -1045,6 +1045,20 @@ export interface SidebarConversationListProps {
    *  `matchesTagFilter`). Must be referentially stable — it feeds the bucket
    *  memos. Defaults to no filter. */
   tagFilter?: TagFilter
+  /** Opening a conversation from the list: given, it is called instead of
+   *  opening a tab (the phone UI pushes the conversation's screen). Must be
+   *  referentially stable — it feeds the cards' memoized handlers. */
+  onOpenConversation?: (target: SidebarConversationTarget) => void
+  /** Starting a conversation from the list — in a folder, or a folderless
+   *  chat (`folderId: null`): given, it is called instead of opening a draft
+   *  tab. Stable, like `onOpenConversation`. */
+  onNewConversation?: (target: { folderId: number | null }) => void
+}
+
+export interface SidebarConversationTarget {
+  id: number
+  agentType: AgentType
+  folderId: number
 }
 
 export function SidebarConversationList({
@@ -1056,6 +1070,8 @@ export function SidebarConversationList({
   showWorktrees = false,
   showRecent = false,
   tagFilter = EMPTY_TAG_FILTER,
+  onOpenConversation,
+  onNewConversation,
 }: SidebarConversationListProps & {
   ref?: Ref<SidebarConversationListHandle>
 }) {
@@ -2402,20 +2418,28 @@ export function SidebarConversationList({
   // for the card `memo` actually bailing out (see Phase 1 of the perf plan).
   const handleSelect = useCallback(
     (id: number, agentType: string, folderId: number) => {
+      if (onOpenConversation) {
+        onOpenConversation({ id, agentType: agentType as AgentType, folderId })
+        return
+      }
       // Selecting a conversation returns to the conversation workspace if a
       // workbench route (e.g. Automations) was taking over the content region.
       openConversations()
       openTab(folderId, id, agentType as Parameters<typeof openTab>[2], false)
     },
-    [openTab, openConversations]
+    [onOpenConversation, openTab, openConversations]
   )
 
   const handleDoubleClick = useCallback(
     (id: number, agentType: string, folderId: number) => {
+      if (onOpenConversation) {
+        onOpenConversation({ id, agentType: agentType as AgentType, folderId })
+        return
+      }
       openConversations()
       openTab(folderId, id, agentType as Parameters<typeof openTab>[2], true)
     },
-    [openTab, openConversations]
+    [onOpenConversation, openTab, openConversations]
   )
 
   const handleRename = useCallback(
@@ -2480,31 +2504,53 @@ export function SidebarConversationList({
     [moveRequest]
   )
 
+  const handleNewChat = useCallback(() => {
+    if (onNewConversation) {
+      onNewConversation({ folderId: null })
+      return
+    }
+    openChatModeTab()
+  }, [onNewConversation, openChatModeTab])
+
   const handleNewConversation = useCallback(() => {
-    // Starting a conversation returns to the conversation workspace if a
-    // workbench route (e.g. Automations) was taking over the content region.
-    openConversations()
     // With no active folder (all folders closed, or a cold start that recovered
     // to nothing) fall back to folderless chat mode rather than no-op — the
     // same defense the sidebar's own "New chat" row takes, so neither entry
     // point is ever a dead end.
+    if (onNewConversation) {
+      onNewConversation({ folderId: activeFolder?.id ?? null })
+      return
+    }
+    // Starting a conversation returns to the conversation workspace if a
+    // workbench route (e.g. Automations) was taking over the content region.
+    openConversations()
     if (!activeFolder) {
       openChatModeTab()
       return
     }
     openNewConversationTab(activeFolder.id, activeFolder.path)
-  }, [activeFolder, openChatModeTab, openNewConversationTab, openConversations])
+  }, [
+    activeFolder,
+    onNewConversation,
+    openChatModeTab,
+    openNewConversationTab,
+    openConversations,
+  ])
 
   const handleNewConversationForFolder = useCallback(
     (folderId: number) => {
       const folder = folderIndex.get(folderId)
       if (!folder) return
+      if (onNewConversation) {
+        onNewConversation({ folderId })
+        return
+      }
       // Starting a conversation returns to the conversation workspace if a
       // workbench route (e.g. Automations) was taking over the content region.
       openConversations()
       openNewConversationTab(folderId, folder.path)
     },
-    [folderIndex, openNewConversationTab, openConversations]
+    [folderIndex, onNewConversation, openNewConversationTab, openConversations]
   )
 
   // "Import local sessions" now lives in a dedicated picker window (scan →
@@ -3256,14 +3302,14 @@ export function SidebarConversationList({
           expanded={row.expanded}
           onToggle={toggleSection}
           // The chats section gets an always-visible New-chat button (its primary
-          // entry point, reachable even when empty). `openChatModeTab` is a stable
-          // context callback, so the memo holds. Recent gets the same
+          // entry point, reachable even when empty). `handleNewChat` is a stable
+          // callback, so the memo holds. Recent gets the same
           // affordance, but starting a conversation in the ACTIVE FOLDER — the
           // section spans folders and chats alike, and the folder is where a
           // "continue where I left off" list lands you.
           onNewChat={
             row.section === "chats"
-              ? openChatModeTab
+              ? handleNewChat
               : row.section === "recent"
                 ? handleNewConversation
                 : undefined

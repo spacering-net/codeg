@@ -458,6 +458,13 @@ async fn async_main(
         extensions_switch: extensions_switch.clone(),
         extensions,
     });
+
+    // Broadcast every turn's end, so each client sees the conversation turn
+    // unread (mirrors lib.rs setup).
+    codeg_lib::commands::conversations::install_turn_end_broadcast(
+        state.emitter.clone(),
+        state.db.conn.clone(),
+    );
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());
@@ -669,6 +676,15 @@ async fn async_main(
         state.event_broadcaster.clone(),
         state.emitter.clone(),
         pet_state_handle,
+    ));
+
+    // The inbox's aggregator: every client's phone UI hears `inbox://changed`.
+    tokio::spawn(codeg_lib::inbox_sessions::inbox_subscriber_task(
+        state.acp_event_bus.clone(),
+        state.event_broadcaster.clone(),
+        state.emitter.clone(),
+        state.connection_manager.clone_ref(),
+        state.db.conn.clone(),
     ));
 
     // Spawn the idle sweep so connections abandoned without an explicit

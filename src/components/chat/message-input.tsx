@@ -131,9 +131,14 @@ import {
 } from "@/components/chat/composer/composer-commands"
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
 import {
+  COMPOSER_EDITOR_MAX_HEIGHT,
   composerBoxMinHeight,
   composerEditableMinHeight,
 } from "@/components/chat/composer/composer-sizing"
+import {
+  ComposerFrame,
+  useComposerFocusWithin,
+} from "@/components/chat/composer/composer-frame"
 import {
   buildKnownInvocations,
   commandToReference,
@@ -350,6 +355,20 @@ interface MessageInputProps {
  *  `handleSend`), under one id: pressing Enter into the hold again updates the
  *  toast on screen instead of stacking another copy of it. */
 const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
+
+/** The box's two shapes (see `ComposerFrame`). One line: "+", the editor, the
+ *  settings chip — its column capped at 45% so the placeholder keeps room —
+ *  and send. Open: the image strip, the editor, then "+", the extensions'
+ *  buttons, the chip (taking what room is left) and send. */
+const SHAPE_LINE = {
+  areas: '"plus editor capsule send"',
+  columns: "auto minmax(0,1fr) fit-content(45%) auto",
+}
+const SHAPE_OPEN = {
+  areas:
+    '"ctx ctx ctx ctx" "editor editor editor editor" "plus ext capsule send"',
+  columns: "auto auto minmax(0,1fr) auto",
+}
 
 function SelectorLoadingChip({ label }: { label: string }) {
   return (
@@ -1556,8 +1575,12 @@ export function MessageInput({
   // insert lands back where the right click was. Note the token selection makes
   // that an insert OVER the token: Paste and a quick message replace the
   // highlighted run, the way typing over any selection does.
+  // The right-click menu is open: the box stays open under it (the menu takes
+  // the focus, which would otherwise read as the box being left).
+  const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const handleContextMenuOpenChange = useCallback(
     (open: boolean) => {
+      setContextMenuOpen(open)
       if (!open) {
         setContextToken(null)
         return
@@ -2146,6 +2169,24 @@ export function MessageInput({
   const hasImageAttachments = imageAttachments.length > 0
   const showDragActive = attach.isDragActive && !disabled
 
+  // One line while the box is left empty without the focus — "+", the
+  // placeholder, the settings chip, send — and open (the text over its
+  // row of buttons) otherwise: focused, holding text, a badge or an
+  // attachment, editing a queued message, a menu open from it, or the
+  // welcome input, which always stays open. Same DOM in both shapes (see
+  // `ComposerFrame`), so the editor never remounts.
+  const chromeRef = useRef<HTMLDivElement>(null)
+  const chromeFocusWithin = useComposerFocusWithin(chromeRef)
+  const open =
+    tall ||
+    chromeFocusWithin.focused ||
+    !composerEmpty ||
+    attachments.length > 0 ||
+    isEditingQueueItem ||
+    slashMenuVisible ||
+    showDragActive ||
+    contextMenuOpen
+
   // The box's floor and the editable area's are two halves of one number — see
   // composer-sizing.ts for the arithmetic and for why stating both is what
   // keeps the layout off free-space distribution (#746).
@@ -2453,7 +2494,10 @@ export function MessageInput({
               not suppressed. Desktop/secure-web get the full custom menu. */}
           <ContextMenuTrigger asChild disabled={!clipboardReadSupported}>
             <div
+              ref={chromeRef}
               {...chromeFocus}
+              onFocusCapture={chromeFocusWithin.onFocusCapture}
+              onBlurCapture={chromeFocusWithin.onBlurCapture}
               onContextMenuCapture={handleComposerContextMenu}
               className={cn(
                 // `codeg-composer-chrome` paints the text I-beam across the box's
@@ -2466,7 +2510,8 @@ export function MessageInput({
                 // (dark ink in light mode, light ink in dark) and stays legible.
                 // Focus still swaps to `border-ring` below.
                 "codeg-composer-chrome @container relative flex flex-col rounded-xl border border-foreground/20 bg-transparent transition-colors",
-                boxMinHeight,
+                // The floor is the open box's: one line is its own height.
+                open && boxMinHeight,
                 // Standard focus ring — always shown when the composer is
                 // focused (the plain default input style). `bg-background
                 // ws-transparent-bg`: opaque surface normally, but with a
@@ -2496,52 +2541,72 @@ export function MessageInput({
               {showActiveFlow && (
                 <span aria-hidden="true" className="codeg-composer-flow-ring" />
               )}
-              <ConversationContextBar
-                hasExtraContent={hasImageAttachments}
-                scrollEndTrigger={attachments.length}
-                extraContent={
-                  <ComposerImageThumbnails
-                    attachments={imageAttachments}
-                    onRemove={attach.removeAttachment}
+              {/* `px-2` all round; the bottom row (and the one line) keeps the
+                  action bar's `pb-2`. Open, the editor spans the box edge to
+                  edge (`-mx-2`) as it did above the old action bar. */}
+              <ComposerFrame
+                open={open}
+                line={SHAPE_LINE}
+                expanded={SHAPE_OPEN}
+                className={cn("gap-x-1 px-2 pb-2", !open && "pt-2")}
+              >
+                {hasImageAttachments ? (
+                  <div className="-mx-2 min-w-0" style={{ gridArea: "ctx" }}>
+                    <ConversationContextBar
+                      hasExtraContent={hasImageAttachments}
+                      scrollEndTrigger={attachments.length}
+                      extraContent={
+                        <ComposerImageThumbnails
+                          attachments={imageAttachments}
+                          onRemove={attach.removeAttachment}
+                        />
+                      }
+                    />
+                  </div>
+                ) : null}
+                <div
+                  className={cn("min-w-0", open && "-mx-2")}
+                  style={{ gridArea: "editor" }}
+                >
+                  <RichComposer
+                    ref={editorRef}
+                    placeholder={shownPlaceholder}
+                    ariaLabel={resolvedPlaceholder}
+                    promptSuggestion={offeredSuggestion}
+                    autoFocus={autoFocus}
+                    referenceSearch={referenceSearch}
+                    mentionUiLabels={mentionUiLabels}
+                    tabLabels={referenceGroupLabels}
+                    // The `@` panel spans the whole composer and opens above it —
+                    // the same box the `/` menu hangs off (this container), so the
+                    // two read as one affordance.
+                    mentionAnchorRef={containerRef}
+                    knownInvocations={knownInvocations}
+                    onChange={handleComposerChange}
+                    onReady={handleComposerReady}
+                    onSubmit={handleSend}
+                    onFocus={onFocus}
+                    onPasteFiles={attach.handlePasteFiles}
+                    onDropFiles={attach.handleEditorDrop}
+                    onPlainPaste={handlePlainPasteShortcut}
+                    submitShortcut={shortcuts.send_message}
+                    newlineShortcut={shortcuts.newline_in_message}
+                    isExternalMenuOpen={slashMenuVisible}
+                    onExternalMenuKeyDown={handleExternalMenuKeyDown}
+                    onHistoryKeyDown={handleHistoryKeyDown}
+                    // Open: the editable floor (see above) and the box's old
+                    // 15rem cap, less the action row and border, now on the
+                    // editor itself so it scrolls rather than being clipped.
+                    // One line: `codeg-composer-line` (globals.css) sets the one
+                    // line of placeholder on the buttons' height.
+                    className={cn(
+                      open
+                        ? cn(editableMinHeight, COMPOSER_EDITOR_MAX_HEIGHT)
+                        : "codeg-composer-line"
+                    )}
                   />
-                }
-              />
-              <RichComposer
-                ref={editorRef}
-                placeholder={shownPlaceholder}
-                ariaLabel={resolvedPlaceholder}
-                promptSuggestion={offeredSuggestion}
-                autoFocus={autoFocus}
-                referenceSearch={referenceSearch}
-                mentionUiLabels={mentionUiLabels}
-                tabLabels={referenceGroupLabels}
-                // The `@` panel spans the whole composer and opens above it —
-                // the same box the `/` menu hangs off (this container), so the
-                // two read as one affordance.
-                mentionAnchorRef={containerRef}
-                knownInvocations={knownInvocations}
-                onChange={handleComposerChange}
-                onReady={handleComposerReady}
-                onSubmit={handleSend}
-                onFocus={onFocus}
-                onPasteFiles={attach.handlePasteFiles}
-                onDropFiles={attach.handleEditorDrop}
-                onPlainPaste={handlePlainPasteShortcut}
-                submitShortcut={shortcuts.send_message}
-                newlineShortcut={shortcuts.newline_in_message}
-                isExternalMenuOpen={slashMenuVisible}
-                onExternalMenuKeyDown={handleExternalMenuKeyDown}
-                onHistoryKeyDown={handleHistoryKeyDown}
-                // `grow`, not `flex-1`: a content flex basis, so the editable
-                // area is always at least as tall as the text it holds even
-                // where no free space is handed out. A zero basis (`flex-1`)
-                // collapses it to 0px there and strands the action row at the
-                // top of the box (#746). `editableMinHeight` states its floor
-                // (see above); RichComposer explains the basis.
-                className={cn("grow", editableMinHeight)}
-              />
-              <div className="flex shrink-0 items-end justify-between gap-1 px-2 pb-2">
-                <div className="flex min-w-0 items-end gap-1">
+                </div>
+                <div className="flex" style={{ gridArea: "plus" }}>
                   <ComposerAddMenu
                     disabled={disabled}
                     attachments={attach}
@@ -2558,31 +2623,46 @@ export function MessageInput({
                       />
                     }
                   />
-                  {hasAnySelector && (
-                    <SessionSettingsPicker
-                      agentType={agentType ?? null}
-                      settings={sessionSettings}
-                      loadingLabel={
-                        showSelectorsLoading
-                          ? showConfigLoading
-                            ? t("loadingSettings")
-                            : t("loadingMode")
-                          : null
-                      }
-                      onChange={handleSessionSettingChange}
-                    />
-                  )}
-                  {/* Extension composer buttons (plan §8.5); nothing while
-                      extensions are off. */}
-                  <ExtensionComposerActions
-                    conversationId={conversationId ?? null}
-                    folderPath={defaultPath ?? null}
-                    disabled={disabled}
-                    onInsertText={handleExtensionInsertText}
-                  />
                 </div>
-                <div className="shrink-0">{actionButtons}</div>
-              </div>
+                {open ? (
+                  // Extension composer buttons (plan §8.5); nothing while
+                  // extensions are off. Open only: one line has no room.
+                  <div
+                    className="flex min-w-0 items-center gap-1"
+                    style={{ gridArea: "ext" }}
+                  >
+                    <ExtensionComposerActions
+                      conversationId={conversationId ?? null}
+                      folderPath={defaultPath ?? null}
+                      disabled={disabled}
+                      onInsertText={handleExtensionInsertText}
+                    />
+                  </div>
+                ) : null}
+                {hasAnySelector && (
+                  // Beside send, fitted to its room: values drop by
+                  // priority (model, then mode, then effort) rather than all
+                  // squeezing. On one line its column is capped at 45% of the
+                  // row so the placeholder keeps some (see SHAPE_LINE).
+                  <SessionSettingsPicker
+                    agentType={agentType ?? null}
+                    settings={sessionSettings}
+                    loadingLabel={
+                      showSelectorsLoading
+                        ? showConfigLoading
+                          ? t("loadingSettings")
+                          : t("loadingMode")
+                        : null
+                    }
+                    onChange={handleSessionSettingChange}
+                    fit
+                    slotStyle={{ gridArea: "capsule" }}
+                  />
+                )}
+                <div className="flex" style={{ gridArea: "send" }}>
+                  {actionButtons}
+                </div>
+              </ComposerFrame>
               {showDragActive && (
                 <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
                   {t("dropFilesToAttach")}

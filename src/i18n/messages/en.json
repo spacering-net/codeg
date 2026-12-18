@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "Running",
       "runningCountBadge": "{count, plural, one {# session running} other {# sessions running}}",
       "statusCancelledBadge": "Cancelled",
+      "unread": "Unread",
       "awaitingCountBadge": "{count, plural, one {# session waiting on you} other {# sessions waiting on you}}",
       "statusAwaiting": {
         "permission": "Needs your permission",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "Saved to user settings",
         "changeScopeProject": "Saved to project settings",
         "changeScopeProjectLocal": "Saved to local project settings",
-        "changeScopePersistent": "Saved permanently"
+        "changeScopePersistent": "Saved permanently",
+        "respondFailed": "The answer didn't go through. Try again."
       },
       "questionDialog": {
         "title": "Agent is asking a question",
         "placeholder": "Type your answer...",
-        "send": "Send"
+        "send": "Send",
+        "sendFailed": "The answer wasn't sent. It's kept here — try again."
       },
       "messageBranch": {
         "previousBranchAria": "Previous branch",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "Proposed plan",
         "planning": "Planning…"
+      },
+      "blockingCard": {
+        "expand": "Expand",
+        "collapse": "Collapse"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "Inbox",
+      "sessions": "Sessions",
+      "assistant": "Assistant",
+      "tasks": "Tasks",
+      "me": "Me"
+    },
+    "tabBar": "Main",
+    "back": "Back",
+    "linkNotFound": "Linked conversation not found",
+    "offer": {
+      "text": "On a phone? The mobile layout fits it better.",
+      "switch": "Switch",
+      "dismiss": "Dismiss"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "Needs you",
+        "running": "Running",
+        "cancelled": "Cancelled",
+        "done": "Done"
+      },
+      "empty": "Nothing needs you right now",
+      "loadFailed": "Couldn't load the inbox",
+      "retry": "Retry",
+      "untitled": "Untitled session",
+      "unread": "Unread",
+      "more": "More actions",
+      "blocking": {
+        "permission": "Permission",
+        "question": "Question",
+        "plan": "Plan approval",
+        "other": "Waiting for you"
+      },
+      "running": "Running",
+      "cancelled": "Cancelled",
+      "done": "Finished",
+      "morePending": "+{count} more",
+      "children": "{count, plural, one {# subtask} other {# subtasks}}",
+      "open": "Open",
+      "markRead": "Mark as read",
+      "markReadFailed": "Couldn't mark it as read",
+      "delete": "Delete",
+      "deleteTitle": "Delete this session?",
+      "deleteText": "The session and its messages will be deleted.",
+      "deleteFailed": "Couldn't delete the session",
+      "cancel": "Cancel"
+    },
+    "conversation": {
+      "newTitle": "New conversation",
+      "untitled": "Untitled conversation",
+      "chat": "Chat",
+      "files": "Files & changes",
+      "more": "More actions",
+      "newConversation": "New conversation",
+      "rename": "Rename",
+      "renameTitle": "Rename conversation",
+      "renameFailed": "Couldn't rename the conversation",
+      "save": "Save",
+      "cancel": "Cancel",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "delete": "Delete",
+      "deleteTitle": "Delete this conversation?",
+      "deleteText": "The conversation and its messages will be deleted.",
+      "deleteFailed": "Couldn't delete the conversation",
+      "notFound": "This conversation no longer exists",
+      "folderNotFound": "That folder isn't in the workspace"
+    },
+    "files": {
+      "title": "Files & changes"
+    },
+    "me": {
+      "machine": "Machine",
+      "thisMachine": "This machine",
+      "current": "Current",
+      "addMachine": "Add another machine",
+      "addMachineHint": "Available once Relay launches",
+      "comingSoon": "Coming soon",
+      "workbench": "Workbench",
+      "extensions": "Extensions",
+      "status": "Service status",
+      "projects": "Projects",
+      "system": "System",
+      "switchToDesktop": "Switch to the desktop layout",
+      "switchToDesktopHint": "For a tablet, or the full layout"
+    }
   }
 }

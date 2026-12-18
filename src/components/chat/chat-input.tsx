@@ -271,7 +271,6 @@ export const ChatInput = memo(function ChatInput({
         // and its editable area carry two halves of the same number, and only
         // MessageInput knows the action row that divides them.
         tall={tall}
-        className="max-h-60"
       />
     </div>
   )

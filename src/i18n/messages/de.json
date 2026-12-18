@@ -2346,6 +2346,7 @@
       "statusRunningBadge": "Läuft",
       "runningCountBadge": "{count, plural, one {# laufende Sitzung} other {# laufende Sitzungen}}",
       "statusCancelledBadge": "Abgebrochen",
+      "unread": "Ungelesen",
       "awaitingCountBadge": "{count, plural, one {# Sitzung wartet auf dich} other {# Sitzungen warten auf dich}}",
       "statusAwaiting": {
         "permission": "Wartet auf Freigabe",
@@ -3926,12 +3927,14 @@
         "changeScopeUser": "In Benutzereinstellungen gespeichert",
         "changeScopeProject": "In Projekteinstellungen gespeichert",
         "changeScopeProjectLocal": "In lokalen Projekteinstellungen gespeichert",
-        "changeScopePersistent": "Dauerhaft gespeichert"
+        "changeScopePersistent": "Dauerhaft gespeichert",
+        "respondFailed": "Die Antwort ist nicht angekommen. Bitte erneut versuchen."
       },
       "questionDialog": {
         "title": "Agent stellt eine Frage",
         "placeholder": "Antwort eingeben...",
-        "send": "Senden"
+        "send": "Senden",
+        "sendFailed": "Die Antwort wurde nicht gesendet. Sie bleibt hier erhalten – bitte erneut versuchen."
       },
       "messageBranch": {
         "previousBranchAria": "Vorheriger Branch",
@@ -4553,6 +4556,10 @@
       "proposedPlan": {
         "title": "Vorgeschlagener Plan",
         "planning": "Wird geplant…"
+      },
+      "blockingCard": {
+        "expand": "Ausklappen",
+        "collapse": "Einklappen"
       }
     },
     "diffPreview": {
@@ -14563,5 +14570,94 @@
       }
     },
     "W1": {}
+  },
+  "Mobile": {
+    "tabs": {
+      "inbox": "Eingang",
+      "sessions": "Sitzungen",
+      "assistant": "Assistent",
+      "tasks": "Aufgaben",
+      "me": "Ich"
+    },
+    "tabBar": "Hauptnavigation",
+    "back": "Zurück",
+    "linkNotFound": "Verlinkte Unterhaltung nicht gefunden",
+    "offer": {
+      "text": "Auf einem Smartphone? Die mobile Ansicht passt besser.",
+      "switch": "Wechseln",
+      "dismiss": "Schließen"
+    },
+    "inbox": {
+      "groups": {
+        "needs_you": "Braucht dich",
+        "running": "Läuft",
+        "cancelled": "Abgebrochen",
+        "done": "Fertig"
+      },
+      "empty": "Gerade braucht dich nichts",
+      "loadFailed": "Posteingang konnte nicht geladen werden",
+      "retry": "Erneut versuchen",
+      "untitled": "Unbenannte Sitzung",
+      "unread": "Ungelesen",
+      "more": "Weitere Aktionen",
+      "blocking": {
+        "permission": "Berechtigung",
+        "question": "Frage",
+        "plan": "Plan freigeben",
+        "other": "Wartet auf dich"
+      },
+      "running": "Läuft",
+      "cancelled": "Abgebrochen",
+      "done": "Fertig",
+      "morePending": "+{count} weitere",
+      "children": "{count, plural, one {# Unteraufgabe} other {# Unteraufgaben}}",
+      "open": "Öffnen",
+      "markRead": "Als gelesen markieren",
+      "markReadFailed": "Konnte nicht als gelesen markiert werden",
+      "delete": "Löschen",
+      "deleteTitle": "Diese Sitzung löschen?",
+      "deleteText": "Die Sitzung und ihre Nachrichten werden gelöscht.",
+      "deleteFailed": "Sitzung konnte nicht gelöscht werden",
+      "cancel": "Abbrechen"
+    },
+    "conversation": {
+      "newTitle": "Neue Unterhaltung",
+      "untitled": "Unbenannte Unterhaltung",
+      "chat": "Chat",
+      "files": "Dateien & Änderungen",
+      "more": "Weitere Aktionen",
+      "newConversation": "Neue Unterhaltung",
+      "rename": "Umbenennen",
+      "renameTitle": "Unterhaltung umbenennen",
+      "renameFailed": "Unterhaltung konnte nicht umbenannt werden",
+      "save": "Speichern",
+      "cancel": "Abbrechen",
+      "pin": "Anheften",
+      "unpin": "Lösen",
+      "delete": "Löschen",
+      "deleteTitle": "Diese Unterhaltung löschen?",
+      "deleteText": "Die Unterhaltung und ihre Nachrichten werden gelöscht.",
+      "deleteFailed": "Unterhaltung konnte nicht gelöscht werden",
+      "notFound": "Diese Unterhaltung gibt es nicht mehr",
+      "folderNotFound": "Dieser Ordner ist nicht im Arbeitsbereich"
+    },
+    "files": {
+      "title": "Dateien & Änderungen"
+    },
+    "me": {
+      "machine": "Rechner",
+      "thisMachine": "Dieser Rechner",
+      "current": "Aktuell",
+      "addMachine": "Weiteren Rechner hinzufügen",
+      "addMachineHint": "Verfügbar, sobald Relay startet",
+      "comingSoon": "Demnächst",
+      "workbench": "Werkbank",
+      "extensions": "Erweiterungen",
+      "status": "Dienststatus",
+      "projects": "Projekte",
+      "system": "System",
+      "switchToDesktop": "Zur Desktop-Ansicht wechseln",
+      "switchToDesktopHint": "Für Tablets oder das vollständige Layout"
+    }
   }
 }

@@ -726,6 +726,18 @@ pub async fn acp_list_connections(
     Ok(Json(result))
 }
 
+/// The phone UI's inbox (plan §7.2).
+pub async fn get_inbox_summary(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<crate::models::inbox::InboxSummary>, AppCommandError> {
+    let summary = crate::commands::inbox::get_inbox_summary_core(
+        &state.connection_manager,
+        &state.db.conn,
+    )
+    .await?;
+    Ok(Json(summary))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpGetSessionSnapshotParams {

@@ -292,7 +292,11 @@ describe("ConversationDetailPanel new conversation layout", () => {
     // only MessageInput knows the action row between them (composer-sizing.ts,
     // #746). A `min-h-*` set from out here would re-open that split.
     expect(chatInputSource).toContain("tall={tall}")
-    expect(chatInputSource).toContain('className="max-h-60"')
+    // The ceiling is on the editor now (`COMPOSER_EDITOR_MAX_HEIGHT`, the old
+    // box cap less the action row): the frame eases to its grid's height, so
+    // a cap on the box would clip the text instead of scrolling it.
+    expect(chatInputSource).not.toContain("max-h-60")
+    expect(messageInputSource).toContain("COMPOSER_EDITOR_MAX_HEIGHT")
     expect(chatInputSource).not.toMatch(/className=.*min-h-/)
     expect(chatInputSource).not.toContain("containerClassName")
     expect(source).not.toContain("containerClassName")

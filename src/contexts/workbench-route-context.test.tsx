@@ -8,6 +8,7 @@ vi.mock("@/lib/transport", () => ({
 
 import {
   WorkbenchRouteProvider,
+  subscribeWorkbenchRouteRequests,
   useWorkbenchRoute,
 } from "./workbench-route-context"
 
@@ -72,6 +73,39 @@ describe("WorkbenchRouteProvider", () => {
     cleanup()
     view = draw()
     expect(view.getByTestId("route").textContent).toBe("conversations")
+  })
+
+  it("keeps and reads no home view when told not to (the phone UI)", () => {
+    window.localStorage.setItem("workspace:last-view:local", "personalAgent")
+    const view = render(
+      <WorkbenchRouteProvider keepHome={false}>
+        <Probe />
+      </WorkbenchRouteProvider>
+    )
+    expect(view.getByTestId("route").textContent).toBe("conversations")
+    fireEvent.click(view.getByText("back"))
+    fireEvent.click(view.getByText("assistants"))
+    fireEvent.click(view.getByText("back"))
+    expect(window.localStorage.getItem("workspace:last-view:local")).toBe(
+      "personalAgent"
+    )
+    window.localStorage.setItem("workspace:last-view:local", "conversations")
+    fireEvent.click(view.getByText("assistants"))
+    expect(window.localStorage.getItem("workspace:last-view:local")).toBe(
+      "conversations"
+    )
+  })
+
+  it("tells every request, the route already shown's too", () => {
+    const heard: string[] = []
+    const off = subscribeWorkbenchRouteRequests((id) => heard.push(id))
+    const view = draw()
+    fireEvent.click(view.getByText("back"))
+    fireEvent.click(view.getByText("go"))
+    fireEvent.click(view.getByText("go"))
+    off()
+    fireEvent.click(view.getByText("back"))
+    expect(heard).toEqual(["conversations", "automations", "automations"])
   })
 
   it("keeps a remote workspace's apart, and reads nothing it does not know", () => {
