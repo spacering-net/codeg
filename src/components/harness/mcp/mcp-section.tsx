@@ -87,6 +87,7 @@ import {
 } from "./mcp-change-dialogs"
 import { McpEditorDialog } from "./mcp-editor-dialog"
 import { McpPasteDialog } from "./mcp-paste-dialog"
+import { McpProjectView } from "./mcp-project-view"
 import { McpServerDetail, ShowAllAgentsToggle } from "./mcp-server-detail"
 import { McpServerRow, moveRowFocus } from "./mcp-server-list"
 import { McpToolbar } from "./mcp-toolbar"
@@ -468,7 +469,8 @@ export function McpSection() {
   // own switch does.
   const split =
     !isMobile && (width === 0 || width >= (SPLIT_MIN_REM * 16 * zoom) / 100)
-  const selected = view === "servers" ? shownServer : selectedAgent
+  const selected =
+    view === "servers" ? shownServer : view === "agents" ? selectedAgent : null
   const detailOpen = selected !== null
 
   // One read per visit, then one per `mcp://changed` — from this window or
@@ -699,6 +701,19 @@ export function McpSection() {
         onBack={split ? undefined : close}
       />
     ) : null
+
+  if (view === "project") {
+    return (
+      <div ref={rootRef} className="@container/mcp h-full min-h-0 min-w-0">
+        <div className="flex h-full min-h-0 min-w-0 flex-col">
+          {header}
+          <McpProjectView />
+        </div>
+        <McpDialogs model={model} />
+        <Announcer />
+      </div>
+    )
+  }
 
   return (
     <div ref={rootRef} className="@container/mcp h-full min-h-0 min-w-0">
