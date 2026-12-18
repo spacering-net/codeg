@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Compass,
   FolderInput,
+  GitBranch,
   Loader2,
   PencilLine,
   Plus,
@@ -40,6 +41,7 @@ import {
 } from "@/lib/harness/discover-state"
 import {
   openEditor,
+  openGithubImportDialog,
   reloadSkills,
   runImport,
   SKILLS_AGENT_FILTER,
@@ -370,6 +372,18 @@ export function SkillsToolbar({
               <span className="block">{t("add.import")}</span>
               <span className="block text-xs text-muted-foreground">
                 {t("add.importHint")}
+              </span>
+            </span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => openGithubImportDialog(slots)}
+            className="items-start"
+          >
+            <GitBranch aria-hidden="true" className="mt-0.5" />
+            <span className="min-w-0">
+              <span className="block">{t("add.importGithub")}</span>
+              <span className="block text-xs text-muted-foreground">
+                {t("add.importGithubHint")}
               </span>
             </span>
           </DropdownMenuItem>
