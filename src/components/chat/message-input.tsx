@@ -2,12 +2,14 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react"
 import { useTranslations } from "next-intl"
 import { isImeCompositionKey } from "@/lib/ime-composition"
@@ -84,6 +86,7 @@ import {
   type AttachSessionToSessionDetail,
   type AppendTextToSessionDetail,
 } from "@/lib/session-attachment-events"
+import type { DbConversationSummary } from "@/lib/types"
 import {
   ConversationContextBar,
   ConversationFolderBranchPicker,
@@ -154,6 +157,8 @@ import { sessionToSuggestion } from "@/components/chat/composer/suggestion/adapt
 import { editorHasReference } from "@/components/chat/composer/attachment-files"
 import type { ReferenceAttrs } from "@/components/chat/composer/types"
 import type { Editor, JSONContent } from "@tiptap/core"
+import { closeHistory } from "@tiptap/pm/history"
+import { Selection } from "@tiptap/pm/state"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
@@ -171,6 +176,14 @@ import type {
 } from "@/lib/extensions/types.gen"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
+import {
+  SESSION_DROP_COMPOSER_ATTR,
+  getSessionDropTarget,
+  registerSessionDropComposer,
+  subscribeSessionDropTarget,
+  type SessionDropPoint,
+} from "@/lib/session-drag"
+import { SessionDropActivationContext } from "@/components/chat/composer/session-drop-activation"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 
 /**
@@ -485,6 +498,8 @@ export function MessageInput({
     historyRef.current = []
   }, [effectiveDraftStorageKey])
   const containerRef = useRef<HTMLDivElement>(null)
+  const sessionDropRef = useRef<HTMLDivElement>(null)
+  const keepDropCaretOnActivation = useRef(false)
   // The editor owns the content now; this mirror of its empty state drives the
   // send button and `hasSendableContent`.
   const [composerEmpty, setComposerEmpty] = useState(true)
@@ -772,8 +787,12 @@ export function MessageInput({
   // dependency here it would also focus an idle composer when the pointer turns
   // fine (a 2-in-1 docking to its mouse).
   useEffect(() => {
-    if (!isActive || !composerReady || isPrompting) return
-    if (isPrimaryPointerCoarse()) return
+    if (!isActive || !composerReady) return
+    if (keepDropCaretOnActivation.current) {
+      keepDropCaretOnActivation.current = false
+      return
+    }
+    if (isPrompting || isPrimaryPointerCoarse()) return
     const raf = requestAnimationFrame(() => {
       editorRef.current?.focus()
     })
@@ -1676,11 +1695,76 @@ export function MessageInput({
     }
   }, [attach, attachmentTabId])
 
-  // Sidebar "add to session": drop a session mention badge — the very same
-  // reference the `@` panel's Sessions group inserts — at the caret. Deduped by
-  // uri like the file badges, so repeated menu clicks can't stack the same
-  // `codeg://session/<id>` twice; the focus still lands in the composer either
-  // way so the user sees where the badge went.
+  const activateAfterSessionDrop = useContext(SessionDropActivationContext)
+  const getSessionReferenceEditor = useCallback(() => {
+    const editor = editorRef.current?.getEditor()
+    return editor && !editor.isDestroyed && editor.isEditable ? editor : null
+  }, [])
+
+  // The sidebar menu inserts at the saved caret; a drag instead uses the hit
+  // from the gesture. Both insert the same session badge and dedupe by URI.
+  const addSessionReference = useCallback(
+    (conversation: DbConversationSummary, point?: SessionDropPoint) => {
+      const editor = getSessionReferenceEditor()
+      if (
+        !editor ||
+        !Number.isSafeInteger(conversation.id) ||
+        conversation.id <= 0
+      )
+        return
+      const { reference } = sessionToSuggestion(conversation)
+      const duplicate =
+        reference.uri && editorHasReference(editor, "session", reference.uri)
+      if (!point) {
+        if (duplicate) editor.commands.focus()
+        else
+          editor
+            .chain()
+            .focus()
+            .insertReference(reference)
+            .insertContent(" ")
+            .run()
+        return
+      }
+
+      if (!duplicate) {
+        // Only actual editor hits locate text. Padding, borders and toolbar
+        // controls append to the draft regardless of their screen position.
+        const hit = editor.view.dom.contains(point.element)
+          ? editor.view.posAtCoords({ left: point.clientX, top: point.clientY })
+          : null
+        const inserted = editor
+          .chain()
+          .command(({ tr }) => {
+            closeHistory(tr)
+            tr.setSelection(
+              hit
+                ? Selection.near(tr.doc.resolve(hit.pos))
+                : Selection.atEnd(tr.doc)
+            )
+            return true
+          })
+          .insertReference(reference)
+          .insertContent(" ")
+          .run()
+        if (!inserted) return
+        // Separate later typing as well. This empty transaction adds no undo
+        // entry, so the badge and space undo together as one edit.
+        editor.view.dispatch(closeHistory(editor.state.tr))
+      }
+
+      if (activateAfterSessionDrop) {
+        // The usual tab activation focuses the end of the draft. This drop
+        // already placed a caret, and focuses at that position below.
+        keepDropCaretOnActivation.current = true
+        if (!activateAfterSessionDrop())
+          keepDropCaretOnActivation.current = false
+      }
+      editor.commands.focus(undefined, { scrollIntoView: false })
+    },
+    [activateAfterSessionDrop, getSessionReferenceEditor]
+  )
+
   useEffect(() => {
     if (!attachmentTabId) return
 
@@ -1688,17 +1772,7 @@ export function MessageInput({
       const customEvent = event as CustomEvent<AttachSessionToSessionDetail>
       if (!customEvent.detail) return
       if (customEvent.detail.tabId !== attachmentTabId) return
-      const editor = editorRef.current?.getEditor()
-      if (!editor) return
-      const { reference } = sessionToSuggestion(customEvent.detail.conversation)
-      if (
-        reference.uri &&
-        editorHasReference(editor, "session", reference.uri)
-      ) {
-        editor.commands.focus()
-        return
-      }
-      editor.chain().focus().insertReference(reference).insertContent(" ").run()
+      addSessionReference(customEvent.detail.conversation)
     }
 
     window.addEventListener(
@@ -1711,7 +1785,28 @@ export function MessageInput({
         handleAttachSession
       )
     }
-  }, [attachmentTabId])
+  }, [addSessionReference, attachmentTabId])
+
+  const isSessionDropTarget = useSyncExternalStore(
+    subscribeSessionDropTarget,
+    () => {
+      // Both sides can be null on the first render (the ref is not attached
+      // yet), and `null === null` would read as a hit; require a real target.
+      const target = getSessionDropTarget()
+      return target != null && target === sessionDropRef.current
+    },
+    () => false
+  )
+
+  useLayoutEffect(() => {
+    const element = sessionDropRef.current
+    if (!element) return
+    return registerSessionDropComposer(element, {
+      insert: addSessionReference,
+      // `disabled` can block sending while the draft remains editable.
+      canAccept: () => getSessionReferenceEditor() !== null,
+    })
+  }, [addSessionReference, getSessionReferenceEditor])
 
   // Built-in browser "send to chat": an element the person picked, a
   // screenshot, the console. The block is page content — the backend already
@@ -2146,6 +2241,12 @@ export function MessageInput({
   const hasImageAttachments = imageAttachments.length > 0
   const showDragActive = attach.isDragActive && !disabled
 
+  // One highlight for either intake (files from the tree, a conversation from
+  // the sidebar): both mean "release here to put something in this composer".
+  // The session drop reads only the gesture — not `disabled` — because the
+  // editing surface accepts the badge whether or not sending is available.
+  const showDropHighlight = showDragActive || isSessionDropTarget
+
   // The box's floor and the editable area's are two halves of one number — see
   // composer-sizing.ts for the arithmetic and for why stating both is what
   // keeps the layout off free-space distribution (#746).
@@ -2438,12 +2539,14 @@ export function MessageInput({
           between `contents` and a box in either direction, leaving the editor
           0x0 and unable to take input. */}
       <div
+        ref={sessionDropRef}
+        {...{ [SESSION_DROP_COMPOSER_ATTR]: "" }}
         className={cn(
           "block",
           folderBranchPickerAttached &&
             "overflow-hidden rounded-xl transition-colors",
           folderBranchPickerAttached &&
-            showDragActive &&
+            showDropHighlight &&
             "ring-1 ring-primary/40"
         )}
       >
@@ -2488,7 +2591,7 @@ export function MessageInput({
                 // tiles show the plain default border.
                 showActiveFlow && "codeg-composer-flow",
                 !folderBranchPickerAttached &&
-                  showDragActive &&
+                  showDropHighlight &&
                   "ring-1 ring-primary/40",
                 className
               )}
@@ -2586,6 +2689,11 @@ export function MessageInput({
               {showDragActive && (
                 <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
                   {t("dropFilesToAttach")}
+                </div>
+              )}
+              {isSessionDropTarget && (
+                <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
+                  {t("dropSessionToReference")}
                 </div>
               )}
             </div>
