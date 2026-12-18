@@ -89,5 +89,16 @@
   "error.wrongHost.title": "Este link é de outro computador",
   "error.wrongHost.body": "O endereço desta página pertence a um computador diferente do link de pareamento. Escaneie o código QR ou abra diretamente o link mostrado no computador.",
   "error.hostIdentity.title": "Não foi possível verificar o computador",
-  "error.hostIdentity.body": "O computador não conseguiu provar que é o do link de pareamento, então o pareamento foi interrompido e nada foi salvo. Confira se o código QR vem do seu próprio computador e escaneie de novo."
+  "error.hostIdentity.body": "O computador não conseguiu provar que é o do link de pareamento, então o pareamento foi interrompido e nada foi salvo. Confira se o código QR vem do seu próprio computador e escaneie de novo.",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }

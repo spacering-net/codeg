@@ -48,6 +48,7 @@ import {
 import {
   forgetDeviceKey,
   getDeviceKey,
+  saveHostKeepOthers,
   saveHostReplacing,
   updateHostName,
   type HostRecord,
@@ -175,6 +176,8 @@ export interface PairOptions {
    * pairing fails and `stored` stays.
    */
   confirmReplace?: (stored: HostRecord) => Promise<boolean>
+  /** Keep any already paired computers at this origin instead of replacing them. */
+  keepExisting?: boolean
   /** The new pairing was stored over another computer's `previous`. */
   onReplaced?: (previous: HostRecord) => void
 }
@@ -660,31 +663,35 @@ export async function pair(
       relays: decision.relays.length > 0 ? decision.relays : payload.relays,
       pairedAt: Date.now(),
     }
-    let replaces = opts.replaces ?? null
-    for (;;) {
-      const { stored, previous } = await saveHostReplacing(record, replaces)
-      if (stored) {
-        if (previous && previous.hostId !== record.hostId) {
-          // Its pairing is gone, so is any use for its key.
-          forgetDeviceKey(previous.hostId).catch((e: unknown) =>
-            console.error("[relay-shell] dropping the old key failed", e)
-          )
-          try {
-            opts.onReplaced?.(previous)
-          } catch (e) {
-            console.error("[relay-shell] onReplaced failed", e)
+    if (opts.keepExisting) {
+      await saveHostKeepOthers(record)
+    } else {
+      let replaces = opts.replaces ?? null
+      for (;;) {
+        const { stored, previous } = await saveHostReplacing(record, replaces)
+        if (stored) {
+          if (previous && previous.hostId !== record.hostId) {
+            // Its pairing is gone, so is any use for its key.
+            forgetDeviceKey(previous.hostId).catch((e: unknown) =>
+              console.error("[relay-shell] dropping the old key failed", e)
+            )
+            try {
+              opts.onReplaced?.(previous)
+            } catch (e) {
+              console.error("[relay-shell] onReplaced failed", e)
+            }
           }
+          break
         }
-        break
+        const confirmed = previous
+          ? ((await opts.confirmReplace?.(previous)) ?? false)
+          : false
+        if (signal?.aborted) throw abortReason(signal)
+        if (!confirmed) {
+          throw new PairingError("denied", "another pairing is stored here")
+        }
+        replaces = previous
       }
-      const confirmed = previous
-        ? ((await opts.confirmReplace?.(previous)) ?? false)
-        : false
-      if (signal?.aborted) throw abortReason(signal)
-      if (!confirmed) {
-        throw new PairingError("denied", "another pairing is stored here")
-      }
-      replaces = previous
     }
 
     const ready = await tunnel.nextControl(clientTimings.readyTimeoutMs)

@@ -89,5 +89,16 @@
   "error.wrongHost.title": "Este enlace es para otro equipo",
   "error.wrongHost.body": "La dirección de esta página pertenece a un equipo distinto del del enlace de emparejamiento. Escanea el código QR o abre directamente el enlace que muestra tu equipo.",
   "error.hostIdentity.title": "No se pudo verificar el equipo",
-  "error.hostIdentity.body": "El equipo no pudo demostrar que es el del enlace de emparejamiento, así que el emparejamiento se detuvo y no se guardó nada. Asegúrate de que el código QR procede de tu propio equipo y vuelve a escanearlo."
+  "error.hostIdentity.body": "El equipo no pudo demostrar que es el del enlace de emparejamiento, así que el emparejamiento se detuvo y no se guardó nada. Asegúrate de que el código QR procede de tu propio equipo y vuelve a escanearlo.",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }

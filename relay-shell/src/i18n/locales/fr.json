@@ -89,5 +89,16 @@
   "error.wrongHost.title": "Ce lien concerne un autre ordinateur",
   "error.wrongHost.body": "L’adresse de cette page appartient à un autre ordinateur que celui du lien d’association. Scannez le code QR ou ouvrez directement le lien affiché sur votre ordinateur.",
   "error.hostIdentity.title": "Impossible de vérifier l’ordinateur",
-  "error.hostIdentity.body": "L’ordinateur n’a pas pu prouver qu’il est celui du lien d’association : l’association a été interrompue et rien n’a été enregistré. Vérifiez que le code QR provient bien de votre ordinateur, puis scannez-le à nouveau."
+  "error.hostIdentity.body": "L’ordinateur n’a pas pu prouver qu’il est celui du lien d’association : l’association a été interrompue et rien n’a été enregistré. Vérifiez que le code QR provient bien de votre ordinateur, puis scannez-le à nouveau.",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }

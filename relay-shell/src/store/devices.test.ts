@@ -8,9 +8,12 @@ import {
   forgetHost,
   getDeviceKey,
   loadHost,
+  loadHosts,
   resetDeviceKeyCache,
   saveHost,
+  saveHostKeepOthers,
   saveHostReplacing,
+  selectHost,
   updateHostName,
   updateHostRelays,
   type HostRecord,
@@ -241,5 +244,49 @@ describe("device name", () => {
     await saveDeviceName("   ")
     expect(await loadDeviceName()).toBe(defaultDeviceName(currentUserAgent()))
     expect(normalizeDeviceName("x".repeat(100))).toHaveLength(64)
+  })
+})
+
+describe("multi-host storage", () => {
+  it("keeps multiple hosts, selects between them, and falls back on forget", async () => {
+    const firstId = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    const secondId = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+    const first: HostRecord = {
+      hostId: firstId,
+      hostNoisePk: "pk-1",
+      hostName: "MacBook Pro",
+      tag: "t1",
+      token: "tok-1",
+      relays: [{ id: "r1", url: "https://relay.example" }],
+      pairedAt: 1_000,
+    }
+    const second: HostRecord = {
+      hostId: secondId,
+      hostNoisePk: "pk-2",
+      hostName: "Mac Studio",
+      tag: "t2",
+      token: "tok-2",
+      relays: [{ id: "r1", url: "https://relay.example" }],
+      pairedAt: 2_000,
+    }
+    await saveHost(first)
+    await saveHostKeepOthers(second)
+
+    const hosts = await loadHosts()
+    expect(hosts.map((h) => h.hostId)).toEqual([firstId, secondId])
+    expect((await loadHost())?.hostId).toBe(secondId)
+
+    const picked = await selectHost(firstId)
+    expect(picked?.hostName).toBe("MacBook Pro")
+    expect((await loadHost())?.hostId).toBe(firstId)
+
+    await updateHostName(firstId, "t1", "MBP Renamed")
+    expect((await loadHosts()).find((h) => h.hostId === firstId)?.hostName).toBe(
+      "MBP Renamed"
+    )
+
+    expect(await forgetHost({ hostId: firstId, tag: "t1" })).toBe(true)
+    expect((await loadHosts()).map((h) => h.hostId)).toEqual([secondId])
+    expect((await loadHost())?.hostId).toBe(secondId)
   })
 })
