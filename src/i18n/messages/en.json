@@ -2856,6 +2856,14 @@
       "processExited": "Process exited",
       "processExitedWithCode": "Process exited (code {code})",
       "unavailable": "Terminal session unavailable. It may have ended or the backend restarted.",
+      "clipboard": {
+        "copy": "Copy",
+        "paste": "Paste",
+        "copyTitle": "Copy terminal output",
+        "pasteTitle": "Paste into terminal",
+        "copyHint": "Select the text you need, or tap Copy to copy all the text shown here. You can also touch and hold to use the system Copy menu.",
+        "pasteHint": "Tap and hold the field to paste from your clipboard."
+      },
       "keybar": {
         "label": "Terminal virtual keys",
         "show": "Show virtual keys",

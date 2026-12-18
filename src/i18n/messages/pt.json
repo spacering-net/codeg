@@ -2856,6 +2856,14 @@
       "processExited": "Processo encerrado",
       "processExitedWithCode": "Processo encerrado (código {code})",
       "unavailable": "Sessão do terminal indisponível. Ela pode ter terminado ou o servidor pode ter reiniciado.",
+      "clipboard": {
+        "copy": "Copiar",
+        "paste": "Colar",
+        "copyTitle": "Copiar saída do terminal",
+        "pasteTitle": "Colar no terminal",
+        "copyHint": "Selecione o texto necessário ou toque em Copiar para copiar todo o texto exibido aqui. Você também pode tocar e segurar para abrir o menu de cópia do sistema.",
+        "pasteHint": "Toque e segure o campo para colar texto da área de transferência."
+      },
       "keybar": {
         "label": "Teclas virtuais do terminal",
         "show": "Mostrar teclas virtuais",

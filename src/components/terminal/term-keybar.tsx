@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import type { MouseEvent, PointerEvent } from "react"
+import type { MouseEvent, PointerEvent, ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -16,6 +16,7 @@ interface TermKeybarProps {
   onPressKey: (key: TermKeyBarKey) => void
   /** 禁用整组按钮。当前无调用方使用，保留给「输入被阻塞时置灰」这类场景。 */
   disabled?: boolean
+  children?: ReactNode
 }
 
 /**
@@ -33,6 +34,7 @@ export function TermKeybar({
   onToggleMod,
   onPressKey,
   disabled = false,
+  children,
 }: TermKeybarProps) {
   const t = useTranslations("Folder.terminal.keybar")
 
@@ -154,6 +156,7 @@ export function TermKeybar({
           disabled={disabled}
         />
       </div>
+      {children}
     </div>
   )
 }
