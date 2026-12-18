@@ -5,6 +5,7 @@ pub mod compression;
 pub mod direct_devices;
 pub use codeg_core::web::event_bridge;
 pub mod handlers;
+pub mod instance_name;
 pub mod port_probe;
 pub mod proxy_auth;
 pub mod relay_guard;
