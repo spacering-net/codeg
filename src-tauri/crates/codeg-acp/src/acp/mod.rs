@@ -1,5 +1,6 @@
 pub use codeg_history::acp::agent_mentions;
 pub use codeg_history::acp::air_contract;
+pub use codeg_core::acp::agent_family;
 pub mod agent_process;
 pub mod agent_session;
 pub mod antigravity_gateway;

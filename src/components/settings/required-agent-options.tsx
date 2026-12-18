@@ -12,6 +12,11 @@
  * switched (`unapplied_config_ids` without `model`) — are the other rows
  * offered. Picking them off any other snapshot would save values that do not
  * hold for the saved model.
+ *
+ * One level up the same holds for the model row itself: goose re-lists
+ * `model` per `provider` (#1504). The rows its list hangs off
+ * (`modelScopeRows`) are offered next to it from the start, and their picks
+ * are probed with the model's.
  */
 
 import { useEffect, useMemo, useState } from "react"
@@ -32,6 +37,7 @@ import type {
 import {
   buildOptionRows,
   findModelRow,
+  modelScopeRows,
   OptionBlock,
   StatusLine,
   type OptionRow,
@@ -44,20 +50,42 @@ import {
 /**
  * Where the options part of an editor stands. Everything but `ready` means
  * the selection cannot be completed (and so not saved) yet.
+ *
+ * `scopeRows` are the rows the model's list hangs off (`modelScopeRows`),
+ * shown above it while the rest cannot be offered yet: picking one re-lists
+ * the models (#1504).
  */
 export type OptionsGate =
   | { kind: "no-agent" }
   /** The saved agent is disabled or not installed: show the saved names. */
   | { kind: "unavailable-agent" }
-  | { kind: "loading"; modelRow: OptionRow | null }
-  | { kind: "error"; message: string; modelRow: OptionRow | null }
+  | { kind: "loading"; scopeRows: OptionRow[]; modelRow: OptionRow | null }
+  | {
+      kind: "error"
+      message: string
+      scopeRows: OptionRow[]
+      modelRow: OptionRow | null
+    }
   /** The agent has a model selector and no model the agent offers is picked. */
-  | { kind: "pick-model"; modelRow: OptionRow }
+  | { kind: "pick-model"; scopeRows: OptionRow[]; modelRow: OptionRow }
   /** A model is picked; waiting for the snapshot probed for it. */
-  | { kind: "confirming"; modelRow: OptionRow }
-  /** The probe for the picked model came back holding another model. */
-  | { kind: "not-switched"; modelRow: OptionRow }
+  | { kind: "confirming"; scopeRows: OptionRow[]; modelRow: OptionRow }
+  /** The probe for the picked model came back holding another model (or
+   *  another value of a row the model list hangs off). */
+  | { kind: "not-switched"; scopeRows: OptionRow[]; modelRow: OptionRow }
   | { kind: "ready"; rows: OptionRow[] }
+
+/** The picks of `rows` the agent offers, keyed for comparison. */
+function scopeKey(
+  rows: readonly OptionRow[],
+  values: Readonly<Record<string, string>> | null
+): string {
+  return JSON.stringify(
+    rows
+      .map((row) => [row.id, values?.[row.id] ?? null] as const)
+      .filter(([, value]) => value !== null)
+  )
+}
 
 /** A saved selection whose names stand in when the options cannot be read. */
 export type SavedAgentSelection = Pick<
@@ -82,27 +110,46 @@ export function useRequiredOptionsGate({
   unavailable: boolean
 }): { gate: OptionsGate; probe: AgentOptionsState } {
   const pickedModel = selection.configValues.model ?? null
-  const probeConfig = useMemo(
-    () => (pickedModel ? { model: pickedModel } : null),
-    [pickedModel]
+
+  // The model row and the rows its list hangs off, as last read for this
+  // agent, with the picks of those rows that read was probed for. The models
+  // an agent offers do not depend on the model picked, so while the agent is
+  // re-probed for a newly picked model the row stays usable; they do depend
+  // on the rows it hangs off, so a pick there drops it until the re-probe
+  // lands. Those rows themselves stay up all along. `useAgentOptions` clears
+  // its snapshot at the start of every probe, hence the copy. Another agent's
+  // options start from scratch.
+  const [leadCache, setLeadCache] = useState<{
+    agent: AgentType
+    scopeRows: OptionRow[]
+    scopeKey: string
+    modelRow: OptionRow
+  } | null>(null)
+  const cachedLead =
+    leadCache && leadCache.agent === agentType ? leadCache : null
+  // The ids probed with the model, known once the agent has been read, and
+  // what the probe is sent for them: only values they offer, the same that
+  // `selectionScopeKey` below counts.
+  const scopeIds = useMemo(
+    () => cachedLead?.scopeRows.map((row) => row.id) ?? [],
+    [cachedLead]
   )
+  const probeValues: Record<string, string> = Object.fromEntries(
+    (cachedLead?.scopeRows ?? []).flatMap((row) => {
+      const value = effectivePick(row, selection)
+      return value === null ? [] : [[row.id, value]]
+    })
+  )
+  if (pickedModel) probeValues.model = pickedModel
   const probe = useAgentOptions(
     agentType ?? "claude_code",
     null,
     agentType !== null && !unavailable,
-    probeConfig
+    probeValues,
+    scopeIds
   )
   const vocabulary = useAgentVocabulary(agentType)
 
-  // The latest model row seen for this agent. Which models an agent offers
-  // does not depend on the model picked, so while the agent is re-probed for a
-  // newly picked model the row stays usable — `useAgentOptions` clears its
-  // snapshot at the start of every probe, hence the copy. Another agent's
-  // options start from scratch.
-  const [modelRowCache, setModelRowCache] = useState<{
-    agent: AgentType
-    row: OptionRow
-  } | null>(null)
   const agentSnapshot: AgentOptionsSnapshot | null =
     probe.snapshot && probe.snapshotAgentType === agentType
       ? probe.snapshot
@@ -114,35 +161,61 @@ export function useRequiredOptionsGate({
   const freshModelRow = agentSnapshotRows
     ? findModelRow(agentSnapshotRows)
     : null
+  const freshLead = useMemo(() => {
+    if (!agentSnapshotRows || !freshModelRow) return null
+    const scopeRows = modelScopeRows(agentSnapshotRows)
+    return {
+      scopeRows,
+      scopeKey: scopeKey(scopeRows, probe.snapshotConfig),
+      modelRow: freshModelRow,
+    }
+  }, [agentSnapshotRows, freshModelRow, probe.snapshotConfig])
   useEffect(() => {
     // A copy kept across the probe's resets (see above), not derived state.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setModelRowCache((prev) =>
-      freshModelRow && agentType
-        ? { agent: agentType, row: freshModelRow }
+    setLeadCache((prev) =>
+      freshLead && agentType
+        ? { agent: agentType, ...freshLead }
         : prev && prev.agent === agentType
           ? prev
           : null
     )
-  }, [freshModelRow, agentType])
+  }, [freshLead, agentType])
+  const lead = freshLead ?? cachedLead
+  const scopeRows = useMemo(() => lead?.scopeRows ?? [], [lead])
+  // What the rows the model hangs off are picked as now, counting only values
+  // they offer — the probe is sent the same.
+  const selectionScopeKey = scopeKey(
+    scopeRows,
+    Object.fromEntries(
+      scopeRows.flatMap((row) => {
+        const value = effectivePick(row, selection)
+        return value === null ? [] : [[row.id, value]]
+      })
+    )
+  )
   const modelRow =
-    freshModelRow ??
-    (modelRowCache && modelRowCache.agent === agentType
-      ? modelRowCache.row
-      : null)
+    lead && lead.scopeKey === selectionScopeKey ? lead.modelRow : null
 
-  // Rows of the snapshot probed for EXACTLY the current (agent, model).
-  const currentRows = probe.current ? agentSnapshotRows : null
-  const currentSnapshot = probe.current ? agentSnapshot : null
+  // Rows of the snapshot probed for EXACTLY the current (agent, model, and
+  // what the model hangs off). `current` alone does not say the last: the
+  // ids sent along with the model are only learnt from the agent's answer.
+  const current =
+    probe.current &&
+    (freshLead === null || freshLead.scopeKey === selectionScopeKey)
+  const currentRows = current ? agentSnapshotRows : null
+  const currentSnapshot = current ? agentSnapshot : null
 
   // A snapshot without `unapplied_config_ids` can only come from a backend
   // that predates the field — say one left in the 30s cache across a server
   // upgrade — so it confirms nothing. Probe again once, bypassing the cache;
-  // the latch is keyed by (agent, model) and outlives the snapshot being
+  // the latch is keyed by what is probed and outlives the snapshot being
   // cleared by that very probe, so this never loops.
   const [reprobed, setReprobed] = useState<ReadonlySet<string>>(new Set())
   const confirmKey =
-    agentType && pickedModel ? JSON.stringify([agentType, pickedModel]) : null
+    agentType && pickedModel
+      ? JSON.stringify([agentType, pickedModel, selectionScopeKey])
+      : null
   const pickedModelOffered =
     modelRow !== null && effectivePick(modelRow, selection) !== null
 
@@ -150,7 +223,7 @@ export function useRequiredOptionsGate({
     if (agentType === null) return { kind: "no-agent" }
     if (unavailable) return { kind: "unavailable-agent" }
     if (probe.error && !probe.loading) {
-      return { kind: "error", message: probe.error, modelRow }
+      return { kind: "error", message: probe.error, scopeRows, modelRow }
     }
     if (currentRows && currentSnapshot) {
       const currentModelRow = findModelRow(currentRows)
@@ -160,23 +233,32 @@ export function useRequiredOptionsGate({
       ) {
         return { kind: "ready", rows: currentRows }
       }
+      const currentLead = {
+        scopeRows: modelScopeRows(currentRows),
+        modelRow: currentModelRow,
+      }
       if (effectivePick(currentModelRow, selection) === null) {
-        return { kind: "pick-model", modelRow: currentModelRow }
+        return { kind: "pick-model", ...currentLead }
       }
       const unapplied = currentSnapshot.unapplied_config_ids
       if (unapplied === undefined) {
         return confirmKey && reprobed.has(confirmKey)
-          ? { kind: "not-switched", modelRow: currentModelRow }
-          : { kind: "confirming", modelRow: currentModelRow }
+          ? { kind: "not-switched", ...currentLead }
+          : { kind: "confirming", ...currentLead }
       }
-      if (unapplied.includes("model")) {
-        return { kind: "not-switched", modelRow: currentModelRow }
+      if (
+        unapplied.some(
+          (id) =>
+            id === "model" || currentLead.scopeRows.some((row) => row.id === id)
+        )
+      ) {
+        return { kind: "not-switched", ...currentLead }
       }
       return { kind: "ready", rows: currentRows }
     }
-    if (!modelRow) return { kind: "loading", modelRow: null }
-    if (!pickedModelOffered) return { kind: "pick-model", modelRow }
-    return { kind: "confirming", modelRow }
+    if (!modelRow) return { kind: "loading", scopeRows, modelRow: null }
+    if (!pickedModelOffered) return { kind: "pick-model", scopeRows, modelRow }
+    return { kind: "confirming", scopeRows, modelRow }
   }, [
     agentType,
     unavailable,
@@ -184,6 +266,7 @@ export function useRequiredOptionsGate({
     probe.loading,
     currentRows,
     currentSnapshot,
+    scopeRows,
     modelRow,
     pickedModelOffered,
     selection,
@@ -273,10 +356,16 @@ export function RequiredOptionsSection({
         </>
       )
     case "loading":
-      return probing
+      return (
+        <>
+          {gate.scopeRows.map((row) => renderRow(row))}
+          {probing}
+        </>
+      )
     case "error":
       return (
         <>
+          {gate.scopeRows.map((row) => renderRow(row))}
           {gate.modelRow ? renderRow(gate.modelRow) : null}
           <OptionBlock>
             <StatusLine
@@ -293,6 +382,7 @@ export function RequiredOptionsSection({
     case "pick-model":
       return (
         <>
+          {gate.scopeRows.map((row) => renderRow(row))}
           {renderRow(gate.modelRow)}
           <OptionBlock>
             <StatusLine tone="muted">{t("pickModelFirst")}</StatusLine>
@@ -302,6 +392,7 @@ export function RequiredOptionsSection({
     case "confirming":
       return (
         <>
+          {gate.scopeRows.map((row) => renderRow(row))}
           {renderRow(gate.modelRow)}
           {probing}
         </>
@@ -309,6 +400,7 @@ export function RequiredOptionsSection({
     case "not-switched":
       return (
         <>
+          {gate.scopeRows.map((row) => renderRow(row))}
           {renderRow(gate.modelRow)}
           <OptionBlock>
             <StatusLine

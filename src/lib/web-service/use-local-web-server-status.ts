@@ -22,11 +22,14 @@ import {
   type WebServerInfo,
 } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
+import { isRemoteConnectionWindow } from "@/lib/remote-access/use-remote-access"
 import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 
-/** Whether this window owns a desktop web service it can show and toggle. */
+/** Whether this window owns a desktop web service it can show and toggle.
+ *  A remote-desktop window is told by its URL too: its transport is only
+ *  set once the connection is read, after this is first asked. */
 export function hasLocalWebService(): boolean {
-  return isDesktop() && !isRemoteDesktopMode()
+  return isDesktop() && !isRemoteDesktopMode() && !isRemoteConnectionWindow()
 }
 
 export function useLocalWebServerStatus() {

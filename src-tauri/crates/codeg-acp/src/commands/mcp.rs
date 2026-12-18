@@ -4726,8 +4726,10 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // object. The CLI (checked against 2026.10.22-27dcf5f; 2026.11.05-86047df,
 // 2026.11.11-b912975, 2026.11.13-eacade1, 2026.11.22-e9042b2,
 // 2026.11.30-6facbbb, 2026.12.02-5c6ebdc, 2026.12.04-3564be9,
-// 2026.12.10-bbb5732 and 2026.12.14-b001b4d start, list and reject the same
-// entries, but for `executionTarget` below) parses each entry with a Zod union: stdio when it has a `command` and its optional
+// 2026.12.10-bbb5732, 2026.12.14-b001b4d and 2026.12.15-99da7c2 start, list
+// and reject the same entries, but for `executionTarget` and the secret-key
+// fields below) parses each entry with a Zod union: stdio when it has a
+// `command` and its optional
 // `type` is `"stdio"`, otherwise remote when it has a `url` and its optional
 // `type` is `"http"` or `"sse"`. A remote entry tries
 // streamable HTTP first and falls back to SSE unless it says `type: "sse"`,
@@ -4736,18 +4738,23 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // field Cursor knows with the wrong shape, fails the WHOLE file, and Cursor
 // then loads none of its servers.
 //
-// Besides the canonical fields, Cursor models `envFile` (stdio), `auth`,
-// `tls` and `placement` (remote), and `enabledTools`, `startupTimeoutSec`,
-// `executionTarget` and `skills` (both). `skills` is one of `"approve"`,
-// `"auto"` or `"disabled"`, and `executionTarget` one of `"box"` or
-// `"desktop"`; the 2026.12.14-b001b4d CLI validates both but reads neither
-// (likely the IDE's, which shares the file), and reads `startupTimeoutSec`
-// only for a stdio server. `executionTarget`, and `startupTimeoutSec` on a
-// remote entry, are new in 3564be9: 5c6ebdc stripped them as unknown keys.
+// Besides the canonical fields, Cursor models `envFile` and `envSecretKeys`
+// (stdio), `auth`, `tls`, `placement`, `headerSecretKeys` and `connectFrom`
+// (remote), and `enabledTools`, `startupTimeoutSec`, `executionTarget` and
+// `skills` (both). `skills` is one of `"approve"`, `"auto"` or `"disabled"`,
+// `executionTarget` one of `"box"` or `"desktop"`, `envSecretKeys` and
+// `headerSecretKeys` are string arrays and `connectFrom` is only `"worker"`;
+// the 2026.12.15-99da7c2 CLI validates all five but reads none of them from
+// this file (likely the IDE's, which shares it), and reads
+// `startupTimeoutSec` only for a stdio server. `executionTarget`, and
+// `startupTimeoutSec` on a remote entry, are new in 3564be9: 5c6ebdc stripped
+// them as unknown keys; `envSecretKeys`, `headerSecretKeys` and `connectFrom`
+// are new in 99da7c2, and b001b4d stripped them.
 // The writer emits the canonical fields plus those, each validated to the
 // shape Cursor takes (`is_cursor_extension_field`), and writes `type` only
 // for SSE. A field Cursor knows with the wrong shape fails the whole file,
-// `skills` and `executionTarget` included (an unknown value, or `null`). The
+// `skills`, `executionTarget` and the three 99da7c2 keys included (an unknown
+// value, or `null`). The
 // scan folds Cursor's own copies back into a server another agent claimed
 // first (`merge_cursor_extension_fields`), a
 // save from the editor keeps Cursor's value for every field the user left
@@ -4850,6 +4857,7 @@ pub fn fits_cursor_stdio(entry: &Map<String, Value>) -> bool {
         && absent_or("args", is_string_array)
         && absent_or("env", is_string_map)
         && absent_or("envFile", Value::is_string)
+        && absent_or("envSecretKeys", is_string_array)
         && absent_or("cwd", Value::is_string)
         && absent_or("enabledTools", is_string_array)
         && absent_or("executionTarget", is_cursor_execution_target)
@@ -4868,6 +4876,8 @@ pub fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
         && absent_or("placement", |value| {
             matches!(value.as_str(), Some("server" | "client"))
         })
+        && absent_or("headerSecretKeys", is_string_array)
+        && absent_or("connectFrom", |value| value.as_str() == Some("worker"))
         && absent_or("enabledTools", is_string_array)
         && absent_or("executionTarget", is_cursor_execution_target)
         && absent_or("skills", is_cursor_skills_mode)
@@ -4899,6 +4909,9 @@ const CURSOR_EXTENSION_KEYS: &[&str] = &[
     "executionTarget",
     "enabledTools",
     "skills",
+    "envSecretKeys",
+    "headerSecretKeys",
+    "connectFrom",
 ];
 
 /// A Cursor field, validated to the shape Cursor's schema takes for this
@@ -4920,6 +4933,9 @@ fn is_cursor_extension_field(key: &str, value: &Value, stdio: bool) -> bool {
         "enabledTools" => is_string_array(value),
         "skills" => is_cursor_skills_mode(value),
         "executionTarget" => is_cursor_execution_target(value),
+        "envSecretKeys" => stdio && is_string_array(value),
+        "headerSecretKeys" => !stdio && is_string_array(value),
+        "connectFrom" => !stdio && value.as_str() == Some("worker"),
         _ => false,
     }
 }
@@ -5033,7 +5049,7 @@ fn without_cursor_only_fields(app: McpAppType, spec: &Value) -> Value {
     if let Some(obj) = spec.as_object_mut() {
         obj.retain(|key, value| match key.as_str() {
             "envFile" | "startupTimeoutSec" | "tls" | "placement" | "skills"
-            | "executionTarget" => false,
+            | "executionTarget" | "envSecretKeys" | "headerSecretKeys" | "connectFrom" => false,
             "enabledTools" => app == McpAppType::KimiCode,
             "auth" => !is_cursor_style_auth(value),
             _ => true,
@@ -8013,7 +8029,8 @@ mod tests {
             "enabledTools": ["resolve", "get-docs"],
             "startupTimeoutSec": 90,
             "executionTarget": "desktop",
-            "skills": "disabled"
+            "skills": "disabled",
+            "envSecretKeys": ["TOKEN"]
         });
         let remote = json!({
             "type": "sse",
@@ -8025,7 +8042,9 @@ mod tests {
             "enabledTools": [],
             "startupTimeoutSec": 45,
             "executionTarget": "box",
-            "skills": "auto"
+            "skills": "auto",
+            "headerSecretKeys": ["X-Team"],
+            "connectFrom": "worker"
         });
         let http = json!({"type": "http", "url": "https://mcp.example.com/mcp"});
         std::fs::write(
@@ -8094,6 +8113,7 @@ mod tests {
             ("args", json!(null)),
             ("env", json!({"TOKEN": 1})),
             ("envFile", json!(1)),
+            ("envSecretKeys", json!("TOKEN")),
         ] {
             let mut entry = json!({"command": "node", "url": "https://h/mcp"});
             entry[key] = broken;
@@ -8160,6 +8180,8 @@ mod tests {
             "placement": "client",
             "skills": "Auto",
             "executionTarget": "Desktop",
+            "envSecretKeys": "TOKEN",
+            "connectFrom": "worker",
             "disabled": true
         }));
         assert_eq!(stdio, json!({"command": "npx"}));
@@ -8173,7 +8195,10 @@ mod tests {
             "skills": null,
             "executionTarget": null,
             "envFile": ".env",
-            "startupTimeoutSec": 0
+            "startupTimeoutSec": 0,
+            "headerSecretKeys": 7,
+            "connectFrom": "desktop",
+            "envSecretKeys": ["A"]
         }));
         assert_eq!(remote, json!({"url": "https://h/mcp"}));
 
@@ -8567,7 +8592,8 @@ mod tests {
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
             "auth": {"CLIENT_ID": "id"}, "tls": {"caBundle": "PEM"}, "placement": "client",
             "enabledTools": ["read"], "envFile": ".env", "startupTimeoutSec": 30,
-            "skills": "approve", "executionTarget": "box", "headersHelper": "/bin/headers"
+            "skills": "approve", "executionTarget": "box", "headersHelper": "/bin/headers",
+            "envSecretKeys": ["B"], "headerSecretKeys": ["A"], "connectFrom": "worker"
         });
         let plain = json!({
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
@@ -8615,6 +8641,9 @@ mod tests {
                 "enabledTools" => (json!(["a"]), true),
                 "skills" => (json!("auto"), false),
                 "executionTarget" => (json!("desktop"), true),
+                "envSecretKeys" => (json!(["A"]), true),
+                "headerSecretKeys" => (json!(["A"]), false),
+                "connectFrom" => (json!("worker"), false),
                 other => panic!("{other:?} was listed with no sample value here"),
             };
             assert!(

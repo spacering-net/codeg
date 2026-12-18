@@ -12,9 +12,9 @@
 //! The stand-in is also under `test-utils`, for the root package's
 //! `srn::web` tests; the browser stays with this crate's own desktop tests.
 
-// The account's tests are desktop-only, like the account; the client's run
-// in both runtimes.
-#![cfg_attr(not(feature = "tauri-runtime"), allow(dead_code))]
+// Built for the root package's tests too (`test-utils`), which use only part
+// of it.
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -96,6 +96,9 @@ struct Script {
     /// For the next `/me` only, before `me`.
     me_once: Option<Reply>,
     logout: Option<Reply>,
+    relay_hosts: Option<Reply>,
+    relay_token: Option<Reply>,
+    relay_regions: Option<Reply>,
     authorization_url: Option<String>,
     /// Who the next tokens are issued to, when not [`State::user`].
     token_user: Option<User>,
@@ -107,6 +110,10 @@ struct State {
     logins: Vec<Login>,
     /// Issued tokens: who they are for, and whether they still work.
     tokens: HashMap<String, (u64, bool)>,
+    /// The scope each issued token was granted.
+    token_scopes: HashMap<String, String>,
+    /// Relay hosts registered: host ID to the SRN it belongs to.
+    relay_hosts: HashMap<String, u64>,
     user: User,
     script: Script,
     /// The order things happened in, shared with whatever else a test
@@ -117,6 +124,25 @@ struct State {
 }
 
 pub const USER_SRN: u64 = 10_000;
+
+/// The region config revision the stand-in serves, and names in its tokens.
+pub const RELAY_REGIONS_REV: u64 = 2;
+
+/// The region config the stand-in serves, in SpaceRing's shape.
+pub fn relay_regions_json() -> Value {
+    json!({
+        "v": 1,
+        "rev": RELAY_REGIONS_REV,
+        "regions": [{
+            "id": "jp",
+            "name": "Japan",
+            "names": { "zh-CN": "日本" },
+            "api": "https://spacering.net",
+            "shellDomain": "jp.relay.codeg.app",
+            "nodes": [{ "id": "jp-1", "url": "https://jp-1.relay.codeg.app" }],
+        }],
+    })
+}
 pub const AVATAR_PATH: &str =
     "/api/avatars/0199b5e2-6c4f-7d1a-9f2e-3c8a1b5d7e90/4f1c2a9e8b7d6c5a.png";
 
@@ -149,6 +175,8 @@ impl MockSrn {
             seen: Vec::new(),
             logins: Vec::new(),
             tokens: HashMap::new(),
+            token_scopes: HashMap::new(),
+            relay_hosts: HashMap::new(),
             user: User {
                 srn: USER_SRN,
                 name: "Ada Lovelace".into(),
@@ -212,6 +240,30 @@ impl MockSrn {
 
     pub fn script_logout(&self, reply: Reply) {
         self.lock().script.logout = Some(reply);
+    }
+
+    pub fn script_relay_hosts(&self, reply: Reply) {
+        self.lock().script.relay_hosts = Some(reply);
+    }
+
+    pub fn script_relay_token(&self, reply: Reply) {
+        self.lock().script.relay_token = Some(reply);
+    }
+
+    pub fn script_relay_regions(&self, reply: Reply) {
+        self.lock().script.relay_regions = Some(reply);
+    }
+
+    /// A relay host another account registered.
+    pub fn register_foreign_host(&self, host_id: &str) {
+        self.lock()
+            .relay_hosts
+            .insert(host_id.to_string(), USER_SRN + 1);
+    }
+
+    /// The relay hosts registered, and whose.
+    pub fn relay_hosts(&self) -> HashMap<String, u64> {
+        self.lock().relay_hosts.clone()
     }
 
     /// The authorization page to name, with `{origin}` and `{id}` filled in.
@@ -316,6 +368,18 @@ impl MockSrn {
         callback(&state.logins[index].body, &[("error", "access_denied")])
     }
 
+    /// Approving the `index`-th login request of a web sign-in: SpaceRing
+    /// sends the browser to `<redirect>#code=…&state=…`. The code and the
+    /// state, as that page reads them from the fragment.
+    pub fn approve_web_nth(&self, index: usize) -> (String, String) {
+        let mut state = self.lock();
+        let code = random43();
+        let login = &mut state.logins[index];
+        login.code = Some(code.clone());
+        let login_state = login.body["state"].as_str().unwrap().to_string();
+        (code, login_state)
+    }
+
     /// Approving a request the test made itself through [`Self::create`]:
     /// the code.
     pub fn approve(&self, created: &CreatedLogin) -> Option<AuthCode> {
@@ -384,12 +448,19 @@ impl MockSrn {
         .expect("the exchange")
     }
 
-    /// A token SpaceRing issued outside any flow, as if signed in before.
+    /// A token SpaceRing issued outside any flow, as if signed in before
+    /// the relay's scope existed.
     pub fn issue_token(&self) -> String {
+        self.issue_token_scoped("profile:read")
+    }
+
+    /// The same, granted `scope`.
+    pub fn issue_token_scoped(&self, scope: &str) -> String {
         let token = random43();
         let mut state = self.lock();
         let srn = state.user.srn;
         state.tokens.insert(token.clone(), (srn, true));
+        state.token_scopes.insert(token.clone(), scope.to_string());
         token
     }
 }
@@ -438,6 +509,9 @@ async fn answer(state: Arc<Mutex<State>>, request: Request) -> Response {
                 .take()
                 .or_else(|| state.script.me.clone()),
             "/api/client/v1/logout" => state.script.logout.clone(),
+            "/api/client/v1/relay/hosts" => state.script.relay_hosts.clone(),
+            "/api/client/v1/relay/token" => state.script.relay_token.clone(),
+            "/api/client/v1/relay/regions" => state.script.relay_regions.clone(),
             _ => None,
         };
         (script, state.journal.clone())
@@ -507,7 +581,7 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
         ("POST", "/api/client/v1/login-requests") => {
             let body = seen.json();
             let fine = body["response_type"] == "code"
-                && body["scope"] == "profile:read"
+                && (body["scope"] == "profile:read" || body["scope"] == "profile:read relay:host")
                 && body["code_challenge_method"] == "S256"
                 && body["state"].as_str().is_some_and(|s| s.len() >= 43)
                 && body["code_challenge"]
@@ -575,13 +649,18 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
                 .clone()
                 .unwrap_or_else(|| state.user.clone());
             let token = random43();
+            let scope = state.logins[index].body["scope"]
+                .as_str()
+                .unwrap_or("profile:read")
+                .to_string();
             state.tokens.insert(token.clone(), (user.srn, true));
+            state.token_scopes.insert(token.clone(), scope.clone());
             state.logins[index].consumed = true;
             state.logins[index].issued = Some(token.clone());
             axum::Json(json!({
                 "access_token": token,
                 "token_type": "Bearer",
-                "scope": "profile:read",
+                "scope": scope,
                 "expires_at": "2026-12-16T00:00:00.000Z",
                 "connection_id": "0199b5e2-0000-7000-8000-000000000001",
                 "user": user_json(&user),
@@ -589,12 +668,21 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
             .into_response()
         }
         ("GET", "/api/client/v1/me") => {
-            let works = bearer(seen)
-                .and_then(|token| state.tokens.get(&token).copied())
+            let token = bearer(seen).unwrap_or_default();
+            let works = state
+                .tokens
+                .get(&token)
+                .copied()
                 .filter(|(_, works)| *works);
+            // The scope the connection holds, as SpaceRing answers it.
+            let scope = state
+                .token_scopes
+                .get(&token)
+                .cloned()
+                .unwrap_or_else(|| "profile:read".to_string());
             match works {
                 Some(_) => axum::Json(json!({
-                    "scope": "profile:read",
+                    "scope": scope,
                     "expires_at": "2026-12-16T00:00:00.000Z",
                     "connection_id": "0199b5e2-0000-7000-8000-000000000001",
                     "user": user_json(&state.user),
@@ -603,6 +691,52 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
                 None => error(StatusCode::UNAUTHORIZED, "invalid_token"),
             }
         }
+        ("POST", "/api/client/v1/relay/hosts") | ("POST", "/api/client/v1/relay/token") => {
+            let Some(token) = bearer(seen) else {
+                return error(StatusCode::UNAUTHORIZED, "invalid_token");
+            };
+            let Some((srn, true)) = state.tokens.get(&token).copied() else {
+                return error(StatusCode::UNAUTHORIZED, "invalid_token");
+            };
+            let scoped = state
+                .token_scopes
+                .get(&token)
+                .is_some_and(|scope| scope.split(' ').any(|part| part == "relay:host"));
+            if !scoped {
+                return error(StatusCode::FORBIDDEN, "insufficient_scope");
+            }
+            let body = seen.json();
+            let host_id = body["host_id"].as_str().unwrap_or_default().to_string();
+            if host_id.is_empty() {
+                return error(StatusCode::BAD_REQUEST, "invalid_request");
+            }
+            let owner = state.relay_hosts.get(&host_id).copied();
+            if seen.path.ends_with("/hosts") {
+                match owner {
+                    Some(owner) if owner != srn => error(StatusCode::CONFLICT, "host_taken"),
+                    Some(_) => axum::Json(json!({ "host_id": host_id, "status": "existing" }))
+                        .into_response(),
+                    None => {
+                        state.relay_hosts.insert(host_id.clone(), srn);
+                        axum::Json(json!({ "host_id": host_id, "status": "created" }))
+                            .into_response()
+                    }
+                }
+            } else if owner != Some(srn) {
+                error(StatusCode::NOT_FOUND, "host_not_registered")
+            } else {
+                axum::Json(json!({
+                    "token": "eyJhbGciOiJFZERTQSJ9.eyJoaWQiOiJ4In0.c2ln",
+                    "expires_at": 1_700_000_900,
+                    "tier": "free",
+                    "limits": { "hosts": 2, "devices": 4, "conns": 4, "bps": 2_097_152 },
+                    "regionsRev": RELAY_REGIONS_REV,
+                }))
+                .into_response()
+            }
+        }
+        // No sign-in: whatever credentials came are not looked at.
+        ("GET", "/api/client/v1/relay/regions") => axum::Json(relay_regions_json()).into_response(),
         ("POST", "/api/client/v1/logout") => match bearer(seen) {
             Some(token) => {
                 if let Some(entry) = state.tokens.get_mut(&token) {
@@ -617,7 +751,7 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
 }
 
 /// Whether connections to `127.0.0.1:<port>` are refused within a second.
-#[cfg(all(test, feature = "tauri-runtime"))]
+#[cfg(test)]
 pub async fn wait_closed(port: u16) -> bool {
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -632,7 +766,7 @@ pub async fn wait_closed(port: u16) -> bool {
 }
 
 /// What a raw request to the loopback listener got back.
-#[cfg(all(test, feature = "tauri-runtime"))]
+#[cfg(test)]
 #[derive(Debug)]
 pub struct RawResponse {
     pub status: u16,
@@ -641,7 +775,7 @@ pub struct RawResponse {
     pub body: String,
 }
 
-#[cfg(all(test, feature = "tauri-runtime"))]
+#[cfg(test)]
 impl RawResponse {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -654,16 +788,12 @@ impl RawResponse {
 /// Sends `GET <target>` to `127.0.0.1:<port>` exactly as written — `host`
 /// is the `Host` header's value, none when `None` — and reads the answer to
 /// its end.
-#[cfg(all(test, feature = "tauri-runtime"))]
-pub async fn raw_get(
-    port: u16,
-    target: &str,
-    host: Option<&str>,
-) -> std::io::Result<RawResponse> {
+#[cfg(test)]
+pub async fn raw_get(port: u16, target: &str, host: Option<&str>) -> std::io::Result<RawResponse> {
     raw_request(port, "GET", target, host).await
 }
 
-#[cfg(all(test, feature = "tauri-runtime"))]
+#[cfg(test)]
 pub async fn raw_request(
     port: u16,
     method: &str,

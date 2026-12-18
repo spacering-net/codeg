@@ -55,7 +55,7 @@
       "version_control": "버전 관리",
       "system": "시스템",
       "chat_channels": "채팅 채널",
-      "web_service": "웹 서비스",
+      "remote_access": "원격 액세스",
       "model_providers": "모델 제공업체",
       "experts": "전문가",
       "science": "과학 연구",
@@ -252,7 +252,7 @@
   "SystemSettings": {
     "loading": "로딩 중...",
     "sectionTitle": "시스템 관리",
-    "sectionDescription": "앱 업데이트, 로그인 시 실행, 네트워크 프록시, 언어 설정을 관리합니다.",
+    "sectionDescription": "SpaceRing 계정, 앱 업데이트, 로그인 시 실행, 네트워크 프록시, 언어 설정을 관리합니다.",
     "autostartTitle": "로그인 시 실행",
     "autostartDescription": "이 컴퓨터에 로그인하면 자동으로 실행됩니다.",
     "autostartSaveFailed": "로그인 시 실행 설정 저장 실패: {message}",
@@ -1264,7 +1264,7 @@
       "suppressUnstableFeaturesWarningAria": "Codex 개발 중 기능 경고 숨기기",
       "suppressUnstableFeaturesWarningHint": "연결 시 \"Under-development features enabled\" 알림을 숨깁니다.",
       "sandboxGroupTitle": "샌드박스 및 승인",
-      "sandboxGroupHint": "전역 ~/.codex/config.toml의 스레드 기본값으로, codex CLI·IDE와 공유됩니다. codex가 스스로 시작하는 턴(/goal, /review, /compact)에만 적용되며, 일반 프롬프트는 입력창 프리셋을 따릅니다. 세션을 다시 시작하면 적용.",
+      "sandboxGroupHint": "전역 ~/.codex/config.toml의 스레드 기본값으로, codex CLI·IDE와 공유됩니다. 일반 프롬프트는 입력창 프리셋을 따르며, codex-acp 2.16.1부터는 그중 \"Workspace access\"와 \"Auto review\"는 여기서 정한 추가 쓰기 가능 폴더와 네트워크 접근을 그대로 씁니다. 세션을 다시 시작하면 적용.",
       "sandboxShadowedWarning": "config.toml에 default_permissions가 있어 codex가 그 권한 프로필을 쓰고 sandbox_mode를 무시합니다. 아래 설정을 쓰려면 default_permissions를 삭제하세요.",
       "sandboxPermissionsTableWarning": "config.toml에 [permissions] 프로필은 있지만 default_permissions가 없어 codex가 시작되지 않습니다. 아래 원본 편집기에서 default_permissions를 지정하세요.",
       "approvalPolicyLabel": "승인 정책",
@@ -1287,7 +1287,7 @@
       "sandboxMode_danger-full-access": "전체 접근(샌드박스 없음)",
       "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13에는 읽기 전용 샌드박스가 없어 codeg 세션이 작업 공간 쓰기 가능으로 실행됩니다(모든 권한 상승은 여전히 사용자에게 전달). codex-acp 2.0 이상으로 업데이트하세요. codex CLI·IDE는 항상 읽기 전용을 지킵니다.",
       "sandboxModeHint": "Windows에서는 codex의 실험적 Windows 샌드박스를 켜지 않으면 워크스페이스 쓰기가 읽기 전용으로 낮아집니다.",
-      "sandboxModeSeedsPresetHint": "세션 시작 승인 프리셋도 정하므로 일반 프롬프트에도 적용됩니다: 읽기 전용 → \"Read-only\". 승인 정책이 never이면 전체 접근 → \"Full access\", 작업 공간 쓰기 가능 → \"Auto review\"(모델이 위험하다고 판단한 권한 상승만 전달). 그 밖에는 둘 다 → \"Workspace access\"(모든 권한 상승을 사용자에게; codex-acp 2.0 이전은 \"Auto review\"). sandbox_mode 미설정 → \"Auto review\". 입력창의 프리셋이 항상 우선합니다.",
+      "sandboxModeSeedsPresetHint": "세션 시작 승인 프리셋도 정하므로 일반 프롬프트에도 적용됩니다: 읽기 전용 → \"Read-only\". 승인 정책이 never이면 전체 접근 → \"Full access\", 작업 공간 쓰기 가능 → \"Auto review\"(모델이 위험하다고 판단한 권한 상승만 전달). 그 밖에는 둘 다 → \"Workspace access\"(모든 권한 상승을 사용자에게; codex-acp 2.0 이전은 \"Auto review\"). sandbox_mode 미설정 → \"Auto review\"; codex-acp 2.16.1부터는 codex가 작업 공간에 대해 결정한 권한(프로젝트의 .codex/config.toml로도 설정 가능), 아무 데도 없으면 \"Auto review\". 입력창의 프리셋이 항상 우선합니다.",
       "writableRootsLabel": "추가 쓰기 가능 폴더",
       "writableRootsHint": "작업 디렉터리 외에 허용할 절대 경로를 한 줄에 하나씩.",
       "sandboxRootsRelativeError": "절대 경로여야 합니다 — codex는 상대 경로를 ~/.codex 기준으로 해석합니다: {path}",
@@ -2066,7 +2066,7 @@
     "tokenPlaceholder": "액세스 토큰",
     "connect": "연결",
     "connecting": "연결 중...",
-    "helpText": "토큰은 데스크톱 앱의 설정 → 웹 서비스에서 확인할 수 있습니다",
+    "helpText": "토큰은 데스크톱 앱의 설정 → 원격 액세스 → 직접 액세스에서 확인할 수 있습니다",
     "invalidToken": "유효하지 않은 토큰입니다. 확인 후 다시 시도하세요",
     "connectionFailed": "연결 실패 (HTTP {status})",
     "networkError": "서버에 연결할 수 없습니다"
@@ -2737,23 +2737,66 @@
         "openSettings": "전체 설정 열기",
         "refresh": "새로 고침"
       },
-      "webService": {
-        "title": "웹 서비스",
-        "start": "웹 서비스 시작",
-        "stop": "웹 서비스 중지",
+      "remoteAccess": {
+        "title": "원격 액세스",
+        "tooltipDevices": "기기 {count}대 사용 중",
+        "tooltipProblem": "확인 필요",
+        "direct": "직접 액세스",
+        "directServer": "지금 이것으로 접속 중입니다",
+        "off": "꺼짐",
+        "localOnly": "(이 컴퓨터만)",
+        "portInUse": "포트 {port}이(가) 사용 중입니다",
+        "startFailed": "시작 실패",
+        "inUse": "사용 중",
+        "viaRelay": "{relay} 경유",
+        "browsers": "브라우저 {count}개",
+        "settings": "원격 액세스 설정",
+        "confirmDescription": "직접 액세스가 {address}에서 수신 대기합니다. 같은 네트워크의 모든 기기가 액세스 토큰으로 터미널과 에이전트를 포함한 Codeg에 접근할 수 있습니다.",
+        "stopFailed": "직접 액세스를 중지하지 못했습니다",
         "cancel": "취소",
         "confirmStart": "시작",
         "confirmTitle": "Codeg를 네트워크에 공개할까요?",
-        "confirmDescription": "웹 서비스가 {address}에서 수신 대기합니다. 같은 네트워크의 모든 기기가 액세스 토큰으로 터미널과 에이전트를 포함한 Codeg에 접근할 수 있습니다.",
-        "tooltipNetwork": "웹 서비스 · {address}에서 수신 대기 중 (네트워크에서 접근 가능)",
-        "tooltipLocal": "웹 서비스 · {address}에서 수신 대기 중 (이 컴퓨터만)",
-        "tooltipStopped": "웹 서비스 · 중지됨",
-        "hintNetwork": "{address}에서 수신 대기 중. 네트워크의 기기가 액세스 토큰으로 Codeg를 열 수 있습니다.",
-        "hintLocal": "{address}에서 수신 대기 중. 이 컴퓨터에서만 접근할 수 있습니다.",
-        "hintStoppedNetwork": "중지됨. 시작하면 {address}에서 수신 대기하며 네트워크에서 접근할 수 있습니다.",
-        "hintStoppedLocal": "중지됨. 시작하면 {address}에서 수신 대기하며 이 컴퓨터에서만 접근할 수 있습니다.",
         "copyAddress": "주소 복사",
-        "openSettings": "웹 서비스 설정 열기"
+        "status": {
+          "anyNetwork": "어느 네트워크에서나 접속할 수 있습니다",
+          "directOnly": "직접 액세스로만 연결할 수 있습니다",
+          "unreachable": "지금은 다른 기기에서 접속할 수 없습니다",
+          "off": "원격 액세스가 꺼져 있습니다"
+        },
+        "offHint": "켜면 휴대폰에서 진행 상황을 보고, 에이전트에 답하고, 권한 요청을 승인할 수 있습니다.",
+        "attention": "{name}: 확인이 필요합니다",
+        "connecting": "연결 중…",
+        "spaceRing": "SpaceRing",
+        "srnWithRegion": "SpaceRing({region})",
+        "srnRelay": "SpaceRing 릴레이",
+        "relays": "릴레이",
+        "recommended": "추천",
+        "problem": {
+          "srnSignedOut": "SpaceRing에서 로그아웃되어 SpaceRing을 통한 기기가 연결할 수 없습니다.",
+          "srnScope": "SpaceRing을 다시 승인해야 SpaceRing을 통한 기기가 연결할 수 있습니다.",
+          "relay": "{name}: {reason}",
+          "noRelay": "연결 가능한 릴레이가 없어 릴레이를 통한 기기가 연결할 수 없습니다.",
+          "portInUse": "포트 {port}이(가) 사용 중이라 직접 액세스가 시작되지 않았습니다.",
+          "startFailed": "직접 액세스를 시작하지 못했습니다."
+        },
+        "fix": {
+          "signInAgain": "다시 로그인",
+          "reauthorize": "다시 승인",
+          "changePort": "포트 변경",
+          "openSettings": "설정 열기"
+        },
+        "methods": "연결 방식",
+        "thisDevice": "이 기기",
+        "srnSignedOut": "로그아웃됨",
+        "srnSignInAgain": "다시 로그인 필요",
+        "srnNeedsScope": "다시 승인 필요",
+        "srnHint": "어느 네트워크에서나 · 종단 간 암호화",
+        "directHint": "같은 네트워크나 내 도메인에서 브라우저로 엽니다",
+        "online": "온라인",
+        "onlineIn": "온라인 · {region}",
+        "signIn": "로그인",
+        "addDevice": "기기 추가",
+        "enableWithSrn": "SpaceRing 릴레이로 켜기"
       }
     },
     "auxPanel": {
@@ -3604,6 +3647,7 @@
           "sessionLoadUnavailable": "{agent}에서 이 세션을 복원할 수 없습니다. 세션이 종료되었거나 에이전트가 중지되었을 수 있습니다. 다시 불러와 재시도하거나 새 대화를 시작하세요.",
           "sessionLoadBusy": "이 세션이 다른 곳에서 열려 있습니다. 다른 {agent} 클라이언트(데스크톱 앱, CLI 또는 IDE 확장 프로그램)에서 열려 있다면 그쪽에서 닫거나 해당 클라이언트를 종료한 뒤 다시 불러오세요. 방금 이 세션에서 분기했다면 1분쯤 뒤에 다시 불러오세요.",
           "sessionLoadProviderMismatch": "이 대화는 {agent}가 지금 쓰는 것과 다른 모델 공급자로 시작되었고, {agent}는 대화를 원래 공급자에서만 이어 갑니다. {agent} 설정에서 그 공급자로 되돌린 뒤 다시 불러오거나 새 대화를 시작하세요. ({detail})",
+          "sessionLoadPermissionsMismatch": "{agent}가 이 대화를 다시 열 수 없습니다. 저장될 때의 권한이 {agent}가 지금 제공하는 어떤 모드와도 맞지 않습니다(예: 관리 정책이 그 모드를 제거한 경우). {agent} 설정에서 샌드박스 모드를 지정한 뒤 다시 불러오거나 새 대화를 시작하세요.",
           "sessionArchived": "이전 세션은 {agent} 측에서 보관되었습니다. 터미널에서 {command}을(를) 실행해 복원한 뒤 다시 불러오거나 새 대화를 시작하세요.",
           "turnFailedRefusal": "{agent}이(가) 이번 턴을 계속하지 않았습니다. 백엔드나 게이트웨이 오류일 수 있습니다. 에이전트 로그를 확인하세요.",
           "turnFailedMaxTokens": "{agent}이(가) 이번 턴의 최대 토큰 한도에 도달했습니다.",
@@ -3796,7 +3840,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut>로 오른쪽 패널을 열어 이번 세션에서 변경된 파일과 Git 변경 사항을 확인할 수 있습니다",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut>로 내장 터미널, <shortcut>{toggleSidebar}</shortcut>로 사이드바를 토글할 수 있습니다",
           "customShortcuts": "모든 단축키는 '설정 → 단축키'에서 자유롭게 변경할 수 있습니다",
-          "webService": "'설정 → 웹 서비스'를 켜면 팀원이 브라우저로 같은 codeg에 접속할 수 있습니다",
+          "remoteAccess": "'설정 → 원격 액세스'를 켜면 휴대폰이나 다른 컴퓨터에서 이 컴퓨터의 codeg를 사용할 수 있습니다",
           "fusionMode": "파일이나 diff를 열면 대화 옆에 자동으로 표시됩니다.",
           "quickMessages": "입력창 옆 + 버튼에서 '빠른 메시지'를 선택하면 저장된 스니펫을 한 번에 삽입할 수 있습니다('설정 → 빠른 메시지'에서 관리)",
           "experts": "+ 버튼의 '전문가 스킬' 메뉴에서 디버그 / 기획 등 사전 정의된 역할을 한 번에 불러올 수 있습니다",
@@ -4702,49 +4746,424 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "전환해도 여기에 표시되고 열리는 주소만 바뀝니다. 서비스는 모든 인터페이스에서 수신하며 어떤 주소로도 접속할 수 있습니다.",
-    "sectionTitle": "웹 서비스",
-    "sectionDescription": "활성화하면 브라우저를 통해 Codeg에 원격으로 접속할 수 있습니다",
-    "port": "포트",
-    "status": "상태",
-    "autoStart": "자동 시작",
-    "autoStartHint": "Codeg가 시작될 때 웹 서비스를 시작합니다",
     "running": "실행 중",
     "stopped": "중지됨",
     "processing": "처리 중...",
-    "start": "시작",
-    "stop": "중지",
     "startFailed": "시작 실패",
     "stopFailed": "중지 실패",
-    "saveConfigFailed": "웹 서비스 설정 저장 실패",
-    "open": "열기",
-    "hide": "숨기기",
-    "show": "표시",
-    "copy": "복사",
-    "qrcode": "QR 코드",
-    "qrcodeTitle": "스캔하여 열기",
-    "qrcodeHint": "휴대폰으로 스캔하여 브라우저에서 Codeg를 엽니다",
-    "addressLabel": "접속 주소",
-    "tokenLabel": "접속 토큰",
-    "tokenHint": "웹 클라이언트 첫 접속 시 이 토큰을 입력하세요",
-    "tokenPlaceholder": "비워두면 자동 생성",
-    "regenerate": "재생성",
-    "stalePortOccupiedTitle": "포트 {port}이(가) 다른 프로세스에 의해 사용 중입니다",
-    "stalePortUnknownTitle": "포트 {port}의 상태를 확인할 수 없습니다",
-    "stalePortHint": "포트가 해제될 때까지 Codeg은 바인딩할 수 없습니다. 위의 포트를 변경하거나 사용 중인 프로세스를 종료하세요.",
     "errors": {
-      "alreadyRunning": "웹 서비스가 이미 실행 중입니다",
+      "alreadyRunning": "직접 액세스가 이미 실행 중입니다",
       "invalidAddress": "호스트 또는 포트 형식이 올바르지 않습니다",
       "portInUse": "포트 {port}가 이미 사용 중입니다. 해당 포트를 사용 중인 프로세스를 종료하거나 다른 포트를 선택하세요",
       "permissionDenied": "권한이 부족합니다. 1024 이상의 포트를 사용하거나 더 높은 권한으로 실행하세요",
       "addressUnavailable": "이 주소는 현재 시스템에서 사용할 수 없습니다",
       "bindFailed": "주소 바인딩에 실패했습니다"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "원격 액세스",
+    "listSeparator": ", ",
+    "manageOnComputer": {
+      "title": "컴퓨터에서 관리하세요",
+      "embedded": "지금 릴레이를 통해 이 Codeg에 접속 중입니다. 액세스 방식을 켜고 끄거나 기기를 페어링·제거하려면 릴레이를 거치지 말고 Codeg를 직접 여세요. Codeg가 실행 중인 컴퓨터에서 열거나 직접 액세스로 열면 됩니다.",
+      "elsewhere": "이 창은 다른 호스트에 연결되어 있습니다. 그 호스트의 원격 액세스는 해당 호스트에서 관리하세요."
     },
-    "bindHost": "수신 주소",
-    "bindHostAll": "모든 인터페이스 (0.0.0.0)",
-    "bindHostLocal": "이 컴퓨터만 (127.0.0.1)",
-    "bindHostAllHint": "로컬 네트워크의 기기가 액세스 토큰으로 서비스에 접근할 수 있습니다.",
-    "bindHostLocalHint": "이 컴퓨터에서만 서비스에 접근할 수 있습니다. 예: 리버스 프록시나 Tailscale Serve 뒤에서 사용할 때."
+    "dialogs": {
+      "cancel": "취소",
+      "rename": {
+        "deviceTitle": "기기 이름 바꾸기",
+        "relayTitle": "릴레이 이름 바꾸기",
+        "label": "이름",
+        "save": "저장",
+        "description": "이 이름은 이 컴퓨터에서만 사용됩니다."
+      },
+      "removeDevice": {
+        "title": "“{name}”을(를) 제거할까요?",
+        "description": "즉시 연결이 끊기며, 다시 들어오려면 QR 코드로 다시 페어링해야 합니다.",
+        "confirm": "제거"
+      },
+      "removeRelay": {
+        "title": "릴레이 “{name}”을(를) 삭제할까요?",
+        "description": "기기가 더 이상 이 릴레이로 연결하지 않습니다. 다른 릴레이를 쓸 수 있는 기기는 계속 작동합니다.",
+        "confirm": "삭제"
+      },
+      "rotateToken": {
+        "title": "액세스 토큰을 다시 생성할까요?",
+        "confirm": "다시 생성",
+        "body": "이전 토큰은 즉시 무효가 되며, 이후 기기를 추가할 때는 새 토큰을 사용합니다. 이미 추가된 기기에는 영향이 없습니다. 특정 기기를 차단하려면 '기기'에서 제거하세요."
+      },
+      "removeDirectDevice": {
+        "title": "“{name}”을(를) 제거할까요?",
+        "description": "즉시 연결이 끊기며, 다시 들어오려면 액세스 토큰을 다시 입력해야 합니다.",
+        "confirm": "제거"
+      },
+      "removeAllDirect": {
+        "title": "직접 액세스 기기를 모두 제거할까요?",
+        "description": "이 브라우저들은 즉시 연결이 끊기며, 다시 들어오려면 액세스 토큰을 다시 입력해야 합니다. QR 코드로 페어링한 기기에는 영향이 없습니다.",
+        "confirm": "모두 제거"
+      }
+    },
+    "errors": {
+      "generic": "문제가 발생했습니다: {message}"
+    },
+    "relay": {
+      "linkState": {
+        "off": "꺼짐",
+        "connecting": "연결 중…",
+        "online": "온라인",
+        "draining": "릴레이가 곧 종료되어 전환하는 중…"
+      },
+      "linkError": {
+        "srn_signed_out": "SpaceRing 로그인이 필요합니다",
+        "srn_needs_scope": "릴레이를 사용하려면 SpaceRing을 다시 승인해야 합니다",
+        "srn_host_removed": "이 컴퓨터가 SpaceRing 콘솔에서 제거되었습니다. 껐다가 다시 켜면 다시 등록됩니다",
+        "srn_host_limit": "SpaceRing 플랜에 컴퓨터를 더 추가할 수 없습니다",
+        "srn_host_taken": "이 컴퓨터는 다른 SpaceRing 계정에 등록되어 있습니다",
+        "key_rejected": "액세스 키가 거부되었습니다. 릴레이 링크를 다시 붙여넣으세요",
+        "not_a_relay": "codeg-relay가 아니거나 호환되지 않는 버전입니다",
+        "unreachable": "릴레이에 연결할 수 없습니다. 다시 시도하는 중…",
+        "other": "연결 문제가 있습니다. 다시 시도하는 중…",
+        "identity_unavailable": "이 컴퓨터의 릴레이 ID를 읽을 수 없습니다(키체인이 잠겨 있나요?). 다시 시도하는 중…"
+      },
+      "own": {
+        "problems": {
+          "invalid_link": "릴레이 링크가 아닙니다. 릴레이가 시작할 때 출력한 전체 링크(#key=… 포함)를 붙여넣으세요.",
+          "not_https": "자체 호스팅 릴레이는 https:// 주소를 사용해야 합니다.",
+          "unreachable": "해당 주소에 연결할 수 없습니다. 릴레이가 실행 중이고 이 컴퓨터에서 접근 가능한지 확인하세요.",
+          "certificate": "릴레이의 인증서를 신뢰할 수 없습니다. 자체 호스팅 릴레이에는 브라우저가 신뢰하는 인증서가 필요합니다.",
+          "not_a_relay": "해당 주소는 codeg-relay가 아닙니다.",
+          "unsupported_version": "이 릴레이의 프로토콜 버전은 이 Codeg에서 지원하지 않습니다. 릴레이나 Codeg를 업데이트하세요.",
+          "no_access_key_mode": "이 릴레이는 액세스 키를 받지 않으므로 자체 호스팅 릴레이로 추가할 수 없습니다.",
+          "key_rejected": "릴레이가 액세스 키를 거부했습니다. 릴레이가 출력한 링크를 다시 복사하세요.",
+          "duplicate": "이미 추가된 릴레이입니다.",
+          "too_many": "자체 호스팅 릴레이는 최대 {max}개까지 추가할 수 있습니다."
+        },
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "pasteLabel": "릴레이 링크 붙여넣기",
+        "check": "확인 후 추가",
+        "checking": "확인 중: codeg-relay인지, 프로토콜 버전, 액세스 키…",
+        "deployLink": "아직 릴레이가 없나요? Docker 명령 하나로 배포하기 →",
+        "cancel": "취소",
+        "rename": "이름 바꾸기",
+        "remove": "삭제",
+        "switchLabel": "{name} 사용",
+        "added": "{name}을(를) 추가했습니다",
+        "badge": "자체 호스팅",
+        "menu": "{name} 더 보기",
+        "add": "추가",
+        "addTitle": "자체 호스팅 릴레이 추가",
+        "linkHint": "릴레이를 처음 시작할 때 출력된 링크를 붙여 넣으세요."
+      },
+      "hosted": {
+        "shortName": "SpaceRing 릴레이",
+        "recommended": "추천",
+        "switchLabel": "SpaceRing 릴레이",
+        "needsScope": "{name}(으)로 로그인했지만 아직 릴레이 사용이 승인되지 않았습니다",
+        "needsScopeAnonymous": "로그인했지만 아직 릴레이 사용이 승인되지 않았습니다",
+        "reauthorize": "다시 승인",
+        "off": "꺼짐",
+        "tierFree": "무료",
+        "tierPaid": "유료",
+        "name": "SpaceRing 릴레이",
+        "unavailable": "릴레이 상태를 읽지 못했습니다.",
+        "signInToUse": "SpaceRing에 로그인하면 사용할 수 있습니다",
+        "signingIn": "브라우저에서 로그인을 마치세요",
+        "signInAndTurnOn": "로그인하고 켜기",
+        "signInExpired": "로그인이 만료되었습니다",
+        "signInAgain": "다시 로그인",
+        "limits": "컴퓨터 최대 {hosts}대, 각 기기 최대 {devices}대",
+        "account": "계정",
+        "manageAccount": "시스템 설정에서 관리",
+        "details": "SpaceRing 릴레이 설정"
+      },
+      "region": {
+        "label": "리전",
+        "selectLabel": "SpaceRing 리전",
+        "placeholder": "리전 선택",
+        "rtt": "{ms} ms",
+        "unreachable": "연결할 수 없음",
+        "retiring": "곧 서비스 종료",
+        "refresh": "새로고침",
+        "status": {
+          "switching": "{name}(으)로 전환하는 중…",
+          "switchFailed": "전환하지 못했습니다. 계속 {name}을(를) 사용합니다",
+          "switchFailedTo": "{name}(으)로 전환하지 못했습니다",
+          "retired": "{name}은(는) 곧 서비스가 종료됩니다. 다른 리전을 선택하세요.",
+          "missing": "선택한 리전은 더 이상 서비스되지 않습니다. 다른 리전을 선택하세요.",
+          "refreshFailed": "최신 리전 목록을 가져오지 못해 저장된 목록을 사용합니다."
+        },
+        "dialogTitle": "리전 선택",
+        "dialogDescription": "나와 내 기기에 가까운 리전을 선택하세요. 언제든지 바꿀 수 있으며, 페어링된 기기는 자동으로 따라옵니다.",
+        "dialogLatencyNote": "지연 시간은 이 컴퓨터에서 각 리전까지 측정한 값입니다.",
+        "measuring": "지연 시간 측정 중…",
+        "recommended": "추천",
+        "empty": "지금은 사용할 수 있는 리전이 없습니다. 나중에 다시 시도하세요.",
+        "confirm": "켜기",
+        "hint": "나와 기기에 가까운 지역을 고르세요. 바꾸면 페어링된 기기도 자동으로 따라옵니다",
+        "refreshHint": "이 컴퓨터에서 각 지역까지의 지연 시간을 다시 측정"
+      },
+      "commandError": {
+        "srn_signed_out": "먼저 SpaceRing에 로그인하세요.",
+        "srn_needs_scope": "릴레이를 사용하려면 SpaceRing을 다시 승인해야 합니다.",
+        "srn_host_removed": "이 컴퓨터가 SpaceRing 콘솔에서 제거되었습니다.",
+        "srn_host_limit": "SpaceRing 플랜에 컴퓨터를 더 추가할 수 없습니다.",
+        "srn_host_taken": "이 컴퓨터는 다른 SpaceRing 계정에 등록되어 있습니다.",
+        "key_rejected": "액세스 키가 거부되었습니다. 릴레이 링크를 다시 붙여넣으세요.",
+        "not_a_relay": "codeg-relay가 아니거나 호환되지 않는 버전입니다.",
+        "unreachable": "릴레이에 연결할 수 없었습니다. 네트워크를 확인하고 다시 시도하세요.",
+        "other": "릴레이가 지금은 처리할 수 없었습니다. 다시 시도하세요.",
+        "srn_region_unknown": "이 SpaceRing 지역은 더 이상 제공되지 않습니다. 다른 지역을 선택하세요.",
+        "srn_region_retired": "이 SpaceRing 지역은 종료 예정이라 선택할 수 없습니다. 다른 지역을 선택하세요.",
+        "relay_unavailable": "릴레이 기능이 아직 시작 중입니다. 잠시 후 다시 시도하세요.",
+        "shared_token_required": "이 브라우저는 추가된 기기로 로그인되어 있어 누가 연결할 수 있는지 바꿀 수 없습니다. 액세스 토큰 자체나, Codeg가 실행 중인 컴퓨터에서의 작업이 필요합니다.",
+        "not_found": "더 이상 존재하지 않습니다. 방금 다른 곳에서 제거되었을 수 있습니다.",
+        "identity_unavailable": "이 컴퓨터의 릴레이 ID를 읽을 수 없습니다(키체인이 잠겨 있나요?). 잠금을 해제한 뒤 다시 시도하세요."
+      },
+      "enableError": {
+        "srn_signed_out": "SpaceRing 릴레이를 켜지 못했습니다: 먼저 SpaceRing에 로그인하세요.",
+        "srn_needs_scope": "SpaceRing 릴레이를 켜지 못했습니다: 릴레이를 사용하려면 SpaceRing을 다시 승인해야 합니다.",
+        "srn_host_removed": "SpaceRing 릴레이를 켜지 못했습니다: 이 컴퓨터가 SpaceRing 콘솔에서 제거되었습니다.",
+        "srn_host_limit": "SpaceRing 릴레이를 켜지 못했습니다: 플랜에 컴퓨터를 더 추가할 수 없습니다.",
+        "srn_host_taken": "SpaceRing 릴레이를 켜지 못했습니다: 이 컴퓨터는 다른 SpaceRing 계정에 등록되어 있습니다.",
+        "key_rejected": "SpaceRing 릴레이를 켜지 못했습니다: 릴레이가 이 컴퓨터의 키를 거부했습니다.",
+        "not_a_relay": "SpaceRing 릴레이를 켜지 못했습니다: 릴레이 버전이 호환되지 않습니다.",
+        "unreachable": "SpaceRing 릴레이를 켜지 못했습니다: SpaceRing에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.",
+        "other": "SpaceRing 릴레이를 켜지 못했습니다. 잠시 후 다시 시도하세요.",
+        "identity_unavailable": "SpaceRing 릴레이를 켜지 못했습니다: 이 컴퓨터의 릴레이 ID를 읽을 수 없습니다(키체인이 잠겨 있나요?)."
+      }
+    },
+    "advanced": {
+      "title": "고급",
+      "identity": "원격 액세스 ID",
+      "reset": "ID 재설정",
+      "resetTitle": "원격 액세스 ID를 재설정할까요?",
+      "resetDescription": "QR 코드로 페어링한 모든 기기의 연결이 끊기고 다시 페어링해야 합니다. 직접 액세스에는 영향이 없습니다.",
+      "resetConfirm": "재설정",
+      "resetDone": "원격 액세스 ID를 재설정했습니다",
+      "identityHint": "페어링된 기기는 이것으로 이 컴퓨터를 알아봅니다. 유출이 의심되면 재설정하세요. QR 코드로 페어링한 기기는 모두 다시 페어링해야 합니다."
+    },
+    "direct": {
+      "title": "직접 액세스",
+      "switchLabel": "직접 액세스",
+      "viaThis": "지금 이것으로 접속 중입니다",
+      "tokenLabel": "액세스 토큰",
+      "copyToken": "액세스 토큰 복사",
+      "listen": "수신 주소",
+      "listenServerHint": "서버 시작 설정(CODEG_PORT / CODEG_HOST)으로 정해집니다.",
+      "saveConfigFailed": "직접 액세스 설정을 저장하지 못했습니다",
+      "stopFailed": "직접 액세스를 끄지 못했습니다",
+      "confirmTitle": "Codeg를 로컬 네트워크에 공개할까요?",
+      "confirmDescription": "직접 액세스가 {address}에서 수신 대기합니다. 같은 네트워크의 모든 기기가 액세스 토큰으로 터미널과 에이전트를 포함한 Codeg에 접근할 수 있습니다.",
+      "confirmStart": "켜기",
+      "cancel": "취소",
+      "copy": "복사",
+      "open": "열기",
+      "hide": "숨기기",
+      "show": "표시",
+      "regenerate": "재생성",
+      "tokenPlaceholder": "비워두면 자동 생성",
+      "port": "포트",
+      "stalePortOccupiedTitle": "포트 {port}이(가) 다른 프로세스에 의해 사용 중입니다",
+      "stalePortUnknownTitle": "포트 {port}의 상태를 확인할 수 없습니다",
+      "bindHost": "수신 주소",
+      "bindHostAll": "모든 인터페이스 (0.0.0.0)",
+      "bindHostLocal": "이 컴퓨터만 (127.0.0.1)",
+      "bindHostAllHint": "로컬 네트워크의 기기가 액세스 토큰으로 서비스에 접근할 수 있습니다.",
+      "bindHostLocalHint": "이 컴퓨터에서만 서비스에 접근할 수 있습니다. 예: 리버스 프록시나 Tailscale Serve 뒤에서 사용할 때.",
+      "tokenOnComputer": "액세스 토큰은 이 컴퓨터에서 확인하세요",
+      "onLine": "켜짐",
+      "offLine": "꺼짐 · 같은 네트워크나 내 도메인에서 브라우저로 열고 액세스 토큰으로 들어갑니다",
+      "details": "직접 액세스 설정",
+      "addressSwitch": "표시할 주소 선택",
+      "addressSwitchHint": "여기서 표시하고 여는 주소만 바뀝니다. 모든 주소로 접속할 수 있습니다.",
+      "regenerateHint": "다시 생성(기존 토큰은 즉시 무효)",
+      "portDefault": "기본값 {port}",
+      "tokenHint": "새 브라우저는 처음 한 번 이것으로 들어온 뒤 자체 기기 토큰으로 바뀝니다",
+      "lockedWhileRunning": "직접 액세스를 끄면 바꿀 수 있습니다",
+      "stalePortHint": "포트가 해제되기 전에는 켤 수 없습니다. 다른 포트를 쓰거나 점유 중인 프로세스를 종료하세요"
+    },
+    "devices": {
+      "title": "기기",
+      "autoRemove": "90일 동안 사용하지 않은 기기는 자동으로 제거됩니다(이 컴퓨터가 켜져 있는 시간만 계산).",
+      "paired": {
+        "onlyVia": "{relays} 경유만 가능: {excluded}의 기기 한도 초과",
+        "noRelayRoom": "{excluded}의 기기 한도 초과로 지금은 연결할 수 없습니다"
+      },
+      "online": "온라인",
+      "onlineVia": "온라인 · {relay} 경유",
+      "lastOnline": "마지막 접속 {time}",
+      "neverConnected": "아직 연결된 적 없음",
+      "rename": "이름 바꾸기",
+      "remove": "제거",
+      "lastUsed": "마지막 사용 {time}",
+      "neverUsed": "아직 사용 안 함",
+      "addedAt": "{date} 추가",
+      "current": "이 기기",
+      "selfRemoved": "이 브라우저도 제거되었습니다. 계속 사용하려면 액세스 토큰을 다시 입력하세요.",
+      "full": "목록이 가득 찼습니다(브라우저 {max}개). 새 브라우저도 액세스 토큰으로 들어올 수 있지만, 여기서 일부를 삭제하기 전까지는 따로 표시되거나 삭제할 수 없습니다.",
+      "refusedFull": "이 브라우저를 추가하지 못했습니다. 브라우저는 최대 {max}개까지 추가할 수 있습니다. 아래에서 일부를 삭제한 뒤 이 페이지를 다시 불러오세요.",
+      "refusedRoomNow": "이제 자리가 생겼습니다. 이 페이지를 다시 불러오면 이 브라우저가 추가됩니다.",
+      "directUnavailable": "직접 액세스 기기를 읽을 수 없습니다.",
+      "directBadge": "직접 액세스",
+      "description": "이 컴퓨터에 접속할 수 있는 휴대폰과 브라우저입니다.",
+      "count": "{total}대 · {online}대 온라인",
+      "add": "기기 추가",
+      "empty": "아직 기기가 없습니다",
+      "emptyHint": "휴대폰으로 코드를 스캔하고 이 컴퓨터에서 확인하면 여기에 표시됩니다.",
+      "emptyOffHint": "먼저 위에서 연결 방식을 하나 켜세요.",
+      "onlineDirect": "온라인 · 직접 액세스",
+      "viaRelayBadge": "QR 페어링",
+      "pushBadge": "알림",
+      "menu": "{name} 더 보기",
+      "removeAllDirect": "직접 액세스 브라우저 모두 제거",
+      "loading": "기기를 불러오는 중…",
+      "relayUnavailable": "QR로 페어링한 기기를 읽을 수 없습니다."
+    },
+    "description": "휴대폰이나 다른 컴퓨터에서 이 컴퓨터의 Codeg를 사용합니다.",
+    "expand": "펼치기",
+    "collapse": "접기",
+    "methods": {
+      "title": "연결 방식",
+      "description": "여러 개를 함께 켤 수 있으며, 기기가 연결되는 쪽을 자동으로 고릅니다.",
+      "addOwnHint": "내 서버에서 운영하므로 데이터가 내 기기만 거칩니다 ({count}/{max})"
+    },
+    "status": {
+      "label": "원격 액세스 상태",
+      "add": "기기 추가",
+      "offTitle": "원격 액세스가 아직 꺼져 있습니다",
+      "offDescription": "켜면 휴대폰이나 다른 컴퓨터에서 이 컴퓨터의 Codeg를 이어서 사용할 수 있습니다. SpaceRing 릴레이를 권장합니다: 어떤 네트워크에서도 쓸 수 있고, 종단 간 암호화되며, 포트를 열 필요가 없습니다.",
+      "turnOnSrn": "SpaceRing 릴레이로 켜기",
+      "useDirect": "직접 액세스 사용",
+      "turnOnSrnShort": "SpaceRing 릴레이 켜기",
+      "inUse": "기기 {count}대 사용 중",
+      "noneInUse": "지금 사용 중인 기기가 없습니다",
+      "noneAdded": "아직 기기가 없습니다",
+      "anyNetworkTitle": "어떤 네트워크에서도 이 컴퓨터에 접속할 수 있습니다",
+      "via": "{methods} 경유",
+      "viaSrnRegion": "SpaceRing 릴레이({region})",
+      "directOnlyTitle": "직접 액세스로만 연결할 수 있습니다",
+      "directOnly": "이 네트워크를 벗어나면(자체 도메인이 없으면) 연결할 수 없습니다",
+      "unreachableTitle": "지금은 다른 기기에서 이 컴퓨터에 접속할 수 없습니다",
+      "connecting": "켜 둔 릴레이가 아직 연결되지 않았습니다",
+      "issue": {
+        "signInTitle": "SpaceRing 릴레이에 다시 로그인해야 합니다",
+        "signIn": "SpaceRing 로그인이 만료되어 이를 거치는 기기가 연결할 수 없습니다",
+        "scopeTitle": "SpaceRing 릴레이를 다시 승인해야 합니다",
+        "scope": "로그인에 릴레이 사용 권한이 없어 이를 거치는 기기가 연결할 수 없습니다",
+        "regionTitle": "SpaceRing 릴레이의 지역을 바꿔야 합니다",
+        "stoppedTitle": "SpaceRing 릴레이가 중지되었습니다"
+      },
+      "signInAgain": "다시 로그인",
+      "reauthorize": "다시 승인",
+      "chooseRegion": "지역 선택",
+      "openConsole": "SpaceRing 콘솔 열기",
+      "clockSkew": "이 컴퓨터의 시계가 SpaceRing과 약 {minutes}분 차이 납니다. 페어링과 로그인이 실패할 수 있습니다. 시스템 설정에서 시간 자동 설정을 켜 주세요."
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "기기 추가",
+      "description": "휴대폰으로 스캔하거나 다른 컴퓨터의 브라우저에서 열면, 그 기기에서 이 컴퓨터의 Codeg를 사용할 수 있습니다.",
+      "tabRelay": "모든 네트워크 · 스캔해서 페어링",
+      "tabDirect": "직접 액세스",
+      "loading": "불러오는 중…",
+      "relayUnavailable": "릴레이 상태를 읽지 못했습니다.",
+      "openSettings": "설정 열기",
+      "generating": "QR 코드를 만드는 중…",
+      "pairingFailed": "페어링 코드를 만들지 못했습니다: {message}",
+      "retry": "다시 시도",
+      "expired": "QR 코드가 만료되었습니다",
+      "regenerate": "다시 생성",
+      "copyLink": "링크 복사",
+      "copied": "복사됨",
+      "address": "주소",
+      "copyAddress": "주소 복사",
+      "copyToken": "액세스 토큰 복사",
+      "directLoopback": "직접 액세스가 이 컴퓨터({address})에서만 수신 대기 중이라 다른 기기에서 연결할 수 없습니다. 설정에서 수신 주소를 모든 네트워크 인터페이스로 바꾸세요.",
+      "tokenOnComputer": "액세스 토큰은 이 컴퓨터에서 확인하세요",
+      "relayOffTitle": "릴레이 경유 액세스가 꺼져 있습니다",
+      "relayOffDetail": "설정에서 SpaceRing이나 자체 호스팅 릴레이를 켜면 어떤 네트워크에서든 스캔으로 기기를 추가할 수 있습니다.",
+      "relayNoneOnlineTitle": "지금 온라인인 릴레이가 없습니다",
+      "relayNoneOnlineDetail": "켜 둔 릴레이가 아직 연결되지 않았습니다. 연결되면 여기에 QR 코드가 표시됩니다.",
+      "relaySteps": {
+        "scan": {
+          "title": "QR 코드 스캔",
+          "detail": "휴대폰 카메라로 스캔하면 브라우저에서 Codeg가 열립니다"
+        },
+        "verify": {
+          "title": "숫자 확인",
+          "detail": "양쪽에 같은 6자리 숫자가 보이면 여기서 '허용'을 클릭하세요"
+        },
+        "done": {
+          "title": "완료",
+          "detail": "다음부터는 휴대폰에서 바로 열면 됩니다. 다시 스캔할 필요 없습니다"
+        }
+      },
+      "waiting": "스캔을 기다리는 중…",
+      "renewsIn": "{time} 후 자동으로 새 코드",
+      "disconnected": "릴레이 연결이 끊어져 QR 코드가 만료되었습니다",
+      "relayChooser": "QR 코드가 거치는 릴레이",
+      "via": "{relay} 경유",
+      "directOffTitle": "직접 액세스가 꺼져 있습니다",
+      "directOffDetail": "켜면 같은 네트워크의 기기가 브라우저로 이 컴퓨터의 Codeg를 열 수 있습니다.",
+      "turnOn": "켜기",
+      "confirmStartTitle": "Codeg를 로컬 네트워크에 공개할까요?",
+      "confirmStartDescription": "직접 액세스가 {address}에서 수신 대기합니다. 같은 네트워크의 모든 기기가 액세스 토큰으로 Codeg(터미널과 에이전트 포함)에 연결할 수 있습니다.",
+      "cancel": "취소",
+      "directSteps": {
+        "network": {
+          "title": "같은 네트워크에 연결",
+          "detail": "이 컴퓨터와 같은 Wi-Fi이거나, 설정한 도메인에 접속할 수 있어야 합니다"
+        },
+        "open": {
+          "title": "스캔해서 열기",
+          "detail": "휴대폰 브라우저에서 <code>{address}</code>을 엽니다"
+        },
+        "token": {
+          "title": "액세스 토큰 입력",
+          "detail": "처음 열 때만 필요합니다"
+        }
+      },
+      "addedTitle": "{device} 추가됨",
+      "addedDescription": "다음부터는 휴대폰에서 바로 열면 됩니다(휴대폰 브라우저에서 '홈 화면에 추가'를 권장). 언제든 '설정 → 원격 액세스 → 기기'에서 제거할 수 있습니다.",
+      "addAnother": "한 대 더 추가",
+      "finish": "완료",
+      "qrPairingLabel": "기기 페어링용 QR 코드",
+      "qrAddressLabel": "직접 액세스 주소 QR 코드",
+      "needsAccessToken": "액세스 토큰으로 확인해야 합니다"
+    },
+    "approval": {
+      "title": "이 기기를 추가할까요?",
+      "description": "허용하면 이 기기는 컴퓨터 앞에 있는 것처럼 Codeg를 사용할 수 있습니다(코드 보기와 수정, 에이전트 실행). 본인이 아니라면 '거부'를 클릭하세요.",
+      "checkCode": "휴대폰에 표시된 숫자를 확인하세요",
+      "noCapacity": "릴레이에 기기를 더 추가할 자리가 없어 지금은 허용할 수 없습니다. '기기'에서 쓰지 않는 기기를 제거한 뒤 다시 스캔하게 하세요.",
+      "manageDevices": "기기 관리",
+      "autoDeny": "{time} 후 자동 거부",
+      "queued": "요청 {count}개 더 있음",
+      "deny": "거부",
+      "allow": "허용",
+      "decideFailed": "응답을 보내지 못했습니다: {message}",
+      "via": "{relay} 경유",
+      "matchHint": "양쪽이 같을 때만 '허용'을 클릭하세요",
+      "fullControl": "이 기기는 이 컴퓨터를 완전히 제어할 수 있게 됩니다. 나중에 제거해도 액세스만 끊길 뿐, 이미 한 변경은 되돌릴 수 없습니다.",
+      "answerFailed": "응답을 보내지 못했습니다. 다시 시도하세요."
+    },
+    "srnSignOut": {
+      "title": "SpaceRing에서 로그아웃할까요?",
+      "description": "이 컴퓨터는 SpaceRing 릴레이가 켜져 있습니다. 로그아웃하면 SpaceRing으로 연결된 기기의 연결이 끊기고, 다시 로그인할 때까지 연결할 수 없습니다.",
+      "confirm": "로그아웃",
+      "cancel": "취소"
+    },
+    "sharedToken": {
+      "title": "이 작업을 확인하려면 액세스 토큰을 입력하세요",
+      "description": "이 브라우저는 직접 액세스로 추가된 기기라서 원격 액세스를 직접 관리할 수 없습니다. 확인하려면 이 Codeg의 액세스 토큰을 입력하세요. 토큰은 이 작업에만 쓰이며 저장되지 않습니다.",
+      "label": "액세스 토큰",
+      "confirm": "확인",
+      "cancel": "취소",
+      "wrongToken": "액세스 토큰이 받아들여지지 않았습니다. 확인한 뒤 다시 시도하세요.",
+      "notSharedToken": "기기의 토큰입니다. 이 Codeg의 액세스 토큰이 아닙니다."
+    }
   },
   "DirectoryBrowser": {
     "title": "디렉토리 찾아보기",
@@ -5778,7 +6197,39 @@
     "goToLogin": "로그인으로 이동",
     "versionChangedTitle": "서버가 Codeg {version}(으)로 실행 중입니다",
     "versionChangedDescription": "이 페이지는 아직 {version}입니다. 새로고침하면 서버의 버전을 사용합니다.",
-    "reloadPage": "새로고침"
+    "reloadPage": "새로고침",
+    "relayRefusedTitle": "연결이 거부되었습니다",
+    "relayRefusedDescription": "컴퓨터의 Codeg가 이 기기를 거부했습니다. 새로고침해 다시 연결하세요. 계속 거부되면 컴퓨터에서 이 기기를 다시 연결하세요."
+  },
+  "RelayApp": {
+    "uploadTooLarge": "릴레이 경유 액세스에서는 512 MB보다 큰 파일을 업로드할 수 없습니다."
+  },
+  "RelayPushSettings": {
+    "title": "이 기기로 푸시",
+    "description": "이 페이지를 닫아도 이 기기에서 알림을 받을 수 있습니다. 푸시가 켜져 있는 동안 푸시가 맡는 이벤트는 푸시로만 알리며, 이 페이지 자체 알림은 표시하지 않습니다.",
+    "loadFailed": "푸시 상태를 읽을 수 없습니다: {error}",
+    "enableFailed": "푸시를 켤 수 없습니다",
+    "disableFailed": "푸시를 끌 수 없습니다",
+    "saveFailed": "푸시 설정을 저장할 수 없습니다",
+    "permissionDenied": "이 페이지의 알림이 차단되어 있습니다. 브라우저 설정에서 허용한 뒤 다시 시도하세요.",
+    "permissionDismissed": "알림 권한을 받지 못했습니다.",
+    "noServiceWorker": "이 페이지에는 푸시를 받을 Service Worker가 없습니다. 새로고침한 뒤 다시 시도하세요.",
+    "eventsTitle": "푸시할 이벤트",
+    "eventsHint": "이 기기에 알릴 에이전트 이벤트입니다.",
+    "hideContent": "알림 내용 숨기기",
+    "hideContentHint": "알림에는 무슨 일이 있었는지만 표시하고 대화 제목이나 에이전트는 표시하지 않습니다.",
+    "testTitle": "테스트 푸시",
+    "testHint": "지금 이 기기로 알림을 보내 푸시가 도착하는지 확인합니다.",
+    "sendTest": "테스트 푸시 보내기",
+    "testOk": "보냈습니다. 푸시 서비스가 접수했습니다.",
+    "testFailed": "보내지 못했습니다: {reason}",
+    "statusOnly": "푸시 서비스가 {status}(으)로 응답함",
+    "networkError": "푸시 서비스에 연결할 수 없음",
+    "lastFailure": "마지막 푸시 실패: {time} · {reason}",
+    "expired": "구독이 만료되었습니다. 푸시를 다시 켜세요.",
+    "limitations": "iOS는 16.4 이상이 필요하며, 먼저 이 페이지를 홈 화면에 추가해야 합니다. Chrome은 FCM을 통해 푸시를 받으므로 컴퓨터가 FCM에 연결할 수 있어야 하며, 중국 본토 네트워크에서는 대개 연결되지 않습니다.",
+    "homeScreenRequired": "iPhone과 iPad에서는 이 페이지를 홈 화면에 추가해야 푸시를 받을 수 있습니다. '공유' → '홈 화면에 추가'를 누른 다음 홈 화면에서 Codeg를 여세요(iOS 16.4 이상).",
+    "unsupported": "이 브라우저는 푸시 알림을 받을 수 없습니다."
   },
   "LiveFeedback": {
     "placeholder": "{agent}이(가) 작업하는 동안 메모 보내기…",
@@ -7487,9 +7938,9 @@
     "reopenItem": "다시 열기",
     "reopenItemHint": "원격 저장소에서 #{number} 다시 열기",
     "closeConfirmTitle": "이 항목을 닫을까요?",
-    "closeConfirmBody": "'{title}'이(가) 원격 저장소에서 닫힙니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다. 나중에 여기서 다시 열 수 있습니다.",
+    "closeConfirmBody": "“{title}”이(가) 원격 저장소에서 닫힙니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다. 나중에 여기서 다시 열 수 있습니다.",
     "reopenConfirmTitle": "이 항목을 다시 열까요?",
-    "reopenConfirmBody": "'{title}'이(가) 원격 저장소에서 다시 열립니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
+    "reopenConfirmBody": "“{title}”이(가) 원격 저장소에서 다시 열립니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
     "stateChanging": "처리 중…",
     "changeRefresh": "변경 상세 새로 고침",
     "mergesInto": "병합 대상",
@@ -7520,7 +7971,7 @@
     "mergeBlockedDraft": "초안입니다. 병합하기 전에 검토 가능 상태로 표시하세요.",
     "mergeBlockedConflicts": "먼저 대상 브랜치와의 충돌을 해결하세요.",
     "mergeConfirmTitle": "이 변경을 병합할까요?",
-    "mergeConfirmBody": "'{title}'이(가) 원격 저장소에서 {base}(으)로 병합됩니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
+    "mergeConfirmBody": "“{title}”이(가) 원격 저장소에서 {base}(으)로 병합됩니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
     "merging": "병합 중…",
     "mergeDone": "병합됨",
     "filesChanged": "파일 {count}개",
@@ -7649,7 +8100,8 @@
     "autoWebhook": "웹훅 이벤트로 스캔",
     "autoWebhookHint": "이슈나 풀 리퀘스트가 바뀌었다고 포지가 알려 주면 바로 스캔합니다.",
     "autoWebhookUrl": "페이로드 URL",
-    "autoWebhookUrlUnavailable": "데스크톱 앱은 웹 서비스가 실행 중일 때만 웹훅을 받을 수 있습니다 — 설정 → 웹 서비스에서 시작하세요.",
+    "autoWebhookUrlUnavailable": "데스크톱 앱은 직접 액세스가 켜져 있을 때만 웹훅을 받을 수 있습니다 — 설정 → 원격 액세스에서 켜세요.",
+    "autoWebhookUrlRelay": "릴레이 경유로 연 페이지에서는 코드 호스팅 플랫폼이 웹훅을 보낼 주소를 표시할 수 없습니다. 컴퓨터의 Codeg에서 복사하세요.",
     "autoWebhookSecret": "시크릿",
     "autoWebhookSecretPending": "저장할 때 시크릿이 생성됩니다.",
     "autoWebhookShowSecret": "시크릿 표시",
@@ -13672,12 +14124,77 @@
       "invalidCallback": "로그인 응답이 불완전합니다. 다시 시작하세요.",
       "sessionUnreadable": "이 서버가 저장된 로그인을 읽을 수 없습니다. 다시 로그인하세요.",
       "keyUnavailable": "서버가 로그인 키를 열 수 없습니다.",
-      "storage": "서버의 데이터베이스가 응답하지 않았습니다."
+      "storage": "서버의 데이터베이스가 응답하지 않았습니다.",
+      "signInOnComputer": "이 Codeg가 실행 중인 컴퓨터에서 SRN에 로그인하세요."
     },
     "errorsPlain": {
       "rateLimited": "SRN이 잠시 후 다시 시도하라고 요청했습니다.",
       "server": "SRN이 오류를 반환했습니다."
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing 계정",
+    "loading": "로그인 정보를 읽는 중…",
+    "unreadable": "저장된 로그인 정보를 읽을 수 없습니다",
+    "signedOutText": "로그인하면 이 컴퓨터에서 SpaceRing 서비스를 사용할 수 있습니다.",
+    "srn": "SRN {srn}",
+    "online": {
+      "confirmed": "온라인으로 확인됨",
+      "unconfirmed": "온라인으로 확인하지 못함({reason}), 로그인은 유지됨",
+      "unconfirmedPlain": "온라인으로 확인하지 못함, 로그인은 유지됨",
+      "checking": "확인 중…"
+    },
+    "pending": {
+      "desktop": {
+        "title": "브라우저에서 로그인을 완료하세요",
+        "text": "시스템 브라우저에서 SpaceRing 로그인 페이지를 열었습니다. 완료하면 자동으로 여기로 돌아옵니다."
+      },
+      "browser": {
+        "title": "SpaceRing 탭에서 로그인을 완료하세요",
+        "text": "새 탭에서 SpaceRing 로그인 페이지를 열었습니다. 완료하면 이 페이지가 자동으로 업데이트됩니다."
+      },
+      "completing": "로그인을 완료하는 중…",
+      "waiting": "대기 중"
+    },
+    "features": {
+      "relay": {
+        "title": "호스팅 릴레이",
+        "text": "어떤 네트워크에서든 휴대폰으로 이 컴퓨터에 접속. 공인 IP도 포트 개방도 필요 없음"
+      },
+      "encrypted": {
+        "title": "종단 간 암호화",
+        "text": "연결은 종단 간 암호화되며, 릴레이는 암호문만 전달함"
+      },
+      "regions": {
+        "title": "다중 리전",
+        "text": "가장 가까운 리전을 선택. 리전을 바꾸면 기기도 자동으로 따라감"
+      }
+    },
+    "actions": {
+      "signIn": "SpaceRing 로그인",
+      "openAgain": "로그인 페이지 다시 열기",
+      "cancel": "취소",
+      "checkAgain": "다시 확인",
+      "signOut": "로그아웃",
+      "tryAgain": "다시 시도",
+      "console": "SpaceRing 콘솔",
+      "more": "계정 작업"
+    },
+    "manageOnComputer": {
+      "title": "SpaceRing 계정은 컴퓨터에서 관리하세요",
+      "text": "SpaceRing 로그인과 로그아웃은 직접 연 Codeg(실행 중인 컴퓨터 또는 직접 액세스)에서만 할 수 있으며, 릴레이나 원격 창에서는 할 수 없습니다."
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing 로그인",
+    "working": "로그인을 마무리하는 중…",
+    "success": "{name}(으)로 로그인했습니다",
+    "successHint": "이 탭은 닫아도 됩니다.",
+    "declined": "로그인이 거부되었습니다.",
+    "invalid": "이 로그인 링크는 불완전하거나 이미 사용되었습니다. 설정에서 다시 시작하세요.",
+    "failed": "로그인을 완료하지 못했습니다.",
+    "backToSettings": "설정으로 돌아가기",
+    "needsAccessToken": "이 브라우저에서 로그인을 마치려면 이 Codeg의 액세스 토큰이 필요합니다. 설정에서 다시 로그인하세요."
   },
   "UsageLimits": {
     "tabLimits": "한도",
@@ -14575,7 +15092,6 @@
         "usage": "입력창에 /codeg-extension-authoring과 확장이 할 일을 입력하세요. 예: /codeg-extension-authoring 오늘 차단한 명령 수를 상태 표시줄에 보여 줘. Codex에서는 $codeg-extension-authoring을 사용합니다. 에이전트는 codeg-cli extension validate로 검사하고 codeg-cli extension dev로 불러오며, 후자는 명령줄 액세스가 켜져 있어야 합니다. 스킬은 활성화한 뒤 새로 시작한 대화에서 사용할 수 있습니다.",
         "nameTaken": "codeg-extension-authoring이라는 사용자 스킬이 막고 있습니다. 기본 제공 스킬을 쓰려면 스킬 › Codeg 관리에서 이름을 바꾸세요."
       }
-    },
-    "W1": {}
+    }
   }
 }

@@ -263,6 +263,122 @@ describe("CommitMessageSettingsDialog", () => {
     })
   })
 
+  /** Shaped like goose (#1504): `provider` listed ahead of `model`, and the
+   *  models re-listed for the provider picked. */
+  it("offers the provider next to the model, and lists that provider's models", async () => {
+    const MODELS: Record<string, SessionConfigSelectOptionInfo[]> = {
+      llama_swap: [value("qwen4", "qwen4")],
+      custom_deepseek: [
+        value("deepseek-flash", "deepseek-flash"),
+        value("deepseek-reasoner", "deepseek-reasoner"),
+      ],
+    }
+    api.describeAgentOptions.mockImplementation(
+      (
+        _agent: AgentType,
+        _dir: string | null,
+        cfg: { provider?: string; model?: string } | null
+      ): Promise<AgentOptionsSnapshot> => {
+        const provider = cfg?.provider ?? "llama_swap"
+        const models = MODELS[provider]
+        const held = models.find((m) => m.value === cfg?.model) ?? models[0]
+        return Promise.resolve({
+          modes: null,
+          config_options: [
+            select("provider", provider, [
+              value("llama_swap", "llama_swap"),
+              value("custom_deepseek", "custom_deepseek"),
+            ]),
+            {
+              ...select("mode", "auto", [
+                value("auto", "Auto"),
+                value("chat", "Chat"),
+              ]),
+              category: "mode",
+            },
+            select("model", held.value, models),
+            select("thinking", "off", [value("off", "Off"), value("on", "On")]),
+          ],
+          available_commands: [],
+          unapplied_config_ids:
+            cfg?.model && held.value !== cfg.model ? ["model"] : [],
+        })
+      }
+    )
+    saved(new Map())
+    const user = userEvent.setup()
+    renderDialog(null)
+    const pin = await screen.findByRole("switch", {
+      name: "Use a specific agent",
+    })
+    await waitFor(() => expect(pin).toBeEnabled())
+    await user.click(pin)
+    await pick(user, "Agent", "OpenCode")
+
+    // Before any model: the provider is offered above it, the rest is not.
+    await waitFor(() => expect(trigger("Model")).toHaveTextContent("Select"))
+    expect(trigger("Provider")).toHaveTextContent("Select")
+    expect(
+      trigger("Provider").compareDocumentPosition(trigger("Model")) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(screen.queryByRole("combobox", { name: "Mode" })).toBeNull()
+    await user.click(trigger("Model"))
+    expect(
+      within(await screen.findByRole("listbox"))
+        .getAllByRole("option")
+        .map((o) => o.textContent)
+    ).toEqual(["qwen4"])
+    await user.keyboard("{Escape}")
+
+    // Another provider re-lists the models.
+    await pick(user, "Provider", "custom_deepseek")
+    await waitFor(() =>
+      expect(api.describeAgentOptions).toHaveBeenLastCalledWith(
+        "open_code",
+        null,
+        { provider: "custom_deepseek" }
+      )
+    )
+    await waitFor(async () => {
+      await user.click(trigger("Model"))
+      const list = await screen.findByRole("listbox")
+      expect(
+        within(list)
+          .getAllByRole("option")
+          .map((o) => o.textContent)
+      ).toEqual(["deepseek-flash", "deepseek-reasoner"])
+      await user.keyboard("{Escape}")
+    })
+
+    await pick(user, "Model", "deepseek-reasoner")
+    await waitFor(() => expect(trigger("Mode")).toHaveTextContent("Select"))
+    expect(api.describeAgentOptions).toHaveBeenLastCalledWith(
+      "open_code",
+      null,
+      { model: "deepseek-reasoner", provider: "custom_deepseek" }
+    )
+    await pick(user, "Mode", "Chat")
+    await pick(user, "Thinking", "On")
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        agent: expect.objectContaining({
+          agent_options: {
+            mode_id: null,
+            config_values: {
+              provider: "custom_deepseek",
+              model: "deepseek-reasoner",
+              mode: "chat",
+              thinking: "on",
+            },
+          },
+        }),
+      })
+    )
+  })
+
   it("opens a folder that follows the global settings on them", async () => {
     saved(new Map([[null, ON_MODEL_B]]))
     renderDialog(FOLDER.id)

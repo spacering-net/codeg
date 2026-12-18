@@ -27,6 +27,20 @@ export function isModelConfigOption(option: SessionConfigOptionInfo): boolean {
   return option.id === MODEL_CONFIG_OPTION_ID || option.category === "model"
 }
 
+// Whether an option the agent lists AHEAD of its model selector is one the
+// model list can hang off — goose re-lists `model` for the `provider` it lists
+// first (#1504): anything but the mode and thought-level selectors, which never
+// decide which models are offered. The backend replays saved values in the
+// same order (`connection.rs::order_preferred_config_values`).
+export function scopesModelList(option: SessionConfigOptionInfo): boolean {
+  return (
+    !isModelConfigOption(option) &&
+    option.id !== "mode" &&
+    option.category !== "mode" &&
+    option.category !== "thought_level"
+  )
+}
+
 // The namespace before the FIRST "/", or `null` when there is no usable prefix
 // (no slash, a leading slash, or a trailing slash with an empty suffix). Values
 // like `openrouter/anthropic/claude` group under their first segment.

@@ -55,7 +55,7 @@
       "version_control": "版本控制",
       "system": "系統",
       "chat_channels": "訊息頻道",
-      "web_service": "Web 服務",
+      "remote_access": "遠端存取",
       "model_providers": "模型供應商",
       "experts": "專家",
       "science": "科學研究",
@@ -252,7 +252,7 @@
   "SystemSettings": {
     "loading": "載入中...",
     "sectionTitle": "系統管理",
-    "sectionDescription": "管理應用程式升級、開機自動啟動、網路代理與語言偏好。",
+    "sectionDescription": "管理 SpaceRing 帳號、應用程式升級、開機自動啟動、網路代理與語言偏好。",
     "autostartTitle": "開機自動啟動",
     "autostartDescription": "登入這台電腦後自動啟動，不必每次手動開啟。",
     "autostartSaveFailed": "開機自動啟動設定儲存失敗：{message}",
@@ -1264,7 +1264,7 @@
       "suppressUnstableFeaturesWarningAria": "隱藏 Codex 開發中功能警告",
       "suppressUnstableFeaturesWarningHint": "隱藏 codex 連線時的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱與審批",
-      "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。只作用於 codex 自行發起的回合（/goal、/review、/compact），一般對話使用輸入框的預設。重開工作階段生效。",
+      "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。一般對話使用輸入框的預設，codex-acp 2.16.1 起其中「Workspace access」與「Auto review」會沿用這裡設的額外可寫目錄和網路存取。重開工作階段生效。",
       "sandboxShadowedWarning": "config.toml 設定了 default_permissions，codex 會改用該權限設定檔並忽略 sandbox_mode。刪除 default_permissions 後，下方選項才會生效。",
       "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 設定檔卻沒有 default_permissions，codex 無法啟動。請在下方原始編輯器設定 default_permissions。",
       "approvalPolicyLabel": "審批策略",
@@ -1287,7 +1287,7 @@
       "sandboxMode_danger-full-access": "完全開放（無沙箱）",
       "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 沒有唯讀沙箱：codeg 工作階段以可寫工作區執行，每一次越權仍交你審批。請升級至 codex-acp 2.0+。codex CLI 與 IDE 始終遵守唯讀。",
       "sandboxModeHint": "在 Windows 上，未開啟 codex 的實驗性 Windows 沙箱時，可寫工作區會被降級為唯讀。",
-      "sandboxModeSeedsPresetHint": "同時決定工作階段的初始審批預設，因此也影響一般對話：唯讀 →「Read-only」。審批策略為 never 時：完全存取 →「Full access」，可寫工作區 →「Auto review」（由模型篩選，只轉給你它判定不安全的越權）。其他策略下兩者 →「Workspace access」（每次越權都交你審批；codex-acp 2.0 之前為「Auto review」）。未設定 sandbox_mode →「Auto review」。輸入框的預設始終優先。",
+      "sandboxModeSeedsPresetHint": "同時決定工作階段的初始審批預設，因此也影響一般對話：唯讀 →「Read-only」。審批策略為 never 時：完全存取 →「Full access」，可寫工作區 →「Auto review」（由模型篩選，只轉給你它判定不安全的越權）。其他策略下兩者 →「Workspace access」（每次越權都交你審批；codex-acp 2.0 之前為「Auto review」）。未設定 sandbox_mode →「Auto review」；codex-acp 2.16.1 起改為 codex 為工作區解析出的權限（專案的 .codex/config.toml 也可設定），都沒設則「Auto review」。輸入框的預設始終優先。",
       "writableRootsLabel": "額外可寫目錄",
       "writableRootsHint": "每行一個絕對路徑，作為工作目錄之外的額外可寫位置。",
       "sandboxRootsRelativeError": "必須是絕對路徑 — codex 會把相對路徑解析到 ~/.codex 底下：{path}",
@@ -2066,7 +2066,7 @@
     "tokenPlaceholder": "Access Token",
     "connect": "連接",
     "connecting": "連接中...",
-    "helpText": "Token 可在桌面端 設定 → Web 服務 中取得",
+    "helpText": "Token 可在桌面端 設定 → 遠端存取 → 直接存取 中取得",
     "invalidToken": "Token 無效，請檢查後重試",
     "connectionFailed": "連接失敗 (HTTP {status})",
     "networkError": "無法連接到伺服器"
@@ -2737,23 +2737,66 @@
         "openSettings": "開啟詳細設定",
         "refresh": "重新整理"
       },
-      "webService": {
-        "title": "Web 服務",
-        "start": "啟動 Web 服務",
-        "stop": "停止 Web 服務",
+      "remoteAccess": {
+        "title": "遠端存取",
+        "tooltipDevices": "{count} 台裝置使用中",
+        "tooltipProblem": "有需要處理的問題",
+        "direct": "直接存取",
+        "directServer": "你正在透過它存取",
+        "off": "已關閉",
+        "localOnly": "（僅本機）",
+        "portInUse": "連接埠 {port} 被占用",
+        "startFailed": "啟動失敗",
+        "inUse": "正在使用",
+        "viaRelay": "經 {relay}",
+        "browsers": "{count} 個瀏覽器",
+        "settings": "遠端存取設定",
+        "confirmDescription": "直接存取將監聽 {address}。同一網路中的任何裝置都能憑存取權杖連上 Codeg，包括其中的終端機和智能體。",
+        "stopFailed": "停止直接存取失敗",
         "cancel": "取消",
         "confirmStart": "啟動",
         "confirmTitle": "向區域網路開放 Codeg？",
-        "confirmDescription": "Web 服務將監聽 {address}。同一網路中的任何裝置都能憑存取權杖連上 Codeg，包括其中的終端機和智慧體。",
-        "tooltipNetwork": "Web 服務 · 正在監聽 {address}（區域網路可存取）",
-        "tooltipLocal": "Web 服務 · 正在監聽 {address}（僅本機）",
-        "tooltipStopped": "Web 服務 · 已停止",
-        "hintNetwork": "正在監聽 {address}。同一網路中的裝置可憑存取權杖開啟 Codeg。",
-        "hintLocal": "正在監聽 {address}。只有本機能存取。",
-        "hintStoppedNetwork": "已停止。啟動後將監聽 {address}，區域網路可存取。",
-        "hintStoppedLocal": "已停止。啟動後將監聽 {address}，僅本機可存取。",
         "copyAddress": "複製位址",
-        "openSettings": "開啟 Web 服務設定"
+        "status": {
+          "anyNetwork": "任何網路都能存取",
+          "directOnly": "只能透過直接存取連線",
+          "unreachable": "其他裝置現在無法存取",
+          "off": "遠端存取未開啟"
+        },
+        "offHint": "開啟後可以在手機上看進度、回覆智能體、核准權限請求。",
+        "attention": "{name}需要處理",
+        "connecting": "正在連線…",
+        "spaceRing": "SpaceRing",
+        "srnWithRegion": "SpaceRing（{region}）",
+        "srnRelay": "SpaceRing 中繼",
+        "relays": "中繼",
+        "recommended": "推薦",
+        "problem": {
+          "srnSignedOut": "SpaceRing 未登入，經 SpaceRing 的裝置連不上。",
+          "srnScope": "SpaceRing 需要重新授權，經 SpaceRing 的裝置連不上。",
+          "relay": "{name}：{reason}",
+          "noRelay": "沒有能連上的中繼，經中繼的裝置連不上。",
+          "portInUse": "連接埠 {port} 被佔用，直接存取沒有啟動。",
+          "startFailed": "直接存取啟動失敗。"
+        },
+        "fix": {
+          "signInAgain": "重新登入",
+          "reauthorize": "重新授權",
+          "changePort": "換連接埠",
+          "openSettings": "前往設定"
+        },
+        "methods": "連線方式",
+        "thisDevice": "這台裝置",
+        "srnSignedOut": "未登入",
+        "srnSignInAgain": "需重新登入",
+        "srnNeedsScope": "需重新授權",
+        "srnHint": "任何網路 · 端對端加密",
+        "directHint": "在同一網路或自己的網域下用瀏覽器開啟",
+        "online": "線上",
+        "onlineIn": "線上 · {region}",
+        "signIn": "登入",
+        "addDevice": "新增裝置",
+        "enableWithSrn": "用 SpaceRing 中繼開啟"
       }
     },
     "auxPanel": {
@@ -3604,6 +3647,7 @@
           "sessionLoadUnavailable": "{agent} 無法還原此會話，它可能已結束或 agent 已停止。可重新載入重試，或開始新會話。",
           "sessionLoadBusy": "這個工作階段正在別處開啟。如果是另一個 {agent} 用戶端（桌面應用程式、CLI 或 IDE 擴充功能）開著它，先在那邊關閉它或結束那個用戶端，再重新載入；如果剛從它分叉過，約一分鐘後重新載入即可。",
           "sessionLoadProviderMismatch": "這個工作階段是用另一個模型供應商開始的，與 {agent} 現在使用的不同，而 {agent} 只會在原本的供應商上繼續工作階段。請在 {agent} 設定裡切回那個供應商後重新載入，或者開始新的工作階段。（{detail}）",
+          "sessionLoadPermissionsMismatch": "{agent} 無法重新開啟這個工作階段：它儲存時的權限與 {agent} 現在提供的任何模式都對不上（例如管理原則後來移除了該模式）。請在 {agent} 設定裡選定一個沙箱模式後重新載入，或者開始新的工作階段。",
           "sessionArchived": "原會話已在 {agent} 側歸檔，可在終端機執行 {command} 找回歷史後重新載入，或直接開始新會話。",
           "turnFailedRefusal": "{agent} 拒絕繼續此輪回覆，通常代表後端或網關出錯，請檢查代理日誌。",
           "turnFailedMaxTokens": "{agent} 已達到此輪回覆的最大 Token 限制。",
@@ -3796,7 +3840,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> 切換右側面板，檢視本次會話改動的檔案與 Git 變更",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> 開啟內建終端機，<shortcut>{toggleSidebar}</shortcut> 切換側邊欄",
           "customShortcuts": "所有快捷鍵都可在「設定 → 快捷鍵」中自訂",
-          "webService": "開啟「設定 → Web 服務」後，團隊成員可從瀏覽器接入同一臺 codeg",
+          "remoteAccess": "開啟「設定 → 遠端存取」後，可以在手機或其他電腦上使用這台電腦上的 codeg",
           "fusionMode": "開啟檔案或差異後，會自動與會話並排顯示",
           "quickMessages": "點輸入框旁的 + 按鈕選擇「快捷訊息」，可一鍵插入預存片段（在「設定 → 快捷訊息」中管理）",
           "experts": "透過 + 按鈕裡的「專家技能」可一鍵載入預設角色（除錯 / 規劃等）",
@@ -4702,49 +4746,424 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "切換只會改變這裡顯示與開啟的位址；服務會監聽所有網路介面，每個位址都可存取。",
-    "sectionTitle": "Web 服務",
-    "sectionDescription": "啟用後可透過瀏覽器遠端存取 Codeg",
-    "port": "連接埠",
-    "status": "狀態",
-    "autoStart": "自動啟動",
-    "autoStartHint": "Codeg 啟動時自動開啟 Web 服務",
     "running": "執行中",
     "stopped": "已停止",
     "processing": "處理中...",
-    "start": "啟動",
-    "stop": "停止",
     "startFailed": "啟動失敗",
     "stopFailed": "停止失敗",
-    "saveConfigFailed": "儲存 Web 服務設定失敗",
-    "open": "開啟",
-    "hide": "隱藏",
-    "show": "顯示",
-    "copy": "複製",
-    "qrcode": "QR 碼",
-    "qrcodeTitle": "掃碼開啟",
-    "qrcodeHint": "用手機掃描，在瀏覽器中開啟 Codeg",
-    "addressLabel": "存取位址",
-    "tokenLabel": "存取 Token",
-    "tokenHint": "Web 用戶端首次存取時需輸入此 Token",
-    "tokenPlaceholder": "留空則自動產生",
-    "regenerate": "重新產生",
-    "stalePortOccupiedTitle": "連接埠 {port} 已被其他行程佔用",
-    "stalePortUnknownTitle": "連接埠 {port} 狀態不明",
-    "stalePortHint": "在連接埠釋放前 Codeg 無法繫結。可以更換上方的連接埠，或結束佔用該連接埠的行程。",
     "errors": {
-      "alreadyRunning": "Web 服務已在執行",
+      "alreadyRunning": "直接存取已在執行",
       "invalidAddress": "主機或連接埠格式無效",
       "portInUse": "連接埠 {port} 已被佔用，請關閉佔用的程式或改用其他連接埠",
       "permissionDenied": "權限不足，請使用 1024 以上的連接埠，或以更高權限執行",
       "addressUnavailable": "該位址在本機不可用",
       "bindFailed": "綁定位址失敗"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "遠端存取",
+    "listSeparator": "、",
+    "manageOnComputer": {
+      "title": "請在電腦上管理",
+      "embedded": "你正在經中繼存取這個 Codeg。開關存取方式、配對或移除裝置，請不經中繼、直接開啟 Codeg 操作：在執行它的電腦上，或透過直接存取。",
+      "elsewhere": "這個視窗連線的是另一台主機。它的遠端存取請在那台主機上管理。"
     },
-    "bindHost": "監聽位址",
-    "bindHostAll": "所有網路介面（0.0.0.0）",
-    "bindHostLocal": "僅本機（127.0.0.1）",
-    "bindHostAllHint": "區域網路中的裝置可憑存取權杖連線此服務。",
-    "bindHostLocalHint": "只有本機能連線此服務，例如放在反向代理或 Tailscale Serve 之後使用。"
+    "dialogs": {
+      "cancel": "取消",
+      "rename": {
+        "deviceTitle": "重新命名裝置",
+        "relayTitle": "重新命名中繼",
+        "label": "名稱",
+        "save": "儲存",
+        "description": "名稱只在這台電腦上使用。"
+      },
+      "removeDevice": {
+        "title": "移除「{name}」？",
+        "description": "移除後它會立即中斷，之後需要重新掃碼配對才能再存取。",
+        "confirm": "移除"
+      },
+      "removeRelay": {
+        "title": "刪除中繼「{name}」？",
+        "description": "刪除後不再經它連線；還能使用其他中繼的裝置不受影響。",
+        "confirm": "刪除"
+      },
+      "rotateToken": {
+        "title": "重新產生存取權杖？",
+        "confirm": "重新產生",
+        "body": "舊權杖立即失效，之後新增裝置要用新權杖。已新增的裝置不受影響；要讓某台裝置失效，請在「裝置」裡移除它。"
+      },
+      "removeDirectDevice": {
+        "title": "移除「{name}」？",
+        "description": "它會立即中斷，需要重新輸入存取權杖才能再存取。",
+        "confirm": "移除"
+      },
+      "removeAllDirect": {
+        "title": "移除所有直接存取裝置？",
+        "description": "這些瀏覽器會立即中斷，需要重新輸入存取權杖才能再次使用。掃碼配對的裝置不受影響。",
+        "confirm": "全部移除"
+      }
+    },
+    "errors": {
+      "generic": "操作失敗：{message}"
+    },
+    "relay": {
+      "linkState": {
+        "off": "已停用",
+        "connecting": "連線中…",
+        "online": "在線",
+        "draining": "中繼即將停機，正在切換…"
+      },
+      "linkError": {
+        "srn_signed_out": "需要登入 SpaceRing 帳號",
+        "srn_needs_scope": "需要重新授權 SpaceRing 才能使用中繼",
+        "srn_host_removed": "這台電腦已在 SpaceRing 主控台被移除；關閉後重新開啟即可再次登記",
+        "srn_host_limit": "SpaceRing 帳號的電腦數量已達上限",
+        "srn_host_taken": "這台電腦已登記在另一個 SpaceRing 帳號下",
+        "key_rejected": "存取金鑰被拒絕，請重新貼上中繼連結",
+        "not_a_relay": "不是 codeg-relay，或版本不相容",
+        "unreachable": "連不上中繼，正在重試…",
+        "other": "連線出錯，正在重試…",
+        "identity_unavailable": "無法讀取這台電腦的中繼身分（鑰匙圈是否已鎖定？），正在重試…"
+      },
+      "own": {
+        "problems": {
+          "invalid_link": "這不是有效的中繼連結。請貼上中繼首次啟動時印出的完整連結（含 #key=…）。",
+          "not_https": "自建中繼必須使用 https:// 位址。",
+          "unreachable": "連不上這個位址。請確認中繼正在執行，且這台電腦能存取到它。",
+          "certificate": "這個位址的憑證不受信任。自建中繼需要使用受信任的 HTTPS 憑證。",
+          "not_a_relay": "這個位址不是 codeg-relay。",
+          "unsupported_version": "這個中繼的協定版本與目前的 Codeg 不相容，請升級中繼或 Codeg。",
+          "no_access_key_mode": "這個中繼沒有開啟存取金鑰模式，不能作為自建中繼新增。",
+          "key_rejected": "中繼拒絕了這個存取金鑰，請重新複製它印出的連結。",
+          "duplicate": "這個中繼已經新增過了。",
+          "too_many": "最多只能新增 {max} 個自建中繼。"
+        },
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "pasteLabel": "貼上中繼連結",
+        "check": "檢查並新增",
+        "checking": "正在檢查：是否為 codeg-relay、協定版本、存取金鑰…",
+        "deployLink": "還沒有中繼？用 Docker 一條指令部署 →",
+        "cancel": "取消",
+        "rename": "重新命名",
+        "remove": "刪除",
+        "switchLabel": "啟用 {name}",
+        "added": "已新增 {name}",
+        "badge": "自架",
+        "menu": "{name} 的更多操作",
+        "add": "新增",
+        "addTitle": "新增自架中繼",
+        "linkHint": "貼上中繼首次啟動時印出的連結。"
+      },
+      "hosted": {
+        "shortName": "SpaceRing 中繼",
+        "recommended": "推薦",
+        "switchLabel": "SpaceRing 中繼",
+        "needsScope": "已登入 {name}，但還沒授權使用中繼",
+        "needsScopeAnonymous": "已登入，但還沒授權使用中繼",
+        "reauthorize": "重新授權",
+        "off": "已關閉",
+        "tierFree": "免費版",
+        "tierPaid": "付費版",
+        "name": "SpaceRing 中繼",
+        "unavailable": "讀不到中繼狀態。",
+        "signInToUse": "登入 SpaceRing 後即可使用",
+        "signingIn": "請在瀏覽器中完成登入",
+        "signInAndTurnOn": "登入並開啟",
+        "signInExpired": "登入已失效",
+        "signInAgain": "重新登入",
+        "limits": "最多 {hosts} 台電腦，每台最多 {devices} 個裝置",
+        "account": "帳號",
+        "manageAccount": "在系統設定中管理",
+        "details": "SpaceRing 中繼設定"
+      },
+      "region": {
+        "label": "地區",
+        "selectLabel": "SpaceRing 地區",
+        "placeholder": "選擇地區",
+        "rtt": "{ms} ms",
+        "unreachable": "無法連線",
+        "retiring": "即將停止服務",
+        "refresh": "重新整理",
+        "status": {
+          "switching": "正在切換到 {name}…",
+          "switchFailed": "切換失敗，仍在使用 {name}",
+          "switchFailedTo": "未能切換到 {name}",
+          "retired": "{name} 即將停止服務，請選擇其他地區",
+          "missing": "所選地區已停止服務，請選擇其他地區",
+          "refreshFailed": "無法取得最新的地區列表，正在使用已儲存的列表"
+        },
+        "dialogTitle": "選擇地區",
+        "dialogDescription": "選離你和你的裝置較近的地區。之後可以隨時更換，已配對的裝置會自動跟隨。",
+        "dialogLatencyNote": "延遲為這台電腦到該地區。",
+        "measuring": "正在測量延遲…",
+        "recommended": "推薦",
+        "empty": "暫時沒有可用的地區，請稍後再試。",
+        "confirm": "開啟",
+        "hint": "選離你和你的裝置較近的地區；更換後已配對的裝置自動跟隨",
+        "refreshHint": "重新測量這台電腦到各地區的延遲"
+      },
+      "commandError": {
+        "srn_signed_out": "請先登入 SpaceRing。",
+        "srn_needs_scope": "需要重新授權 SpaceRing 才能使用中繼。",
+        "srn_host_removed": "這台電腦已在 SpaceRing 主控台被移除。",
+        "srn_host_limit": "SpaceRing 帳號的電腦數量已達上限。",
+        "srn_host_taken": "這台電腦已登記在另一個 SpaceRing 帳號下。",
+        "key_rejected": "存取金鑰被拒絕，請重新貼上中繼連結。",
+        "not_a_relay": "不是 codeg-relay，或版本不相容。",
+        "unreachable": "連不上中繼，請檢查網路後重試。",
+        "other": "中繼暫時無法完成這項操作，請重試。",
+        "srn_region_unknown": "這個 SpaceRing 地區已不再提供，請選擇其他地區。",
+        "srn_region_retired": "這個 SpaceRing 地區即將下線，不能再選，請選擇其他地區。",
+        "relay_unavailable": "中繼功能還在啟動，請稍後再試。",
+        "shared_token_required": "這個瀏覽器是以已加入的裝置身分登入的，不能變更誰可以連線。這需要存取權杖本身，或在執行 Codeg 的電腦上操作。",
+        "not_found": "它已經不在了，可能剛在別處被移除。",
+        "identity_unavailable": "無法讀取這台電腦的中繼身分（鑰匙圈是否已鎖定？）。解鎖後重試。"
+      },
+      "enableError": {
+        "srn_signed_out": "未能開啟 SpaceRing 中繼：請先登入 SpaceRing。",
+        "srn_needs_scope": "未能開啟 SpaceRing 中繼：需要重新授權 SpaceRing 才能使用中繼。",
+        "srn_host_removed": "未能開啟 SpaceRing 中繼：這台電腦已在 SpaceRing 主控台被移除。",
+        "srn_host_limit": "未能開啟 SpaceRing 中繼：帳號的電腦數量已達上限。",
+        "srn_host_taken": "未能開啟 SpaceRing 中繼：這台電腦已登記在另一個 SpaceRing 帳號下。",
+        "key_rejected": "未能開啟 SpaceRing 中繼：中繼拒絕了這台電腦的金鑰。",
+        "not_a_relay": "未能開啟 SpaceRing 中繼：中繼版本不相容。",
+        "unreachable": "未能開啟 SpaceRing 中繼：連不上 SpaceRing，請檢查網路後重試。",
+        "other": "未能開啟 SpaceRing 中繼，請稍後重試。",
+        "identity_unavailable": "未能開啟 SpaceRing 中繼：無法讀取這台電腦的中繼身分（鑰匙圈是否已鎖定？）。"
+      }
+    },
+    "advanced": {
+      "title": "進階",
+      "identity": "遠端存取身分",
+      "reset": "重設身分",
+      "resetTitle": "重設遠端存取身分？",
+      "resetDescription": "所有掃碼配對的裝置會立即中斷，需要重新掃碼配對。直接存取不受影響。",
+      "resetConfirm": "重設",
+      "resetDone": "已重設遠端存取身分",
+      "identityHint": "已配對的裝置憑它認出這台電腦。懷疑外洩時重設，掃碼配對的裝置都要重新配對。"
+    },
+    "direct": {
+      "title": "直接存取",
+      "switchLabel": "直接存取",
+      "viaThis": "你正在透過它存取",
+      "tokenLabel": "存取權杖",
+      "copyToken": "複製存取權杖",
+      "listen": "監聽",
+      "listenServerHint": "由啟動參數 CODEG_PORT / CODEG_HOST 決定。",
+      "saveConfigFailed": "儲存直接存取設定失敗",
+      "stopFailed": "關閉直接存取失敗",
+      "confirmTitle": "向區域網路開放 Codeg？",
+      "confirmDescription": "直接存取將監聽 {address}。同一網路中的任何裝置都能憑存取權杖連上 Codeg，包括其中的終端機和智能體。",
+      "confirmStart": "開啟",
+      "cancel": "取消",
+      "copy": "複製",
+      "open": "開啟",
+      "hide": "隱藏",
+      "show": "顯示",
+      "regenerate": "重新產生",
+      "tokenPlaceholder": "留空則自動產生",
+      "port": "連接埠",
+      "stalePortOccupiedTitle": "連接埠 {port} 已被其他行程佔用",
+      "stalePortUnknownTitle": "連接埠 {port} 狀態不明",
+      "bindHost": "監聽位址",
+      "bindHostAll": "所有網路介面（0.0.0.0）",
+      "bindHostLocal": "僅本機（127.0.0.1）",
+      "bindHostAllHint": "區域網路中的裝置可憑存取權杖連線此服務。",
+      "bindHostLocalHint": "只有本機能連線此服務，例如放在反向代理或 Tailscale Serve 之後使用。",
+      "tokenOnComputer": "存取權杖請在這台電腦上檢視",
+      "onLine": "已開啟",
+      "offLine": "已關閉 · 在同一網路或你自己的網域下用瀏覽器開啟，憑存取權杖進入",
+      "details": "直接存取設定",
+      "addressSwitch": "選擇顯示的位址",
+      "addressSwitchHint": "只改變這裡顯示和開啟的位址；每個位址都可存取。",
+      "regenerateHint": "重新產生（舊權杖立即失效）",
+      "portDefault": "預設 {port}",
+      "tokenHint": "新瀏覽器第一次用它進入，之後換成自己的裝置權杖",
+      "lockedWhileRunning": "關閉直接存取後可修改",
+      "stalePortHint": "連接埠釋放前無法開啟：換一個連接埠，或結束佔用它的程序"
+    },
+    "devices": {
+      "title": "裝置",
+      "autoRemove": "90 天未使用的裝置會被自動移除（只計這台電腦開著的時間）。",
+      "paired": {
+        "onlyVia": "僅可經 {relays} 連線：超出 {excluded} 的裝置額度",
+        "noRelayRoom": "超出 {excluded} 的裝置額度，暫時無法連線"
+      },
+      "online": "在線",
+      "onlineVia": "在線 · 經 {relay}",
+      "lastOnline": "{time}在線",
+      "neverConnected": "還沒連線過",
+      "rename": "重新命名",
+      "remove": "移除",
+      "lastUsed": "最近使用 {time}",
+      "neverUsed": "還沒使用過",
+      "addedAt": "{date}新增",
+      "current": "這台裝置",
+      "selfRemoved": "這個瀏覽器也已移除，需要重新輸入存取權杖才能繼續使用。",
+      "full": "清單已滿（{max} 個瀏覽器）。新瀏覽器仍可用存取權杖進入，但在你從這裡移除一些之前，它不會單獨列出，也無法單獨移除。",
+      "refusedFull": "無法新增此瀏覽器：最多只能新增 {max} 個瀏覽器。請先在下方移除一些，再重新載入此頁面。",
+      "refusedRoomNow": "現在有空位了。重新載入此頁面即可新增此瀏覽器。",
+      "directUnavailable": "讀不到直接存取的裝置。",
+      "directBadge": "直接存取",
+      "description": "能存取這台電腦的手機和瀏覽器。",
+      "count": "{total} 台 · {online} 台在線",
+      "add": "新增裝置",
+      "empty": "還沒有新增裝置",
+      "emptyHint": "手機掃碼、在這台電腦上確認後，就會出現在這裡。",
+      "emptyOffHint": "先在上面開啟一種連線方式。",
+      "onlineDirect": "在線 · 直接存取",
+      "viaRelayBadge": "掃碼配對",
+      "pushBadge": "通知",
+      "menu": "{name} 的更多操作",
+      "removeAllDirect": "移除全部直接存取的瀏覽器",
+      "loading": "正在讀取裝置…",
+      "relayUnavailable": "讀不到掃碼配對的裝置。"
+    },
+    "description": "在手機或其他電腦上使用這台電腦上的 Codeg。",
+    "expand": "展開",
+    "collapse": "收合",
+    "methods": {
+      "title": "連線方式",
+      "description": "可以同時開啟多種，裝置會自動選能連上的那一個。",
+      "addOwnHint": "部署在你自己的伺服器上，資料只經過你的機器（{count}/{max}）"
+    },
+    "status": {
+      "label": "遠端存取狀態",
+      "add": "新增裝置",
+      "offTitle": "還沒有開啟遠端存取",
+      "offDescription": "開啟後，可以在手機或其他電腦上繼續使用這台電腦上的 Codeg。推薦 SpaceRing 中繼：任何網路都能用，端對端加密，不用開放連接埠。",
+      "turnOnSrn": "用 SpaceRing 中繼開啟",
+      "useDirect": "使用直接存取",
+      "turnOnSrnShort": "開啟 SpaceRing 中繼",
+      "inUse": "{count} 台裝置正在使用",
+      "noneInUse": "現在沒有裝置在用",
+      "noneAdded": "還沒有新增裝置",
+      "anyNetworkTitle": "任何網路都能存取這台電腦",
+      "via": "經 {methods}",
+      "viaSrnRegion": "SpaceRing 中繼（{region}）",
+      "directOnlyTitle": "只能透過直接存取連線",
+      "directOnly": "離開這個網路（且沒有設定自己的網域）就連不上",
+      "unreachableTitle": "其他裝置現在無法存取這台電腦",
+      "connecting": "已開啟的中繼還沒有連通",
+      "issue": {
+        "signInTitle": "SpaceRing 中繼需要重新登入",
+        "signIn": "SpaceRing 登入已失效，經它的裝置現在連不上",
+        "scopeTitle": "SpaceRing 中繼需要重新授權",
+        "scope": "登入還沒有授權使用中繼，經它的裝置現在連不上",
+        "regionTitle": "SpaceRing 中繼需要更換地區",
+        "stoppedTitle": "SpaceRing 中繼已停止"
+      },
+      "signInAgain": "重新登入",
+      "reauthorize": "重新授權",
+      "chooseRegion": "選擇地區",
+      "openConsole": "開啟 SpaceRing 主控台",
+      "clockSkew": "這台電腦的時鐘與 SpaceRing 相差約 {minutes} 分鐘，配對和登入可能失敗。請在系統設定中開啟自動設定時間。"
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "新增裝置",
+      "description": "用手機掃碼，或在其他電腦的瀏覽器開啟，就能在那台裝置上使用這台電腦上的 Codeg。",
+      "tabRelay": "任何網路 · 掃碼配對",
+      "tabDirect": "直接存取",
+      "loading": "正在讀取…",
+      "relayUnavailable": "無法讀取中繼狀態。",
+      "openSettings": "開啟設定",
+      "generating": "正在產生 QR 碼…",
+      "pairingFailed": "無法產生配對 QR 碼：{message}",
+      "retry": "重試",
+      "expired": "QR 碼已失效",
+      "regenerate": "重新產生",
+      "copyLink": "複製連結",
+      "copied": "已複製",
+      "address": "位址",
+      "copyAddress": "複製位址",
+      "copyToken": "複製存取權杖",
+      "directLoopback": "直接存取現在只監聽本機（{address}），其他裝置連不上。請在設定裡把監聽位址改為所有網路介面。",
+      "tokenOnComputer": "存取權杖請在這台電腦上檢視",
+      "relayOffTitle": "經中繼存取沒有開啟",
+      "relayOffDetail": "在設定裡開啟 SpaceRing 或自架中繼後，就能在任何網路掃碼新增裝置。",
+      "relayNoneOnlineTitle": "現在沒有在線的中繼",
+      "relayNoneOnlineDetail": "已開啟的中繼還沒連上，連上後這裡會顯示 QR 碼。",
+      "relaySteps": {
+        "scan": {
+          "title": "掃描 QR 碼",
+          "detail": "用手機相機掃，會在瀏覽器裡開啟 Codeg"
+        },
+        "verify": {
+          "title": "核對數字",
+          "detail": "兩邊顯示同一組 6 位數字時，在這裡點「允許」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "之後在手機上直接開啟，不用再掃"
+        }
+      },
+      "waiting": "等待掃碼…",
+      "renewsIn": "{time} 後自動換新",
+      "disconnected": "中繼連線中斷，QR 碼已失效",
+      "relayChooser": "QR 碼經由的中繼",
+      "via": "經 {relay}",
+      "directOffTitle": "直接存取沒有開啟",
+      "directOffDetail": "開啟後，同一網路中的裝置可以用瀏覽器開啟這台電腦上的 Codeg。",
+      "turnOn": "開啟",
+      "confirmStartTitle": "向區域網路開放 Codeg？",
+      "confirmStartDescription": "直接存取將監聽 {address}。同一網路中的任何裝置都能憑存取權杖連上 Codeg，包括其中的終端機和代理。",
+      "cancel": "取消",
+      "directSteps": {
+        "network": {
+          "title": "連上同一網路",
+          "detail": "和這台電腦在同一 Wi-Fi，或能存取你設定的網域"
+        },
+        "open": {
+          "title": "掃碼開啟",
+          "detail": "在手機瀏覽器開啟 <code>{address}</code>"
+        },
+        "token": {
+          "title": "輸入存取權杖",
+          "detail": "只在第一次開啟時需要"
+        }
+      },
+      "addedTitle": "已新增 {device}",
+      "addedDescription": "之後在手機上直接開啟即可（建議在手機瀏覽器裡「加入主畫面」）。隨時可以在「設定 → 遠端存取 → 裝置」裡移除。",
+      "addAnother": "再新增一台",
+      "finish": "完成",
+      "qrPairingLabel": "配對裝置用的 QR 碼",
+      "qrAddressLabel": "直接存取位址的 QR 碼",
+      "needsAccessToken": "需要輸入存取權杖確認"
+    },
+    "approval": {
+      "title": "要新增這台裝置嗎？",
+      "description": "允許後，這台裝置可以像你在電腦前一樣使用 Codeg（檢視與修改程式碼、執行代理）。不是你本人操作就點「拒絕」。",
+      "checkCode": "核對手機上顯示的數字",
+      "noCapacity": "中繼上的裝置名額已滿，現在無法允許新裝置。請先在「裝置」裡移除一台不用的裝置，再讓對方重新掃碼。",
+      "manageDevices": "管理裝置",
+      "autoDeny": "{time} 後自動拒絕",
+      "queued": "還有 {count} 個請求",
+      "deny": "拒絕",
+      "allow": "允許",
+      "decideFailed": "操作失敗：{message}",
+      "via": "經 {relay}",
+      "matchHint": "兩邊一致再點「允許」",
+      "fullControl": "此裝置將能完全控制這台電腦；之後移除它只能切斷存取，無法撤銷它已經做過的變更。",
+      "answerFailed": "未能送出你的選擇，請重試。"
+    },
+    "srnSignOut": {
+      "title": "要登出 SpaceRing 嗎？",
+      "description": "這台電腦開著 SpaceRing 中繼。登出後，經 SpaceRing 連線的裝置會中斷，重新登入前都連不上。",
+      "confirm": "登出",
+      "cancel": "取消"
+    },
+    "sharedToken": {
+      "title": "輸入存取權杖以確認這項操作",
+      "description": "這個瀏覽器是透過直接存取加入的裝置，裝置不能自行管理遠端存取。輸入這個 Codeg 的存取權杖來確認。權杖只用於這一次操作，不會儲存。",
+      "label": "存取權杖",
+      "confirm": "確認",
+      "cancel": "取消",
+      "wrongToken": "存取權杖不正確，請檢查後重試。",
+      "notSharedToken": "這是某台裝置的權杖，不是這個 Codeg 的存取權杖。"
+    }
   },
   "DirectoryBrowser": {
     "title": "瀏覽目錄",
@@ -5778,7 +6197,39 @@
     "goToLogin": "前往登入",
     "versionChangedTitle": "伺服器已執行 Codeg {version}",
     "versionChangedDescription": "此頁面仍是 {version}，重新整理後即可使用伺服器上的版本。",
-    "reloadPage": "重新整理"
+    "reloadPage": "重新整理",
+    "relayRefusedTitle": "連線被拒絕",
+    "relayRefusedDescription": "電腦上的 Codeg 拒絕了此裝置。請重新整理後再連線；如果仍被拒絕，請在電腦上重新連線此裝置。"
+  },
+  "RelayApp": {
+    "uploadTooLarge": "經中繼存取時單一檔案不能超過 512 MB"
+  },
+  "RelayPushSettings": {
+    "title": "推播到這台裝置",
+    "description": "頁面關閉時也能在這台裝置上收到通知。開啟後，推播負責的事件只透過推播提醒，這個頁面本身不再跳出通知。",
+    "loadFailed": "無法讀取推播狀態：{error}",
+    "enableFailed": "無法開啟推播",
+    "disableFailed": "無法關閉推播",
+    "saveFailed": "無法儲存推播設定",
+    "permissionDenied": "這個頁面的通知已被封鎖。請在瀏覽器設定裡允許後再試。",
+    "permissionDismissed": "沒有取得通知權限。",
+    "noServiceWorker": "這個頁面沒有可以接收推播的 Service Worker。請重新整理頁面後再試。",
+    "eventsTitle": "推播哪些事件",
+    "eventsHint": "選擇要通知這台裝置的智能體事件。",
+    "hideContent": "隱藏通知內容",
+    "hideContentHint": "通知只說明發生了什麼，不帶會話標題和智能體。",
+    "testTitle": "測試推播",
+    "testHint": "立即給這台裝置發一則通知，確認推播能收到。",
+    "sendTest": "傳送測試推播",
+    "testOk": "已傳送，推播服務已接收",
+    "testFailed": "傳送失敗：{reason}",
+    "statusOnly": "推播服務回傳 {status}",
+    "networkError": "無法連線推播服務",
+    "lastFailure": "上次推播失敗：{time} · {reason}",
+    "expired": "訂閱已失效，請重新開啟",
+    "limitations": "iOS 需要 16.4 以上並先加入主畫面；Chrome 的推播走 FCM，電腦的網路要能存取它，中國大陸的網路下通常用不了。",
+    "homeScreenRequired": "在 iPhone 和 iPad 上，要先把這個頁面加入主畫面才能收推播：點「分享」→「加入主畫面」，再從主畫面開啟 Codeg（需要 iOS 16.4 以上）。",
+    "unsupported": "這個瀏覽器收不到推播通知。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作時給它留言…",
@@ -7649,7 +8100,8 @@
     "autoWebhook": "事件觸發（Webhook）",
     "autoWebhookHint": "儲存庫平台通知有 Issue 或 PR 變更時立即掃描。",
     "autoWebhookUrl": "Payload URL",
-    "autoWebhookUrlUnavailable": "桌面版只有在 Web 服務執行時才能接收 Webhook——請先在 設定 → Web 服務 中啟動。",
+    "autoWebhookUrlUnavailable": "桌面版只有在直接存取開啟時才能接收 Webhook——請先在 設定 → 遠端存取 中開啟。",
+    "autoWebhookUrlRelay": "經中繼存取時無法提供程式碼託管平台可以投遞 Webhook 的位址，請在電腦上的 Codeg 中複製。",
     "autoWebhookSecret": "密鑰",
     "autoWebhookSecretPending": "儲存時會自動產生密鑰。",
     "autoWebhookShowSecret": "顯示密鑰",
@@ -13672,12 +14124,77 @@
       "invalidCallback": "登入返回的資訊不完整，請重新開始。",
       "sessionUnreadable": "這個服務讀不出你儲存的登入，請重新登入。",
       "keyUnavailable": "服務無法開啟它的登入金鑰。",
-      "storage": "服務的資料庫沒有回應。"
+      "storage": "服務的資料庫沒有回應。",
+      "signInOnComputer": "請在執行這台 Codeg 的電腦上登入 SRN。"
     },
     "errorsPlain": {
       "rateLimited": "SRN 要求 Codeg 稍後再試。",
       "server": "SRN 回傳了錯誤。"
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing 帳號",
+    "loading": "正在讀取登入資訊…",
+    "unreadable": "無法讀取已儲存的登入",
+    "signedOutText": "登入後，這台電腦可以使用 SpaceRing 提供的服務。",
+    "srn": "SRN {srn}",
+    "online": {
+      "confirmed": "已線上確認",
+      "unconfirmed": "未能線上確認（{reason}），仍保持登入",
+      "unconfirmedPlain": "未能線上確認，仍保持登入",
+      "checking": "正在確認…"
+    },
+    "pending": {
+      "desktop": {
+        "title": "請在瀏覽器中完成登入",
+        "text": "已在系統瀏覽器開啟 SpaceRing 登入頁，完成後會自動回到這裡。"
+      },
+      "browser": {
+        "title": "請在 SpaceRing 分頁中完成登入",
+        "text": "已在新分頁開啟 SpaceRing 登入頁，完成後這裡會自動更新。"
+      },
+      "completing": "正在完成登入…",
+      "waiting": "等待中"
+    },
+    "features": {
+      "relay": {
+        "title": "託管中繼",
+        "text": "在任何網路用手機存取這台電腦，不需公網 IP、不開連接埠"
+      },
+      "encrypted": {
+        "title": "端對端加密",
+        "text": "連線端對端加密，中繼只轉送密文"
+      },
+      "regions": {
+        "title": "多地區",
+        "text": "選離你最近的地區，切換地區時裝置自動跟隨"
+      }
+    },
+    "actions": {
+      "signIn": "登入 SpaceRing",
+      "openAgain": "重新開啟登入頁",
+      "cancel": "取消",
+      "checkAgain": "重新確認",
+      "signOut": "登出",
+      "tryAgain": "重試",
+      "console": "SpaceRing 主控台",
+      "more": "帳號操作"
+    },
+    "manageOnComputer": {
+      "title": "SpaceRing 帳號請在電腦上管理",
+      "text": "登入、登出 SpaceRing 只能在直接開啟的 Codeg 裡操作（在執行它的電腦上，或透過直接存取），經中繼或遠端視窗存取時無法使用。"
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing 登入",
+    "working": "正在完成登入…",
+    "success": "已登入為 {name}",
+    "successHint": "可以關閉這個分頁了。",
+    "declined": "登入已被拒絕。",
+    "invalid": "這個登入連結不完整或已被使用，請從設定中重新開始。",
+    "failed": "登入未能完成。",
+    "backToSettings": "返回設定",
+    "needsAccessToken": "在這個瀏覽器上完成登入需要這個 Codeg 的存取權杖。請回到設定重新登入。"
   },
   "UsageLimits": {
     "tabLimits": "額度",
@@ -14575,7 +15092,6 @@
         "usage": "在輸入框輸入 /codeg-extension-authoring 加上擴充要做的事，例如 /codeg-extension-authoring 在狀態列顯示今天攔截了幾條命令；Codex 用 $codeg-extension-authoring。代理會用 codeg-cli extension validate 檢查，用 codeg-cli extension dev 載入，後者需要開啟「命令列存取」。啟用後新建的對話中才有這個技能。",
         "nameTaken": "你有一項名為 codeg-extension-authoring 的技能擋著。在 技能 › Codeg 管理的 中把它改名後，才能使用內建的這一項。"
       }
-    },
-    "W1": {}
+    }
   }
 }

@@ -63,6 +63,7 @@ import {
   MENU_SMALL_TEXT,
   MenuRow,
 } from "@/components/layout/status-bar-menu-rows"
+import { useSrnSignOutConfirm } from "@/components/remote-access/srn-sign-out-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import {
   DropdownMenu,
@@ -75,6 +76,7 @@ import {
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { isRemoteDesktopWindow } from "@/lib/platform"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import {
   srnProblemCode,
   srnProblemOf,
@@ -981,6 +983,56 @@ function triggerLabelOf(
 }
 
 export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
+  // Through a relay the account is out of reach (the Host refuses its
+  // commands to relayed callers): the same capsule opens the quick actions
+  // alone.
+  const [relayed] = useState(isRelayEmbedded)
+  return relayed ? (
+    <QuickActionsCapsule />
+  ) : (
+    <AccountCapsule compact={compact} />
+  )
+}
+
+function QuickActionsCapsule() {
+  const tQuick = useTranslations("Folder.statusBar.quickActions")
+  const quick = useQuickActions()
+  const label = tQuick("title")
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={label}
+            title={label}
+            className="flex h-6 min-w-0 items-center rounded-full text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
+          >
+            <span
+              data-srn-box=""
+              className="relative flex size-6 shrink-0 items-center justify-center"
+            >
+              <SrnRingIcon className="size-3.5 opacity-70" />
+            </span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          className={cn(
+            "w-76 max-w-[calc(100vw-1rem)]",
+            MENU_FADES_UNDER_SUBMENU
+          )}
+        >
+          <QuickActionsItems actions={quick} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <QuickActionsDialogs actions={quick} />
+    </>
+  )
+}
+
+function AccountCapsule({ compact }: { compact: boolean }) {
   const tTrigger = useTranslations("SrnAccount.trigger")
   const tQuick = useTranslations("Folder.statusBar.quickActions")
   const [open, setOpen] = useState(false)
@@ -1004,8 +1056,24 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
       account.dismissResult()
     }
   }
+  // The desktop's account is the one SpaceRing's relay uses: signing it out
+  // cuts the devices connected through it, so that is asked first (with the
+  // menu out of the dialog's way, and back once confirmed to show how it
+  // went). Codeg Web's is the browser's own sign-in.
+  const signOutConfirm = useSrnSignOutConfirm()
+  const signOut =
+    account.kind === "web"
+      ? account.signOut
+      : () =>
+          signOutConfirm.request(
+            () => {
+              setOpen(true)
+              account.signOut()
+            },
+            () => setOpen(false)
+          )
   const parts = useAccountParts(
-    account,
+    { ...account, signOut },
     () => handleOpenChange(false),
     remoteWindow
   )
@@ -1109,6 +1177,7 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
         {tQuick("title")}
       </span>
       <QuickActionsDialogs actions={quick} />
+      {signOutConfirm.dialog}
     </>
   )
 }

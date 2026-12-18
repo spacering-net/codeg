@@ -2,6 +2,7 @@
 
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { isDesktop } from "@/lib/platform"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 
 /**
  * The machine whose configuration the Harness page reads and writes.
@@ -15,7 +16,9 @@ import { isDesktop } from "@/lib/platform"
  * - `web` — a browser: the server the page was served from. Whether that is
  *   also the machine in front of the user cannot be told from here (a server
  *   on localhost and a port-forwarded one look the same), so it is named by
- *   its address and nothing is claimed about where it runs.
+ *   its address and nothing is claimed about where it runs. Reached through
+ *   a relay the page's address is the relay's, which names nothing about the
+ *   host, so both are left empty.
  */
 export type HarnessHost =
   | { kind: "local" }
@@ -36,7 +39,7 @@ export function useHarnessHost(): HarnessHost {
   if (isDesktop()) return { kind: "local" }
   // The page only ever renders in a browser (a workbench route is entered by
   // a client-side switch), but a prerender must not throw for it either.
-  if (typeof window === "undefined") {
+  if (typeof window === "undefined" || isRelayEmbedded()) {
     return { kind: "web", name: "", address: "" }
   }
   return {

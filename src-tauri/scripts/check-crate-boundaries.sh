@@ -23,6 +23,14 @@
 # `tauri-runtime` feature: the server build (`codeg-server`, without that
 # feature) must not contain tauri at all.
 #
+# The relay (`apps/codeg-relay`) and its protocol crate
+# (`crates/codeg-relay-proto`) are released on their own and are meant to be
+# movable to a repository of their own: they reach no other codeg crate. The
+# protocol crate is pure (codecs, Noise, signatures), linked into the app as
+# well as the relay, and stays free of any runtime: no tokio, no axum, no
+# database, no tauri. The relay is a web server (axum, tokio) but has no
+# database and no tauri.
+#
 # Checks the normal and build dependencies (not dev-dependencies) of every
 # target platform, so a macOS- or Windows-only edge is caught on Linux too.
 # Only resolves the graph: nothing is compiled.
@@ -37,6 +45,8 @@ cd "$(dirname "$0")/.."
 mid='codeg(-core|-acp|-work|-harness|-personal-agent)? v'
 forbidden="^($mid|tauri|wry v|axum|sea-orm)"
 forbidden_with_sea_orm="^($mid|tauri|wry v|axum)"
+# Every codeg crate other than the relay's own two.
+other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper))? v'
 
 status=0
 
@@ -61,6 +71,10 @@ done
 for pkg in codeg-db-schema codeg-history; do
   check "$pkg" "$forbidden_with_sea_orm"
 done
+
+# The relay and its protocol crate.
+check codeg-relay-proto "^($other_codeg|tauri|wry v|axum|sea-orm|tokio)"
+check codeg-relay "^($other_codeg|tauri|wry v|sea-orm)"
 
 # The middle layer: no edge upward or sideways. Each pattern is what the
 # crate must not reach (its own line in `cargo tree` starts the tree, so the

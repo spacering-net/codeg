@@ -2,25 +2,57 @@ use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
+use crate::web::auth::{AuthKind, SHARED_TOKEN_REQUIRED_DETAIL};
+use crate::web::ws::{direct_clients, DirectClients};
 use crate::web::{
     do_get_web_server_status, do_probe_web_service_port, do_stop_web_server,
-    load_web_service_config, update_web_service_config_core, WebServerInfo, WebServiceConfig,
-    WebServicePortProbe,
+    load_web_service_config, remember_web_service_running, update_web_service_config_core,
+    WebServerInfo, WebServiceConfig, WebServicePortProbe,
 };
+
+/// Whether the caller came in with a direct-access device token. Such a
+/// browser never learns the shared access token, nor changes it: the token
+/// only adds devices, and one that could read it would keep a way in after
+/// its own removal. Missing (a route without `require_auth`): not a device.
+fn is_device(auth: &Option<Extension<AuthKind>>) -> bool {
+    auth.as_ref()
+        .is_some_and(|Extension(kind)| kind.is_device())
+}
+
+/// `value` as JSON, without its `token` field when `hide_token`.
+fn answer<T: Serialize>(value: &T, hide_token: bool) -> Result<Json<Value>, AppCommandError> {
+    let mut value = serde_json::to_value(value).map_err(|err| {
+        AppCommandError::task_execution_failed("Could not encode the answer")
+            .with_detail(err.to_string())
+    })?;
+    if hide_token {
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("token");
+        }
+    }
+    Ok(Json(value))
+}
 
 pub async fn get_web_server_status(
     Extension(state): Extension<Arc<AppState>>,
-) -> Result<Json<Option<WebServerInfo>>, AppCommandError> {
-    Ok(Json(do_get_web_server_status(&state.web_server_state)))
+    auth: Option<Extension<AuthKind>>,
+) -> Result<Json<Value>, AppCommandError> {
+    answer(
+        &do_get_web_server_status(&state.web_server_state),
+        is_device(&auth),
+    )
 }
 
 pub async fn get_web_service_config(
     Extension(state): Extension<Arc<AppState>>,
-) -> Result<Json<WebServiceConfig>, AppCommandError> {
-    load_web_service_config(&state.db.conn).await.map(Json)
+    auth: Option<Extension<AuthKind>>,
+) -> Result<Json<Value>, AppCommandError> {
+    let config = load_web_service_config(&state.db.conn).await?;
+    answer(&config, is_device(&auth))
 }
 
 #[derive(Deserialize)]
@@ -31,11 +63,34 @@ pub struct UpdateWebServiceConfigParams {
 
 pub async fn update_web_service_config(
     Extension(state): Extension<Arc<AppState>>,
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<UpdateWebServiceConfigParams>,
-) -> Result<Json<WebServiceConfig>, AppCommandError> {
-    update_web_service_config_core(&state.db.conn, params.config)
-        .await
-        .map(Json)
+) -> Result<Json<Value>, AppCommandError> {
+    let device = is_device(&auth);
+    let mut config = params.config;
+    if device {
+        // A device saves the other settings with no token (it never had
+        // one): the saved token stays. Any other token is a change.
+        let saved = load_web_service_config(&state.db.conn).await?.token;
+        let requested = config
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        match requested {
+            None => config.token = saved,
+            Some(token) if saved.as_deref() == Some(token.as_str()) => {}
+            Some(_) => {
+                return Err(AppCommandError::permission_denied(
+                    "The access token can only be changed with the access token itself",
+                )
+                .with_detail(SHARED_TOKEN_REQUIRED_DETAIL));
+            }
+        }
+    }
+    let saved = update_web_service_config_core(&state.db.conn, config).await?;
+    answer(&saved, device)
 }
 
 #[derive(Deserialize)]
@@ -48,14 +103,15 @@ pub struct StartWebServerParams {
 
 pub async fn start_web_server(
     Extension(state): Extension<Arc<AppState>>,
+    auth: Option<Extension<AuthKind>>,
     Json(_params): Json<StartWebServerParams>,
-) -> Result<Json<WebServerInfo>, AppCommandError> {
+) -> Result<Json<Value>, AppCommandError> {
     // In web mode, the server is already running (this handler itself is served by it).
     // This endpoint is mainly useful in Tauri mode. Return current status as a noop.
     let ws = &state.web_server_state;
     if ws.running.load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(info) = do_get_web_server_status(ws) {
-            return Ok(Json(info));
+            return answer::<WebServerInfo>(&info, is_device(&auth));
         }
     }
     Err(AppCommandError::new(
@@ -77,8 +133,18 @@ pub async fn stop_web_server(
             "Cannot stop web server from within web mode",
         ));
     }
+    // The person turned direct access off (from a browser of the desktop's
+    // own service): it stays off at the next launch. Recorded first, since
+    // stopping may take this very request's connection with it.
+    remember_web_service_running(&state.db.conn, false).await;
     do_stop_web_server(&state.web_server_state).await;
     Ok(Json(()))
+}
+
+/// Browsers connected through direct access right now; see
+/// `web::ws::direct_clients`.
+pub async fn web_service_online_clients() -> Json<DirectClients> {
+    Json(direct_clients())
 }
 
 #[derive(Deserialize)]

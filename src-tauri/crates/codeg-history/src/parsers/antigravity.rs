@@ -516,12 +516,19 @@ pub struct UserInput {
     pub media: Vec<UserMedia>,
 }
 
+/// `exa.codeium_common_pb.Media`.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct UserMedia {
     #[prost(string, tag = "1")]
     pub mime_type: String,
+    /// `inline_data`. Left empty from 1.5.32: the bytes are then only in the
+    /// file `uri` names ([`read_saved_upload`]).
     #[prost(bytes = "vec", tag = "2")]
     pub data: Vec<u8>,
+    /// Where agy saved the upload, a plain absolute path
+    /// (`<cli>/brain/<conversation>/.user_uploaded/uploaded_media_<ms>.<ext>`).
+    #[prost(string, tag = "5")]
+    pub uri: String,
 }
 
 /// `exa.cortex_pb.CortexStepPlannerResponse` — one assistant step.
@@ -1855,6 +1862,7 @@ pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> TrajectorySteps
     };
     let mut read = read_steps(&conn, db_path);
     let steps = &mut read.steps;
+    fill_saved_uploads(steps, depth);
     match depth {
         TrajectoryRead::Full => backfill_step_models(steps, &read_gen_models(&conn)),
         TrajectoryRead::Summary => {
@@ -1866,6 +1874,26 @@ pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> TrajectorySteps
         }
     }
     read
+}
+
+/// Give each prompt image agy kept only as the file it saved (1.5.32+) its
+/// bytes: read from that file for the conversation ([`read_saved_upload`]),
+/// or, for the listing, which keeps no blocks, a stand-in so the image still
+/// counts, unread.
+fn fill_saved_uploads(steps: &mut [Step], depth: TrajectoryRead) {
+    let saved = steps
+        .iter_mut()
+        .filter_map(|step| step.user_input.as_mut())
+        .flat_map(|input| input.media.iter_mut())
+        .filter(|media| {
+            media.data.is_empty() && !media.uri.is_empty() && media.mime_type.starts_with("image/")
+        });
+    for media in saved {
+        media.data = match depth {
+            TrajectoryRead::Full => read_saved_upload(media).unwrap_or_default(),
+            TrajectoryRead::Summary => vec![0],
+        };
+    }
 }
 
 /// The listing's half of [`backfill_step_models`]: only the step the
@@ -2459,6 +2487,27 @@ pub fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
         .as_ref()
         .and_then(|m| m.tool_call.as_ref())
         .or_else(|| step.mcp_tool.as_ref().and_then(|t| t.tool_call.as_ref()))
+}
+
+/// The most of a saved prompt upload read back: agy's own limit for the media
+/// one model request carries.
+const SAVED_UPLOAD_MAX_BYTES: u64 = 24 * 1024 * 1024;
+
+/// A prompt image agy kept only as the file it saved (1.5.32+: `inline_data`
+/// empty, `uri` naming `<cli>/brain/<conversation>/.user_uploaded/…`), read
+/// back when `uri` is an absolute path to a non-empty file of at most
+/// [`SAVED_UPLOAD_MAX_BYTES`]. Anything else is left out, as an image whose
+/// bytes are gone.
+fn read_saved_upload(media: &UserMedia) -> Option<Vec<u8>> {
+    let path = Path::new(&media.uri);
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > SAVED_UPLOAD_MAX_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
 }
 
 /// Project steps read without their `idx` (a slice of a trajectory): the
@@ -3616,6 +3665,7 @@ mod tests {
                 media: vec![UserMedia {
                     mime_type: "image/png".into(),
                     data: vec![1, 2, 3],
+                    ..Default::default()
                 }],
                 ..Default::default()
             }),
@@ -3635,6 +3685,49 @@ mod tests {
         assert_eq!(detail.turns[0].blocks.len(), 1);
         assert!(matches!(
             &detail.turns[1].blocks[0], ContentBlock::Text { text } if text == "look at this"
+        ));
+    }
+
+    /// From 1.5.32 agy keeps a prompt's image only as the file it saved: the
+    /// step's `inline_data` is empty and `uri` names the file. The image is
+    /// read back from that file, and left out once the file is gone.
+    #[test]
+    fn a_prompt_image_kept_only_as_its_saved_file_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let png: &[u8] = b"\x89PNG\r\n\x1a\nnot-really-pixels";
+        let saved = dir.path().join("uploaded_media_1.png");
+        std::fs::write(&saved, png).unwrap();
+        let prompt = |uri: &Path| Step {
+            user_input: Some(UserInput {
+                query: "look at this".into(),
+                media: vec![UserMedia {
+                    mime_type: "image/png".into(),
+                    uri: uri.to_string_lossy().into_owned(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let steps = [
+            prompt(&saved),
+            // A saved upload that is gone.
+            prompt(&dir.path().join("uploaded_media_2.png")),
+        ];
+        write_steps(dir.path(), "saved", &steps);
+        let detail = AntigravityParser::with_base_dir(dir.path().into())
+            .get_conversation("saved")
+            .unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        let expected = base64::engine::general_purpose::STANDARD.encode(png);
+        assert!(matches!(
+            detail.turns[0].blocks.as_slice(),
+            [ContentBlock::Text { .. }, ContentBlock::Image { data, mime_type, .. }]
+                if *data == expected && mime_type == "image/png"
+        ));
+        assert!(matches!(
+            detail.turns[1].blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == "look at this"
         ));
     }
 

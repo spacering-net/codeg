@@ -2,6 +2,7 @@
 
 import { useEffect } from "react"
 import { useRouter } from "next/navigation"
+import { AppBootLoading } from "@/components/layout/app-boot-loading"
 import { isDesktop } from "@/lib/platform"
 import {
   codegAuthHeaders,
@@ -75,5 +76,8 @@ export default function Page() {
         router.replace("/workspace")
       })
   }, [router])
-  return null
+  // Shown until the next page is there: the move to it can take a while
+  // (its code loads first, through a relay too), and an empty page in the
+  // meantime looks like nothing is happening.
+  return <AppBootLoading />
 }

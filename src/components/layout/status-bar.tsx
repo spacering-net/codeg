@@ -6,7 +6,7 @@ import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
 import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
 import { StatusBarComputer } from "@/components/layout/status-bar-computer"
 import { StatusBarUpdate } from "@/components/layout/status-bar-update"
-import { StatusBarWebService } from "@/components/layout/status-bar-web-service"
+import { StatusBarRemoteAccess } from "@/components/layout/status-bar-remote-access"
 import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
 import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
@@ -36,10 +36,11 @@ export function StatusBar() {
           <StatusBarUpdate />
           <CommandDropdown />
           {/* Narrow is a viewport width, not a browser: a desktop window
-              shrunk below the breakpoint must still say the web service is
-              listening. Renders nothing outside the local desktop. */}
+              shrunk below the breakpoint must still say whether remote
+              access is up. Renders nothing where remote access is not this
+              window's to manage (remote-desktop, inside the relay Shell). */}
           <StatusBarMcp />
-          <StatusBarWebService />
+          <StatusBarRemoteAccess />
           <StatusBarAlerts />
         </div>
       </div>
@@ -93,9 +94,10 @@ export function StatusBar() {
         {/* codeg-mcp service health. Opens a top-anchored popover from this
             corner. */}
         <StatusBarMcp />
-        {/* Web service (remote access): whether the desktop is reachable over
-            HTTP right now, and how far. Local desktop only. */}
-        <StatusBarWebService />
+        {/* Remote access: whether other devices can reach this Codeg right
+            now (direct access, relays) and how many are using it. The
+            desktop's own windows and codeg-server's direct-access browsers. */}
+        <StatusBarRemoteAccess />
         <StatusBarAlerts />
       </div>
     </div>

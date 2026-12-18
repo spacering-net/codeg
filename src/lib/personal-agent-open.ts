@@ -13,6 +13,7 @@
  * The workspace's `PersonalAgentOpenBridge` takes both, and the query.
  */
 
+import { openAppPath } from "@/lib/relay/open-app-path"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import type { BotTab, SettingsPage } from "@/stores/personal-agent-ui-store"
 
@@ -106,7 +107,7 @@ export async function openPersonalAgentPage(
           } satisfies ChannelMessage)
         })
   if (!taken) {
-    window.open(
+    openAppPath(
       `/workspace?${PERSONAL_AGENT_OPEN_PARAM}=${encodeURIComponent(page)}`,
       "_blank"
     )

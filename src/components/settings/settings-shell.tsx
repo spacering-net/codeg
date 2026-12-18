@@ -31,10 +31,8 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
-import {
-  detectEnvironment,
-  type TransportEnvironment,
-} from "@/lib/transport/detect"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { hasRemoteAccessUi } from "@/lib/remote-access/use-remote-access"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
@@ -54,7 +52,7 @@ interface SettingsNavItem {
     | "version_control"
     | "chat_channels"
     | "system"
-    | "web_service"
+    | "remote_access"
     | "logs"
   icon: ComponentType<{ className?: string }>
 }
@@ -116,8 +114,8 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     icon: SendHorizontal,
   },
   {
-    href: "/settings/web-service",
-    labelKey: "web_service",
+    href: "/settings/remote-access",
+    labelKey: "remote_access",
     icon: Globe,
   },
   {
@@ -137,21 +135,30 @@ interface SettingsShellProps {
 }
 
 /**
- * The nav for one runtime. Only one entry is runtime-bound: the Web service
- * page configures the server a web client is already talking to, and there is
- * no such server to configure from inside it.
+ * The nav for one window. Only one entry is runtime-bound: Remote access is
+ * listed where it can be managed — the desktop's own windows and a browser
+ * on direct access — and inside a relay's Shell, where the page says to
+ * manage it on the computer instead. A remote workspace window does not list
+ * it: the remote access it would show is not this computer's.
  *
- * The Browser page is deliberately not on that list. Most of what it holds is
- * a desktop browser engine, but site rules, what a server starting in a
+ * The Browser page is deliberately not runtime-bound. Most of what it holds
+ * is a desktop browser engine, but site rules, what a server starting in a
  * terminal does and the terminal's link menu all still decide something in a
  * browser session, and that page is the only place they can be set.
  */
-export function settingsNavItemsFor(
-  env: TransportEnvironment
-): SettingsNavItem[] {
+export function settingsNavItemsFor(options: {
+  remoteAccess: boolean
+}): SettingsNavItem[] {
   return SETTINGS_NAV_ITEMS.filter(
-    (item) => !(item.labelKey === "web_service" && env === "web")
+    (item) => item.labelKey !== "remote_access" || options.remoteAccess
   )
+}
+
+/** Whether this window lists the Remote access page (see
+ *  {@link settingsNavItemsFor}). */
+export function showsRemoteAccessNav(): boolean {
+  if (typeof window === "undefined") return false
+  return hasRemoteAccessUi() || isRelayEmbedded()
 }
 
 function normalizePath(path: string): string {
@@ -208,7 +215,9 @@ export function SettingsShell({ children }: SettingsShellProps) {
     [router, setNavOpen]
   )
 
-  const filteredNavItems = settingsNavItemsFor(detectEnvironment())
+  const filteredNavItems = settingsNavItemsFor({
+    remoteAccess: showsRemoteAccessNav(),
+  })
 
   const navContent = (
     <div className="flex min-h-0 flex-1 flex-col">

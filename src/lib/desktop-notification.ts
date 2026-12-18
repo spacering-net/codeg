@@ -23,6 +23,7 @@ import {
   getDesktopNotificationPrefs,
   type NotifyEventId,
 } from "./desktop-notification-prefs"
+import { relayPushHandles } from "./relay/push-state"
 
 /**
  * Per-event cooldown. Collapses a burst of the same event — several agents
@@ -121,6 +122,10 @@ export async function notifyDesktop(
   payload: NotifyPayload
 ): Promise<boolean> {
   if (suppressDepth > 0) return false
+  // Inside the relay Shell with push on, the push carries this event; a
+  // second banner from the page would double it and could show what the push
+  // was set to hide.
+  if (relayPushHandles(eventId)) return false
 
   // Memoized in the prefs module and invalidated on write, so this stays a map
   // lookup on the hot ACP event path rather than a JSON parse per event.

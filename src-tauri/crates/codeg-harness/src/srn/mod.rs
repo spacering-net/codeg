@@ -16,52 +16,61 @@
 //!    answer — keeps the token in the OS keychain, and confirms who it belongs
 //!    to with `/me`.
 //!
-//! What is here:
+//! codeg-server signs in to the same account service with one difference:
+//! the browser comes back to the web page that started the sign-in
+//! (`<origin>/srn-callback/`, the code in the fragment), which hands the code
+//! to the server over its own authenticated API (`account::ReturnMode`).
+//!
+//! What is here, in both runtimes:
 //!
 //! - [`client`] — the SRN account API (login requests, the code exchange,
-//!   `/me`, `logout`) under the rules of the Harness client it shares its
+//!   `/me`, `logout`, the relay host registration and token, and the relay
+//!   region config) under the rules of the Harness client it shares its
 //!   pieces with: the user's proxy, HTTPS, bounded answers, and no redirect
-//!   followed. Compiled in both runtimes: the Web sign-in builds on it.
+//!   followed.
 //! - [`pkce`] — the flow's secrets and the opaque values SpaceRing hands out,
 //!   none of which can be printed by accident.
 //! - [`error`] — what can go wrong, as the stable codes and i18n keys the
-//!   status-bar popover explains.
-//! - The desktop account, desktop builds only: `account` (the app-level
-//!   account service: the current account, the flow generations, the online
-//!   check), `loopback` (the one-shot listener), `page` (what the browser
-//!   shows when it comes back), `store` (the keychain record), `environment`
-//!   (which client and keychain entry this build uses) and `desktop` (the
-//!   Tauri side: the singleton, the event, the system browser, the window).
-//!   The commands are in `commands::srn`.
-//! - [`web`] — Codeg Web's own sign-in, both runtimes: the server completes
-//!   the flow for the browser and keeps the session in `codeg.db`.
+//!   frontend explains.
+//! - [`account`] — the app-level account service: the current account, the
+//!   flow generations, the online check, the relay requests; [`instance`]
+//!   makes the process's one service and hands it out; [`relay`] the relay
+//!   requests' shapes and failures; [`loopback`] the desktop's one-shot
+//!   listener and [`page`] what the browser shows there; [`store`] the
+//!   keychain (server: token file) record; [`environment`] which client and
+//!   entry this build uses. The desktop's Tauri side is `srn::desktop` in the
+//!   root package; the commands are `commands::srn` (desktop) and the web
+//!   routes `web::handlers::srn_account`.
+//! - `web` (root package) — Codeg Web's own sign-in, both runtimes: the server completes
+//!   the flow for the browser and keeps the session in `codeg.db`. Each
+//!   browser's own identity, independent of the account above.
 //!
-//! The account belongs to this desktop app. No command hands the token out,
-//! the account event reaches the desktop's own windows only (never the
-//! embedded web server's clients, which hold SRN sessions of their own), and
-//! neither codeg-server nor codeg-mcp compiles any of it. Nothing here logs a
-//! token, a code, a verifier, a state or a request ID.
+//! No command or route hands the token out. The account's event
+//! (`srn://account-changed`) reaches the app's own windows and its web
+//! clients; it carries the status and who, never a secret. Nothing here
+//! logs a token, a code, a verifier, a state or a request ID.
 
-pub mod client;
-pub mod error;
-pub mod pkce;
-
-#[cfg(feature = "tauri-runtime")]
 pub mod account;
-#[cfg(feature = "tauri-runtime")]
+pub mod client;
 pub mod environment;
-#[cfg(feature = "tauri-runtime")]
+pub mod error;
+pub mod instance;
 pub mod loopback;
-#[cfg(feature = "tauri-runtime")]
 pub mod page;
-#[cfg(feature = "tauri-runtime")]
+pub mod pkce;
+pub mod relay;
 pub mod store;
-#[cfg(feature = "tauri-runtime")]
 pub mod types;
+
+pub use instance::account_service;
+pub use relay::{
+    RelayApiError, RelayLimits, RelayRegisterRequest, RelayRegisterResponse, RelayRegisterStatus,
+    RelayTokenResponse,
+};
 
 // Also under `test-utils`: the root package's `srn::web` tests run against
 // the same stand-in.
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_support;
-#[cfg(all(test, feature = "tauri-runtime"))]
+#[cfg(test)]
 mod tests;

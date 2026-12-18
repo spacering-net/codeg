@@ -2447,7 +2447,8 @@ export interface AcceptanceInfo {
 export interface AcceptanceCardData {
   notice: "acceptance"
   /** open = the owner's call; changed = checked again on a click; stale =
-   *  no longer applies; acted = concluded. */
+   *  no longer applies (as a void or changed round once its task moved
+   *  on); acted = concluded. */
   state: "open" | "acted" | "changed" | "stale"
   /** A later round replaced this one (the work was checked again). */
   superseded?: boolean
@@ -6306,8 +6307,13 @@ export type AcpEvent =
       message: string
       /**
        * Stable backend identifier: `"resource_not_found"`,
-       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`, or
-       * `"provider_mismatch"`.
+       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`,
+       * `"provider_mismatch"`, or `"permissions_mismatch"`.
+       *
+       * `"permissions_mismatch"` keeps the session too: codex-acp (2.16+)
+       * reopens a thread with the permissions codex stored for it and refuses
+       * one that none of the modes it offers now can represent; a sandbox mode
+       * set in Codex's settings is named up front and opens it.
        *
        * `"provider_mismatch"` does not mean gone either: codex (0.166+) keeps a
        * conversation on the model provider it started with and refuses it under

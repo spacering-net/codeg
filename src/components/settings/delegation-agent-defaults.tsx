@@ -367,8 +367,8 @@ export function DelegationAgentDefaultsPanel({
         </StatusLine>
       </OptionBlock>
     ) : null
-    // The model row comes first (`buildOptionRows`); the warning about it
-    // goes right under it, above the options it is about.
+    // The model row leads the options hanging off it (`buildOptionRows`);
+    // the warning about it goes right under it, above the options it is about.
     const model = findModelRow(current)
     return (
       <>

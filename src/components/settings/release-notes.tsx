@@ -2,10 +2,27 @@
 
 import { useMemo } from "react"
 import { useLocale } from "next-intl"
-import ReactMarkdown from "react-markdown"
+import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { BrowserLink } from "@/components/ui/browser-link"
 import { localizeReleaseNotes } from "@/lib/release-notes"
 import { cn } from "@/lib/utils"
+
+/**
+ * A release-note link opens outside the app. A plain anchor would load the
+ * page into the desktop webview, which is the whole window, so the app
+ * becomes that page until the user goes back.
+ * Anything that is not an http(s) address is text: a relative or script URL
+ * has no safe place to go from a release body.
+ */
+const COMPONENTS: Components = {
+  a: ({ href, children }) =>
+    href && /^https?:\/\//i.test(href) ? (
+      <BrowserLink href={href}>{children}</BrowserLink>
+    ) : (
+      <span>{children}</span>
+    ),
+}
 
 /** Typography for GitHub release bodies rendered in a compact panel. Extracted
  * verbatim from the settings page so the status-bar popover renders notes
@@ -59,7 +76,9 @@ export function ReleaseNotes({
   return (
     <div className={cn(NOTES_PROSE, className)}>
       {localized ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{localized}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+          {localized}
+        </ReactMarkdown>
       ) : (
         emptyLabel
       )}

@@ -472,9 +472,9 @@ pub struct SettingsNavigationResult {
 }
 
 /// The Settings page a section names, for a browser session: the desktop's
-/// `resolve_settings_route` without its Web service page, which the web nav
-/// does not offer (there is no second server to configure from inside the one
-/// the browser is talking to).
+/// `resolve_settings_route`. Remote access is there too (a codeg-server's
+/// browser sees its relays and devices); only the page's old name,
+/// `web-service`, is not.
 ///
 /// Anything else lands on Appearance, as an unnamed section does — including
 /// the MCP, Skills and Skill packs pages (and the Experts, Science and Office
@@ -491,6 +491,7 @@ fn resolve_web_settings_route(section: Option<&str>) -> &'static str {
         Some("version-control") => "settings/version-control",
         Some("shortcuts") => "settings/shortcuts",
         Some("system") => "settings/system",
+        Some("remote-access") => "settings/remote-access",
         _ => "settings/appearance",
     }
 }
@@ -645,8 +646,7 @@ mod settings_route_web_tests {
     use super::resolve_web_settings_route;
 
     /// Every section the frontend's `SettingsSection` can send from a browser
-    /// session reaches its own page. `web-service` is the one it never sends
-    /// there: the web nav has no Web service page.
+    /// session reaches its own page.
     #[test]
     fn every_web_settings_section_resolves_to_its_own_route() {
         for section in [
@@ -659,6 +659,7 @@ mod settings_route_web_tests {
             "version-control",
             "shortcuts",
             "system",
+            "remote-access",
         ] {
             assert_eq!(
                 resolve_web_settings_route(Some(section)),
@@ -670,7 +671,7 @@ mod settings_route_web_tests {
     }
 
     /// The pages that moved to the workspace's Harness page, the redirects
-    /// that led to them, and the desktop-only Web service page all land where
+    /// that led to them, and the Remote access page's old name all land where
     /// an unknown section does, rather than on a route the build no longer has.
     #[test]
     fn sections_without_a_web_page_fall_back_like_unknown_ones() {

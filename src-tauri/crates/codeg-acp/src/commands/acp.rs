@@ -516,7 +516,16 @@ pub const QODER_CLI_CMD: &str = "qodercli";
 /// `qodercli` directly launches the same CLI and never the IDE. Windows keeps
 /// `qoder`, which [`crate::acp::qoder`] resolves behind its launchers.
 pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
-    if agent_type == AgentType::Qoder && !cfg!(windows) {
+    // The Qoder rule is about the CLI, not about the enum arm: a custom agent
+    // that launches the `qoder` package on Linux/macOS hits the very same
+    // `qoder`-is-also-the-IDE collision (see `acp::agent_family`). Only the
+    // bare `qoder` is rewritten: a custom recipe that names its command by
+    // path (`/opt/company/qodercli`, `./bin/qoder`) chose that executable, and
+    // the built-in's `cmd` is exactly `qoder`, so it is unaffected.
+    if !cfg!(windows)
+        && cmd == "qoder"
+        && crate::acp::agent_family::builtin_family(agent_type) == AgentType::Qoder
+    {
         QODER_CLI_CMD
     } else {
         cmd
@@ -526,10 +535,20 @@ pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
 /// The native-installer copy of an npx agent's command, for the agents whose
 /// vendor also ships an installer of its own that puts the command where no
 /// other probe looks.
+///
+/// Only for a bare command name: a custom recipe that names its executable by
+/// path chose that file, and a vendor install elsewhere is not a stand-in for
+/// it. Qoder's fallback is its CLI, so it answers only for `qodercli` (what
+/// [`npx_command_name`] resolves the built-in's `qoder` to).
 fn npx_native_install(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
-    match agent_type {
+    if cmd.contains(['/', '\\']) {
+        return None;
+    }
+    match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Grok => grok_native_install(&home_dir_or_default(), cmd),
-        AgentType::Qoder if !cfg!(windows) => qoder_native_install(&home_dir_or_default()),
+        AgentType::Qoder if !cfg!(windows) && cmd == QODER_CLI_CMD => {
+            qoder_native_install(&home_dir_or_default())
+        }
         _ => None,
     }
 }
@@ -5396,6 +5415,48 @@ pub fn grok_launch_permission_mode() -> Option<String> {
     load_grok_config_toml_raw().and_then(|raw| grok_config_permission_mode(&raw))
 }
 
+/// The data home a launched agent resolves from `home_var` (`CODEX_HOME`,
+/// `GROK_HOME`), given the variables its launch sets (`launch_env`, the
+/// recipe's env overlaid by the settings row's). Same three states the spawn
+/// layer gives the child (`acp::agent_process`): `""` removes the variable, any
+/// other value is passed verbatim, absent is inherited from codeg. Unset, the
+/// home is `<child home>/<leaf>`, the child's home resolved by
+/// [`crate::acp::file_system_runtime::child_home_dir`].
+///
+/// `None` when the answer is not one codeg can stand behind: a relative path
+/// (the child resolves it against the session's working directory, not
+/// codeg's) or a child home that cannot be located. A launch preset read from
+/// the wrong file is worse than none — the caller then leaves the adapter's own
+/// default.
+fn launched_agent_home(
+    launch_env: &BTreeMap<String, String>,
+    home_var: &str,
+    leaf: &str,
+) -> Option<PathBuf> {
+    let configured = match launch_env.get(home_var) {
+        Some(value) => Some(std::ffi::OsString::from(value)),
+        None => std::env::var_os(home_var),
+    }
+    .filter(|value| !value.is_empty());
+    let path = match configured {
+        Some(value) => PathBuf::from(value),
+        None => crate::acp::file_system_runtime::child_home_dir(launch_env)?.join(leaf),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// [`grok_launch_permission_mode`] for a CUSTOM agent: read from the home the
+/// launched grok reads (see [`launched_agent_home`]), so a custom agent on a
+/// second home never takes the built-in's permission mode.
+pub fn grok_launch_permission_mode_for_env(
+    launch_env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let home = launched_agent_home(launch_env, "GROK_HOME", ".grok")?;
+    fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|raw| grok_config_permission_mode(&raw))
+}
+
 /// Map a `~/.codex/config.toml` sandbox/approval pair onto the `INITIAL_AGENT_MODE`
 /// preset id codex-acp accepts (`read-only` / `workspace-write` / `agent` /
 /// `agent-full-access`).
@@ -5524,7 +5585,10 @@ fn codex_initial_agent_mode(settings: &CodexSandboxSettings) -> Option<&'static 
     // leaves codex-acp's own default preset, i.e. exactly the behavior that
     // existed before this mapping (the residual gap between that default and a
     // stricter profile is pre-existing and not something codeg can close without
-    // implementing codex's whole `[permissions]` resolution).
+    // implementing codex's whole `[permissions]` resolution). codex-acp 2.16.1
+    // (#903) closes it on its side: a new session starts in the permissions
+    // Codex resolves for the workspace, the profile and project layers
+    // included, so declining here now leaves exactly those.
     if settings.shadowed_by_default_permissions {
         return None;
     }
@@ -5555,8 +5619,12 @@ fn codex_initial_agent_mode(settings: &CodexSandboxSettings) -> Option<&'static 
         Some("danger-full-access") if never => Some("agent-full-access"),
         Some("danger-full-access") => Some("workspace-write"),
         // No sandbox expressed → nothing to preserve, so stay out of the way and
-        // let codex-acp's own default stand. (codex-acp always sends an explicit
-        // sandboxPolicy anyway, so config.toml's sandbox DEFAULT never applies.)
+        // let codex-acp's own default stand. (From codex-acp 2.16.0 (#890) a
+        // reopened thread keeps the permissions codex stored for it, and from
+        // 2.16.1 (#903) a new session starts in the ones codex resolves for the
+        // workspace — a project's `.codex/config.toml` included — with Auto
+        // review only when nothing sets them; prompts send no sandbox until a
+        // mode is picked, and a mode named here still wins over all of it.)
         _ => None,
     }
 }
@@ -5566,6 +5634,20 @@ fn codex_initial_agent_mode(settings: &CodexSandboxSettings) -> Option<&'static 
 /// unmappable config yields `None`, leaving codex-acp's default preset in place.
 pub fn codex_launch_initial_agent_mode() -> Option<String> {
     let raw = load_codex_config_toml_raw()?;
+    let settings = parse_codex_sandbox_settings(&raw);
+    codex_initial_agent_mode(&settings).map(str::to_string)
+}
+
+/// [`codex_launch_initial_agent_mode`] for a CUSTOM agent: the config read is
+/// the one the launched codex reads (see [`launched_agent_home`]). A custom
+/// agent pointed at a second home must not take the permission preset of the
+/// built-in's `config.toml` (which may grant full access the second home never
+/// did); a home that cannot be resolved here yields no preset at all.
+pub fn codex_launch_initial_agent_mode_for_env(
+    launch_env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let home = launched_agent_home(launch_env, "CODEX_HOME", ".codex")?;
+    let raw = fs::read_to_string(home.join("config.toml")).ok()?;
     let settings = parse_codex_sandbox_settings(&raw);
     codex_initial_agent_mode(&settings).map(str::to_string)
 }
@@ -6208,8 +6290,8 @@ struct KimiManagedSpec {
     env: BTreeMap<String, String>,
     model: String,
     max_context_size: Option<i64>,
-    /// `[models.<alias>].capabilities`. Empty ⇒ omit the key entirely, which is
-    /// what "reasoning off" means — see `KIMI_BASE_CAPABILITIES`.
+    /// `[models.<alias>].capabilities`: [`KIMI_BASE_CAPABILITIES`], after
+    /// `thinking` or `always_thinking` when reasoning is on.
     capabilities: Vec<String>,
     /// `[models.<alias>].support_efforts` — the reasoning levels the composer's
     /// Thinking picker offers. Empty ⇒ omit (kimi degrades to an Off/On toggle).
@@ -6219,15 +6301,18 @@ struct KimiManagedSpec {
     default_effort: Option<String>,
 }
 
-/// Input modalities always declared alongside a thinking capability.
+/// Input modalities declared on the managed model whatever the reasoning
+/// setting, after any thinking capability.
 ///
-/// kimi reads capabilities permissively — `if (capabilities === undefined) return true`
-/// — so an ABSENT key allows everything, but a PRESENT array allows only what it
-/// lists. Declaring `thinking` therefore has to re-declare the modalities that
-/// were implicitly allowed before, or enabling reasoning would silently revoke
-/// image/video input. `tool_use` mirrors kimi's own `capabilitiesForModel`,
-/// which defaults it on (`model.supportsToolUse ?? true`). Users who need a
-/// narrower set can hand-edit config.toml.
+/// Kimi ORs a declared capability with what it detects for the model name, so
+/// declaring these changes nothing for a model it recognizes and adds no
+/// Thinking picker. Through 2.10.0 an absent `capabilities` key let a prompt
+/// image through to any model; from 2.10.1 an image reaches only a model with
+/// `image_in`, and one Kimi does not recognize gets "[image omitted: …]"
+/// instead (see the 2.10.1 note in `acp::registry`). `tool_use` mirrors kimi's
+/// own `capabilitiesForModel`, which defaults it on
+/// (`model.supportsToolUse ?? true`). Users who need a narrower set can
+/// hand-edit config.toml.
 const KIMI_BASE_CAPABILITIES: &[&str] = &["image_in", "video_in", "tool_use"];
 /// Capability that makes kimi advertise the Thinking picker over ACP at all
 /// (`supportsThinking` = capabilities ∋ thinking | always_thinking).
@@ -6305,10 +6390,10 @@ fn apply_kimi_managed_block(
                 .filter(|c| *c > 0)
                 .unwrap_or(KIMI_DEFAULT_MAX_CONTEXT_SIZE);
             model_table.insert("max_context_size".to_string(), toml::Value::Integer(ctx));
-            // Reasoning metadata. Each key is omitted when empty so the block
-            // stays byte-identical to the pre-reasoning shape when the feature
-            // is off — kimi treats an absent `capabilities` as "allow all" and
-            // an absent `support_efforts` as "no effort levels".
+            // Reasoning metadata. `support_efforts` and `default_effort` are
+            // omitted when reasoning is off (kimi reads an absent
+            // `support_efforts` as "no effort levels"); `capabilities` is empty
+            // only for a spec built by hand.
             if !spec.capabilities.is_empty() {
                 model_table.insert(
                     "capabilities".to_string(),
@@ -6689,8 +6774,8 @@ pub struct KimiCodeConfigUpdate {
     pub vertex_location: Option<String>,
     pub raw_config_toml: Option<String>,
     /// Declare a thinking capability so `kimi acp` advertises its Thinking
-    /// picker at all. `None`/`false` writes no `capabilities` key, leaving
-    /// kimi's permissive default (and no picker) exactly as before.
+    /// picker at all. `None`/`false` declares only [`KIMI_BASE_CAPABILITIES`]
+    /// (and no picker).
     pub reasoning_enabled: Option<bool>,
     /// Use `always_thinking` instead of `thinking`, dropping the `Off` row.
     pub always_thinking: Option<bool>,
@@ -6777,8 +6862,8 @@ fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<KimiManagedS
     // `kimi acp` suppresses its Thinking picker unless the model declares a
     // thinking capability, and sources the picker's rows from `support_efforts`
     // ("the single source of truth for efforts"). Both only apply when the user
-    // turned reasoning on; otherwise every key is left out and the block keeps
-    // its previous shape.
+    // turned reasoning on; otherwise only the input modalities are declared
+    // (`KIMI_BASE_CAPABILITIES`).
     let reasoning_enabled = update.reasoning_enabled.unwrap_or(false);
     let mut capabilities: Vec<String> = Vec::new();
     let mut support_efforts: Vec<String> = Vec::new();
@@ -6793,7 +6878,6 @@ fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<KimiManagedS
             }
             .to_string(),
         );
-        capabilities.extend(KIMI_BASE_CAPABILITIES.iter().map(|c| c.to_string()));
 
         for raw in update.support_efforts.iter().flatten() {
             let effort = raw.trim();
@@ -6821,6 +6905,9 @@ fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<KimiManagedS
             .filter(|s| support_efforts.iter().any(|e| e == s))
             .map(str::to_string);
     }
+    // Always declared: from 2.10.1 kimi sends an image only to a model whose
+    // capabilities include `image_in` (or that it recognizes by name).
+    capabilities.extend(KIMI_BASE_CAPABILITIES.iter().map(|c| c.to_string()));
 
     Ok(KimiManagedSpec {
         interface_type: interface_type.to_string(),
@@ -12054,6 +12141,13 @@ pub async fn acp_cursor_list_models(
 
 /// Primary env var keys for each agent type: (api_base_url, api_key, model).
 /// Shared by runtime env resolution, model-provider cascade, and config patching.
+///
+/// Deliberately keyed on the built-in type and NOT family-resolved: every
+/// caller pairs it with `agent_local_config_path`, which has no entry for a
+/// custom agent — the cascade and the generic local-config mapping never reach
+/// one, and the same table decides model-provider binding
+/// (`acp::provider_binding`, mirrored by the frontend), which a custom agent
+/// does not take part in.
 fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static str, &'static str) {
     match agent_type {
         AgentType::ClaudeCode => (
@@ -12904,6 +12998,10 @@ pub async fn build_runtime_env_for_agent(
     let mut runtime_env =
         build_runtime_env_from_setting(agent_type, setting.as_ref(), local_config_json.as_deref());
     apply_model_provider_env(agent_type, setting.as_ref(), &mut runtime_env, &db.conn).await;
+    // Deliberately the built-in type: this REPLACES whatever the agent's env
+    // held under the launch key with the ids codeg stored, which is right for
+    // the built-in Claude panel but would silently drop a knob a custom agent's
+    // owner wrote into its own env row.
     if agent_type == AgentType::ClaudeCode {
         apply_claude_model_picker_env(setting.as_ref(), &mut runtime_env, &db.conn).await;
     }
@@ -12913,6 +13011,11 @@ pub async fn build_runtime_env_for_agent(
     // after the sign-in scrub already cleared it, silently rerouting a ClinePass
     // or ChatGPT session onto Cline's own billing. Run cline's policy last; it
     // is idempotent, so the BYO path is unchanged.
+    //
+    // Built-in only, for the same reason: this reads the agent's own
+    // `providers.json`, and a custom agent has no local config path
+    // (`agent_local_config_path`), so there is nothing to read and nothing it
+    // could legitimately clear.
     if agent_type == AgentType::Cline {
         apply_cline_launch_env(local_config_json.as_deref(), &mut runtime_env);
     }
@@ -12930,6 +13033,11 @@ pub async fn build_runtime_env_for_agent(
         }
     }
 
+    // Built-in only: codeg owns the built-in's session key, so a new
+    // conversation starts a fresh transcript. A custom agent's session policy
+    // is its owner's (a recipe may pin `--session` to a shared gateway session,
+    // and the options probe launches with no session id too) — codeg forcing
+    // a reset there would wipe a transcript it never created.
     if agent_type == AgentType::OpenClaw && session_id.is_none() {
         runtime_env.insert("OPENCLAW_RESET_SESSION".into(), "1".into());
     }
@@ -18777,6 +18885,83 @@ mod tests {
         assert!(grok_config_permission_mode("[ui]\npermission_mode = \"bogus\"\n").is_none());
     }
 
+    /// A custom agent's launch preset is read from the home its OWN env row
+    /// names, not codeg's: a second Codex/Grok home with its own config must
+    /// not take the built-in's permission mode.
+    #[test]
+    fn custom_launch_presets_read_the_home_the_agent_launches_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let codex_home = tmp.path().join("codex-b");
+        let grok_home = tmp.path().join("grok-b");
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::create_dir_all(&grok_home).unwrap();
+        fs::write(codex_home.join("config.toml"), "sandbox_mode = \"read-only\"\n").unwrap();
+        fs::write(
+            grok_home.join("config.toml"),
+            "[ui]\npermission_mode = \"dontAsk\"\n",
+        )
+        .unwrap();
+        let env = BTreeMap::from([
+            (
+                "CODEX_HOME".to_string(),
+                codex_home.to_string_lossy().into_owned(),
+            ),
+            (
+                "GROK_HOME".to_string(),
+                grok_home.to_string_lossy().into_owned(),
+            ),
+        ]);
+        assert_eq!(
+            codex_launch_initial_agent_mode_for_env(&env).as_deref(),
+            Some("read-only")
+        );
+        assert_eq!(
+            grok_launch_permission_mode_for_env(&env).as_deref(),
+            Some("dontAsk")
+        );
+
+        // A home with no config yields no preset (the adapter's own default).
+        let empty = tmp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let bare = BTreeMap::from([
+            ("CODEX_HOME".to_string(), empty.to_string_lossy().into_owned()),
+            ("GROK_HOME".to_string(), empty.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(codex_launch_initial_agent_mode_for_env(&bare), None);
+        assert_eq!(grok_launch_permission_mode_for_env(&bare), None);
+
+        // A HOME the launch sets moves the default home with it.
+        let home = tmp.path().join("home-b");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(
+            home.join(".codex").join("config.toml"),
+            "sandbox_mode = \"read-only\"\n",
+        )
+        .unwrap();
+        let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let moved = BTreeMap::from([
+            ("CODEX_HOME".to_string(), String::new()),
+            (home_key.to_string(), home.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(
+            codex_launch_initial_agent_mode_for_env(&moved).as_deref(),
+            Some("read-only")
+        );
+
+        // A relative home resolves against the child's cwd, which codeg does
+        // not know here: no preset rather than a guess.
+        let relative = BTreeMap::from([("CODEX_HOME".to_string(), "codex-b".to_string())]);
+        assert_eq!(launched_agent_home(&relative, "CODEX_HOME", ".codex"), None);
+        assert_eq!(codex_launch_initial_agent_mode_for_env(&relative), None);
+
+        // A home the launch removes cannot be located from here: no preset.
+        let removed = BTreeMap::from([
+            ("CODEX_HOME".to_string(), String::new()),
+            (home_key.to_string(), String::new()),
+        ]);
+        assert_eq!(launched_agent_home(&removed, "CODEX_HOME", ".codex"), None);
+    }
+
     fn touch(path: &Path) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -23667,14 +23852,23 @@ model = "kimi-for-coding"
         }
     }
 
+    /// The `capabilities` array of a managed model block, as strings.
+    fn kimi_model_capabilities(model: &toml::map::Map<String, toml::Value>) -> Vec<&str> {
+        model["capabilities"]
+            .as_array()
+            .expect("capabilities array")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect()
+    }
+
     #[test]
-    fn kimi_reasoning_off_writes_no_capability_keys() {
-        // With reasoning off the model block must stay byte-identical to the
-        // pre-feature shape: an ABSENT `capabilities` is what keeps kimi's
-        // permissive "allow every modality" default in force.
+    fn kimi_reasoning_off_declares_only_the_input_modalities() {
+        // From 2.10.1 an image reaches only a model that declares `image_in`;
+        // without `thinking` no Thinking picker appears.
         let spec = build_kimi_managed_spec(&kimi_reasoning_update(None, None, None, None))
             .expect("valid spec");
-        assert!(spec.capabilities.is_empty());
+        assert_eq!(spec.capabilities, vec!["image_in", "video_in", "tool_use"]);
         assert!(spec.support_efforts.is_empty());
         assert!(spec.default_effort.is_none());
 
@@ -23685,15 +23879,18 @@ model = "kimi-for-coding"
             .and_then(|m| m.get(KIMI_MANAGED_MODEL_ALIAS))
             .and_then(toml::Value::as_table)
             .expect("model block");
-        assert!(model.get("capabilities").is_none());
+        assert_eq!(
+            kimi_model_capabilities(model),
+            vec!["image_in", "video_in", "tool_use"]
+        );
         assert!(model.get("support_efforts").is_none());
         assert!(model.get("default_effort").is_none());
     }
 
     #[test]
     fn kimi_reasoning_on_declares_thinking_plus_the_permissive_modalities() {
-        // `thinking` alone would REVOKE image/video input, because kimi only
-        // treats an absent capabilities array as "allow all".
+        // The input modalities are declared after `thinking`, as with
+        // reasoning off.
         let spec = build_kimi_managed_spec(&kimi_reasoning_update(
             Some(true),
             None,
@@ -23731,9 +23928,9 @@ model = "kimi-for-coding"
 
     #[test]
     fn kimi_reasoning_off_clears_keys_a_previous_save_wrote() {
-        // Turning reasoning back off must REMOVE the keys, not just stop
-        // refreshing them: a lingering `capabilities` array would keep kimi in
-        // whitelist mode (and keep advertising a Thinking picker) forever.
+        // Turning reasoning back off must remove the thinking capability and
+        // the effort keys, not just stop refreshing them: a lingering
+        // `thinking` would keep kimi advertising a Thinking picker forever.
         let mut doc = toml::Value::Table(toml::map::Map::new());
         let on = build_kimi_managed_spec(&kimi_reasoning_update(
             Some(true),
@@ -23753,7 +23950,11 @@ model = "kimi-for-coding"
         let model = doc["models"][KIMI_MANAGED_MODEL_ALIAS]
             .as_table()
             .expect("model block");
-        assert!(model.get("capabilities").is_none(), "capabilities must go");
+        assert_eq!(
+            kimi_model_capabilities(model),
+            vec!["image_in", "video_in", "tool_use"],
+            "thinking must go"
+        );
         assert!(model.get("support_efforts").is_none());
         assert!(model.get("default_effort").is_none());
         // The keys that are NOT part of reasoning must survive the rewrite.

@@ -13640,6 +13640,86 @@ async fn a_conclusion_lands_only_on_the_version_it_is_about() {
     assert_eq!(rounds_of(&engine, w.d.id).await[1].state, VerificationState::Stale);
 }
 
+/// #1505: a void round's card waits on the owner only while the work can
+/// still be checked again — merging keeps it (a failed merge is back in
+/// review); merged, it is closed and the assistant no longer waits on the
+/// owner's call; a card a later round replaced is closed too.
+#[tokio::test]
+async fn a_void_rounds_card_is_closed_once_the_task_moved_on() {
+    use crate::db::entities::personal_agent_notice::NoticeState;
+    use crate::db::entities::personal_agent_verification::VerificationState;
+    use sea_orm::{ActiveModelTrait, Set};
+    let (engine, tmp) = configured().await;
+    let w = work_in_review(&engine, &tmp).await;
+    let conn = &engine.db.conn;
+    let bot = engine.bot().await;
+    let task_id = w.task.id;
+    let set_status = |status: WorkTaskStatus| async move {
+        let t = crate::db::service::work_task_service::get_model(conn, task_id).await.unwrap();
+        let mut am: work_task_entity::ActiveModel = t.into();
+        am.status = Set(status);
+        am.update(conn).await.unwrap();
+    };
+    let waits = || async {
+        super::live::needs_for_test(&engine.db, bot).await.iter().any(|n| n.kind == "acceptance")
+    };
+    let notice_state = |id: i32| async move { svc::get_notice(conn, id).await.unwrap().unwrap().state };
+
+    engine.acceptance_tick().await;
+    let check = rounds_of(&engine, w.d.id).await[0].check_dispatch_id.unwrap();
+    std::fs::write(w.wt.join("new.txt"), "x").unwrap();
+    finish_check(&engine, check, "VERDICT: PASS").await;
+    let r = rounds_of(&engine, w.d.id).await.remove(0);
+    assert_eq!(r.state, VerificationState::Void);
+    let card = r.notice_id.unwrap();
+    assert!(waits().await, "in review, the owner can have it checked again");
+
+    // Merging: a failed merge is back in review, the card with it.
+    set_status(WorkTaskStatus::Merging).await;
+    engine.acceptance_tick().await;
+    assert_eq!(notice_state(card).await, NoticeState::Open);
+
+    // Merged: nothing answers the card any more.
+    set_status(WorkTaskStatus::Done).await;
+    engine.acceptance_tick().await;
+    assert_eq!(notice_state(card).await, NoticeState::Expired);
+    assert!(!waits().await, "{:#?}", super::live::needs_for_test(&engine.db, bot).await);
+    // Its row no longer waits on the owner, nor checks it again.
+    let row = notice_rows(&engine).await.into_iter().find(|n| data_of(n)["round_id"] == r.id).unwrap();
+    assert_eq!(data_of(&row)["state"], "stale");
+    assert!(engine.act_on_notice(card, "recheck").await.is_err());
+    assert_eq!(rounds_of(&engine, w.d.id).await.len(), 1);
+
+    // A later round replaced it (another run in review): closed as well.
+    {
+        use crate::db::service::personal_agent_verification_service as vsvc;
+        svc::move_notice(conn, card, &[NoticeState::Expired], NoticeState::Open).await.unwrap();
+        set_status(WorkTaskStatus::Review).await;
+        let later = vsvc::create(
+            conn,
+            vsvc::NewRound {
+                bot_id: Some(bot),
+                dispatch_id: w.d.id,
+                round: 1,
+                run_seq: r.run_seq + 1,
+                fingerprint: r.fingerprint.clone(),
+                state: VerificationState::Accepted,
+                unchecked: false,
+                bundle_version: r.bundle_version,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(later.state, VerificationState::Accepted);
+    }
+    engine.acceptance_tick().await;
+    assert_eq!(notice_state(card).await, NoticeState::Expired);
+    let row = notice_rows(&engine).await.into_iter().find(|n| data_of(n)["round_id"] == r.id).unwrap();
+    assert_eq!(data_of(&row)["state"], "acted");
+    assert!(engine.act_on_notice(card, "recheck").await.is_err());
+    assert_eq!(rounds_of(&engine, w.d.id).await.len(), 2);
+}
+
 #[tokio::test]
 async fn work_changed_after_its_acceptance_is_not_merged_and_is_checked_again() {
     use crate::db::entities::personal_agent_verification::VerificationState;
@@ -26490,3 +26570,90 @@ fn an_id_is_read_with_its_own_mark_only() {
 /// Guidance for work under way (`guide`).
 #[path = "tests_guide.rs"]
 mod guide_tests;
+
+/// The state of the brain's own permission request `id`.
+async fn own_request_state(engine: &PersonalAgentEngine, id: &str) -> String {
+    let row = svc::row_by_ref(&engine.db.conn, engine.bot().await, TimelineKind::Permission, id)
+        .await
+        .unwrap()
+        .expect("the request's row");
+    let data: serde_json::Value = serde_json::from_str(row.data.as_deref().unwrap()).unwrap();
+    data["state"].as_str().unwrap_or_default().to_string()
+}
+
+/// #1510: the brain's own request asked on a connection a restart took
+/// away is withdrawn at boot — it waits on the owner no more — while one
+/// answered before stays as it was answered.
+#[tokio::test]
+async fn a_restart_withdraws_the_brains_own_request_it_cut_short() {
+    let (engine, tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, _state) = live_connection(&engine, seg, "pa-1").await;
+    engine.feed_for_test("pa-1", 1, permission("p0")).await;
+    engine
+        .feed_for_test(
+            "pa-1",
+            2,
+            AcpEvent::PermissionResolved {
+                request_id: "p0".into(),
+                option_id: Some("once".into()),
+                origin: None,
+            },
+        )
+        .await;
+    engine.feed_for_test("pa-1", 3, permission("p1")).await;
+    assert_eq!(own_request_state(&engine, "p1").await, "pending");
+    let bot = engine.bot().await;
+    assert_eq!(super::live::needs_for_test(&engine.db, bot).await.len(), 1);
+
+    let again = restarted(&engine, &tmp).await;
+    assert_eq!(own_request_state(&again, "p1").await, "withdrawn");
+    assert_eq!(own_request_state(&again, "p0").await, "answered");
+    assert!(super::live::needs_for_test(&again.db, bot).await.is_empty());
+}
+
+/// #1510: its segment ended (an option change restarts the session), or
+/// its connection lost, the brain's own request goes with it.
+#[tokio::test]
+async fn the_brains_own_request_goes_with_its_segment_or_connection() {
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    // Ahead of it, more pending rows than a page of them: mirrors of
+    // another's requests, and requests of no segment of this one.
+    for i in 0..60 {
+        let mut r = NewRow::new(TimelineKind::Permission, format!("other {i}"));
+        r.ref_id = Some(format!("o{i}"));
+        r.data = Some(if i % 2 == 0 {
+            json!({ "state": "pending", "mirror_of": { "bot_id": 999, "row_id": i } })
+        } else {
+            json!({ "state": "pending" })
+        });
+        svc::insert_row(&engine.db.conn, engine.bot().await, r).await.unwrap();
+    }
+    let (_rx, _state) = live_connection(&engine, seg, "pa-1").await;
+    engine.feed_for_test("pa-1", 1, permission("p1")).await;
+    assert_eq!(own_request_state(&engine, "p1").await, "pending");
+    engine.end_segment_for_test(seg, SegmentReason::OptionRestart).await;
+    assert_eq!(own_request_state(&engine, "p1").await, "withdrawn");
+    // Another segment's, and a mirror, are not this segment's to withdraw.
+    assert_eq!(own_request_state(&engine, "o0").await, "pending");
+    assert_eq!(own_request_state(&engine, "o1").await, "pending");
+    assert!(engine.state.lock().await.connection_id.is_none());
+
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, _state) = live_connection(&engine, seg, "pa-2").await;
+    engine.feed_for_test("pa-2", 1, permission("p2")).await;
+    assert_eq!(own_request_state(&engine, "p2").await, "pending");
+    engine
+        .feed_for_test(
+            "pa-2",
+            2,
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
+            },
+        )
+        .await;
+    assert_eq!(own_request_state(&engine, "p2").await, "withdrawn");
+    assert!(super::live::needs_for_test(&engine.db, engine.bot().await).await.is_empty());
+}
