@@ -448,6 +448,17 @@ pub const PI_EXTENSION_UI_ID_PREFIX: &str = "pi-ui-";
 /// extension.
 const PI_CHOICE_OPTION_PREFIX: &str = "choice-";
 
+/// pi's `ctx.ui.select` carries no option-count limit of its own, and the
+/// pi-ask bridge injects one extra "✍️ Other" row on top of the model's
+/// choices — so an ordinary 4-choice question arrives as 5 and would trip the
+/// mcp-ask bounds below, degrading to the JSON-dumping approval card
+/// (observed live 2026-12-15). Use dedicated, wider bounds for the pi path:
+/// anything up to [`PI_SELECT_MAX_OPTIONS`] renders as the interactive card
+/// (the card scrolls), a single-choice select included; more than that keeps
+/// today's approval-card fallback, which lists every option as a button.
+const PI_SELECT_MIN_OPTIONS: usize = 1;
+const PI_SELECT_MAX_OPTIONS: usize = 8;
+
 /// pi's extension-UI `select` ask, lifted off a `session/request_permission`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiSelectAsk {
@@ -474,11 +485,12 @@ pub struct PiSelectAsk {
 ///
 /// Returns `None` — leaving the caller on the untouched permission path — for
 /// anything that does not fingerprint as pi's select, and for a select the card
-/// could not represent FAITHFULLY: more than [`MAX_OPTIONS`] choices (truncating
-/// would hide choices the user must be able to pick), fewer than
-/// [`MIN_OPTIONS`], or duplicate/blank labels (the label is the card's selection
-/// identity, so a duplicate would answer pi with the wrong index). Those keep
-/// today's approval card, which lists every option as its own button.
+/// could not represent FAITHFULLY: more than [`PI_SELECT_MAX_OPTIONS`] choices
+/// (truncating would hide choices the user must be able to pick), fewer than
+/// [`PI_SELECT_MIN_OPTIONS`], or duplicate/blank labels (the label is the
+/// card's selection identity, so a duplicate would answer pi with the wrong
+/// index). Those keep today's approval card, which lists every option as its
+/// own button.
 ///
 /// `options` is `(optionId, name)` in wire order.
 pub fn parse_pi_select_ask(tool_call: &Value, options: &[(String, String)]) -> Option<PiSelectAsk> {
@@ -503,7 +515,7 @@ pub fn parse_pi_select_ask(tool_call: &Value, options: &[(String, String)]) -> O
         .or_else(|| tool_call.get("title").and_then(|v| v.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&options.len()) {
+    if !(PI_SELECT_MIN_OPTIONS..=PI_SELECT_MAX_OPTIONS).contains(&options.len()) {
         return None;
     }
     let mut choices = Vec::with_capacity(options.len());
@@ -538,28 +550,42 @@ pub fn parse_pi_select_ask(tool_call: &Value, options: &[(String, String)]) -> O
             multi_select: false,
             options: choices,
             is_secret: false,
-            allow_other: false,
+            // [codeg patch 2026-12-13] The card's Other box is ALLOWED again:
+            // pi-acp forwards a non-`choice-` optionId verbatim as the select
+            // value, and pi-ask's local patch maps an unknown value to the
+            // custom answer. Typed text therefore round-trips end to end.
+            allow_other: true,
         },
         option_ids,
     })
 }
 
-/// The permission `optionId` that answers pi with what the user picked, or
-/// `None` when the card produced nothing pi can accept: a declined card, or a
-/// free-text "Other" answer (the card hides "Other" for this ask —
-/// `allow_other: false` — since pi's select can only be answered with one of ITS
-/// options; the check stays as the backstop). `None` means reply `Cancelled`,
-/// which pi-acp forwards to the extension as `{cancelled: true}` — the same
-/// thing `ctx.ui.select` returns when a TUI user presses Escape.
+/// The permission `optionId` that answers pi with what the user picked.
+///
+/// A picked label maps back to the `choice-<index>` id the label arrived with.
+/// Free text typed into the card's "Other" box is NOT a known label — it is
+/// returned verbatim as the optionId: pi-acp forwards any non-`choice-` value
+/// as the select result, and pi-ask maps that unknown value to the custom
+/// answer (`customText`), so the user's typed words reach the session.
+/// `None` means reply `Cancelled` — a declined card, or a submission with no
+/// usable pick. `Cancelled` is what `ctx.ui.select` returns when a TUI user
+/// presses Escape.
 pub fn pi_select_option_id(outcome: &QuestionOutcome, ask: &PiSelectAsk) -> Option<String> {
     if outcome.declined {
         return None;
     }
     let picked = outcome.answers.first()?.selected.first()?;
-    ask.option_ids
-        .iter()
-        .find(|(label, _)| label == picked)
-        .map(|(_, option_id)| option_id.clone())
+    if let Some((_, option_id)) =
+        ask.option_ids
+            .iter()
+            .find(|(label, _)| label == picked)
+    {
+        return Some(option_id.clone());
+    }
+    // Not a known label → the card's Other box sent free text. pi-acp (with the
+    // [codeg patch] forwarding branch) hands it to the extension as the select
+    // value; pi-ask's local patch maps the unknown value to the custom answer.
+    Some(picked.clone())
 }
 
 /// True when a host's name for a tool is codeg's OWN `ask_user_question`
@@ -4054,7 +4080,9 @@ mod tests {
         );
         // `ctx.ui.select` yields one value.
         assert!(!ask.spec.multi_select);
-        assert!(!ask.spec.allow_other);
+        // [codeg patch 2026-12-13] Other stays enabled: typed text is forwarded
+        // verbatim (pi-acp non-choice optionId → pi-ask custom answer).
+        assert!(ask.spec.allow_other);
         assert_eq!(ask.spec.options.len(), 4);
         assert_eq!(
             ask.spec.options[0].label,
@@ -4084,8 +4112,17 @@ mod tests {
         };
         // More options than the card can show: truncating would HIDE choices the
         // user must be able to pick, so keep the approval card (which lists all).
-        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(MAX_OPTIONS + 1)).is_none());
-        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(MIN_OPTIONS - 1)).is_none());
+        // pi's own bounds are wider than the mcp-ask ones: the pi-ask bridge
+        // injects an "Other" row, so a 4-choice question arrives as 5 and must
+        // still render as the interactive card.
+        assert!(
+            parse_pi_select_ask(&pi_select_tool_call(), &opts(MAX_OPTIONS + 1)).is_some(),
+            "4 model choices + injected Other row = 5 must render as the card"
+        );
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MAX_OPTIONS)).is_some());
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MAX_OPTIONS + 1)).is_none());
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MIN_OPTIONS)).is_some());
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MIN_OPTIONS - 1)).is_none());
         // Duplicate labels: the label is the card's selection identity, so a
         // duplicate could answer pi with the wrong index.
         let dup = vec![
@@ -4206,11 +4243,13 @@ mod tests {
             ),
             None
         );
-        // Free text typed into the card's always-present "Other" box has no
-        // option id, so pi can only be told the dialog was cancelled.
+        // Free text typed into the card's "Other" box has no matching label: it
+        // is forwarded verbatim as the optionId (pi-acp hands non-`choice-`
+        // values to the extension as the select result; pi-ask maps the unknown
+        // value to the custom answer), so the typed words reach the session.
         assert_eq!(
-            pi_select_option_id(&answered(vec!["something else"]), &ask),
-            None
+            pi_select_option_id(&answered(vec!["something else"]), &ask).as_deref(),
+            Some("something else")
         );
         assert_eq!(pi_select_option_id(&answered(vec![]), &ask), None);
     }

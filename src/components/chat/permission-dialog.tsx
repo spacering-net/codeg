@@ -122,7 +122,9 @@ export function PermissionDialog({
   // like Kimi Code that carry the request text in `content` rather than
   // `rawInput`, while leaving command/diff/plan dialogs untouched.
   const hasContentText = Boolean(parsed.contentText)
-  const hasStructured = hasOtherStructured || hasContentText
+  // A pi select that overflowed the question card still lists every choice as
+  // a button below; dumping the synthetic tool-call JSON above them is noise.
+  const hasStructured = hasOtherStructured || hasContentText || parsed.isPiSelect
 
   return (
     <div className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm">
