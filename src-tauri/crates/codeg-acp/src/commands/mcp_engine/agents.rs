@@ -170,7 +170,7 @@ pub fn spec(app: McpAppType) -> AgentSpec {
         ),
         McpAppType::Trae => (NO_SSE, AgentFile, DisableFlag::enabled_false(), false),
         McpAppType::CommandCode => (NO_SSE, AgentFile, DisableFlag::enabled_false(), false),
-        McpAppType::MiniMaxCode => (
+        McpAppType::MiniMaxCode | McpAppType::OhMyPi => (
             ALL_TRANSPORTS,
             CodegSession,
             DisableFlag::disabled_true(),
@@ -208,6 +208,7 @@ pub fn agent_type_of(app: McpAppType) -> AgentType {
         McpAppType::Trae => AgentType::Trae,
         McpAppType::CommandCode => AgentType::CommandCode,
         McpAppType::MiniMaxCode => AgentType::MiniMaxCode,
+        McpAppType::OhMyPi => AgentType::OhMyPi,
     }
 }
 
@@ -383,6 +384,7 @@ pub fn resolve_paths(app: McpAppType, env: &AgentEnv) -> AgentPaths {
         }
         McpAppType::CommandCode => crate::acp::command_code::command_code_mcp_json_path(),
         McpAppType::MiniMaxCode => crate::acp::minimax_code::mcp_json_path(),
+        McpAppType::OhMyPi => crate::acp::oh_my_pi::mcp_json_path(),
     };
     AgentPaths {
         servers,

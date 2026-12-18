@@ -117,21 +117,30 @@ impl Local {
 }
 
 /// Which agents are on this machine, as the skills matrix decides: an
-/// installed built-in or any custom agent — and not a pi pointed at its own
-/// agent directory (Codeg's store links into the default one, which that pi
-/// does not read). Empty when it cannot be told.
+/// installed built-in or any custom agent, except Pi and OMP launches that
+/// override the directory Codeg manages. Empty when it cannot be told.
 async fn installed_agents(db: &AppDatabase) -> BTreeMap<AgentType, bool> {
     match crate::commands::acp::acp_list_agents_core(db).await {
         Ok(listed) => listed
             .into_iter()
             .map(|agent| {
-                let pi_elsewhere = agent.agent_type == AgentType::Pi
-                    && agent
+                let skills_elsewhere = match agent.agent_type {
+                    AgentType::Pi => agent
                         .env
                         .get("PI_CODING_AGENT_DIR")
-                        .is_some_and(|dir| !dir.trim().is_empty());
+                        .is_some_and(|dir| !dir.trim().is_empty()),
+                    AgentType::OhMyPi => [
+                        "PI_CODING_AGENT_DIR",
+                        "PI_CONFIG_DIR",
+                        "OMP_PROFILE",
+                        "PI_PROFILE",
+                    ]
+                    .iter()
+                    .any(|key| agent.env.contains_key(*key)),
+                    _ => false,
+                };
                 let installed = agent.installed_version.is_some() || agent.custom_source.is_some();
-                (agent.agent_type, installed && !pi_elsewhere)
+                (agent.agent_type, installed && !skills_elsewhere)
             })
             .collect(),
         Err(error) => {
