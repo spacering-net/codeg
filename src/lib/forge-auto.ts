@@ -1,5 +1,6 @@
 import { getWebServerStatus } from "@/lib/api"
 import { isLocalDesktop } from "@/lib/platform"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { getServerBaseUrl } from "@/lib/transport"
 import type { ForgeAutoSettings, ForgePanelSettings } from "@/lib/types"
 
@@ -92,8 +93,13 @@ export function generateWebhookSecret(): string {
  * Whichever it is, the address has to be reachable FROM THE FORGE — a LAN
  * address works for a self-hosted forge on the same network, not for
  * github.com. That is for the dialog to say; this only names the URLs.
+ *
+ * Reached through a relay, this page's origin is the relay's, and the relay
+ * carries only paired devices' tunnels — a forge's delivery would never get
+ * to the Host. There is no address to give from here.
  */
 export async function forgeWebhookUrls(): Promise<string[]> {
+  if (isRelayEmbedded()) return []
   if (isLocalDesktop()) {
     const status = await getWebServerStatus().catch(() => null)
     if (status == null) return []

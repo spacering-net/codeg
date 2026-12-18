@@ -27,6 +27,7 @@ import {
   generateWebhookSecret,
   scanIntervalOptions,
 } from "@/lib/forge-auto"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import type {
   ForgeAutoScanReport,
   ForgeAutoSettings,
@@ -484,7 +485,11 @@ function WebhookSetup({
       </span>
       {urls == null ? null : urls.length === 0 ? (
         <span className="text-xs leading-5 text-muted-foreground">
-          {t("autoWebhookUrlUnavailable")}
+          {/* Through a relay the page's address is the relay's, which a forge
+              cannot deliver to (see `forgeWebhookUrls`). */}
+          {isRelayEmbedded()
+            ? t("autoWebhookUrlRelay")
+            : t("autoWebhookUrlUnavailable")}
         </span>
       ) : (
         urls.map((url) => <CopyableField key={url} value={url} />)

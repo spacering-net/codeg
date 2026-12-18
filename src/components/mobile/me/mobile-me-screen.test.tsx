@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   handleProjectBoot: vi.fn(),
   rows: [] as unknown[],
   nothing: () => null,
+  relayed: false,
 }))
 
 vi.mock("@/components/layout/status-bar-srn", () => ({
@@ -28,6 +29,12 @@ vi.mock("@/components/layout/status-bar-update", () => ({
 }))
 vi.mock("@/components/layout/status-bar-mcp", () => ({
   StatusBarMcp: () => <span data-testid="mcp" />,
+}))
+vi.mock("@/components/layout/status-bar-remote-access", () => ({
+  StatusBarRemoteAccess: () => <span data-testid="remote-access" />,
+}))
+vi.mock("@/lib/relay/embedded", () => ({
+  isRelayEmbedded: () => h.relayed,
 }))
 vi.mock("@/components/layout/status-bar-alerts", () => ({
   StatusBarAlerts: () => <span data-testid="alerts" />,
@@ -90,6 +97,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   h.rows = []
   h.hidden = false
+  h.relayed = false
   window.history.replaceState(null, "", "/mobile?tab=me")
 })
 
@@ -159,7 +167,15 @@ describe("MobileMeScreen", () => {
     expect(screen.getByTestId("account")).toBeTruthy()
     expect(screen.getByTestId("mcp")).toBeTruthy()
     expect(screen.getByTestId("alerts")).toBeTruthy()
+    expect(screen.getByTestId("remote-access")).toBeTruthy()
     expect(screen.getByText(M.thisMachine)).toBeTruthy()
+  })
+
+  it("leaves the account out inside the relay Shell", () => {
+    h.relayed = true
+    renderMe()
+    expect(screen.queryByTestId("account")).toBeNull()
+    expect(screen.getByTestId("mcp")).toBeTruthy()
   })
 
   it("lets go of its menus and dialogs while it is hidden", () => {

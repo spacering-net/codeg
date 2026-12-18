@@ -1,0 +1,380 @@
+name: Relay release
+
+# codeg-relay is versioned and released on its own: `apps/codeg-relay`'s
+# Cargo.toml carries its version (not the product version the rest of the
+# workspace shares), and a `relay-v<version>` tag publishes it. Codeg's own
+# release.yml (tags `v*.*.*`) never builds it.
+#
+# Produces: Linux x64 and arm64 binaries (tar.gz + sha256) on a GitHub Release
+# named `codeg-relay v<version>`, and the multi-arch image
+# ghcr.io/<owner>/codeg-relay:<version> (+ `latest` for a stable version).
+# The release is never marked as the repository's latest: Codeg's updater and
+# install scripts read `releases/latest`, which must stay a Codeg release.
+on:
+  push:
+    tags:
+      - "relay-v*"
+  # Rehearsal: builds and starts everything a tag would, at the version in
+  # Cargo.toml, but creates no release and pushes no image.
+  workflow_dispatch:
+
+env:
+  RUST_BACKTRACE: short
+
+concurrency:
+  group: relay-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: meta
+        name: Tag must equal the version in apps/codeg-relay/Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `--no-deps` reads the manifests only: no registry, no lockfile.
+          VERSION=$(cargo metadata --manifest-path src-tauri/Cargo.toml \
+            --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "codeg-relay") | .version')
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Cannot read a version for codeg-relay (got '${VERSION}')"
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="relay-v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "${TAG}" != "relay-v${VERSION}" ]]; then
+              echo "Tag ${TAG} does not match codeg-relay's version ${VERSION} (apps/codeg-relay/Cargo.toml)"
+              exit 1
+            fi
+          fi
+          # A pre-release version (`0.2.0-rc.1`) is published as a
+          # pre-release and never moves the image's `latest` tag.
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Tag commit must be on the default branch
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
+          git fetch origin "${DEFAULT_BRANCH}"
+          TAG_COMMIT=$(git rev-list -n 1 "${TAG}")
+          if ! git merge-base --is-ancestor "${TAG_COMMIT}" "origin/${DEFAULT_BRANCH}"; then
+            echo "Tag ${TAG} is not on ${DEFAULT_BRANCH}"
+            exit 1
+          fi
+
+  shell:
+    name: Relay Shell bundle
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Relay Shell bundle matches its source
+        # The binary embeds the committed `apps/codeg-relay/shell/`
+        # (`include_dir!`); a release must not ship a Shell older than its
+        # source.
+        run: pnpm relay:shell:check
+
+  build:
+    needs:
+      - meta
+      - shell
+    name: Binary ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "Linux x64"
+            target: "x86_64-unknown-linux-gnu"
+            artifact: "codeg-relay-linux-x64"
+          # Cross-compiled on the x64 runner, as release.yml does for
+          # codeg-server. The relay has no system library dependencies (TLS
+          # is rustls with ring), so the cross C compiler is all it needs.
+          - name: "Linux arm64"
+            target: "aarch64-unknown-linux-gnu"
+            artifact: "codeg-relay-linux-arm64"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: relay-${{ matrix.target }}
+
+      - name: Install Linux arm64 cross compiler
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc-ar" >> "$GITHUB_ENV"
+
+      - name: Build codeg-relay
+        working-directory: src-tauri
+        run: cargo build --release --locked --target ${{ matrix.target }} -p codeg-relay
+
+      - name: Smoke test (x64)
+        # The arm64 binary is started in the Docker job, under QEMU.
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin="src-tauri/target/${{ matrix.target }}/release/codeg-relay"
+          data="$(mktemp -d)"
+          "$bin" serve --listen 127.0.0.1:18080 --public-url https://relay.example.com \
+            --data-dir "$data" > "$RUNNER_TEMP/relay.log" 2>&1 &
+          pid=$!
+          ok=""
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          info="$(curl -fsS http://127.0.0.1:18080/v1 || true)"
+          # The image's health check is the binary itself.
+          health=0
+          "$bin" healthcheck --url http://127.0.0.1:18080/healthz || health=$?
+          # /metrics only exists on --metrics-listen.
+          metrics="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/metrics || true)"
+          kill -TERM "$pid" || true
+          wait "$pid" || true
+          cat "$RUNNER_TEMP/relay.log"
+          if [ -z "$ok" ]; then echo "FATAL: the relay did not answer /healthz"; exit 1; fi
+          echo "/v1: ${info}"
+          jq -e --arg v "$VERSION" '.protocol == 1 and .version == $v and .auth == "access-key"' <<< "$info"
+          if [ "$health" != 0 ]; then echo "FATAL: codeg-relay healthcheck exited ${health}"; exit 1; fi
+          if [ "$metrics" != 404 ]; then echo "FATAL: public /metrics answered ${metrics}"; exit 1; fi
+          # First start: the link with the new access key, printed once, and
+          # the key's hash stored owner-only.
+          grep -F 'https://relay.example.com/#key=crk_' "$RUNNER_TEMP/relay.log"
+          test "$(stat -c %a "$data/relay.json")" = "600"
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/${{ matrix.artifact }}"
+          cp "src-tauri/target/${{ matrix.target }}/release/codeg-relay" "dist/${{ matrix.artifact }}/"
+          cp LICENSE "dist/${{ matrix.artifact }}/"
+          tar -C dist -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+          ( cd dist && sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256" )
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}.tar.gz
+            dist/${{ matrix.artifact }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    needs:
+      - meta
+      - build
+    name: Docker image
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/codeg-relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: codeg-relay-linux-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Prepare the build context
+        # The Dockerfile's `relay` target packages these instead of compiling
+        # (RELAY_BIN_STAGE=relay-prebuilt): dist/relay/<TARGETARCH>/codeg-relay.
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in x64:amd64 arm64:arm64; do
+            from="${pair%%:*}"
+            to="${pair##*:}"
+            ( cd artifacts && sha256sum -c "codeg-relay-linux-${from}.tar.gz.sha256" )
+            mkdir -p "dist/relay/${to}"
+            tar -xzf "artifacts/codeg-relay-linux-${from}.tar.gz" -C "$RUNNER_TEMP"
+            cp "$RUNNER_TEMP/codeg-relay-linux-${from}/codeg-relay" "dist/relay/${to}/codeg-relay"
+            chmod +x "dist/relay/${to}/codeg-relay"
+          done
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Each architecture's image is built, loaded and started before anything
+      # is pushed: it must run as its unprivileged user, write its data volume
+      # and answer /v1 with this version.
+      - name: Build and start the image per architecture
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            image="codeg-relay-smoke:${arch}"
+            name="codeg-relay-smoke-${arch}"
+            docker buildx build --platform "linux/${arch}" --load \
+              --target relay --build-arg RELAY_BIN_STAGE=relay-prebuilt \
+              -t "$image" .
+            docker run -d --name "$name" --platform "linux/${arch}" \
+              -p 127.0.0.1:18080:8080 "$image" \
+              serve --listen 0.0.0.0:8080 --data-dir /data \
+              --public-url https://relay.example.com
+            ok=""
+            for _ in $(seq 1 60); do
+              if info="$(curl -fsS http://127.0.0.1:18080/v1)"; then ok=1; break; fi
+              sleep 2
+            done
+            # The image's HEALTHCHECK command works inside the container.
+            health=0
+            docker exec "$name" codeg-relay healthcheck || health=$?
+            logs="$(docker logs "$name" 2>&1 || true)"
+            docker rm -f "$name" > /dev/null
+            echo "$logs"
+            if [ -z "$ok" ]; then echo "FATAL: the ${arch} image did not answer /v1"; exit 1; fi
+            echo "${arch} /v1: ${info}"
+            jq -e --arg v "$VERSION" '.protocol == 1 and .version == $v' <<< "$info"
+            if [ "$health" != 0 ]; then echo "FATAL: healthcheck in the ${arch} image exited ${health}"; exit 1; fi
+            grep -F 'https://relay.example.com/#key=crk_' <<< "$logs"
+          done
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'workflow_dispatch'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # `latest` is the newest stable relay; a pre-release goes out under its
+      # own version only (build-push-action skips the empty line).
+      - name: Build and push the multi-arch image
+        if: github.event_name != 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: relay
+          build-args: |
+            RELAY_BIN_STAGE=relay-prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Ties the ghcr.io package to this repository (its page links here
+          # and it inherits the repository's access permissions).
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=codeg-relay
+            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.meta.outputs.version }}
+            ${{ needs.meta.outputs.prerelease != 'true' && format('{0}:latest', env.IMAGE) || '' }}
+
+  release:
+    needs:
+      - meta
+      - build
+      - docker
+    if: github.event_name != 'workflow_dispatch'
+    name: GitHub Release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: codeg-relay-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release (or refresh its assets on a re-run)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/codeg-relay
+        run: |
+          set -euo pipefail
+          {
+            git log -1 --format=%B "${TAG}"
+            echo
+            echo "Docker image: \`${IMAGE}:${VERSION}\`"
+            echo
+            echo "Self-hosting guide: [docs/relay-hosting.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/relay-hosting.md)"
+          } > "$RUNNER_TEMP/notes.md"
+          assets=(dist/*.tar.gz dist/*.tar.gz.sha256)
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+          else
+            flags=(--verify-tag --title "codeg-relay v${VERSION}" --notes-file "$RUNNER_TEMP/notes.md" --latest=false)
+            if [[ "${PRERELEASE}" == "true" ]]; then flags+=(--prerelease); fi
+            gh release create "${TAG}" "${flags[@]}" "${assets[@]}"
+          fi

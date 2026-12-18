@@ -54,6 +54,9 @@ const eslintConfig = defineConfig([
     "browser-agent/vendor/**",
     // esbuild's output, committed so a cargo build needs no node.
     "src-tauri/crates/codeg-protocol/src/browser/js/**",
+    // The relay Shell bundle (scripts/build-relay-shell.mjs), committed for
+    // the same reason: `codeg-relay` embeds it with `include_dir!`.
+    "src-tauri/apps/codeg-relay/shell/**",
   ]),
   eslintConfigPrettier,
   eslintPluginPrettierRecommended,
@@ -92,6 +95,30 @@ const eslintConfig = defineConfig([
             "Hot path: use useWorkspaceActions / useWorkspaceView / useWorkspaceFileTabs instead of the aggregate useWorkspaceContext (it re-renders on every fileTabs change).",
         },
       ],
+    },
+  },
+  {
+    // The relay Shell's service worker: its entry and the modules only it
+    // loads (keep those under `relay-shell/src/sw/`). TypeScript itself checks
+    // these names (the Shell's tsconfig has the WebWorker lib); declaring
+    // them here keeps any rule that looks at globals from flagging them.
+    files: ["relay-shell/src/sw.ts", "relay-shell/src/sw/**/*.ts"],
+    languageOptions: {
+      globals: {
+        caches: "readonly",
+        clients: "readonly",
+        importScripts: "readonly",
+        registration: "readonly",
+        serviceWorker: "readonly",
+        skipWaiting: "readonly",
+        Client: "readonly",
+        Clients: "readonly",
+        ExtendableEvent: "readonly",
+        ExtendableMessageEvent: "readonly",
+        FetchEvent: "readonly",
+        ServiceWorkerGlobalScope: "readonly",
+        WindowClient: "readonly",
+      },
     },
   },
   {

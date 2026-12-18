@@ -129,7 +129,7 @@ pub struct Model {
     /// clock. Written only by the `conversation_turn_ended` trigger — never
     /// set it from Rust; an update that leaves it out keeps it. `None` until
     /// a turn ends (every conversation from before the column). See
-    /// `m20261216_000001_conversation_read_state`.
+    /// `m20261218_000001_conversation_read_state`.
     pub turn_ended_at: Option<i64>,
     /// The read watermark: the `turn_ended_at` of the latest turn the user
     /// has seen. Only ever moves forward (`conversation_service::

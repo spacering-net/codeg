@@ -71,7 +71,10 @@ pub use codeg_base::process;
 pub use codeg_core::process_tree;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
+pub mod relay;
 pub use codeg_core::runtime_lock;
+#[cfg(feature = "tauri-runtime")]
+mod secure_input;
 /// The skills engine: every skill link, copy, status and store write
 /// (both runtimes).
 pub use codeg_harness::skills;
@@ -177,6 +180,9 @@ mod tauri_app {
                 crate::extensions::runtime::process::shut_down_extensions_on_exit(&host),
             );
         }
+        // Relay tunnels told and closed, the relays left, before the web
+        // service their requests run on goes down.
+        crate::relay::shut_down();
         if let Some(ws) = app.try_state::<web::WebServerState>() {
             tauri::async_runtime::block_on(web::do_stop_web_server(&ws));
         }
@@ -321,7 +327,9 @@ mod tauri_app {
             let handle = app.clone();
             windows::with_macos_fullscreen_drained(&app, move || {
                 let label = window.label().to_string();
+                crate::secure_input::release_window_focus(&window);
                 let _ = window.hide();
+                crate::secure_input::schedule_drain_if_no_key_window(&handle);
                 // Hiding sends no resize, so nothing else would tell WebView2
                 // this window is off screen. `window` here is the plain
                 // `Window`; the webview's handle is the other type.
@@ -1127,6 +1135,10 @@ mod tauri_app {
                 // check it online. Background, non-blocking; desktop only.
                 crate::srn::desktop::start(app.handle());
 
+                // Relay access: connects to the relays when it is switched on.
+                // After the SRN account above, whose changes it follows.
+                crate::relay::start_desktop(app.handle());
+
                 // Label worktree folders registered before aliases were seeded at
                 // creation with the branch they have checked out, so the sidebar
                 // names them by branch rather than by their (long, derived)
@@ -1741,6 +1753,7 @@ mod tauri_app {
                 ))]
                 crate::browser::surface_child::init_main_thread();
                 crate::browser::surface_window::init_main_thread();
+                crate::secure_input::install_app_observer(app.handle());
 
                 #[cfg(feature = "browser-smoke")]
                 crate::browser::smoke::spawn_if_enabled(app.handle().clone());
@@ -1801,6 +1814,19 @@ mod tauri_app {
             })
             .on_window_event(|window, event| {
                 let label = window.label().to_string();
+
+                // Guard against macOS WKWebView leaking Carbon secure event
+                // input on blur/close/destroy. Skip `CloseRequested` on `main`
+                // while `!APP_QUITTING` because `main` intercepts close via
+                // `api.prevent_close()` (hiding paths release focus right
+                // before `window.hide()`, while the ask/confirm dialog must
+                // keep keyboard focus).
+                crate::secure_input::on_window_event(window, event);
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. })
+                    && (label != "main" || APP_QUITTING.load(Ordering::Relaxed))
+                {
+                    crate::secure_input::release_window_focus(window);
+                }
 
                 // Which workspace windows are open, for the next launch to
                 // reopen.

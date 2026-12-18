@@ -55,7 +55,7 @@
       "version_control": "Contrôle de version",
       "system": "Système",
       "chat_channels": "Canaux de chat",
-      "web_service": "Service Web",
+      "remote_access": "Accès à distance",
       "model_providers": "Fournisseurs de Modèles",
       "experts": "Experts",
       "science": "Science",
@@ -252,7 +252,7 @@
   "SystemSettings": {
     "loading": "Chargement...",
     "sectionTitle": "Gestion du système",
-    "sectionDescription": "Gérez les mises à jour de l’app, le lancement à l’ouverture de session, le proxy réseau et les préférences de langue.",
+    "sectionDescription": "Gérez votre compte SpaceRing, les mises à jour de l’app, le lancement à l’ouverture de session, le proxy réseau et les préférences de langue.",
     "autostartTitle": "Lancer à l’ouverture de session",
     "autostartDescription": "Démarre automatiquement après votre connexion à cet ordinateur.",
     "autostartSaveFailed": "Échec de l’enregistrement des paramètres de lancement au démarrage : {message}",
@@ -1264,7 +1264,7 @@
       "suppressUnstableFeaturesWarningAria": "Masquer l'avertissement Codex des fonctionnalités en développement",
       "suppressUnstableFeaturesWarningHint": "Masque l'avis « Under-development features enabled » de codex.",
       "sandboxGroupTitle": "Bac à sable et approbations",
-      "sandboxGroupHint": "Valeurs par défaut des fils dans le ~/.codex/config.toml global, partagées avec codex CLI et l'IDE. Elles ne régissent que les tours que codex lance lui-même (/goal, /review, /compact) ; les requêtes ordinaires suivent le préréglage du champ de saisie. Redémarrez la session pour les appliquer.",
+      "sandboxGroupHint": "Valeurs par défaut des fils dans le ~/.codex/config.toml global, partagées avec codex CLI et l'IDE. Les requêtes ordinaires suivent le préréglage du champ de saisie ; depuis codex-acp 2.16.1, ses « Workspace access » et « Auto review » gardent les dossiers inscriptibles supplémentaires et l'accès réseau définis ici. Redémarrez la session pour les appliquer.",
       "sandboxShadowedWarning": "config.toml définit default_permissions, donc codex utilise ce profil de permissions et ignore sandbox_mode. Supprimez default_permissions pour utiliser les options ci-dessous.",
       "sandboxPermissionsTableWarning": "config.toml contient des profils [permissions] mais pas de default_permissions, donc codex ne démarre pas. Définissez default_permissions dans l'éditeur brut ci-dessous.",
       "approvalPolicyLabel": "Politique d'approbation",
@@ -1287,7 +1287,7 @@
       "sandboxMode_danger-full-access": "Accès complet (sans bac à sable)",
       "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 n'ont pas de bac à sable en lecture seule : les sessions codeg tournent avec écriture dans l'espace de travail, chaque élévation vous parvenant toujours. Passez à codex-acp 2.0+. codex CLI et l'IDE respectent toujours la lecture seule.",
       "sandboxModeHint": "Sous Windows, l'écriture dans l'espace de travail est rétrogradée en lecture seule sauf si le bac à sable Windows expérimental de codex est activé.",
-      "sandboxModeSeedsPresetHint": "Choisit aussi le préréglage d'approbation initial de la session, donc touche les requêtes ordinaires : lecture seule → « Read-only ». Avec la politique never : accès complet → « Full access », écriture dans l'espace de travail → « Auto review » (un modèle ne transmet que les élévations qu'il juge dangereuses). Sinon les deux → « Workspace access » (chaque élévation vous parvient ; « Auto review » avant codex-acp 2.0). sandbox_mode non défini → « Auto review ». Le préréglage du champ de saisie prime toujours.",
+      "sandboxModeSeedsPresetHint": "Choisit aussi le préréglage d'approbation initial de la session, donc touche les requêtes ordinaires : lecture seule → « Read-only ». Avec la politique never : accès complet → « Full access », écriture dans l'espace de travail → « Auto review » (un modèle ne transmet que les élévations qu'il juge dangereuses). Sinon les deux → « Workspace access » (chaque élévation vous parvient ; « Auto review » avant codex-acp 2.0). sandbox_mode non défini → « Auto review » ; depuis codex-acp 2.16.1, ce que codex résout pour l'espace de travail (le .codex/config.toml d'un projet peut le fixer), sinon « Auto review ». Le préréglage du champ de saisie prime toujours.",
       "writableRootsLabel": "Dossiers inscriptibles supplémentaires",
       "writableRootsHint": "Un chemin absolu par ligne, en plus du répertoire de travail.",
       "sandboxRootsRelativeError": "Doit être un chemin absolu — codex résout les chemins relatifs sous ~/.codex : {path}",
@@ -2058,7 +2058,7 @@
     "tokenPlaceholder": "Jeton d'accès",
     "connect": "Se connecter",
     "connecting": "Connexion...",
-    "helpText": "Vous trouverez votre jeton dans l'application de bureau sous Paramètres → Service Web",
+    "helpText": "Vous trouverez votre jeton dans l'application de bureau sous Paramètres → Accès à distance → Accès direct",
     "invalidToken": "Jeton invalide. Veuillez vérifier et réessayer.",
     "connectionFailed": "Échec de la connexion (HTTP {status})",
     "networkError": "Impossible de se connecter au serveur"
@@ -2724,23 +2724,66 @@
         "openSettings": "Ouvrir les paramètres",
         "refresh": "Actualiser"
       },
-      "webService": {
-        "title": "Service web",
-        "start": "Démarrer le service web",
-        "stop": "Arrêter le service web",
+      "remoteAccess": {
+        "title": "Accès à distance",
+        "tooltipDevices": "{count, plural, one {# appareil} other {# appareils}} en cours d’utilisation",
+        "tooltipProblem": "à vérifier",
+        "direct": "Accès direct",
+        "directServer": "Vous l’utilisez en ce moment",
+        "off": "Désactivé",
+        "localOnly": "(cet ordinateur uniquement)",
+        "portInUse": "Le port {port} est déjà utilisé",
+        "startFailed": "Échec du démarrage",
+        "inUse": "En cours d’utilisation",
+        "viaRelay": "via {relay}",
+        "browsers": "{count, plural, one {# navigateur} other {# navigateurs}}",
+        "settings": "Paramètres d’accès à distance",
+        "confirmDescription": "L’accès direct écoutera sur {address}. Tout appareil de votre réseau pourra alors accéder à Codeg — y compris ses terminaux et ses agents — avec le jeton d’accès.",
+        "stopFailed": "Impossible d’arrêter l’accès direct",
         "cancel": "Annuler",
         "confirmStart": "Démarrer",
         "confirmTitle": "Ouvrir Codeg à votre réseau ?",
-        "confirmDescription": "Le service web écoutera sur {address}. Tout appareil de votre réseau pourra alors accéder à Codeg — y compris ses terminaux et ses agents — avec le jeton d’accès.",
-        "tooltipNetwork": "Service web · écoute sur {address} (accessible depuis votre réseau)",
-        "tooltipLocal": "Service web · écoute sur {address} (cet ordinateur uniquement)",
-        "tooltipStopped": "Service web · arrêté",
-        "hintNetwork": "Écoute sur {address}. Les appareils de votre réseau peuvent ouvrir Codeg avec le jeton d’accès.",
-        "hintLocal": "Écoute sur {address}. Seul cet ordinateur peut y accéder.",
-        "hintStoppedNetwork": "Arrêté. Au démarrage, il écoutera sur {address}, accessible depuis votre réseau.",
-        "hintStoppedLocal": "Arrêté. Au démarrage, il écoutera sur {address}, cet ordinateur uniquement.",
         "copyAddress": "Copier l’adresse",
-        "openSettings": "Ouvrir les réglages du service web"
+        "status": {
+          "anyNetwork": "Accessible depuis n’importe quel réseau",
+          "directOnly": "Accessible uniquement par accès direct",
+          "unreachable": "Les autres appareils ne peuvent pas y accéder pour le moment",
+          "off": "L’accès à distance est désactivé"
+        },
+        "offHint": "Activez-le pour suivre l’avancement, répondre aux agents et approuver les demandes d’autorisation depuis votre téléphone.",
+        "attention": "{name} demande votre attention",
+        "connecting": "Connexion…",
+        "spaceRing": "SpaceRing",
+        "srnWithRegion": "SpaceRing ({region})",
+        "srnRelay": "Relais SpaceRing",
+        "relays": "Relais",
+        "recommended": "Recommandé",
+        "problem": {
+          "srnSignedOut": "Vous êtes déconnecté de SpaceRing : les appareils ne peuvent pas se connecter par son intermédiaire.",
+          "srnScope": "SpaceRing doit être autorisé à nouveau pour que les appareils puissent se connecter par son intermédiaire.",
+          "relay": "{name} : {reason}",
+          "noRelay": "Aucun relais n’est joignable : les appareils ne peuvent pas se connecter par un relais.",
+          "portInUse": "Le port {port} est déjà utilisé : l’accès direct n’a pas démarré.",
+          "startFailed": "Impossible de démarrer l’accès direct."
+        },
+        "fix": {
+          "signInAgain": "Se reconnecter",
+          "reauthorize": "Autoriser à nouveau",
+          "changePort": "Changer de port",
+          "openSettings": "Ouvrir les paramètres"
+        },
+        "methods": "Modes de connexion",
+        "thisDevice": "cet appareil",
+        "srnSignedOut": "Déconnecté",
+        "srnSignInAgain": "Connexion requise",
+        "srnNeedsScope": "Nouvelle autorisation requise",
+        "srnHint": "N’importe quel réseau · chiffrement de bout en bout",
+        "directHint": "À ouvrir dans un navigateur sur le même réseau ou votre propre domaine",
+        "online": "En ligne",
+        "onlineIn": "En ligne · {region}",
+        "signIn": "Se connecter",
+        "addDevice": "Ajouter un appareil",
+        "enableWithSrn": "Activer avec le relais SpaceRing"
       }
     },
     "auxPanel": {
@@ -3591,6 +3634,7 @@
           "sessionLoadUnavailable": "{agent} n'a pas pu restaurer cette session ; elle a peut-être pris fin ou l'agent s'est arrêté. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
           "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez. Si vous venez de la bifurquer, rechargez dans une minute environ.",
           "sessionLoadProviderMismatch": "Cette conversation a été commencée avec un autre fournisseur de modèles que celui qu'utilise maintenant {agent}, et {agent} ne poursuit une conversation qu'avec son propre fournisseur. Revenez à ce fournisseur dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation. ({detail})",
+          "sessionLoadPermissionsMismatch": "{agent} ne peut pas rouvrir cette conversation : les autorisations avec lesquelles elle a été enregistrée ne correspondent à aucun des modes que {agent} propose maintenant, par exemple parce qu'une stratégie gérée a depuis retiré ce mode. Choisissez un mode de bac à sable dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation.",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
           "turnFailedRefusal": "{agent} a refusé de poursuivre ce tour. Cela indique souvent une erreur de backend ou de passerelle. Vérifiez les journaux de l'agent.",
           "turnFailedMaxTokens": "{agent} a atteint la limite maximale de jetons pour ce tour.",
@@ -3783,7 +3827,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> bascule le panneau droit pour voir les fichiers modifiés et les changements Git de cette session.",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> ouvre le terminal intégré, <shortcut>{toggleSidebar}</shortcut> bascule la barre latérale.",
           "customShortcuts": "Tous les raccourcis peuvent être réassignés dans Paramètres → Raccourcis.",
-          "webService": "Activez Paramètres → Service Web pour que votre équipe accède au même codeg depuis un navigateur.",
+          "remoteAccess": "Activez Paramètres → Accès à distance pour utiliser le codeg de cet ordinateur depuis votre téléphone ou un autre ordinateur.",
           "fusionMode": "Ouvrez un fichier ou un diff pour l'afficher automatiquement à côté de la conversation.",
           "quickMessages": "Ouvrez le bouton + à côté de la saisie et choisissez Messages rapides pour insérer un extrait enregistré (à gérer dans Paramètres → Messages rapides).",
           "experts": "Le bouton + propose un menu Compétences expertes — chargez en un clic des rôles comme Débogage ou Planification.",
@@ -4695,49 +4739,424 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "Changer ne modifie que l'adresse affichée et ouverte ici ; le service écoute sur toutes les interfaces et reste accessible à chaque adresse.",
-    "sectionTitle": "Service Web",
-    "sectionDescription": "Activer pour accéder à Codeg à distance via le navigateur",
-    "port": "Port",
-    "status": "Statut",
-    "autoStart": "Démarrage auto",
-    "autoStartHint": "Démarrer le service Web au lancement de Codeg",
     "running": "En cours",
     "stopped": "Arrêté",
     "processing": "Traitement...",
-    "start": "Démarrer",
-    "stop": "Arrêter",
     "startFailed": "Échec du démarrage",
     "stopFailed": "Échec de l'arrêt",
-    "saveConfigFailed": "Échec de l'enregistrement des paramètres du service Web",
-    "open": "Ouvrir",
-    "hide": "Masquer",
-    "show": "Afficher",
-    "copy": "Copier",
-    "qrcode": "Code QR",
-    "qrcodeTitle": "Scanner pour ouvrir",
-    "qrcodeHint": "Scannez avec votre téléphone pour ouvrir Codeg dans un navigateur",
-    "addressLabel": "Adresse d'accès",
-    "tokenLabel": "Token d'accès",
-    "tokenHint": "Entrez ce token lors du premier accès au client Web",
-    "tokenPlaceholder": "Laisser vide pour générer automatiquement",
-    "regenerate": "Régénérer",
-    "stalePortOccupiedTitle": "Le port {port} est utilisé par un autre processus",
-    "stalePortUnknownTitle": "L'état du port {port} est indéterminé",
-    "stalePortHint": "Codeg ne peut pas s'attacher tant que le port n'est pas libéré. Changez de port ci-dessus, ou fermez le processus qui le retient.",
     "errors": {
-      "alreadyRunning": "Le service Web est déjà en cours d'exécution",
+      "alreadyRunning": "L'accès direct est déjà en cours d'exécution",
       "invalidAddress": "Format d'hôte ou de port non valide",
       "portInUse": "Le port {port} est déjà utilisé. Fermez le processus qui l'utilise ou choisissez un autre port.",
       "permissionDenied": "Permission refusée. Utilisez un port supérieur à 1024 ou exécutez avec des privilèges plus élevés.",
       "addressUnavailable": "Cette adresse n'est pas disponible sur cette machine",
       "bindFailed": "Échec de la liaison à l'adresse"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "Accès à distance",
+    "listSeparator": ", ",
+    "manageOnComputer": {
+      "title": "À gérer sur l’ordinateur",
+      "embedded": "Vous accédez à ce Codeg via un relais. Pour activer ou désactiver les méthodes d’accès, ou pour associer ou retirer des appareils, ouvrez Codeg directement plutôt que via un relais : sur l’ordinateur où il tourne, ou par l’accès direct.",
+      "elsewhere": "Cette fenêtre est connectée à un autre hôte. Gérez son accès à distance sur cet hôte."
     },
-    "bindHost": "Écouter sur",
-    "bindHostAll": "Toutes les interfaces (0.0.0.0)",
-    "bindHostLocal": "Cet ordinateur uniquement (127.0.0.1)",
-    "bindHostAllHint": "Les appareils de votre réseau local peuvent accéder au service avec le jeton d’accès.",
-    "bindHostLocalHint": "Seul cet ordinateur peut accéder au service — par exemple derrière un proxy inverse ou Tailscale Serve."
+    "dialogs": {
+      "cancel": "Annuler",
+      "rename": {
+        "deviceTitle": "Renommer l’appareil",
+        "relayTitle": "Renommer le relais",
+        "label": "Nom",
+        "save": "Enregistrer",
+        "description": "Le nom n’est utilisé que sur cet ordinateur."
+      },
+      "removeDevice": {
+        "title": "Retirer « {name} » ?",
+        "description": "Il est déconnecté immédiatement et devra être associé à nouveau par code QR pour revenir.",
+        "confirm": "Retirer"
+      },
+      "removeRelay": {
+        "title": "Supprimer le relais « {name} » ?",
+        "description": "Les appareils ne se connectent plus par son intermédiaire ; ceux qui peuvent utiliser un autre relais continuent de fonctionner.",
+        "confirm": "Supprimer"
+      },
+      "rotateToken": {
+        "title": "Régénérer le jeton d’accès ?",
+        "confirm": "Régénérer",
+        "body": "L’ancien jeton cesse de fonctionner immédiatement ; ajoutez les nouveaux appareils avec le nouveau. Les appareils déjà ajoutés ne sont pas concernés — pour en exclure un, retirez-le dans Appareils."
+      },
+      "removeDirectDevice": {
+        "title": "Retirer « {name} » ?",
+        "description": "Il est déconnecté immédiatement et devra saisir à nouveau le jeton d’accès pour revenir.",
+        "confirm": "Retirer"
+      },
+      "removeAllDirect": {
+        "title": "Retirer tous les appareils en accès direct ?",
+        "description": "Ces navigateurs sont déconnectés immédiatement et devront saisir à nouveau le jeton d’accès pour revenir. Les appareils associés par code QR ne sont pas concernés.",
+        "confirm": "Tout retirer"
+      }
+    },
+    "errors": {
+      "generic": "Une erreur s’est produite : {message}"
+    },
+    "relay": {
+      "linkState": {
+        "off": "Désactivé",
+        "connecting": "Connexion…",
+        "online": "En ligne",
+        "draining": "Arrêt du relais, basculement…"
+      },
+      "linkError": {
+        "srn_signed_out": "Connexion à SpaceRing requise",
+        "srn_needs_scope": "SpaceRing doit être autorisé à nouveau pour utiliser le relais",
+        "srn_host_removed": "Cet ordinateur a été retiré dans la console SpaceRing ; désactivez puis réactivez pour l’enregistrer à nouveau",
+        "srn_host_limit": "Votre forfait SpaceRing n’a plus de place pour un autre ordinateur",
+        "srn_host_taken": "Cet ordinateur est enregistré sur un autre compte SpaceRing",
+        "key_rejected": "Clé d’accès refusée ; collez à nouveau le lien du relais",
+        "not_a_relay": "Pas un codeg-relay, ou une version incompatible",
+        "unreachable": "Relais injoignable ; nouvelle tentative…",
+        "other": "Problème de connexion ; nouvelle tentative…",
+        "identity_unavailable": "Impossible de lire l’identité de relais de cet ordinateur (trousseau verrouillé ?) ; nouvelle tentative…"
+      },
+      "own": {
+        "problems": {
+          "invalid_link": "Ce n’est pas un lien de relais. Collez le lien complet affiché par le relais au démarrage (avec #key=…).",
+          "not_https": "Un relais auto-hébergé doit utiliser une adresse https://.",
+          "unreachable": "Impossible de joindre cette adresse. Vérifiez que le relais tourne et qu’il est joignable depuis cet ordinateur.",
+          "certificate": "Le certificat du relais n’est pas approuvé. Un relais auto-hébergé a besoin d’un certificat approuvé par les navigateurs.",
+          "not_a_relay": "Cette adresse n’est pas un codeg-relay.",
+          "unsupported_version": "Ce relais utilise une version de protocole que ce Codeg ne prend pas en charge. Mettez à jour le relais ou Codeg.",
+          "no_access_key_mode": "Ce relais n’accepte pas les clés d’accès : il ne peut donc pas être ajouté comme relais auto-hébergé.",
+          "key_rejected": "Le relais a refusé la clé d’accès. Copiez à nouveau le lien qu’il a affiché.",
+          "duplicate": "Ce relais a déjà été ajouté.",
+          "too_many": "Vous pouvez ajouter au plus {max} relais auto-hébergés."
+        },
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "pasteLabel": "Collez le lien du relais",
+        "check": "Vérifier et ajouter",
+        "checking": "Vérification : est-ce un codeg-relay, sa version de protocole, la clé d’accès…",
+        "deployLink": "Pas encore de relais ? Déployez-en un avec une seule commande Docker →",
+        "cancel": "Annuler",
+        "rename": "Renommer",
+        "remove": "Supprimer",
+        "switchLabel": "Utiliser {name}",
+        "added": "{name} ajouté",
+        "badge": "Auto-hébergé",
+        "menu": "Plus d’options pour {name}",
+        "add": "Ajouter",
+        "addTitle": "Ajouter un relais auto-hébergé",
+        "linkHint": "Collez le lien affiché par le relais à son premier démarrage."
+      },
+      "hosted": {
+        "shortName": "Relais SpaceRing",
+        "recommended": "Recommandé",
+        "switchLabel": "Relais SpaceRing",
+        "needsScope": "Connecté en tant que {name}, mais pas encore autorisé à utiliser le relais",
+        "needsScopeAnonymous": "Connecté, mais pas encore autorisé à utiliser le relais",
+        "reauthorize": "Autoriser à nouveau",
+        "off": "Désactivé",
+        "tierFree": "Gratuit",
+        "tierPaid": "Payant",
+        "name": "Relais SpaceRing",
+        "unavailable": "Impossible de lire l’état du relais.",
+        "signInToUse": "Connectez-vous à SpaceRing pour l’utiliser",
+        "signingIn": "Terminez la connexion dans le navigateur",
+        "signInAndTurnOn": "Se connecter et activer",
+        "signInExpired": "Connexion plus valide",
+        "signInAgain": "Se reconnecter",
+        "limits": "Jusqu’à {hosts, plural, one {# ordinateur} other {# ordinateurs}}, {devices, plural, one {# appareil} other {# appareils}} chacun",
+        "account": "Compte",
+        "manageAccount": "Gérer dans Système",
+        "details": "Réglages du relais SpaceRing"
+      },
+      "region": {
+        "label": "Région",
+        "selectLabel": "Région SpaceRing",
+        "placeholder": "Choisir une région",
+        "rtt": "{ms} ms",
+        "unreachable": "Injoignable",
+        "retiring": "Bientôt retirée",
+        "refresh": "Actualiser",
+        "status": {
+          "switching": "Passage à {name}…",
+          "switchFailed": "Changement impossible ; toujours sur {name}",
+          "switchFailedTo": "Impossible de passer à {name}",
+          "retired": "{name} sera bientôt hors service. Choisissez une autre région.",
+          "missing": "La région sélectionnée n’est plus en service. Choisissez une autre région.",
+          "refreshFailed": "Impossible d’obtenir la dernière liste des régions ; la liste enregistrée est utilisée."
+        },
+        "dialogTitle": "Choisir une région",
+        "dialogDescription": "Choisissez une région proche de vous et de vos appareils. Vous pouvez la changer à tout moment ; les appareils associés suivent automatiquement.",
+        "dialogLatencyNote": "La latence est mesurée de cet ordinateur vers chaque région.",
+        "measuring": "Mesure de la latence…",
+        "recommended": "Recommandée",
+        "empty": "Aucune région n’est disponible pour le moment. Réessayez plus tard.",
+        "confirm": "Activer",
+        "hint": "Choisissez-en une proche de vous et de vos appareils ; les appareils appairés suivent si vous la changez",
+        "refreshHint": "Mesurer de nouveau la latence de cet ordinateur vers chaque région"
+      },
+      "commandError": {
+        "srn_signed_out": "Connectez-vous d’abord à SpaceRing.",
+        "srn_needs_scope": "SpaceRing doit être autorisé à nouveau pour utiliser le relais.",
+        "srn_host_removed": "Cet ordinateur a été retiré dans la console SpaceRing.",
+        "srn_host_limit": "Votre forfait SpaceRing n’a plus de place pour un autre ordinateur.",
+        "srn_host_taken": "Cet ordinateur est enregistré sur un autre compte SpaceRing.",
+        "key_rejected": "Clé d’accès refusée ; collez à nouveau le lien du relais.",
+        "not_a_relay": "Pas un codeg-relay, ou une version incompatible.",
+        "unreachable": "Impossible de joindre le relais. Vérifiez le réseau et réessayez.",
+        "other": "Le relais n’a pas pu le faire pour le moment. Réessayez.",
+        "srn_region_unknown": "Cette région SpaceRing n’est plus proposée. Choisissez-en une autre.",
+        "srn_region_retired": "Cette région SpaceRing va être retirée et ne peut plus être choisie. Choisissez-en une autre.",
+        "relay_unavailable": "L’accès par relais démarre encore. Réessayez dans un instant.",
+        "shared_token_required": "Ce navigateur est connecté en tant qu’un des appareils, il ne peut donc pas changer qui peut se connecter. Il faut pour cela le jeton d’accès lui-même, ou Codeg sur l’ordinateur où il tourne.",
+        "not_found": "Cela n’existe plus ; c’était peut-être tout juste retiré ailleurs.",
+        "identity_unavailable": "Impossible de lire l’identité de relais de cet ordinateur (trousseau verrouillé ?). Déverrouillez-le et réessayez."
+      },
+      "enableError": {
+        "srn_signed_out": "Impossible d’activer le relais SpaceRing : connectez-vous d’abord à SpaceRing.",
+        "srn_needs_scope": "Impossible d’activer le relais SpaceRing : SpaceRing doit être autorisé à nouveau pour utiliser le relais.",
+        "srn_host_removed": "Impossible d’activer le relais SpaceRing : cet ordinateur a été retiré dans la console SpaceRing.",
+        "srn_host_limit": "Impossible d’activer le relais SpaceRing : votre forfait n’a plus de place pour un autre ordinateur.",
+        "srn_host_taken": "Impossible d’activer le relais SpaceRing : cet ordinateur est enregistré sur un autre compte SpaceRing.",
+        "key_rejected": "Impossible d’activer le relais SpaceRing : le relais a refusé la clé de cet ordinateur.",
+        "not_a_relay": "Impossible d’activer le relais SpaceRing : la version du relais n’est pas compatible.",
+        "unreachable": "Impossible d’activer le relais SpaceRing : SpaceRing est injoignable. Vérifiez le réseau et réessayez.",
+        "other": "Impossible d’activer le relais SpaceRing. Réessayez dans un instant.",
+        "identity_unavailable": "Impossible d’activer le relais SpaceRing : l’identité de relais de cet ordinateur est illisible (trousseau verrouillé ?)."
+      }
+    },
+    "advanced": {
+      "title": "Avancé",
+      "identity": "Identité d’accès à distance",
+      "reset": "Réinitialiser l’identité",
+      "resetTitle": "Réinitialiser l’identité d’accès à distance ?",
+      "resetDescription": "Tous les appareils associés par code QR sont déconnectés et devront être associés à nouveau. L’accès direct n’est pas concerné.",
+      "resetConfirm": "Réinitialiser",
+      "resetDone": "Identité d’accès à distance réinitialisée",
+      "identityHint": "Les appareils appairés reconnaissent cet ordinateur grâce à elle. Réinitialisez-la si vous la pensez compromise ; tous les appareils appairés par QR code devront être appairés de nouveau."
+    },
+    "direct": {
+      "title": "Accès direct",
+      "switchLabel": "Accès direct",
+      "viaThis": "Vous l’utilisez en ce moment",
+      "tokenLabel": "Jeton d’accès",
+      "copyToken": "Copier le jeton d’accès",
+      "listen": "Écoute sur",
+      "listenServerHint": "Défini par les paramètres de démarrage du serveur (CODEG_PORT / CODEG_HOST).",
+      "saveConfigFailed": "Impossible d’enregistrer les paramètres de l’accès direct",
+      "stopFailed": "Impossible de désactiver l’accès direct",
+      "confirmTitle": "Ouvrir Codeg au réseau local ?",
+      "confirmDescription": "L’accès direct écoutera sur {address}. Tout appareil du même réseau pourra accéder à Codeg avec le jeton d’accès, y compris ses terminaux et ses agents.",
+      "confirmStart": "Activer",
+      "cancel": "Annuler",
+      "copy": "Copier",
+      "open": "Ouvrir",
+      "hide": "Masquer",
+      "show": "Afficher",
+      "regenerate": "Régénérer",
+      "tokenPlaceholder": "Laisser vide pour générer automatiquement",
+      "port": "Port",
+      "stalePortOccupiedTitle": "Le port {port} est utilisé par un autre processus",
+      "stalePortUnknownTitle": "L'état du port {port} est indéterminé",
+      "bindHost": "Écouter sur",
+      "bindHostAll": "Toutes les interfaces (0.0.0.0)",
+      "bindHostLocal": "Cet ordinateur uniquement (127.0.0.1)",
+      "bindHostAllHint": "Les appareils de votre réseau local peuvent accéder au service avec le jeton d’accès.",
+      "bindHostLocalHint": "Seul cet ordinateur peut accéder au service — par exemple derrière un proxy inverse ou Tailscale Serve.",
+      "tokenOnComputer": "Consultez le jeton d’accès sur cet ordinateur",
+      "onLine": "Activé",
+      "offLine": "Désactivé · Ouvrez-le dans un navigateur sur le même réseau ou sous votre propre domaine, et entrez avec le jeton d’accès",
+      "details": "Réglages de l’accès direct",
+      "addressSwitch": "Choisir l’adresse affichée",
+      "addressSwitchHint": "Change seulement l’adresse affichée et ouverte ici ; toutes les adresses fonctionnent.",
+      "regenerateHint": "Régénérer (l’ancien jeton cesse aussitôt de fonctionner)",
+      "portDefault": "Par défaut : {port}",
+      "tokenHint": "Un nouveau navigateur entre une fois avec lui, puis passe à son propre jeton d’appareil",
+      "lockedWhileRunning": "Désactivez l’accès direct pour le modifier",
+      "stalePortHint": "Codeg ne peut pas l’utiliser tant qu’il n’est pas libre : choisissez un autre port ou arrêtez le processus qui l’occupe"
+    },
+    "devices": {
+      "title": "Appareils",
+      "autoRemove": "Les appareils inutilisés depuis 90 jours sont retirés automatiquement (seul compte le temps où cet ordinateur est allumé).",
+      "paired": {
+        "onlyVia": "Uniquement via {relays} : au-delà de la limite d’appareils de {excluded}",
+        "noRelayRoom": "Au-delà de la limite d’appareils de {excluded} ; connexion impossible pour l’instant"
+      },
+      "online": "En ligne",
+      "onlineVia": "En ligne · via {relay}",
+      "lastOnline": "Dernière connexion {time}",
+      "neverConnected": "Jamais connecté",
+      "rename": "Renommer",
+      "remove": "Retirer",
+      "lastUsed": "Dernière utilisation {time}",
+      "neverUsed": "Pas encore utilisé",
+      "addedAt": "Ajouté le {date}",
+      "current": "Cet appareil",
+      "selfRemoved": "Ce navigateur a aussi été retiré. Saisissez à nouveau le jeton d’accès pour continuer à l’utiliser.",
+      "full": "La liste est pleine ({max} navigateurs). Un nouveau navigateur peut toujours entrer avec le jeton d'accès, mais il n'est ni listé ni supprimable à part tant que vous n'en retirez pas ici.",
+      "refusedFull": "Impossible d'ajouter ce navigateur : {max} navigateurs au maximum. Retirez-en quelques-uns ci-dessous, puis rechargez cette page.",
+      "refusedRoomNow": "Il y a de la place maintenant. Rechargez cette page pour ajouter ce navigateur.",
+      "directUnavailable": "Impossible de lire les appareils en accès direct.",
+      "directBadge": "Accès direct",
+      "description": "Téléphones et navigateurs qui peuvent joindre cet ordinateur.",
+      "count": "{total} · {online} en ligne",
+      "add": "Ajouter un appareil",
+      "empty": "Aucun appareil pour l’instant",
+      "emptyHint": "Dès qu’un téléphone scanne le code et que vous confirmez sur cet ordinateur, il apparaît ici.",
+      "emptyOffHint": "Activez d’abord un mode de connexion ci-dessus.",
+      "onlineDirect": "En ligne · accès direct",
+      "viaRelayBadge": "Appairé par QR",
+      "pushBadge": "Notifications",
+      "menu": "Plus d’options pour {name}",
+      "removeAllDirect": "Retirer tous les navigateurs en accès direct",
+      "loading": "Chargement des appareils…",
+      "relayUnavailable": "Impossible de lire les appareils appairés par QR."
+    },
+    "description": "Utilisez le Codeg de cet ordinateur depuis votre téléphone ou un autre ordinateur.",
+    "expand": "Développer",
+    "collapse": "Réduire",
+    "methods": {
+      "title": "Modes de connexion",
+      "description": "Vous pouvez en activer plusieurs ; les appareils choisissent celui qui parvient à se connecter.",
+      "addOwnHint": "Tourne sur votre propre serveur : les données ne passent que par vos machines ({count}/{max})"
+    },
+    "status": {
+      "label": "État de l’accès à distance",
+      "add": "Ajouter un appareil",
+      "offTitle": "L’accès à distance n’est pas encore activé",
+      "offDescription": "Activez-le pour continuer à utiliser le Codeg de cet ordinateur depuis votre téléphone ou un autre ordinateur. Le relais SpaceRing est recommandé : il fonctionne sur tout réseau, est chiffré de bout en bout et n’exige aucun port ouvert.",
+      "turnOnSrn": "Activer avec le relais SpaceRing",
+      "useDirect": "Utiliser l’accès direct",
+      "turnOnSrnShort": "Activer le relais SpaceRing",
+      "inUse": "{count, plural, one {# appareil utilisé} other {# appareils utilisés}}",
+      "noneInUse": "Aucun appareil utilisé pour l’instant",
+      "noneAdded": "Aucun appareil pour l’instant",
+      "anyNetworkTitle": "Accessible depuis n’importe quel réseau",
+      "via": "Via {methods}",
+      "viaSrnRegion": "relais SpaceRing ({region})",
+      "directOnlyTitle": "Accessible uniquement par l’accès direct",
+      "directOnly": "Hors de ce réseau (sans domaine à vous), il est injoignable",
+      "unreachableTitle": "Les autres appareils ne peuvent pas joindre cet ordinateur pour l’instant",
+      "connecting": "Les relais activés ne sont pas encore connectés",
+      "issue": {
+        "signInTitle": "Le relais SpaceRing demande de vous reconnecter",
+        "signIn": "La connexion SpaceRing n’est plus valide : les appareils qui passent par lui ne peuvent pas se connecter",
+        "scopeTitle": "Le relais SpaceRing doit être autorisé de nouveau",
+        "scope": "La connexion n’inclut pas encore le relais : les appareils qui passent par lui ne peuvent pas se connecter",
+        "regionTitle": "Le relais SpaceRing a besoin d’une autre région",
+        "stoppedTitle": "Le relais SpaceRing s’est arrêté"
+      },
+      "signInAgain": "Se reconnecter",
+      "reauthorize": "Autoriser de nouveau",
+      "chooseRegion": "Choisir une région",
+      "openConsole": "Ouvrir la console SpaceRing",
+      "clockSkew": "L’horloge de cet ordinateur a environ {minutes} min d’écart avec celle de SpaceRing ; l’association et la connexion peuvent échouer. Activez l’heure automatique dans les réglages du système."
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "Ajouter un appareil",
+      "description": "Scannez avec votre téléphone, ou ouvrez-le dans le navigateur d’un autre ordinateur, pour utiliser le Codeg de cet ordinateur sur cet appareil.",
+      "tabRelay": "N’importe quel réseau · Scanner pour associer",
+      "tabDirect": "Accès direct",
+      "loading": "Chargement…",
+      "relayUnavailable": "Impossible de lire l’état du relais.",
+      "openSettings": "Ouvrir les paramètres",
+      "generating": "Création du code QR…",
+      "pairingFailed": "Impossible de créer un code d’association : {message}",
+      "retry": "Réessayer",
+      "expired": "Code QR expiré",
+      "regenerate": "Régénérer",
+      "copyLink": "Copier le lien",
+      "copied": "Copié",
+      "address": "Adresse",
+      "copyAddress": "Copier l’adresse",
+      "copyToken": "Copier le jeton d’accès",
+      "directLoopback": "L’accès direct n’écoute que sur cet ordinateur ({address}) : les autres appareils ne peuvent donc pas le joindre. Dans les paramètres, changez l’adresse d’écoute pour toutes les interfaces réseau.",
+      "tokenOnComputer": "Consultez le jeton d’accès sur cet ordinateur",
+      "relayOffTitle": "L’accès par relais est désactivé",
+      "relayOffDetail": "Activez SpaceRing ou un relais auto-hébergé dans les paramètres pour ajouter des appareils depuis n’importe quel réseau.",
+      "relayNoneOnlineTitle": "Aucun relais en ligne pour l’instant",
+      "relayNoneOnlineDetail": "Les relais activés ne sont pas encore connectés. Le code QR s’affichera ici dès que l’un d’eux le sera.",
+      "relaySteps": {
+        "scan": {
+          "title": "Scannez le code QR",
+          "detail": "Avec l’appareil photo du téléphone ; Codeg s’ouvre dans le navigateur"
+        },
+        "verify": {
+          "title": "Vérifiez les chiffres",
+          "detail": "Quand les deux affichent les mêmes 6 chiffres, cliquez sur Autoriser ici"
+        },
+        "done": {
+          "title": "Terminé",
+          "detail": "La prochaine fois, ouvrez-le directement sur le téléphone, sans scanner"
+        }
+      },
+      "waiting": "En attente du scan…",
+      "renewsIn": "Nouveau code dans {time}",
+      "disconnected": "Connexion au relais interrompue, code QR expiré",
+      "relayChooser": "Relais par lequel le code QR s’ouvre",
+      "via": "Via {relay}",
+      "directOffTitle": "L’accès direct est désactivé",
+      "directOffDetail": "Une fois activé, les appareils du même réseau peuvent ouvrir le Codeg de cet ordinateur dans un navigateur.",
+      "turnOn": "Activer",
+      "confirmStartTitle": "Ouvrir Codeg au réseau local ?",
+      "confirmStartDescription": "L’accès direct écoutera sur {address}. Tout appareil du même réseau pourra accéder à Codeg avec le jeton d’accès, y compris à ses terminaux et agents.",
+      "cancel": "Annuler",
+      "directSteps": {
+        "network": {
+          "title": "Rejoignez le même réseau",
+          "detail": "Le même Wi-Fi que cet ordinateur, ou un accès à votre propre domaine"
+        },
+        "open": {
+          "title": "Scannez pour ouvrir",
+          "detail": "Ouvrez <code>{address}</code> dans le navigateur du téléphone"
+        },
+        "token": {
+          "title": "Saisissez le jeton d’accès",
+          "detail": "Uniquement la première fois"
+        }
+      },
+      "addedTitle": "{device} ajouté",
+      "addedDescription": "La prochaine fois, ouvrez-le directement sur le téléphone (astuce : « Ajouter à l’écran d’accueil » dans le navigateur). Vous pouvez le retirer à tout moment dans Paramètres → Accès à distance → Appareils.",
+      "addAnother": "En ajouter un autre",
+      "finish": "Terminé",
+      "qrPairingLabel": "Code QR pour associer un appareil",
+      "qrAddressLabel": "Code QR de l’adresse d’accès direct",
+      "needsAccessToken": "une confirmation avec le jeton d’accès est nécessaire"
+    },
+    "approval": {
+      "title": "Ajouter cet appareil ?",
+      "description": "Une fois autorisé, cet appareil peut utiliser Codeg comme si vous étiez devant cet ordinateur (lire et modifier le code, exécuter des agents). Si ce n’est pas vous, cliquez sur Refuser.",
+      "checkCode": "Vérifiez les chiffres affichés sur le téléphone",
+      "noCapacity": "Les relais n’ont plus de place pour un autre appareil : il ne peut donc pas être autorisé maintenant. Retirez dans Appareils un appareil que vous n’utilisez plus, puis scannez à nouveau.",
+      "manageDevices": "Gérer les appareils",
+      "autoDeny": "Refus automatique dans {time}",
+      "queued": "{count, plural, one {# autre demande} other {# autres demandes}}",
+      "deny": "Refuser",
+      "allow": "Autoriser",
+      "decideFailed": "Impossible d’envoyer la réponse : {message}",
+      "via": "Via {relay}",
+      "matchHint": "Cliquez sur Autoriser seulement s’ils sont identiques",
+      "fullControl": "Cet appareil pourra contrôler entièrement cet ordinateur. Le retirer plus tard ne fait que lui couper l’accès ; cela n’annule pas les modifications qu’il a déjà faites.",
+      "answerFailed": "Votre réponse n’a pas pu être transmise. Réessayez."
+    },
+    "srnSignOut": {
+      "title": "Se déconnecter de SpaceRing ?",
+      "description": "Le relais SpaceRing est activé sur cet ordinateur. Une fois déconnecté, les appareils reliés via SpaceRing seront coupés et ne pourront plus se reconnecter tant que vous ne vous reconnecterez pas.",
+      "confirm": "Se déconnecter",
+      "cancel": "Annuler"
+    },
+    "sharedToken": {
+      "title": "Saisissez le jeton d’accès pour confirmer cette action",
+      "description": "Ce navigateur a été ajouté comme appareil via l’accès direct, et un appareil ne peut pas gérer l’accès à distance lui-même. Saisissez le jeton d’accès de ce Codeg pour confirmer. Il ne sert qu’à cette action et n’est pas enregistré.",
+      "label": "Jeton d’accès",
+      "confirm": "Confirmer",
+      "cancel": "Annuler",
+      "wrongToken": "Ce jeton d’accès n’a pas été accepté. Vérifiez-le et réessayez.",
+      "notSharedToken": "C’est le jeton d’un appareil, pas le jeton d’accès de ce Codeg."
+    }
   },
   "DirectoryBrowser": {
     "title": "Parcourir le répertoire",
@@ -5771,7 +6190,39 @@
     "goToLogin": "Aller à la connexion",
     "versionChangedTitle": "Le serveur exécute désormais Codeg {version}",
     "versionChangedDescription": "Cette page est encore en version {version}. Rechargez-la pour utiliser la version du serveur.",
-    "reloadPage": "Recharger"
+    "reloadPage": "Recharger",
+    "relayRefusedTitle": "Connexion refusée",
+    "relayRefusedDescription": "Codeg sur l’ordinateur a refusé cet appareil. Rechargez pour vous reconnecter ; s’il refuse toujours, connectez de nouveau cet appareil depuis l’ordinateur."
+  },
+  "RelayApp": {
+    "uploadTooLarge": "Les fichiers de plus de 512 Mo ne peuvent pas être envoyés via l’accès par relais."
+  },
+  "RelayPushSettings": {
+    "title": "Notifications push sur cet appareil",
+    "description": "Recevez des notifications sur cet appareil même quand cette page est fermée. Tant que le push est activé, les événements qu’il prend en charge ne sont signalés que par push, et non par les notifications de cette page.",
+    "loadFailed": "Impossible de lire l’état du push : {error}",
+    "enableFailed": "Impossible d’activer le push",
+    "disableFailed": "Impossible de désactiver le push",
+    "saveFailed": "Impossible d’enregistrer les paramètres du push",
+    "permissionDenied": "Les notifications sont bloquées pour cette page. Autorisez-les dans les paramètres du navigateur, puis réessayez.",
+    "permissionDismissed": "L’autorisation de notification n’a pas été accordée.",
+    "noServiceWorker": "Cette page n’a pas de service worker pour recevoir les notifications push. Rechargez-la et réessayez.",
+    "eventsTitle": "Événements à envoyer",
+    "eventsHint": "Les événements d’agent pour lesquels cet appareil est notifié.",
+    "hideContent": "Masquer le contenu des notifications",
+    "hideContentHint": "Les notifications indiquent ce qui s’est passé, sans le titre de la conversation ni l’agent.",
+    "testTitle": "Test du push",
+    "testHint": "Envoie maintenant une notification à cet appareil pour vérifier que le push passe.",
+    "sendTest": "Envoyer un push de test",
+    "testOk": "Envoyé ; le service push l’a accepté.",
+    "testFailed": "Non envoyé : {reason}",
+    "statusOnly": "le service push a répondu {status}",
+    "networkError": "le service push est injoignable",
+    "lastFailure": "Dernier échec du push : {time} · {reason}",
+    "expired": "L’abonnement a expiré. Réactivez le push.",
+    "limitations": "iOS nécessite la version 16.4 ou ultérieure, et cette page doit d’abord être ajoutée à l’écran d’accueil. Chrome reçoit le push via FCM, que l’ordinateur doit pouvoir joindre ; sur les réseaux de Chine continentale, ce n’est généralement pas le cas.",
+    "homeScreenRequired": "Sur iPhone et iPad, le push ne fonctionne qu’une fois cette page sur l’écran d’accueil : touchez Partager, choisissez « Sur l’écran d’accueil », puis ouvrez Codeg depuis celui-ci (iOS 16.4 ou ultérieur).",
+    "unsupported": "Ce navigateur ne peut pas recevoir de notifications push."
   },
   "LiveFeedback": {
     "placeholder": "Envoyez une note à {agent} pendant qu'il travaille…",
@@ -7642,7 +8093,8 @@
     "autoWebhook": "Analyser sur événement webhook",
     "autoWebhookHint": "Analyse dès que la forge signale qu'un issue ou une pull request a changé.",
     "autoWebhookUrl": "URL de payload",
-    "autoWebhookUrlUnavailable": "L'application de bureau ne reçoit les webhooks que lorsque son service web tourne — démarrez-le dans Réglages → Service web.",
+    "autoWebhookUrlUnavailable": "L'application de bureau ne reçoit les webhooks que lorsque l'accès direct est activé — activez-le dans Paramètres → Accès à distance.",
+    "autoWebhookUrlRelay": "Ouverte via l’accès par relais, cette page ne peut pas indiquer d’adresse à laquelle une plateforme de code pourrait livrer des webhooks. Copiez-la depuis Codeg sur l’ordinateur lui-même.",
     "autoWebhookSecret": "Secret",
     "autoWebhookSecretPending": "Un secret est généré à l'enregistrement.",
     "autoWebhookShowSecret": "Afficher le secret",
@@ -13665,12 +14117,77 @@
       "invalidCallback": "La connexion est revenue incomplète. Recommencez.",
       "sessionUnreadable": "Ce serveur n'a pas pu lire votre connexion. Reconnectez-vous.",
       "keyUnavailable": "Le serveur n'a pas pu ouvrir sa clé de connexion.",
-      "storage": "La base de données du serveur n'a pas répondu."
+      "storage": "La base de données du serveur n'a pas répondu.",
+      "signInOnComputer": "Connectez-vous à SRN sur l’ordinateur où tourne ce Codeg."
     },
     "errorsPlain": {
       "rateLimited": "SRN a demandé à Codeg d'attendre avant de réessayer.",
       "server": "SRN a répondu par une erreur."
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "Compte SpaceRing",
+    "loading": "Lecture de la connexion…",
+    "unreadable": "La connexion enregistrée est illisible",
+    "signedOutText": "Connectez-vous pour que cet ordinateur puisse utiliser les services de SpaceRing.",
+    "srn": "SRN {srn}",
+    "online": {
+      "confirmed": "Confirmé en ligne",
+      "unconfirmed": "Non confirmé en ligne ({reason}) ; toujours connecté",
+      "unconfirmedPlain": "Non confirmé en ligne ; toujours connecté",
+      "checking": "Vérification…"
+    },
+    "pending": {
+      "desktop": {
+        "title": "Terminez la connexion dans votre navigateur",
+        "text": "La page de connexion SpaceRing est ouverte dans votre navigateur ; vous reviendrez ici automatiquement une fois terminé."
+      },
+      "browser": {
+        "title": "Terminez la connexion dans l’onglet SpaceRing",
+        "text": "La page de connexion SpaceRing est ouverte dans un nouvel onglet ; cette page se mettra à jour une fois terminé."
+      },
+      "completing": "Finalisation de la connexion…",
+      "waiting": "En attente"
+    },
+    "features": {
+      "relay": {
+        "title": "Relais hébergé",
+        "text": "Accédez à cet ordinateur depuis votre téléphone sur n’importe quel réseau, sans IP publique ni port ouvert"
+      },
+      "encrypted": {
+        "title": "Chiffré de bout en bout",
+        "text": "La connexion est chiffrée de bout en bout ; le relais ne transmet que du texte chiffré"
+      },
+      "regions": {
+        "title": "Plusieurs régions",
+        "text": "Choisissez la région la plus proche ; vos appareils suivent quand vous en changez"
+      }
+    },
+    "actions": {
+      "signIn": "Se connecter à SpaceRing",
+      "openAgain": "Rouvrir la page de connexion",
+      "cancel": "Annuler",
+      "checkAgain": "Vérifier à nouveau",
+      "signOut": "Se déconnecter",
+      "tryAgain": "Réessayer",
+      "console": "Console SpaceRing",
+      "more": "Actions du compte"
+    },
+    "manageOnComputer": {
+      "title": "Gérez le compte SpaceRing sur l’ordinateur",
+      "text": "La connexion à SpaceRing et la déconnexion ne se font que dans Codeg ouvert directement (sur l’ordinateur où il tourne, ou par l’accès direct), pas via un relais ni une fenêtre distante."
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "Connexion SpaceRing",
+    "working": "Finalisation de la connexion…",
+    "success": "Connecté en tant que {name}",
+    "successHint": "Vous pouvez fermer cet onglet.",
+    "declined": "La connexion a été refusée.",
+    "invalid": "Ce lien de connexion est incomplet ou a déjà été utilisé. Recommencez depuis les Paramètres.",
+    "failed": "La connexion n’a pas pu aboutir.",
+    "backToSettings": "Retour aux paramètres",
+    "needsAccessToken": "Pour terminer la connexion depuis ce navigateur, il faut le jeton d’accès de ce Codeg. Recommencez la connexion depuis les réglages."
   },
   "UsageLimits": {
     "tabLimits": "Limites",
@@ -14568,8 +15085,7 @@
         "usage": "Tapez /codeg-extension-authoring suivi de ce que l'extension doit faire, par exemple /codeg-extension-authoring un élément de la barre d'état qui compte les commandes bloquées aujourd'hui. Dans Codex, utilisez $codeg-extension-authoring. L'agent vérifie son travail avec codeg-cli extension validate et le charge avec codeg-cli extension dev, qui demande que l'Accès en ligne de commande soit activé. Un agent dispose de la compétence dans les conversations commencées après son activation.",
         "nameTaken": "Une compétence à vous nommée codeg-extension-authoring bloque. Renommez-la dans Compétences › Gérées par Codeg pour utiliser celle qui est intégrée."
       }
-    },
-    "W1": {}
+    }
   },
   "Mobile": {
     "tabs": {
@@ -14649,7 +15165,7 @@
       "thisMachine": "Cette machine",
       "current": "Actuelle",
       "addMachine": "Ajouter une autre machine",
-      "addMachineHint": "Disponible au lancement de Relay",
+      "addMachineHint": "Passez d’un ordinateur à l’autre depuis ici",
       "comingSoon": "Bientôt",
       "workbench": "Atelier",
       "extensions": "Extensions",

@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useState,
   useSyncExternalStore,
   type ComponentType,
   type ReactNode,
@@ -40,6 +41,7 @@ import {
 } from "@/components/layout/quick-actions-menu"
 import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
 import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
+import { StatusBarRemoteAccess } from "@/components/layout/status-bar-remote-access"
 import { SrnAccountCard } from "@/components/layout/status-bar-srn"
 import { StatusBarStats } from "@/components/layout/status-bar-stats"
 import { StatusBarTasks } from "@/components/layout/status-bar-tasks"
@@ -48,6 +50,7 @@ import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useHarnessView } from "@/contexts/harness-view-context"
 import { useAutomationsView } from "@/contexts/automations-view-context"
 import { DESKTOP_UI_PATH, goToUi, writeUiModePref } from "@/lib/mobile-ui"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { cn } from "@/lib/utils"
 
 import type { MobilePageRoute } from "../mobile-location"
@@ -211,6 +214,9 @@ export function MobileMeScreen() {
     setFolderDialogOpen(false)
     setCloneOpen(false)
   }, [hidden, setFolderDialogOpen, setCloneOpen])
+  // Through a relay the account is out of reach (the Host refuses its
+  // commands to relayed callers), as the status bar's capsule knows too.
+  const [relayed] = useState(isRelayEmbedded)
   const host = useSyncExternalStore(
     noSubscribe,
     () => window.location.host,
@@ -224,9 +230,11 @@ export function MobileMeScreen() {
     <>
       <MobileTopBar title={t("tabs.me")} />
       <div className="min-h-0 flex-1 overflow-y-auto pb-6">
-        <div className="min-h-[4.375rem] px-4 pt-4">
-          {hidden ? null : <SrnAccountCard />}
-        </div>
+        {relayed ? null : (
+          <div className="min-h-[4.375rem] px-4 pt-4">
+            {hidden ? null : <SrnAccountCard />}
+          </div>
+        )}
 
         <Section title={tMe("machine")}>
           <Row
@@ -304,6 +312,7 @@ export function MobileMeScreen() {
                 <StatusBarUpdate />
                 <CommandDropdown />
                 <StatusBarMcp />
+                <StatusBarRemoteAccess />
                 <StatusBarAlerts />
               </>
             )}

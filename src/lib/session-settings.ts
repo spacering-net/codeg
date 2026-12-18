@@ -114,6 +114,21 @@ function isDefaultValue(value: string): boolean {
   return value.toLowerCase() === "default"
 }
 
+// Whether a select's current value is its baseline, which the trigger leaves
+// out. Beside `default`, a speed select's `off` is its standard speed:
+// codex-acp 2.16 turned Codex's Fast switch into one "Speed" select (Standard
+// `off` / Fast / Ultrafast), which is no longer read as a switch, and the
+// trigger would otherwise end in "Standard" for every Codex session.
+function isBaselineValue(
+  option: SessionConfigOptionInfo,
+  value: string
+): boolean {
+  return (
+    isDefaultValue(value) ||
+    (option.category === "speed" && value.toLowerCase() === "off")
+  )
+}
+
 // Model first, then effort, then mode, then everything else in the agent's own
 // order, then the switches — the trigger reads like "Opus 5.5 / High / Plan".
 // (Short of room, the chip drops in another order — see `FIT_PRIORITY`.)
@@ -191,7 +206,7 @@ function configOptionSetting(
       ? modelEffortRanges(option, effortOption)
       : null,
     summary:
-      isModelConfigOption(option) || !isDefaultValue(currentValue)
+      isModelConfigOption(option) || !isBaselineValue(option, currentValue)
         ? currentLabel
         : null,
   }

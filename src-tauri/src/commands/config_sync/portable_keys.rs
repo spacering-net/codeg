@@ -59,6 +59,9 @@ pub const FORBIDDEN_PREFERENCE_KEYS: &[&str] = &[
     "web_service_token",
     "web_service_auto_start",
     "web_service_host",
+    // Relay access: whether this computer accepts devices through a relay is
+    // decided on the computer itself, never by a snapshot from another one.
+    crate::db::service::relay_service::RELAY_SRN_ENABLED_KEY,
     "github_accounts",
     "chat_event_webhooks",
     "git_settings",

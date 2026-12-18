@@ -219,8 +219,8 @@ export interface KimiManagedConfig {
   maxContextSize?: number
   vertexProject?: string
   vertexLocation?: string
-  /** `[models.<alias>].capabilities`. Absent means kimi allows everything and
-   * advertises no Thinking picker; present means only what it lists is allowed. */
+  /** `[models.<alias>].capabilities`. codeg always declares the input
+   * modalities, and `thinking`/`always_thinking` when reasoning is on. */
   capabilities?: string[]
   supportEfforts?: string[]
   defaultEffort?: string
@@ -293,7 +293,8 @@ export interface KimiDraft {
   vertexProject: string
   vertexLocation: string
   /** Declares a thinking capability, which is the gate on kimi advertising the
-   * composer's Thinking picker at all. Off ⇒ no `capabilities` key is written. */
+   * composer's Thinking picker at all. Off ⇒ only the input modalities are
+   * declared. */
   reasoningEnabled: boolean
   /** `always_thinking` rather than `thinking`: the picker loses its Off row. */
   alwaysThinking: boolean
@@ -700,8 +701,8 @@ export function KimiCodeConfigPanel({
       apiKey: meta.usesApiKey ? draft.apiKey : null,
       model: draft.model,
       maxContextSize: Number.parseInt(draft.maxContext, 10),
-      // Off sends `false` and no levels, so the backend omits `capabilities`
-      // entirely and kimi keeps its permissive default.
+      // Off sends `false` and no levels, so the backend declares only the
+      // input modalities.
       reasoningEnabled: draft.reasoningEnabled,
       alwaysThinking: draft.reasoningEnabled && draft.alwaysThinking,
       supportEfforts: draft.reasoningEnabled ? draft.supportEfforts : [],

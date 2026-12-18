@@ -1,0 +1,30 @@
+[package]
+name = "codeg-relay-proto"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg relay protocol: wire types, tunnel frames, Noise sessions, pairing links, SRN relay tokens"
+
+[dependencies]
+base64 = { workspace = true }
+data-encoding = { workspace = true }
+ed25519-dalek = { workspace = true }
+hkdf = { version = "0.12" }
+idna = { version = "1" }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+snow = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { version = "1" }
+
+[dev-dependencies]
+hex = { version = "0.4" }
+
+[features]
+# `sign_relay_token` / `sign_compact`: lets the relay's and the host's tests
+# mint SpaceRing relay tokens.
+test-utils = []

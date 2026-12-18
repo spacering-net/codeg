@@ -415,6 +415,14 @@ pub struct SessionState {
     /// Kiro has said nothing yet. Backend-internal — not serialized.
     pub kiro_reasoning: Option<crate::acp::types::KiroReasoning>,
 
+    /// TRAE CLI only: whether the session runs its model's max (long-context)
+    /// backend variant, which the composer's Max Mode switch shows and which
+    /// TRAE's `configOptions` do not carry (see
+    /// `acp::connection::TRAE_MAX_MODE_OPTION_ID`). Set by each establishment
+    /// and each switch; cleared whenever the model in force has no such
+    /// variant. Backend-internal — not serialized.
+    pub trae_max_mode: bool,
+
     /// pi only: the session prelude pi-acp reports as `_meta.piAcp.startupInfo`
     /// on `session/new`, held until the matching `agent_message_chunk` arrives
     /// so that chunk can be recognized and dropped instead of rendering as the
@@ -1098,6 +1106,7 @@ impl SessionState {
             grok_model_specs: None,
             grok_catalog_broadcast: None,
             kiro_reasoning: None,
+            trae_max_mode: false,
             pi_startup_banner: None,
             asserted_config_values: BTreeMap::new(),
             agent_chosen_config_values: BTreeMap::new(),

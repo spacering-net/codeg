@@ -184,6 +184,37 @@ fn scan_argv(
     }
 }
 
+/// The script of a command that is exactly `<sh|bash|zsh> -c|-lc <one word>`,
+/// the shell by any path, the script quoted so nothing in it expands. That is
+/// how Codex runs every command, and codex-acp 2.16.1 (#821) sends the whole
+/// form as a command's `rawInput.command` (`/bin/zsh -lc 'cat a; cat b'`),
+/// where 2.16.0 sent the bare script for a single command. `None` for
+/// anything else.
+pub fn shell_wrapper_script(src: &str) -> Option<String> {
+    let tokens = tokenize(src.trim());
+    let [Token::Word {
+        text: shell,
+        quoted: false,
+        expands: false,
+    }, Token::Word {
+        text: flag,
+        quoted: false,
+        expands: false,
+    }, Token::Word {
+        text: script,
+        expands: false,
+        ..
+    }] = tokens.as_slice()
+    else {
+        return None;
+    };
+    let name = shell.rsplit('/').next().unwrap_or(shell);
+    (matches!(name, "sh" | "bash" | "zsh")
+        && matches!(flag.as_str(), "-c" | "-lc")
+        && !script.trim().is_empty())
+    .then(|| script.clone())
+}
+
 // ─── Plain text ─────────────────────────────────────────────────────────
 
 /// A quoted Office path: may contain spaces, never quotes, newlines,
@@ -540,6 +571,9 @@ fn scan_command(
     if !mentions_office_extension(src) {
         return;
     }
+    if let Some(script) = shell_wrapper_script(src) {
+        return scan_command(&script, start_dir, home, out);
+    }
     // `None` = the directory is unknown from here on.
     let mut dir: Option<PathBuf> = start_dir.map(Path::to_path_buf);
     let mut depth: usize = 0;
@@ -848,6 +882,27 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(got, vec![at("out/a.pptx")]);
+    }
+
+    /// codex-acp 2.16.1 (#821) sends the command Codex runs, shell wrapper
+    /// included, as one string.
+    #[test]
+    fn codex_wrapped_command_string_scans_the_script() {
+        for command in [
+            "/bin/zsh -lc 'officecli create out/a.pptx'",
+            r#"/bin/zsh -lc "cd out && officecli create 'a.pptx'""#,
+            "/bin/zsh -lc 'officecli create out/a.pptx'\n",
+        ] {
+            let input = json!({ "command": command, "cwd": root() });
+            let got: Vec<_> =
+                extract_tool_call_paths(Some(&input), None, None, None, Some(&home()))
+                    .into_iter()
+                    .collect();
+            assert_eq!(got, vec![at("out/a.pptx")], "{command}");
+        }
+        // Not exactly one quoted script: read as written.
+        assert_eq!(shell_wrapper_script("/bin/zsh -lc 'a' && b"), None);
+        assert_eq!(shell_wrapper_script(r#"/bin/zsh -lc "echo $HOME""#), None);
     }
 
     #[test]

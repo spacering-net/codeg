@@ -599,7 +599,8 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
         Some("system") => "settings/system",
         // Desktop only, like the page itself: the web nav hides it, so the web
         // `open_settings_window` deliberately has no arm for it.
-        Some("web-service") => "settings/web-service",
+        // `web-service` is the page's name before it became Remote access.
+        Some("remote-access") | Some("web-service") => "settings/remote-access",
         // Anything else lands on Appearance, as an unnamed section does. That
         // includes the MCP, Skills and Skill packs pages (and the Experts,
         // Science and Office tools addresses that led to the last), which moved
@@ -1120,6 +1121,7 @@ pub(crate) fn show_and_focus_window(app: &AppHandle, label: &str) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    crate::secure_input::restore_webview_focus_if_empty(&window);
     // Showing sends no resize, so nothing else would tell WebView2 that this
     // window is on screen again.
     crate::webview_visibility::sync(&window);
@@ -3677,8 +3679,8 @@ mod settings_route_tests {
     /// page must be able to name it and land there. `collaboration` is where
     /// the codeg-mcp tool switches live in full, and it is what the status-bar
     /// codeg-mcp popover links to; `computer-use` is what the Computer use
-    /// popover links to; `web-service` is what the Web service popover links
-    /// to.
+    /// popover links to; `remote-access` is what the Remote access popover
+    /// links to.
     #[test]
     fn every_named_settings_section_resolves_to_its_own_route() {
         for section in [
@@ -3691,7 +3693,7 @@ mod settings_route_tests {
             "version-control",
             "shortcuts",
             "system",
-            "web-service",
+            "remote-access",
         ] {
             assert_eq!(
                 resolve_settings_route(Some(section)),

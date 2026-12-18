@@ -322,6 +322,76 @@ impl PersonalAgentEngine {
                 None => {}
             }
         }
+        // A card asking for a check to run again that nothing can answer now.
+        self.close_moved_on_rechecks(bot).await;
+    }
+
+    /// A void or changed round's card asks the owner to have the work
+    /// checked again — only while it can be: the round is its work's latest
+    /// and the task is in review (or merging, which a failed merge turns
+    /// back into review). Once the task moved on — merged, failed, canceled,
+    /// run again — or a later round replaced it, nothing answers the card:
+    /// it is closed, no longer waiting on the owner.
+    async fn close_moved_on_rechecks(&self, bot: i32) {
+        let Ok(open) = svc::notices_in_state(&self.db.conn, bot, NoticeState::Open).await else {
+            return;
+        };
+        for n in open.into_iter().filter(|n| n.kind == NoticeKind::Acceptance) {
+            let round_id = serde_json::from_str::<Value>(&n.payload)
+                .ok()
+                .and_then(|p| p.get("round_id").and_then(Value::as_i64))
+                .and_then(|v| i32::try_from(v).ok());
+            let Some(round_id) = round_id else {
+                continue;
+            };
+            let Ok(Some(r)) = vsvc::get(&self.db.conn, round_id).await else {
+                continue;
+            };
+            if !matches!(r.state, VerificationState::Void | VerificationState::Changed) {
+                continue;
+            }
+            if self.recheck_still_possible(&r).await != Some(false) {
+                continue;
+            }
+            let closed = svc::move_notice(
+                &self.db.conn,
+                n.id,
+                &[NoticeState::Open],
+                NoticeState::Expired,
+            )
+            .await;
+            if matches!(closed, Ok(true)) {
+                // Its row says so too: no longer waiting, nothing to recheck.
+                self.refresh_acceptance_card(&r).await;
+                self.emit(PersonalAgentChange::Dispatch { id: r.dispatch_id });
+            }
+        }
+    }
+
+    /// Whether void or changed round `r` can still be checked again: the
+    /// latest round of its work, whose task is in review or merging. `None`
+    /// when that could not be read (looked at again next time).
+    async fn recheck_still_possible(&self, r: &round_entity::Model) -> Option<bool> {
+        let rounds = vsvc::rounds_of(&self.db.conn, r.dispatch_id).await.ok()?;
+        if rounds.last().is_some_and(|last| last.id != r.id) {
+            return Some(false);
+        }
+        let d = match svc::get_dispatch(&self.db.conn, r.dispatch_id).await {
+            Ok(Some(d)) => d,
+            Ok(None) => return Some(false),
+            Err(_) => return None,
+        };
+        let Some(tid) = d.work_task_id else {
+            return Some(false);
+        };
+        match crate::db::service::work_task_service::get_model(&self.db.conn, tid).await {
+            Ok(t) => Some(matches!(
+                t.status,
+                WorkTaskStatus::Review | WorkTaskStatus::Merging
+            )),
+            Err(crate::db::error::DbError::NotFound(_)) => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// What a crash may leave of round `r` between two of its writes: a
@@ -2099,6 +2169,10 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
                 )
                 .await
                 .map(|_| ()),
+            // A card closed since asks for nothing.
+            "recheck" if notice.state != NoticeState::Open => {
+                Err("this card no longer applies".into())
+            }
             "recheck" => self.recheck(&r).await,
             _ => Err(format!(
                 "an acceptance card takes revise, accept or recheck, not `{action}`"
@@ -2299,8 +2373,14 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
         let rounds = vsvc::rounds_of(&self.db.conn, d.id).await.unwrap_or_default();
         // A round a later one replaced (checked again) asks nothing more.
         let superseded = rounds.last().is_some_and(|last| last.id != r.id);
+        // A check to run again on a task that moved on (merged, say): no
+        // longer applies.
+        let moved_on = !superseded
+            && matches!(r.state, VerificationState::Void | VerificationState::Changed)
+            && self.recheck_still_possible(r).await == Some(false);
         let state = match r.state {
             _ if superseded => "acted",
+            _ if moved_on => "stale",
             VerificationState::Asked => "open",
             VerificationState::Void | VerificationState::Changed => "changed",
             VerificationState::Stale => "stale",

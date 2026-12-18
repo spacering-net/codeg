@@ -55,7 +55,7 @@
       "version_control": "版本控制",
       "system": "系统",
       "chat_channels": "消息渠道",
-      "web_service": "Web 服务",
+      "remote_access": "远程访问",
       "model_providers": "模型供应商",
       "experts": "专家",
       "science": "科学研究",
@@ -252,7 +252,7 @@
   "SystemSettings": {
     "loading": "加载中...",
     "sectionTitle": "系统管理",
-    "sectionDescription": "管理应用升级、开机自启、网络代理与语言偏好。",
+    "sectionDescription": "管理 SpaceRing 账号、应用升级、开机自启、网络代理与语言偏好。",
     "autostartTitle": "开机自启",
     "autostartDescription": "登录这台电脑后自动启动，无需每次手动打开。",
     "autostartSaveFailed": "开机自启设置保存失败：{message}",
@@ -1264,7 +1264,7 @@
       "suppressUnstableFeaturesWarningAria": "屏蔽 Codex 开发中功能警告",
       "suppressUnstableFeaturesWarningHint": "隐藏 codex 连接时的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱与审批",
-      "sandboxGroupHint": "线程默认值，写入全局 ~/.codex/config.toml，codex CLI 与 IDE 共用。只作用于 codex 自行发起的回合（/goal、/review、/compact），普通对话用输入框的预设。重开会话生效。",
+      "sandboxGroupHint": "线程默认值，写入全局 ~/.codex/config.toml，codex CLI 与 IDE 共用。普通对话用输入框的预设，codex-acp 2.16.1 起其中「Workspace access」与「Auto review」会沿用这里设的额外可写目录和网络访问。重开会话生效。",
       "sandboxShadowedWarning": "config.toml 设置了 default_permissions，codex 会改用该权限配置档并忽略 sandbox_mode。删除 default_permissions 后，下面的选项才会生效。",
       "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 配置档却没有 default_permissions，codex 无法启动。请在下方原始编辑器里设置 default_permissions。",
       "approvalPolicyLabel": "审批策略",
@@ -1287,7 +1287,7 @@
       "sandboxMode_danger-full-access": "完全放开（无沙箱）",
       "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 没有只读沙箱：codeg 会话以可写工作区运行，每一次越权仍交你审批。请升级到 codex-acp 2.0+。codex CLI 与 IDE 始终遵守只读。",
       "sandboxModeHint": "在 Windows 上，未开启 codex 的实验性 Windows 沙箱时，可写工作区会被降级为只读。",
-      "sandboxModeSeedsPresetHint": "同时决定会话的初始审批预设，因此也影响普通对话：只读 →「Read-only」。审批策略为 never 时：完全访问 →「Full access」，可写工作区 →「Auto review」（由模型筛选，只转给你它判定不安全的越权）。其他策略下两者 →「Workspace access」（每次越权都交你审批；codex-acp 2.0 之前为「Auto review」）。未设置 sandbox_mode →「Auto review」。输入框的预设始终优先。",
+      "sandboxModeSeedsPresetHint": "同时决定会话的初始审批预设，因此也影响普通对话：只读 →「Read-only」。审批策略为 never 时：完全访问 →「Full access」，可写工作区 →「Auto review」（由模型筛选，只转给你它判定不安全的越权）。其他策略下两者 →「Workspace access」（每次越权都交你审批；codex-acp 2.0 之前为「Auto review」）。未设置 sandbox_mode →「Auto review」；codex-acp 2.16.1 起改为 codex 为工作区解析出的权限（项目的 .codex/config.toml 也可设置），都没设则「Auto review」。输入框的预设始终优先。",
       "writableRootsLabel": "额外可写目录",
       "writableRootsHint": "每行一个绝对路径，作为工作目录之外的额外可写位置。",
       "sandboxRootsRelativeError": "必须是绝对路径 — codex 会把相对路径解析到 ~/.codex 下：{path}",
@@ -2058,7 +2058,7 @@
     "tokenPlaceholder": "Access Token",
     "connect": "连接",
     "connecting": "连接中...",
-    "helpText": "Token 可在桌面端 设置 → Web 服务 中获取",
+    "helpText": "Token 可在桌面端 设置 → 远程访问 → 直接访问 中获取",
     "invalidToken": "Token 无效，请检查后重试",
     "connectionFailed": "连接失败 (HTTP {status})",
     "networkError": "无法连接到服务器"
@@ -2724,23 +2724,66 @@
         "openSettings": "打开详细设置",
         "refresh": "刷新"
       },
-      "webService": {
-        "title": "Web 服务",
-        "start": "启动 Web 服务",
-        "stop": "停止 Web 服务",
+      "remoteAccess": {
+        "title": "远程访问",
+        "tooltipDevices": "{count} 台设备在用",
+        "tooltipProblem": "有需要处理的问题",
+        "direct": "直接访问",
+        "directServer": "你正在通过它访问",
+        "off": "已关闭",
+        "localOnly": "（仅本机）",
+        "portInUse": "端口 {port} 被占用",
+        "startFailed": "启动失败",
+        "inUse": "正在使用",
+        "viaRelay": "经 {relay}",
+        "browsers": "{count} 个浏览器",
+        "settings": "远程访问设置",
+        "confirmDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
+        "stopFailed": "停止直接访问失败",
         "cancel": "取消",
         "confirmStart": "启动",
         "confirmTitle": "向局域网开放 Codeg？",
-        "confirmDescription": "Web 服务将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
-        "tooltipNetwork": "Web 服务 · 正在监听 {address}（局域网可访问）",
-        "tooltipLocal": "Web 服务 · 正在监听 {address}（仅本机）",
-        "tooltipStopped": "Web 服务 · 已停止",
-        "hintNetwork": "正在监听 {address}。同一网络中的设备可凭访问令牌打开 Codeg。",
-        "hintLocal": "正在监听 {address}。只有本机能访问。",
-        "hintStoppedNetwork": "已停止。启动后将监听 {address}，局域网可访问。",
-        "hintStoppedLocal": "已停止。启动后将监听 {address}，仅本机可访问。",
         "copyAddress": "复制地址",
-        "openSettings": "打开 Web 服务设置"
+        "status": {
+          "anyNetwork": "任何网络都能访问",
+          "directOnly": "只能通过直接访问连接",
+          "unreachable": "其他设备现在无法访问",
+          "off": "远程访问未开启"
+        },
+        "offHint": "开启后可以在手机上看进度、回复智能体、批准权限请求。",
+        "attention": "{name}需要处理",
+        "connecting": "正在连接…",
+        "spaceRing": "SpaceRing",
+        "srnWithRegion": "SpaceRing（{region}）",
+        "srnRelay": "SpaceRing 中继",
+        "relays": "中继",
+        "recommended": "推荐",
+        "problem": {
+          "srnSignedOut": "SpaceRing 未登录，经 SpaceRing 的设备连不上。",
+          "srnScope": "SpaceRing 需要重新授权，经 SpaceRing 的设备连不上。",
+          "relay": "{name}：{reason}",
+          "noRelay": "没有能连上的中继，经中继的设备连不上。",
+          "portInUse": "端口 {port} 被占用，直接访问没有启动。",
+          "startFailed": "直接访问启动失败。"
+        },
+        "fix": {
+          "signInAgain": "重新登录",
+          "reauthorize": "重新授权",
+          "changePort": "换端口",
+          "openSettings": "去设置"
+        },
+        "methods": "连接方式",
+        "thisDevice": "这台设备",
+        "srnSignedOut": "未登录",
+        "srnSignInAgain": "需重新登录",
+        "srnNeedsScope": "需重新授权",
+        "srnHint": "任何网络 · 端到端加密",
+        "directHint": "同一网络或自己的域名下用浏览器打开",
+        "online": "在线",
+        "onlineIn": "在线 · {region}",
+        "signIn": "登录",
+        "addDevice": "添加设备",
+        "enableWithSrn": "用 SpaceRing 中继开启"
       }
     },
     "auxPanel": {
@@ -3591,6 +3634,7 @@
           "sessionLoadUnavailable": "{agent} 无法恢复此会话，它可能已结束或 agent 已停止。可重新加载重试，或开始新会话。",
           "sessionLoadBusy": "这个会话正在别处打开。如果是另一个 {agent} 客户端（桌面应用、CLI 或 IDE 扩展）开着它，先在那边关闭它或退出那个客户端，再重新加载；如果刚从它分叉过，约一分钟后重新加载即可。",
           "sessionLoadProviderMismatch": "这个会话是用另一个模型供应商开始的，与 {agent} 现在使用的不同，而 {agent} 只会在原来的供应商上继续会话。请在 {agent} 设置里切回那个供应商后重新加载，或者开始新会话。（{detail}）",
+          "sessionLoadPermissionsMismatch": "{agent} 无法重新打开这个会话：它保存时的权限与 {agent} 现在提供的任何模式都对不上（例如管理策略后来移除了该模式）。请在 {agent} 设置里选定一个沙箱模式后重新加载，或者开始新会话。",
           "sessionArchived": "原会话已在 {agent} 侧归档，可在终端运行 {command} 找回历史后重载，或直接开始新会话。",
           "turnFailedRefusal": "{agent} 拒绝继续本轮回复，通常意味着后端或网关出错，请检查代理日志。",
           "turnFailedMaxTokens": "{agent} 已达到本轮回复的最大 Token 限制。",
@@ -3783,7 +3827,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> 切换右侧面板，查看本次会话改动的文件与 Git 变更",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> 打开内置终端，<shortcut>{toggleSidebar}</shortcut> 切换侧边栏",
           "customShortcuts": "所有快捷键都可在「设置 → 快捷键」中自定义",
-          "webService": "开启「设置 → Web 服务」后，团队成员可从浏览器接入同一台 codeg",
+          "remoteAccess": "开启「设置 → 远程访问」后，可以在手机或其他电脑上使用这台电脑上的 codeg",
           "fusionMode": "打开文件或差异后，会自动与会话并排显示",
           "quickMessages": "点输入框旁的 + 按钮选择「快捷消息」，可一键插入预存片段（在「设置 → 快捷消息」中管理）",
           "experts": "通过 + 按钮里的「专家技能」可一键加载预设角色（调试 / 规划等）",
@@ -4695,49 +4739,424 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "切换只改变这里显示和打开的地址；服务监听所有网卡，每个地址都可访问。",
-    "sectionTitle": "Web 服务",
-    "sectionDescription": "启用后可通过浏览器远程访问 Codeg",
-    "port": "端口",
-    "status": "状态",
-    "autoStart": "自动启动",
-    "autoStartHint": "Codeg 启动时自动开启 Web 服务",
     "running": "运行中",
     "stopped": "已停止",
     "processing": "处理中...",
-    "start": "启动",
-    "stop": "停止",
     "startFailed": "启动失败",
     "stopFailed": "停止失败",
-    "saveConfigFailed": "保存 Web 服务设置失败",
-    "open": "打开",
-    "hide": "隐藏",
-    "show": "显示",
-    "copy": "复制",
-    "qrcode": "二维码",
-    "qrcodeTitle": "扫码打开",
-    "qrcodeHint": "用手机扫描，在浏览器中打开 Codeg",
-    "addressLabel": "访问地址",
-    "tokenLabel": "访问 Token",
-    "tokenHint": "Web 客户端首次访问时需输入此 Token",
-    "tokenPlaceholder": "留空则自动生成",
-    "regenerate": "重新生成",
-    "stalePortOccupiedTitle": "端口 {port} 已被其他进程占用",
-    "stalePortUnknownTitle": "端口 {port} 状态未知",
-    "stalePortHint": "在端口释放前 Codeg 无法绑定。可以更换上方的端口，或结束占用该端口的进程。",
     "errors": {
-      "alreadyRunning": "Web 服务已在运行",
+      "alreadyRunning": "直接访问已在运行",
       "invalidAddress": "主机或端口格式无效",
       "portInUse": "端口 {port} 已被占用，请关闭占用该端口的程序或更换其他端口",
       "permissionDenied": "权限不足，请使用 1024 以上的端口，或以更高权限运行",
       "addressUnavailable": "该地址在本机不可用",
       "bindFailed": "绑定地址失败"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "远程访问",
+    "listSeparator": "、",
+    "manageOnComputer": {
+      "title": "请在电脑上管理",
+      "embedded": "你正在经中继访问这个 Codeg。开关访问方式、配对或移除设备，请不经中继、直接打开 Codeg 操作：在运行它的电脑上，或通过直接访问。",
+      "elsewhere": "这个窗口连接的是另一台主机。它的远程访问请在那台主机上管理。"
     },
-    "bindHost": "监听地址",
-    "bindHostAll": "所有网络接口（0.0.0.0）",
-    "bindHostLocal": "仅本机（127.0.0.1）",
-    "bindHostAllHint": "局域网中的设备可凭访问令牌连接此服务。",
-    "bindHostLocalHint": "只有本机能连接此服务，例如放在反向代理或 Tailscale Serve 之后使用。"
+    "dialogs": {
+      "cancel": "取消",
+      "rename": {
+        "deviceTitle": "重命名设备",
+        "relayTitle": "重命名中继",
+        "label": "名称",
+        "save": "保存",
+        "description": "名称只在这台电脑上使用。"
+      },
+      "removeDevice": {
+        "title": "移除「{name}」？",
+        "description": "移除后它会立即断开，之后需要重新扫码配对才能再访问。",
+        "confirm": "移除"
+      },
+      "removeRelay": {
+        "title": "删除中继「{name}」？",
+        "description": "删除后不再经它连接；还能使用其他中继的设备不受影响。",
+        "confirm": "删除"
+      },
+      "rotateToken": {
+        "title": "重新生成访问令牌？",
+        "confirm": "重新生成",
+        "body": "旧令牌立即失效，之后添加设备要用新令牌。已添加的设备不受影响；要让某台设备失效，请在「设备」里移除它。"
+      },
+      "removeDirectDevice": {
+        "title": "移除「{name}」？",
+        "description": "它会立即断开，需要重新输入访问令牌才能再访问。",
+        "confirm": "移除"
+      },
+      "removeAllDirect": {
+        "title": "移除全部直接访问设备？",
+        "description": "这些浏览器会立即断开，需要重新输入访问令牌才能再次使用。经中继配对的设备不受影响。",
+        "confirm": "移除全部"
+      }
+    },
+    "errors": {
+      "generic": "操作失败：{message}"
+    },
+    "relay": {
+      "linkState": {
+        "off": "已停用",
+        "connecting": "连接中…",
+        "online": "在线",
+        "draining": "中继即将停机，正在切换…"
+      },
+      "linkError": {
+        "srn_signed_out": "需要登录 SpaceRing 账号",
+        "srn_needs_scope": "需要重新授权 SpaceRing 才能使用中继",
+        "srn_host_removed": "这台电脑已在 SpaceRing 控制台被移除；关闭后重新开启即可再次登记",
+        "srn_host_limit": "SpaceRing 账号的电脑数量已达上限",
+        "srn_host_taken": "这台电脑已登记在另一个 SpaceRing 账号下",
+        "key_rejected": "访问密钥被拒绝，请重新粘贴中继链接",
+        "not_a_relay": "不是 codeg-relay，或版本不兼容",
+        "unreachable": "连不上中继，正在重试…",
+        "other": "连接出错，正在重试…",
+        "identity_unavailable": "无法读取这台电脑的中继身份（钥匙串是否已锁定？），正在重试…"
+      },
+      "own": {
+        "problems": {
+          "invalid_link": "这不是有效的中继链接。请粘贴中继首次启动时打印的完整链接（含 #key=…）。",
+          "not_https": "自建中继必须使用 https:// 地址。",
+          "unreachable": "连不上这个地址。请确认中继正在运行，且这台电脑能访问到它。",
+          "certificate": "这个地址的证书不受信任。自建中继需要使用受信任的 HTTPS 证书。",
+          "not_a_relay": "这个地址不是 codeg-relay。",
+          "unsupported_version": "这个中继的协议版本与当前 Codeg 不兼容，请升级中继或 Codeg。",
+          "no_access_key_mode": "这个中继没有开启访问密钥模式，不能作为自建中继添加。",
+          "key_rejected": "中继拒绝了这个访问密钥，请重新复制它打印的链接。",
+          "duplicate": "这个中继已经添加过了。",
+          "too_many": "最多只能添加 {max} 个自建中继。"
+        },
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "pasteLabel": "粘贴中继链接",
+        "check": "检查并添加",
+        "checking": "正在检查：是否为 codeg-relay、协议版本、访问密钥…",
+        "deployLink": "还没有中继？用 Docker 一条命令部署 →",
+        "cancel": "取消",
+        "rename": "改名",
+        "remove": "删除",
+        "switchLabel": "启用 {name}",
+        "added": "已添加 {name}",
+        "badge": "自建",
+        "menu": "{name} 的更多操作",
+        "add": "添加",
+        "addTitle": "添加自建中继",
+        "linkHint": "粘贴中继首次启动时打印的链接。"
+      },
+      "hosted": {
+        "shortName": "SpaceRing 中继",
+        "recommended": "推荐",
+        "switchLabel": "SpaceRing 中继",
+        "needsScope": "已登录 {name}，但还没授权使用中继",
+        "needsScopeAnonymous": "已登录，但还没授权使用中继",
+        "reauthorize": "重新授权",
+        "off": "已关闭",
+        "tierFree": "免费版",
+        "tierPaid": "付费版",
+        "name": "SpaceRing 中继",
+        "unavailable": "读不到中继状态。",
+        "signInToUse": "登录 SpaceRing 后即可使用",
+        "signingIn": "请在浏览器中完成登录",
+        "signInAndTurnOn": "登录并开启",
+        "signInExpired": "登录已失效",
+        "signInAgain": "重新登录",
+        "limits": "最多 {hosts} 台电脑，每台最多 {devices} 个设备",
+        "account": "账号",
+        "manageAccount": "在系统设置中管理",
+        "details": "SpaceRing 中继设置"
+      },
+      "region": {
+        "label": "地域",
+        "selectLabel": "SpaceRing 地域",
+        "placeholder": "选择地域",
+        "rtt": "{ms} ms",
+        "unreachable": "不可达",
+        "retiring": "即将停止服务",
+        "refresh": "刷新",
+        "status": {
+          "switching": "正在切换到 {name}…",
+          "switchFailed": "切换失败，仍在使用 {name}",
+          "switchFailedTo": "未能切换到 {name}",
+          "retired": "{name} 即将停止服务，请选择其它地域",
+          "missing": "所选地域已停止服务，请选择其它地域",
+          "refreshFailed": "无法获取最新的地域列表，正在使用已保存的列表"
+        },
+        "dialogTitle": "选择地域",
+        "dialogDescription": "选离你和你的设备较近的地域。之后可以随时更换，已配对的设备会自动跟随。",
+        "dialogLatencyNote": "延迟为这台电脑到该地域。",
+        "measuring": "正在测量延迟…",
+        "recommended": "推荐",
+        "empty": "暂时没有可用的地域，请稍后再试。",
+        "confirm": "启用",
+        "hint": "选离你和你的设备较近的地域；更换后已配对的设备自动跟随",
+        "refreshHint": "重新测量这台电脑到各地域的延迟"
+      },
+      "commandError": {
+        "srn_signed_out": "请先登录 SpaceRing。",
+        "srn_needs_scope": "需要重新授权 SpaceRing 才能使用中继。",
+        "srn_host_removed": "这台电脑已在 SpaceRing 控制台被移除。",
+        "srn_host_limit": "SpaceRing 账号的电脑数量已达上限。",
+        "srn_host_taken": "这台电脑已登记在另一个 SpaceRing 账号下。",
+        "key_rejected": "访问密钥被拒绝，请重新粘贴中继链接。",
+        "not_a_relay": "不是 codeg-relay，或版本不兼容。",
+        "unreachable": "连不上中继，请检查网络后重试。",
+        "other": "中继暂时无法完成这项操作，请重试。",
+        "srn_region_unknown": "这个 SpaceRing 地区已不再提供，请选择其他地区。",
+        "srn_region_retired": "这个 SpaceRing 地区即将下线，不能再选，请选择其他地区。",
+        "relay_unavailable": "中继功能还在启动，请稍后再试。",
+        "shared_token_required": "这个浏览器是以已添加的设备身份登录的，不能更改谁可以连接。这需要访问令牌本身，或在运行 Codeg 的电脑上操作。",
+        "not_found": "它已经不在了，可能刚在别处被移除。",
+        "identity_unavailable": "无法读取这台电脑的中继身份（钥匙串是否已锁定？）。解锁后重试。"
+      },
+      "enableError": {
+        "srn_signed_out": "未能开启 SpaceRing 中继：请先登录 SpaceRing。",
+        "srn_needs_scope": "未能开启 SpaceRing 中继：需要重新授权 SpaceRing 才能使用中继。",
+        "srn_host_removed": "未能开启 SpaceRing 中继：这台电脑已在 SpaceRing 控制台被移除。",
+        "srn_host_limit": "未能开启 SpaceRing 中继：账号的电脑数量已达上限。",
+        "srn_host_taken": "未能开启 SpaceRing 中继：这台电脑已登记在另一个 SpaceRing 账号下。",
+        "key_rejected": "未能开启 SpaceRing 中继：中继拒绝了这台电脑的密钥。",
+        "not_a_relay": "未能开启 SpaceRing 中继：中继版本不兼容。",
+        "unreachable": "未能开启 SpaceRing 中继：连不上 SpaceRing，请检查网络后重试。",
+        "other": "未能开启 SpaceRing 中继，请稍后重试。",
+        "identity_unavailable": "未能开启 SpaceRing 中继：无法读取这台电脑的中继身份（钥匙串是否已锁定？）。"
+      }
+    },
+    "advanced": {
+      "title": "高级",
+      "identity": "远程访问身份",
+      "reset": "重置身份",
+      "resetTitle": "重置远程访问身份？",
+      "resetDescription": "所有扫码配对的设备会立即断开，需要重新扫码配对。直接访问不受影响。",
+      "resetConfirm": "重置",
+      "resetDone": "已重置远程访问身份",
+      "identityHint": "已配对的设备凭它认出这台电脑。怀疑泄露时重置，扫码配对的设备都要重新配对。"
+    },
+    "direct": {
+      "title": "直接访问",
+      "switchLabel": "直接访问",
+      "viaThis": "你正在通过它访问",
+      "tokenLabel": "访问令牌",
+      "copyToken": "复制访问令牌",
+      "listen": "监听",
+      "listenServerHint": "由启动参数 CODEG_PORT / CODEG_HOST 决定。",
+      "saveConfigFailed": "保存直接访问设置失败",
+      "stopFailed": "关闭直接访问失败",
+      "confirmTitle": "向局域网开放 Codeg？",
+      "confirmDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
+      "confirmStart": "开启",
+      "cancel": "取消",
+      "copy": "复制",
+      "open": "打开",
+      "hide": "隐藏",
+      "show": "显示",
+      "regenerate": "重新生成",
+      "tokenPlaceholder": "留空则自动生成",
+      "port": "端口",
+      "stalePortOccupiedTitle": "端口 {port} 已被其他进程占用",
+      "stalePortUnknownTitle": "端口 {port} 状态未知",
+      "bindHost": "监听地址",
+      "bindHostAll": "所有网络接口（0.0.0.0）",
+      "bindHostLocal": "仅本机（127.0.0.1）",
+      "bindHostAllHint": "局域网中的设备可凭访问令牌连接此服务。",
+      "bindHostLocalHint": "只有本机能连接此服务，例如放在反向代理或 Tailscale Serve 之后使用。",
+      "tokenOnComputer": "访问令牌请在这台电脑上查看",
+      "onLine": "已开启",
+      "offLine": "已关闭 · 同一网络或你自己的域名下用浏览器打开，凭访问令牌进入",
+      "details": "直接访问设置",
+      "addressSwitch": "选择显示的地址",
+      "addressSwitchHint": "只改变这里显示和打开的地址；每个地址都可访问。",
+      "regenerateHint": "重新生成（旧令牌立即失效）",
+      "portDefault": "默认 {port}",
+      "tokenHint": "新浏览器第一次用它进入，之后换成自己的设备令牌",
+      "lockedWhileRunning": "关闭直接访问后可修改",
+      "stalePortHint": "端口释放前无法开启：换一个端口，或结束占用它的进程"
+    },
+    "devices": {
+      "title": "设备",
+      "autoRemove": "90 天未使用的设备会被自动移除（只计这台电脑开着的时间）。",
+      "paired": {
+        "onlyVia": "仅可经 {relays} 连接：超出 {excluded} 的设备额度",
+        "noRelayRoom": "超出 {excluded} 的设备额度，暂时无法连接"
+      },
+      "online": "在线",
+      "onlineVia": "在线 · 经 {relay}",
+      "lastOnline": "{time}在线",
+      "neverConnected": "还没连接过",
+      "rename": "改名",
+      "remove": "移除",
+      "lastUsed": "最近使用 {time}",
+      "neverUsed": "还没使用过",
+      "addedAt": "{date}添加",
+      "current": "这台设备",
+      "selfRemoved": "这台浏览器也已移除，需要重新输入访问令牌才能继续使用。",
+      "full": "列表已满（{max} 个浏览器）。新浏览器仍可用访问令牌进入，但在你从这里删除一些之前，它不会单独列出，也无法单独删除。",
+      "refusedFull": "无法添加此浏览器：最多只能添加 {max} 个浏览器。请先在下方删除一些，再重新加载此页面。",
+      "refusedRoomNow": "现在有空位了。重新加载此页面即可添加此浏览器。",
+      "directUnavailable": "读不到直接访问的设备。",
+      "directBadge": "直接访问",
+      "description": "能访问这台电脑的手机和浏览器。",
+      "count": "{total} 台 · {online} 台在线",
+      "add": "添加设备",
+      "empty": "还没有添加设备",
+      "emptyHint": "手机扫码、在这台电脑上确认后，就会出现在这里。",
+      "emptyOffHint": "先在上面开启一种连接方式。",
+      "onlineDirect": "在线 · 直接访问",
+      "viaRelayBadge": "扫码配对",
+      "pushBadge": "通知",
+      "menu": "{name} 的更多操作",
+      "removeAllDirect": "移除全部直接访问的浏览器",
+      "loading": "正在读取设备…",
+      "relayUnavailable": "读不到扫码配对的设备。"
+    },
+    "description": "在手机或其他电脑上使用这台电脑上的 Codeg。",
+    "expand": "展开",
+    "collapse": "收起",
+    "methods": {
+      "title": "连接方式",
+      "description": "可以同时开启多种，设备会自动选能连上的那一个。",
+      "addOwnHint": "部署在你自己的服务器上，数据只经过你的机器（{count}/{max}）"
+    },
+    "status": {
+      "label": "远程访问状态",
+      "add": "添加设备",
+      "offTitle": "还没有开启远程访问",
+      "offDescription": "开启后，可以在手机或其他电脑上继续使用这台电脑上的 Codeg。推荐 SpaceRing 中继：任何网络都能用，端到端加密，不用开放端口。",
+      "turnOnSrn": "用 SpaceRing 中继开启",
+      "useDirect": "使用直接访问",
+      "turnOnSrnShort": "开启 SpaceRing 中继",
+      "inUse": "{count} 台设备正在使用",
+      "noneInUse": "现在没有设备在用",
+      "noneAdded": "还没有添加设备",
+      "anyNetworkTitle": "任何网络都能访问这台电脑",
+      "via": "经 {methods}",
+      "viaSrnRegion": "SpaceRing 中继（{region}）",
+      "directOnlyTitle": "只能通过直接访问连接",
+      "directOnly": "离开这个网络（且没有配置自己的域名）就连不上",
+      "unreachableTitle": "其他设备现在无法访问这台电脑",
+      "connecting": "已开启的中继还没有连通",
+      "issue": {
+        "signInTitle": "SpaceRing 中继需要重新登录",
+        "signIn": "SpaceRing 登录已失效，经它的设备现在连不上",
+        "scopeTitle": "SpaceRing 中继需要重新授权",
+        "scope": "登录还没有授权使用中继，经它的设备现在连不上",
+        "regionTitle": "SpaceRing 中继需要更换地域",
+        "stoppedTitle": "SpaceRing 中继已停止"
+      },
+      "signInAgain": "重新登录",
+      "reauthorize": "重新授权",
+      "chooseRegion": "选择地域",
+      "openConsole": "打开 SpaceRing 控制台",
+      "clockSkew": "这台电脑的时钟与 SpaceRing 相差约 {minutes} 分钟，配对和登录可能失败。请在系统设置中开启自动设置时间。"
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "添加设备",
+      "description": "用手机扫码，或在其他电脑的浏览器打开，就能在那台设备上使用这台电脑上的 Codeg。",
+      "tabRelay": "任何网络 · 扫码配对",
+      "tabDirect": "直接访问",
+      "loading": "正在读取…",
+      "relayUnavailable": "无法读取中继状态。",
+      "openSettings": "打开设置",
+      "generating": "正在生成二维码…",
+      "pairingFailed": "无法生成配对二维码：{message}",
+      "retry": "重试",
+      "expired": "二维码已失效",
+      "regenerate": "重新生成",
+      "copyLink": "复制链接",
+      "copied": "已复制",
+      "address": "地址",
+      "copyAddress": "复制地址",
+      "copyToken": "复制访问令牌",
+      "directLoopback": "直接访问现在只监听本机（{address}），其他设备连不上。请在设置里把监听地址改为所有网络接口。",
+      "tokenOnComputer": "访问令牌请在这台电脑上查看",
+      "relayOffTitle": "经中继访问没有开启",
+      "relayOffDetail": "在设置里打开 SpaceRing 或自建中继后，就能在任何网络扫码添加设备。",
+      "relayNoneOnlineTitle": "现在没有在线的中继",
+      "relayNoneOnlineDetail": "已打开的中继还没连上，连上后这里会显示二维码。",
+      "relaySteps": {
+        "scan": {
+          "title": "扫描二维码",
+          "detail": "用手机相机扫，会在浏览器里打开 Codeg"
+        },
+        "verify": {
+          "title": "核对数字",
+          "detail": "两边显示同一组 6 位数字时，在这里点「允许」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "以后在手机上直接打开，不用再扫"
+        }
+      },
+      "waiting": "等待扫码…",
+      "renewsIn": "{time} 后自动换新",
+      "disconnected": "中继连接中断，二维码已失效",
+      "relayChooser": "二维码经由的中继",
+      "via": "经 {relay}",
+      "directOffTitle": "直接访问没有开启",
+      "directOffDetail": "开启后，同一网络中的设备可以用浏览器打开这台电脑上的 Codeg。",
+      "turnOn": "开启",
+      "confirmStartTitle": "向局域网开放 Codeg？",
+      "confirmStartDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
+      "cancel": "取消",
+      "directSteps": {
+        "network": {
+          "title": "连上同一网络",
+          "detail": "和这台电脑在同一 Wi-Fi，或能访问你配置的域名"
+        },
+        "open": {
+          "title": "扫码打开",
+          "detail": "在手机浏览器打开 <code>{address}</code>"
+        },
+        "token": {
+          "title": "输入访问令牌",
+          "detail": "只在第一次打开时需要"
+        }
+      },
+      "addedTitle": "已添加 {device}",
+      "addedDescription": "以后在手机上直接打开即可（建议在手机浏览器里「添加到主屏幕」）。随时可以在「设置 → 远程访问 → 设备」里移除。",
+      "addAnother": "再添加一台",
+      "finish": "完成",
+      "qrPairingLabel": "配对设备用的二维码",
+      "qrAddressLabel": "直接访问地址的二维码",
+      "needsAccessToken": "需要输入访问令牌确认"
+    },
+    "approval": {
+      "title": "要添加这台设备吗？",
+      "description": "允许后，这台设备可以像你在电脑前一样使用 Codeg（查看与修改代码、运行智能体）。不是你本人操作就点「拒绝」。",
+      "checkCode": "核对手机上显示的数字",
+      "noCapacity": "中继上的设备名额已满，现在无法允许新设备。先在「设备」里移除一台不用的设备，再让对方重新扫码。",
+      "manageDevices": "管理设备",
+      "autoDeny": "{time} 后自动拒绝",
+      "queued": "还有 {count} 个请求",
+      "deny": "拒绝",
+      "allow": "允许",
+      "decideFailed": "操作失败：{message}",
+      "via": "经 {relay}",
+      "matchHint": "两边一致再点「允许」",
+      "fullControl": "此设备将能完全控制这台电脑；之后移除它只能切断访问，撤不掉它已经做过的改动。",
+      "answerFailed": "未能提交你的选择，请重试。"
+    },
+    "srnSignOut": {
+      "title": "退出 SpaceRing 登录？",
+      "description": "这台电脑开着 SpaceRing 中继。退出后，经 SpaceRing 连接的设备会断开，重新登录前都连不上。",
+      "confirm": "退出登录",
+      "cancel": "取消"
+    },
+    "sharedToken": {
+      "title": "输入访问令牌以确认这项操作",
+      "description": "这个浏览器是通过直接访问添加的设备，设备不能自行管理远程访问。输入这个 Codeg 的访问令牌来确认。令牌只用于这一次操作，不会保存。",
+      "label": "访问令牌",
+      "confirm": "确认",
+      "cancel": "取消",
+      "wrongToken": "访问令牌不正确，请检查后重试。",
+      "notSharedToken": "这是某台设备的令牌，不是这个 Codeg 的访问令牌。"
+    }
   },
   "DirectoryBrowser": {
     "title": "浏览目录",
@@ -5771,7 +6190,39 @@
     "goToLogin": "前往登录",
     "versionChangedTitle": "服务器已运行 Codeg {version}",
     "versionChangedDescription": "此页面仍是 {version}，刷新后即可使用服务器上的版本。",
-    "reloadPage": "刷新"
+    "reloadPage": "刷新",
+    "relayRefusedTitle": "连接被拒绝",
+    "relayRefusedDescription": "电脑上的 Codeg 拒绝了此设备。请刷新后重新连接；如果仍被拒绝，请在电脑上重新连接此设备。"
+  },
+  "RelayApp": {
+    "uploadTooLarge": "通过中继访问时单个文件不能超过 512 MB"
+  },
+  "RelayPushSettings": {
+    "title": "推送到这台设备",
+    "description": "页面关闭时也能在这台设备上收到通知。开启后，推送负责的事件只通过推送提醒，这个页面自己不再弹出通知。",
+    "loadFailed": "无法读取推送状态：{error}",
+    "enableFailed": "无法开启推送",
+    "disableFailed": "无法关闭推送",
+    "saveFailed": "无法保存推送设置",
+    "permissionDenied": "这个页面的通知已被禁止。请在浏览器设置里允许后再试。",
+    "permissionDismissed": "没有获得通知权限。",
+    "noServiceWorker": "这个页面没有可以接收推送的 Service Worker。请刷新页面后再试。",
+    "eventsTitle": "推送哪些事件",
+    "eventsHint": "选择要通知这台设备的智能体事件。",
+    "hideContent": "隐藏通知内容",
+    "hideContentHint": "通知只说明发生了什么，不带会话标题和智能体。",
+    "testTitle": "测试推送",
+    "testHint": "立即给这台设备发一条通知，确认推送能收到。",
+    "sendTest": "发送测试推送",
+    "testOk": "已发送，推送服务已接收",
+    "testFailed": "发送失败：{reason}",
+    "statusOnly": "推送服务返回 {status}",
+    "networkError": "无法连接推送服务",
+    "lastFailure": "上次推送失败：{time} · {reason}",
+    "expired": "订阅已失效，请重新开启",
+    "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。",
+    "homeScreenRequired": "在 iPhone 和 iPad 上，要先把这个页面添加到主屏幕才能收推送：点「分享」→「添加到主屏幕」，再从主屏幕打开 Codeg（需要 iOS 16.4 以上）。",
+    "unsupported": "这个浏览器收不到推送通知。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",
@@ -7642,7 +8093,8 @@
     "autoWebhook": "事件触发（Webhook）",
     "autoWebhookHint": "仓库平台通知有 Issue 或 PR 变化时立即扫描。",
     "autoWebhookUrl": "Payload URL",
-    "autoWebhookUrlUnavailable": "桌面端只有在 Web 服务运行时才能接收 Webhook——请先在 设置 → Web 服务 中启动。",
+    "autoWebhookUrlUnavailable": "桌面端只有在直接访问开启时才能接收 Webhook——请先在 设置 → 远程访问 中开启。",
+    "autoWebhookUrlRelay": "经中继访问时无法给出代码托管平台可以投递 Webhook 的地址，请在电脑上的 Codeg 中复制。",
     "autoWebhookSecret": "密钥",
     "autoWebhookSecretPending": "保存时会自动生成密钥。",
     "autoWebhookShowSecret": "显示密钥",
@@ -13665,12 +14117,77 @@
       "invalidCallback": "登录返回的信息不完整，请重新开始。",
       "sessionUnreadable": "这个服务读不出你保存的登录，请重新登录。",
       "keyUnavailable": "服务无法打开它的登录密钥。",
-      "storage": "服务的数据库没有响应。"
+      "storage": "服务的数据库没有响应。",
+      "signInOnComputer": "请在运行这台 Codeg 的电脑上登录 SRN。"
     },
     "errorsPlain": {
       "rateLimited": "SRN 要求 Codeg 稍后再试。",
       "server": "SRN 返回了错误。"
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing 账号",
+    "loading": "正在读取登录信息…",
+    "unreadable": "无法读取已保存的登录",
+    "signedOutText": "登录后，这台电脑可以使用 SpaceRing 提供的服务。",
+    "srn": "SRN {srn}",
+    "online": {
+      "confirmed": "已在线确认",
+      "unconfirmed": "未能在线确认（{reason}），仍保持登录",
+      "unconfirmedPlain": "未能在线确认，仍保持登录",
+      "checking": "正在确认…"
+    },
+    "pending": {
+      "desktop": {
+        "title": "请在浏览器中完成登录",
+        "text": "已在系统浏览器打开 SpaceRing 登录页，完成后会自动回到这里。"
+      },
+      "browser": {
+        "title": "请在 SpaceRing 标签页中完成登录",
+        "text": "已在新标签页打开 SpaceRing 登录页，完成后这里会自动更新。"
+      },
+      "completing": "正在完成登录…",
+      "waiting": "等待中"
+    },
+    "features": {
+      "relay": {
+        "title": "托管中继",
+        "text": "在任何网络用手机访问这台电脑，不用公网 IP、不开端口"
+      },
+      "encrypted": {
+        "title": "端到端加密",
+        "text": "连接端到端加密，中继只转发密文"
+      },
+      "regions": {
+        "title": "多地域",
+        "text": "选离你最近的地域，换地域时设备自动跟随"
+      }
+    },
+    "actions": {
+      "signIn": "登录 SpaceRing",
+      "openAgain": "重新打开登录页",
+      "cancel": "取消",
+      "checkAgain": "重新确认",
+      "signOut": "退出登录",
+      "tryAgain": "重试",
+      "console": "SpaceRing 控制台",
+      "more": "账号操作"
+    },
+    "manageOnComputer": {
+      "title": "SpaceRing 账号请在电脑上管理",
+      "text": "登录、退出 SpaceRing 只能在直接打开的 Codeg 里操作（在运行它的电脑上，或通过直接访问），经中继或远程窗口访问时不可用。"
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing 登录",
+    "working": "正在完成登录…",
+    "success": "已登录为 {name}",
+    "successHint": "可以关闭这个标签页了。",
+    "declined": "登录已被拒绝。",
+    "invalid": "这个登录链接不完整或已被使用，请从设置中重新开始。",
+    "failed": "登录未能完成。",
+    "backToSettings": "返回设置",
+    "needsAccessToken": "在这个浏览器上完成登录需要这个 Codeg 的访问令牌。请回到设置重新登录。"
   },
   "UsageLimits": {
     "tabLimits": "额度",
@@ -14568,8 +15085,7 @@
         "usage": "输入 /codeg-extension-authoring 加上扩展要做的事，例如 /codeg-extension-authoring 在状态栏显示今天拦截了几条命令；Codex 用 $codeg-extension-authoring。智能体会用 codeg-cli extension validate 检查，用 codeg-cli extension dev 加载，后者需要打开「命令行访问」。启用后新建的会话里才有这个技能。",
         "nameTaken": "你有一项名为 codeg-extension-authoring 的技能挡着。在 技能 › Codeg 管理的 中把它改名后，才能使用内置的这一项。"
       }
-    },
-    "W1": {}
+    }
   },
   "Mobile": {
     "tabs": {
@@ -14649,7 +15165,7 @@
       "thisMachine": "这台机器",
       "current": "当前",
       "addMachine": "添加其它机器",
-      "addMachineHint": "Relay 上线后开放",
+      "addMachineHint": "在这里切换你的多台电脑",
       "comingSoon": "即将推出",
       "workbench": "工作台",
       "extensions": "扩展",

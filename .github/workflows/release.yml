@@ -1248,7 +1248,9 @@ jobs:
             throw "signature not produced for ${{ matrix.artifact }}.zip"
           }
           $hash = (Get-FileHash -Algorithm SHA256 "dist/${{ matrix.artifact }}.zip").Hash.ToLower()
-          "$hash  ${{ matrix.artifact }}.zip" | Out-File -Encoding ascii "dist/${{ matrix.artifact }}.zip.sha256"
+          # One LF-terminated line, as `sha256sum -c` on macOS/Linux reads it
+          # (Out-File would end it with CRLF).
+          Set-Content -NoNewline -Encoding ascii -Path "dist/${{ matrix.artifact }}.zip.sha256" -Value "$hash  ${{ matrix.artifact }}.zip`n"
 
       - name: Upload to release (Unix)
         if: runner.os != 'Windows' && github.event_name != 'workflow_dispatch'

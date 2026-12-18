@@ -36,6 +36,7 @@ import {
   isModelConfigOption,
   MODEL_CONFIG_OPTION_ID,
   modelListGroups,
+  scopesModelList,
   type ModelOptionGroup,
 } from "@/lib/model-config-groups"
 import type {
@@ -116,11 +117,22 @@ export function findModelRow(rows: readonly OptionRow[]): OptionRow | null {
 }
 
 /**
+ * The rows the model row's own list hangs off: those {@link buildOptionRows}
+ * puts ahead of it (goose's `provider`, #1504). Empty without a model row.
+ */
+export function modelScopeRows(rows: readonly OptionRow[]): OptionRow[] {
+  const model = findModelRow(rows)
+  return model ? rows.slice(0, rows.indexOf(model)) : []
+}
+
+/**
  * The rows a snapshot is edited through, in display order: the model first,
  * then the rest in the agent's own order. The model decides what the other
  * rows offer, so it is the one picked first — and the rows that appear once
  * it is picked then land below it, instead of pushing it down under the
- * pointer.
+ * pointer. Only the rows the model's own list hangs off stay ahead of it, in
+ * the agent's order: those the agent lists before it, mode and thought level
+ * aside (`scopesModelList` — goose re-lists `model` per `provider`, #1504).
  *
  * The standalone mode row only appears when the agent advertises modes and NO
  * config options — the chat composer's rule (`message-input.tsx`): agents that
@@ -162,7 +174,15 @@ export function buildOptionRows(
     })
   }
   const model = findModelRow(rows)
-  return model ? [model, ...rows.filter((row) => row !== model)] : rows
+  if (!model) return rows
+  const scope = rows
+    .slice(0, rows.indexOf(model))
+    .filter((row) => row.kind !== "mode" && scopesModelList(row.option))
+  return [
+    ...scope,
+    model,
+    ...rows.filter((row) => row !== model && !scope.includes(row)),
+  ]
 }
 
 /** {@link buildOptionRows} for a component, localised for `agentType`. */

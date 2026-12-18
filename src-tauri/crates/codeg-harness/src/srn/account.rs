@@ -1,7 +1,23 @@
-//! The desktop's SRN account: one per app ([`AccountService`]).
+//! The app's SRN account: one per process ([`AccountService`]) — the desktop
+//! app's, or a codeg-server's (`instance.rs` makes and hands it out).
 //!
 //! It holds the account — read from the keychain once, at startup — and at
 //! most one sign-in in progress, and is the only thing that changes either.
+//!
+//! **How the browser comes back** ([`ReturnMode`]). The desktop listens on
+//! loopback (`loopback.rs`). codeg-server has no browser of its own: the web
+//! page that starts the sign-in names its origin, the login request's
+//! redirect is `<origin>/srn-callback/`, SpaceRing sends the browser there
+//! with the code in the fragment, and that page hands code and state back
+//! ([`AccountService::complete_web_sign_in`]) over the instance's own
+//! authenticated API. Everything after the code — the exchange, the
+//! keychain, `/me` — is the same.
+//!
+//! **Scope.** A sign-in asks for `profile:read relay:host`
+//! ([`ACCOUNT_SCOPE`]). One made before the relay existed has
+//! `profile:read` only: it stays signed in, [`AccountService::relay_scope_granted`]
+//! says no, and signing in again (allowed while signed in, for this) grants
+//! the rest.
 //!
 //! **Generations.** Every sign-in has the flow generation current when it
 //! started; starting another, cancelling, expiring or finishing moves the
@@ -33,17 +49,25 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use tokio_util::sync::CancellationToken;
 
-use super::client::{clean_name, CodeExchange, Grant, LoginRequest, SrnApi, SrnUser};
+use serde::Serialize;
+
+use super::client::{
+    clean_name, CodeExchange, Grant, LoginRequest, SrnApi, SrnUser, ACCOUNT_SCOPE,
+};
 use super::environment::Environment;
 use super::error::{Problem, SrnError};
 use super::loopback::{self, Callback, Listener};
 use super::page::PageLanguage;
-use super::pkce::{AccessToken, FlowSecret};
+use super::pkce::{AccessToken, AuthCode, FlowSecret};
+use super::relay::{
+    grants_relay, RelayApiError, RelayRegisterRequest, RelayRegisterResponse, RelayTokenResponse,
+};
 use super::store::{self, SecretStore};
 use super::types::{
     CheckTrigger, OnlineStatus, RemoteSignOut, SrnAccountChanged, SrnAccountState, SrnIdentity,
     SrnOnline, SrnSignOutResult,
 };
+use crate::harness::origin::Origin;
 
 /// How long a sign-in waits for the browser: SpaceRing's login requests
 /// last ten minutes.
@@ -70,6 +94,21 @@ pub const LOGOUT_DEADLINE: Duration = Duration::from_secs(5);
 /// SpaceRing limits a device name to 80 UTF-16 units.
 const MAX_DEVICE_NAME_UNITS: usize = 80;
 
+/// The path SpaceRing sends a web sign-in back to, on the page's origin: a
+/// page of the frontend's static export.
+pub const WEB_CALLBACK_PATH: &str = "/srn-callback/";
+
+/// How the browser comes back with the code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReturnMode {
+    /// To a one-shot listener on `127.0.0.1` (the desktop app).
+    #[default]
+    Loopback,
+    /// To `<origin>/srn-callback/` of the web page that started the sign-in,
+    /// which hands the code back (codeg-server).
+    WebPage,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub flow_ttl: Duration,
@@ -77,6 +116,7 @@ pub struct Config {
     pub retry_floor: Duration,
     pub online_floor: Duration,
     pub logout_deadline: Duration,
+    pub return_mode: ReturnMode,
 }
 
 impl Default for Config {
@@ -87,8 +127,17 @@ impl Default for Config {
             retry_floor: RETRY_FLOOR,
             online_floor: ONLINE_FLOOR,
             logout_deadline: LOGOUT_DEADLINE,
+            return_mode: ReturnMode::Loopback,
         }
     }
+}
+
+/// What starting a sign-in from a web page answers: the authorization page,
+/// for the page to open.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSignIn {
+    pub authorize_url: String,
 }
 
 /// What the account does to the world around it.
@@ -130,6 +179,8 @@ enum Account {
 struct Session {
     token: AccessToken,
     user: SrnUser,
+    /// The scope SpaceRing granted, when known (space-separated).
+    scope: Option<String>,
     online: Online,
 }
 
@@ -179,6 +230,16 @@ struct Flow {
     problem: Option<Problem>,
     /// Ends the flow's task and closes its listener.
     stop: CancellationToken,
+    /// A web sign-in's secrets, until the page brings the code back: taken
+    /// by the one completion that matches.
+    web: Option<WebReturn>,
+}
+
+/// What a web sign-in keeps until its page comes back.
+struct WebReturn {
+    state: FlowSecret,
+    verifier: FlowSecret,
+    redirect_uri: String,
 }
 
 /// The online check's bookkeeping, for the account it was made for.
@@ -221,6 +282,13 @@ struct Leftover {
     detail: String,
 }
 
+/// The sign-in a new one writes over (signing in again for the relay's
+/// scope), to put back if the new one does not happen.
+struct Previous {
+    token: AccessToken,
+    record: String,
+}
+
 impl Inner {
     /// Ends the flow in progress, if any, and moves the flow generation on
     /// either way — which also abandons a sign-in still creating its login
@@ -260,11 +328,33 @@ impl Inner {
         }
     }
 
+    /// [`Self::clear_running`] for the check that heard a 401, if a check
+    /// did.
+    fn clear_heard(&mut self, id: Option<u64>) {
+        if let Some(id) = id {
+            self.clear_running(id);
+        }
+    }
+
     fn session_mut(&mut self) -> Option<&mut Session> {
         match &mut self.account {
             Account::SignedIn(session) => Some(session),
             _ => None,
         }
+    }
+
+    fn session(&self) -> Option<&Session> {
+        match &self.account {
+            Account::SignedIn(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    /// Signed in, with everything a sign-in asks for: no reason to sign in
+    /// again.
+    fn fully_signed_in(&self) -> bool {
+        self.session()
+            .is_some_and(|session| grants_relay(session.scope.as_deref()))
     }
 }
 
@@ -303,7 +393,8 @@ impl AccountService {
     ) -> Arc<Self> {
         Arc::new(Self {
             env,
-            api,
+            // Whatever the caller built: the account asks for what it needs.
+            api: api.with_scope(ACCOUNT_SCOPE),
             store,
             host,
             clock,
@@ -383,6 +474,7 @@ impl AccountService {
                 Some((token, user)) => Account::SignedIn(Box::new(Session {
                     token,
                     user,
+                    scope: store::scope_of(&raw),
                     online: Online::unchecked(),
                 })),
                 None => {
@@ -407,10 +499,17 @@ impl AccountService {
         self: &Arc<Self>,
         language: PageLanguage,
     ) -> Result<SrnAccountState, Problem> {
+        if self.config.return_mode != ReturnMode::Loopback {
+            return Err(Problem::Internal {
+                detail: "this Codeg signs in from its web page".into(),
+            });
+        }
         self.ensure_loaded().await;
         let (generation, stop) = {
             let mut inner = self.lock();
-            if matches!(inner.account, Account::SignedIn(_)) {
+            // Signed in without the relay's scope, signing in again is how
+            // it is granted.
+            if inner.fully_signed_in() {
                 return Err(Problem::AlreadySignedIn);
             }
             inner.invalidate_flow();
@@ -477,6 +576,7 @@ impl AccountService {
                 completing: false,
                 problem: None,
                 stop: stop.clone(),
+                web: None,
             });
         }
         tracing::info!(target: "codeg_lib::srn::account", "[srn] sign-in started; waiting for the browser");
@@ -581,14 +681,39 @@ impl AccountService {
 
     /// The token is in hand: keep it, confirm it, and sign in — in that
     /// order, each step only if the flow is still the one in progress.
+    ///
+    /// Signing in again while signed in (to grant the relay's scope) writes
+    /// over the sign-in there. If the new one does not happen after all, the
+    /// one it wrote over is put back; if it does, the old connection is
+    /// ended on SpaceRing.
     async fn commit_sign_in(self: &Arc<Self>, generation: u64, grant: Grant) {
         let _commit = self.commit.lock().await;
         if !self.flow_is(generation) {
             self.end_unused(grant.token);
             return;
         }
+        // SpaceRing grants what was asked or nothing; an answer that names no
+        // scope granted what was asked.
+        let scope = grant
+            .scope
+            .clone()
+            .unwrap_or_else(|| self.api.scope().to_string());
+        let previous = self.lock().session().map(|session| Previous {
+            token: session.token.clone(),
+            record: store::encode_scoped(
+                &session.token,
+                &session.user,
+                session.scope.as_deref(),
+                &self.env,
+            ),
+        });
         if let Err(detail) = self
-            .store_set(store::encode(&grant.token, &grant.user, &self.env))
+            .store_set(store::encode_scoped(
+                &grant.token,
+                &grant.user,
+                Some(&scope),
+                &self.env,
+            ))
             .await
         {
             tracing::warn!(target: "codeg_lib::srn::account", "[srn] the keychain did not keep the sign-in: {detail}");
@@ -619,6 +744,7 @@ impl AccountService {
             Ok(_) => {
                 tracing::warn!(target: "codeg_lib::srn::account", "[srn] /me named another account than the exchange did");
                 self.forget_written(&grant.token).await;
+                self.restore_previous(previous.as_ref()).await;
                 self.lock().forget_unreadable();
                 if self.finish_flow(generation, Problem::AccountChanged) {
                     self.host.bring_to_front();
@@ -631,6 +757,7 @@ impl AccountService {
             Err(SrnError::Unauthorized) => {
                 tracing::warn!(target: "codeg_lib::srn::account", "[srn] SpaceRing ended the sign-in before it was confirmed");
                 self.forget_written(&grant.token).await;
+                self.restore_previous(previous.as_ref()).await;
                 self.lock().forget_unreadable();
                 if self.finish_flow(generation, Problem::Revoked) {
                     self.host.bring_to_front();
@@ -652,7 +779,10 @@ impl AccountService {
         };
         if user != grant.user {
             if let Err(detail) = self
-                .store_set_if_holds(&grant.token, store::encode(&grant.token, &user, &self.env))
+                .store_set_if_holds(
+                    &grant.token,
+                    store::encode_scoped(&grant.token, &user, Some(&scope), &self.env),
+                )
                 .await
             {
                 tracing::warn!(target: "codeg_lib::srn::account", "[srn] the keychain did not take the confirmed name: {detail}");
@@ -668,6 +798,7 @@ impl AccountService {
                 inner.set_account(Account::SignedIn(Box::new(Session {
                     token: grant.token,
                     user,
+                    scope: Some(scope),
                     online,
                 })));
                 inner.checks = checks;
@@ -679,6 +810,10 @@ impl AccountService {
         match abandoned {
             None => {
                 tracing::info!(target: "codeg_lib::srn::account", "[srn] signed in");
+                // The sign-in this one replaced is over.
+                if let Some(previous) = previous {
+                    self.end_unused(previous.token);
+                }
                 self.host.bring_to_front();
             }
             Some(token) => {
@@ -687,6 +822,7 @@ impl AccountService {
                 // since (the commit lock is held), so what is removed is its
                 // own — and an unreadable entry it replaced is gone too.
                 self.forget_written(&token).await;
+                self.restore_previous(previous.as_ref()).await;
                 {
                     let mut inner = self.lock();
                     if inner.forget_unreadable() || inner.leftover.is_some() {
@@ -694,6 +830,33 @@ impl AccountService {
                     }
                 }
                 self.end_unused(token);
+            }
+        }
+    }
+
+    /// Puts back the sign-in a new one wrote over, when the new one did not
+    /// happen (the commit lock is held): only while the account is still
+    /// that sign-in and the entry holds nothing else.
+    async fn restore_previous(&self, previous: Option<&Previous>) {
+        let Some(previous) = previous else {
+            return;
+        };
+        let still = self
+            .lock()
+            .session()
+            .is_some_and(|session| session.token == previous.token);
+        if !still {
+            return;
+        }
+        match self.store_held().await {
+            Ok(Held::Nothing) => {
+                if let Err(detail) = self.store_set(previous.record.clone()).await {
+                    tracing::warn!(target: "codeg_lib::srn::account", "[srn] the keychain did not take the earlier sign-in back: {detail}");
+                }
+            }
+            Ok(_) => {}
+            Err(detail) => {
+                tracing::warn!(target: "codeg_lib::srn::account", "[srn] the keychain could not be read to put the earlier sign-in back: {detail}");
             }
         }
     }
@@ -767,6 +930,214 @@ impl AccountService {
             self.announce(&inner);
         }
         public_state(&inner)
+    }
+
+    // ─── Signing in from a web page ─────────────────────────────────────
+
+    /// Starts a sign-in for the web page at `page_origin` (the page's
+    /// `window.location.origin`): creates the login request with the redirect
+    /// `<page_origin>/srn-callback/` and answers the authorization page, for
+    /// the page to open. Ends any sign-in already in progress — its state and
+    /// verifier with it. codeg-server only ([`ReturnMode::WebPage`]).
+    #[codeg_macros::boxed_async]
+    pub async fn begin_web_sign_in(
+        self: &Arc<Self>,
+        page_origin: &str,
+        language: PageLanguage,
+    ) -> Result<WebSignIn, Problem> {
+        if self.config.return_mode != ReturnMode::WebPage {
+            return Err(Problem::SignInOnComputer);
+        }
+        let redirect_uri = web_redirect_uri(page_origin).ok_or(Problem::OriginRefused)?;
+        self.ensure_loaded().await;
+        let (generation, stop) = {
+            let mut inner = self.lock();
+            if inner.fully_signed_in() {
+                return Err(Problem::AlreadySignedIn);
+            }
+            inner.invalidate_flow();
+            inner.problem = None;
+            (inner.flow_generation, CancellationToken::new())
+        };
+        let started = self
+            .start_web_flow(generation, stop.clone(), redirect_uri, language)
+            .await;
+        if let Err(problem) = &started {
+            tracing::warn!(target: "codeg_lib::srn::account", "[srn] the sign-in could not start: {}", problem.code());
+            stop.cancel();
+        }
+        let inner = self.lock();
+        // Also when it failed: a sign-in it replaced is gone.
+        self.announce(&inner);
+        started
+    }
+
+    async fn start_web_flow(
+        self: &Arc<Self>,
+        generation: u64,
+        stop: CancellationToken,
+        redirect_uri: String,
+        language: PageLanguage,
+    ) -> Result<WebSignIn, Problem> {
+        let internal = |error: rand::Error| Problem::Internal {
+            detail: format!("no random bytes: {error}"),
+        };
+        let state = FlowSecret::generate().map_err(internal)?;
+        let verifier = FlowSecret::generate().map_err(internal)?;
+        let installation = FlowSecret::generate().map_err(internal)?;
+        let challenge = verifier.challenge();
+        // SpaceRing requires a server to name itself: its consent page shows
+        // which computer is asking.
+        let device = device_name().unwrap_or_else(|| SERVER_DEVICE_NAME.to_string());
+        let created = self
+            .api
+            .create_login_request(&LoginRequest {
+                client_id: &self.env.client_id,
+                redirect_uri: &redirect_uri,
+                state: &state,
+                code_challenge: &challenge,
+                installation_id: installation.expose(),
+                platform: std::env::consts::OS,
+                device_name: Some(&device),
+            })
+            .await
+            .map_err(Problem::from_request)?;
+        let url = localized_page(created.authorization_url, language).to_string();
+        {
+            let mut inner = self.lock();
+            if inner.flow_generation != generation {
+                // Replaced or cancelled while the request was made: this page
+                // has nothing to open.
+                return Err(Problem::NoPendingSignIn);
+            }
+            let ttl = chrono::Duration::from_std(self.config.flow_ttl).unwrap_or_default();
+            inner.flow = Some(Flow {
+                generation,
+                authorization_url: url.clone(),
+                expires_at: Utc::now() + ttl,
+                completing: false,
+                problem: None,
+                stop: stop.clone(),
+                web: Some(WebReturn {
+                    state,
+                    verifier,
+                    redirect_uri,
+                }),
+            });
+        }
+        tracing::info!(target: "codeg_lib::srn::account", "[srn] sign-in started; waiting for the web page");
+        let this = Arc::clone(self);
+        let ttl = self.config.flow_ttl;
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {}
+                () = tokio::time::sleep(ttl) => this.expire_web_flow(generation),
+            }
+        });
+        Ok(WebSignIn { authorize_url: url })
+    }
+
+    /// A web sign-in's time is up: ends it, unless its page is completing it.
+    fn expire_web_flow(&self, generation: u64) {
+        let mut inner = self.lock();
+        let waiting = inner.flow_generation == generation
+            && inner.flow.as_ref().is_some_and(|flow| !flow.completing);
+        if !waiting {
+            return;
+        }
+        inner.invalidate_flow();
+        inner.problem = Some(Problem::Expired);
+        self.announce(&inner);
+        tracing::info!(target: "codeg_lib::srn::account", "[srn] the sign-in expired");
+    }
+
+    /// The web page SpaceRing sent the browser back to hands over the code
+    /// and state from its fragment. Accepted once, for the sign-in waiting
+    /// and its state only — anything else is `invalidCallback` and leaves
+    /// the sign-in waiting as it was. The code is exchanged once with the
+    /// verifier kept for it, whatever happens to the answer. Answers the
+    /// account signed in, or why not.
+    #[codeg_macros::boxed_async]
+    pub async fn complete_web_sign_in(
+        self: &Arc<Self>,
+        code: &str,
+        state: &str,
+    ) -> Result<SrnAccountState, Problem> {
+        let code = AuthCode::parse(code).ok_or(Problem::InvalidCallback)?;
+        let (generation, before, web) = {
+            let mut inner = self.lock();
+            let before = inner.account_generation;
+            let taken = match inner.flow.as_mut() {
+                Some(flow)
+                    if !flow.completing
+                        && flow
+                            .web
+                            .as_ref()
+                            .is_some_and(|web| web.state.matches(state)) =>
+                {
+                    let generation = flow.generation;
+                    flow.completing = true;
+                    flow.web.take().map(|web| (generation, web))
+                }
+                _ => None,
+            };
+            let Some((generation, web)) = taken else {
+                tracing::info!(target: "codeg_lib::srn::account", "[srn] a web page brought back a code no sign-in is waiting for");
+                return Err(Problem::InvalidCallback);
+            };
+            self.announce(&inner);
+            (generation, before, web)
+        };
+        // On a task of its own: the page's request going away (the browser
+        // closed, the connection dropped) must not stop the exchange and the
+        // keychain write halfway, with the flow left completing.
+        let this = Arc::clone(self);
+        tokio::spawn(async move { this.finish_web_sign_in(generation, before, code, web).await })
+            .await
+            .unwrap_or_else(|error| {
+                Err(Problem::Internal {
+                    detail: format!("the sign-in task did not finish: {error}"),
+                })
+            })
+    }
+
+    /// The rest of [`Self::complete_web_sign_in`], once its code was taken.
+    async fn finish_web_sign_in(
+        self: &Arc<Self>,
+        generation: u64,
+        before: u64,
+        code: AuthCode,
+        web: WebReturn,
+    ) -> Result<SrnAccountState, Problem> {
+        // Once, whatever happens to the answer: a code presented again ends
+        // the connection it opened.
+        let exchanged = self
+            .api
+            .exchange_code(&CodeExchange {
+                client_id: &self.env.client_id,
+                redirect_uri: &web.redirect_uri,
+                code: &code,
+                verifier: &web.verifier,
+            })
+            .await;
+        match exchanged {
+            Ok(grant) => self.commit_sign_in(generation, grant).await,
+            Err(error) => {
+                let problem = Problem::from_exchange(error);
+                tracing::warn!(target: "codeg_lib::srn::account", "[srn] the code exchange failed: {}", problem.code());
+                self.finish_flow(generation, problem);
+            }
+        }
+        let inner = self.lock();
+        match (&inner.flow, &inner.account, &inner.problem) {
+            (None, Account::SignedIn(_), None) if inner.account_generation != before => {
+                Ok(public_state(&inner))
+            }
+            (None, _, Some(problem)) => Err(problem.clone()),
+            // Replaced or cancelled while it completed.
+            _ => Err(Problem::InvalidCallback),
+        }
     }
 
     // ─── Checking ───────────────────────────────────────────────────────
@@ -876,9 +1247,9 @@ impl AccountService {
     }
 
     async fn finish_check(self: Arc<Self>, id: u64, generation: u64, token: AccessToken) {
-        let result = self.api.me(&token).await;
-        if result == Err(SrnError::Unauthorized) {
-            self.clear_revoked(id, generation).await;
+        let result = self.api.me_scoped(&token).await;
+        if matches!(result, Err(SrnError::Unauthorized)) {
+            self.clear_revoked(Some(id), generation).await;
             return;
         }
         let now = self.clock.now();
@@ -891,13 +1262,23 @@ impl AccountService {
             }
             inner.checks.last_attempt = Some(now);
             let renamed = match result {
-                Ok(user) => {
+                Ok((user, scope)) => {
                     inner.checks.last_answer = Some(now);
                     let session = inner.session_mut().expect("the account checked");
                     session.online = Online::confirmed(at);
-                    (session.user != user).then(|| {
-                        session.user = user.clone();
-                        (session.token.clone(), user)
+                    // SpaceRing names the scope the connection holds; an
+                    // answer that names none leaves what is known.
+                    let rescoped = scope.is_some() && session.scope != scope;
+                    if rescoped {
+                        session.scope = scope;
+                    }
+                    (session.user != user || rescoped).then(|| {
+                        session.user = user;
+                        (
+                            session.token.clone(),
+                            session.user.clone(),
+                            session.scope.clone(),
+                        )
                     })
                 }
                 Err(error) => {
@@ -917,15 +1298,13 @@ impl AccountService {
             self.announce(&inner);
             renamed
         };
-        if let Some((token, user)) = renamed {
-            // The name or the picture changed on SpaceRing: the keychain's
-            // copy follows, for the next start.
+        if let Some((token, user, scope)) = renamed {
+            // The name, the picture or the scope changed on SpaceRing: the
+            // keychain's copy follows, for the next start.
+            let record = store::encode_scoped(&token, &user, scope.as_deref(), &self.env);
             let _commit = self.commit.lock().await;
             if self.lock().account_generation == generation {
-                if let Err(detail) = self
-                    .store_set_if_holds(&token, store::encode(&token, &user, &self.env))
-                    .await
-                {
+                if let Err(detail) = self.store_set_if_holds(&token, record).await {
                     tracing::warn!(target: "codeg_lib::srn::account", "[srn] the keychain did not take the new name: {detail}");
                 }
             }
@@ -933,13 +1312,14 @@ impl AccountService {
     }
 
     /// SpaceRing answered 401: the connection has ended, so the sign-in
-    /// here ends too, and its token leaves the keychain.
-    async fn clear_revoked(&self, id: u64, generation: u64) {
+    /// here ends too, and its token leaves the keychain. `id`: the online
+    /// check that heard it, if one did (a relay request may have).
+    async fn clear_revoked(&self, id: Option<u64>, generation: u64) {
         let _commit = self.commit.lock().await;
         {
             let mut inner = self.lock();
             if inner.account_generation != generation {
-                inner.clear_running(id);
+                inner.clear_heard(id);
                 return;
             }
         }
@@ -953,7 +1333,7 @@ impl AccountService {
             None => Ok(()),
         };
         let mut inner = self.lock();
-        inner.clear_running(id);
+        inner.clear_heard(id);
         if inner.account_generation != generation {
             return;
         }
@@ -1123,6 +1503,117 @@ impl AccountService {
         format!("{}{path}", self.env.origin.as_str())
     }
 
+    // ─── Hosting on SpaceRing's relay ───────────────────────────────────
+
+    /// Waits until the keychain has been read (startup reads it): before
+    /// that, nobody is signed in as far as the methods below can tell.
+    pub async fn wait_loaded(&self) {
+        self.ensure_loaded().await;
+    }
+
+    /// The signed-in account's SRN number: what a relay registration signs.
+    pub fn current_srn(&self) -> Option<u64> {
+        self.lock().session().map(|session| session.user.srn)
+    }
+
+    /// The signed-in account's SRN number and the account generation it is
+    /// signed in under: signing out and back in to the same account gives
+    /// another generation, so work begun for one sign-in can tell it apart
+    /// from a later one.
+    pub fn current_sign_in(&self) -> Option<(u64, u64)> {
+        let inner = self.lock();
+        inner
+            .session()
+            .map(|session| (session.user.srn, inner.account_generation))
+    }
+
+    /// Whether the sign-in includes `relay:host`. Signed in without it (a
+    /// sign-in from before the relay), signing in again grants it.
+    pub fn relay_scope_granted(&self) -> bool {
+        self.lock().fully_signed_in()
+    }
+
+    /// Registers this Codeg as a relay host of the signed-in account
+    /// (protocol §8.3), through the selected relay region's entry `region`
+    /// first (`SrnApi::relay_origins`). Never retried here. A 401 signs the
+    /// account out.
+    #[codeg_macros::boxed_async]
+    pub async fn relay_register(
+        &self,
+        request: RelayRegisterRequest,
+        region: Option<&Origin>,
+    ) -> Result<RelayRegisterResponse, RelayApiError> {
+        let (generation, token) = self.relay_session().await?;
+        let answer = self.api.relay_register(&token, &request, region).await;
+        self.relay_answer(generation, answer).await
+    }
+
+    /// A relay token for `host_id`, registered before by this account
+    /// (protocol §8.3), through `region`'s entry first. Never retried here.
+    /// A 401 signs the account out.
+    #[codeg_macros::boxed_async]
+    pub async fn relay_token(
+        &self,
+        host_id: &str,
+        region: Option<&Origin>,
+    ) -> Result<RelayTokenResponse, RelayApiError> {
+        let (generation, token) = self.relay_session().await?;
+        let answer = self.api.relay_token(&token, host_id, region).await;
+        self.relay_answer(generation, answer).await
+    }
+
+    /// The sign-in a relay request goes with, and its account generation.
+    async fn relay_session(&self) -> Result<(u64, AccessToken), RelayApiError> {
+        self.ensure_loaded().await;
+        let inner = self.lock();
+        let session = inner.session().ok_or(RelayApiError::SignedOut)?;
+        // SpaceRing would refuse it: no request for that.
+        if !grants_relay(session.scope.as_deref()) {
+            return Err(RelayApiError::InsufficientScope);
+        }
+        Ok((inner.account_generation, session.token.clone()))
+    }
+
+    /// What a relay request's answer means for the account: a 401 ends the
+    /// sign-in here, as the online check's does; `insufficient_scope` says
+    /// the sign-in does not have the scope after all. A success counts only
+    /// while the account is still the one the request was made for: signed
+    /// out (or signed in again) meanwhile, what it got is not this account's
+    /// to use.
+    async fn relay_answer<T>(
+        &self,
+        generation: u64,
+        answer: Result<T, SrnError>,
+    ) -> Result<T, RelayApiError> {
+        let error = match answer {
+            Ok(value) => {
+                let inner = self.lock();
+                if inner.account_generation != generation || inner.session().is_none() {
+                    return Err(RelayApiError::SignedOut);
+                }
+                if !inner.fully_signed_in() {
+                    return Err(RelayApiError::InsufficientScope);
+                }
+                return Ok(value);
+            }
+            Err(error) => RelayApiError::from_srn(error),
+        };
+        match error {
+            RelayApiError::SignedOut => self.clear_revoked(None, generation).await,
+            RelayApiError::InsufficientScope => {
+                let mut inner = self.lock();
+                if inner.account_generation == generation {
+                    if let Some(session) = inner.session_mut() {
+                        session.scope = Some(super::client::SCOPE.to_string());
+                    }
+                    self.announce(&inner);
+                }
+            }
+            _ => {}
+        }
+        Err(error)
+    }
+
     // ─── The keychain, off the async threads ────────────────────────────
 
     async fn store_get(&self) -> Result<Option<String>, String> {
@@ -1272,6 +1763,7 @@ fn public_state(inner: &Inner) -> SrnAccountState {
                 confirmed_at: session.online.confirmed_at.map(rfc3339),
                 problem: session.online.problem.as_ref().map(Problem::to_app_error),
             },
+            relay_scope: grants_relay(session.scope.as_deref()),
         },
         Account::Unreadable(read) => SrnAccountState::CredentialUnreadable {
             problem: inner.problem.as_ref().unwrap_or(read).to_app_error(),
@@ -1294,6 +1786,22 @@ fn event(inner: &Inner) -> SrnAccountChanged {
     SrnAccountChanged { status, account }
 }
 
+/// `<origin>/srn-callback/` for a page at `page_origin`, which must be
+/// exactly an `http`/`https` origin as `window.location.origin` writes one:
+/// no credentials, path, query or fragment.
+fn web_redirect_uri(page_origin: &str) -> Option<String> {
+    let url = url::Url::parse(page_origin).ok()?;
+    let plain = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let origin = url.origin().ascii_serialization();
+    (plain && page_origin == origin).then(|| format!("{origin}{WEB_CALLBACK_PATH}"))
+}
+
 /// SpaceRing's Chinese authorization page for a Chinese interface. The page
 /// reads the request from the fragment wherever it is served, and
 /// `/zh/authorize/` is one of its two entries.
@@ -1309,6 +1817,9 @@ fn localized_page(mut url: url::Url, language: PageLanguage) -> url::Url {
 /// config sync labels snapshots with, cleaned as a display name, without a
 /// `.local` suffix, within SpaceRing's 80 UTF-16 units; none if there is
 /// none.
+/// What a codeg-server that cannot tell its computer's name calls itself.
+const SERVER_DEVICE_NAME: &str = "Codeg server";
+
 fn device_name() -> Option<String> {
     let raw = crate::commands::config_sync::source_device::source_device();
     (raw != "unknown")
@@ -1375,6 +1886,39 @@ mod unit_tests {
             localized_page(other.clone(), PageLanguage::SimplifiedChinese),
             other
         );
+    }
+
+    #[test]
+    fn a_web_sign_in_returns_to_the_page_s_own_origin() {
+        assert_eq!(
+            web_redirect_uri("http://192.168.1.5:3080").as_deref(),
+            Some("http://192.168.1.5:3080/srn-callback/")
+        );
+        assert_eq!(
+            web_redirect_uri("https://codeg.example.com").as_deref(),
+            Some("https://codeg.example.com/srn-callback/")
+        );
+        assert_eq!(
+            web_redirect_uri("http://[::1]:3080").as_deref(),
+            Some("http://[::1]:3080/srn-callback/")
+        );
+        for bad in [
+            "",
+            "null",
+            "codeg.example.com",
+            "https://codeg.example.com/",
+            "https://codeg.example.com/settings",
+            "https://codeg.example.com?x=1",
+            "https://codeg.example.com#x",
+            "https://user:pw@codeg.example.com",
+            "HTTPS://Codeg.Example.com",
+            "https://codeg.example.com:443",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "tauri://localhost",
+        ] {
+            assert_eq!(web_redirect_uri(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -347,8 +347,9 @@ fn main_wire_path(session_dir: &Path) -> PathBuf {
 /// When `agents_dir` is `Some` (the conversation-detail path), an `Agent`
 /// delegation's tool result loads the sub-agent's own `wire.jsonl` from
 /// `<agents_dir>/<agent_id>/` and attaches its nested tool calls as `agent_stats`
-/// so the sub-agent renders as an expandable Agent pill. `None` (the list path)
-/// skips that per-session I/O entirely.
+/// so the sub-agent renders as an expandable Agent pill, and a prompt image kept
+/// in the session's media store is read back ([`MediaFiles`]). `None` (the list
+/// path) skips that per-session I/O entirely.
 fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
     let mut wp = WireParse::default();
     let Ok(file) = fs::File::open(path) else {
@@ -377,6 +378,18 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
         .and_then(Path::parent)
         .and_then(Path::parent)
         .and_then(fork_created_at);
+    // The session's media store, where Kimi keeps an image a prompt names by
+    // `kimi-file://` (see `stored_image`). The listing keeps no blocks, so it
+    // only counts such an image.
+    let media_dir = path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|session| session.join("media"));
+    let media = match (agents_dir, media_dir.as_deref()) {
+        (Some(_), Some(dir)) => MediaFiles::Read(dir),
+        _ => MediaFiles::Count,
+    };
 
     for (idx, line) in BufReader::new(file).lines().enumerate() {
         let Ok(line) = line else { continue };
@@ -421,7 +434,7 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                 }
                 // A turn Kimi opened itself still flushed the usage above; its
                 // reply stays, only the user bubble is not made up.
-                let Some(PromptDisplay { blocks, prose }) = prompt_display(&value) else {
+                let Some(PromptDisplay { blocks, prose }) = prompt_display(&value, media) else {
                     continue;
                 };
                 if blocks.is_empty() {
@@ -702,7 +715,7 @@ impl PromptDisplay {
 ///   `<notification>`, a cron fire, a goal continuation, a retry, a hook
 ///   result. None of those is a prompt, and ACP does not forward such turns
 ///   to codeg live, so no user bubble is made up for them.
-fn prompt_display(record: &Value) -> Option<PromptDisplay> {
+fn prompt_display(record: &Value, media: MediaFiles<'_>) -> Option<PromptDisplay> {
     let origin = record.get("origin");
     let field = |key: &str| {
         origin
@@ -710,7 +723,7 @@ fn prompt_display(record: &Value) -> Option<PromptDisplay> {
             .and_then(Value::as_str)
     };
     match field("kind") {
-        None | Some("user") => Some(typed_prompt(record, origin)),
+        None | Some("user") => Some(typed_prompt(record, origin, media)),
         Some("skill_activation") if field("trigger") == Some("user-slash") => Some(
             PromptDisplay::command(slash_command_text(field("skillName")?, field("skillArgs"))),
         ),
@@ -724,7 +737,7 @@ fn prompt_display(record: &Value) -> Option<PromptDisplay> {
         // The task a parent hands a sub-agent, which opens the sub-agent's own
         // wire.
         Some("system_trigger") if field("name") == Some("subagent") => {
-            Some(typed_prompt(record, None))
+            Some(typed_prompt(record, None, media))
         }
         _ => None,
     }
@@ -736,20 +749,22 @@ fn prompt_display(record: &Value) -> Option<PromptDisplay> {
 /// bubble is the one the user saw.
 ///
 /// Kimi's ACP server turns each block into content parts
-/// (`acpBlocksToContentParts`, then `compressPromptImageParts`):
+/// (`acpBlocksToContentParts`, then `materializePromptImageParts`, which was
+/// `compressPromptImageParts` through 2.10.0):
 /// * an embedded text resource (a page the built-in browser attached, a pasted
 ///   file) and a resource link become a text part of their own
 ///   ([`embedded_attachment`]);
-/// * an image becomes an `image_url` part holding its bytes ([`inline_image`]),
-///   the shrunk ones if Kimi shrank it, and then a note to the model saying so
-///   comes right before it as a part of its own, which is no one's prompt
-///   ([`is_image_compression_caption`]);
+/// * an image becomes an `image_url` part ([`inline_image`]): through 2.10.0
+///   one holding its bytes, the shrunk ones if Kimi shrank it, with a note to
+///   the model saying so right before it as a part of its own, which is no
+///   one's prompt ([`is_image_compression_caption`]); from 2.10.1 one naming
+///   the original kept in the session's media store;
 /// * the text the user typed stays text, and its runs are joined the way Kimi
 ///   joins them (no separator).
 ///
 /// Kimi keeps nothing of a binary resource (it drops it), and a resource link
 /// to a local file only as its path, which cannot be told from typed text.
-fn typed_prompt(record: &Value, origin: Option<&Value>) -> PromptDisplay {
+fn typed_prompt(record: &Value, origin: Option<&Value>, media: MediaFiles<'_>) -> PromptDisplay {
     let parts = record
         .get("input")
         .and_then(Value::as_array)
@@ -767,7 +782,7 @@ fn typed_prompt(record: &Value, origin: Option<&Value>) -> PromptDisplay {
     let mut prose = String::new();
     for (at, part) in parts.iter().enumerate() {
         if !is_text(part) {
-            sent.extend(inline_image(part));
+            sent.extend(inline_image(part, media));
             continue;
         }
         match part_source(part) {
@@ -873,16 +888,84 @@ fn xml_attribute(escaped: &str) -> Option<String> {
     Some(out)
 }
 
-/// An `image_url` part that holds its bytes (`data:<mime>;base64,<bytes>`), as
-/// the image block it was sent as. Kimi keeps no name for it.
-fn inline_image(part: &Value) -> Option<PromptInputBlock> {
+/// How Kimi names a file in a session's media store (`buildDaemonFileUrl`).
+const KIMI_FILE_SCHEME: &str = "kimi-file://";
+
+/// The most of a stored prompt image read back.
+const STORED_IMAGE_MAX_BYTES: u64 = 24 * 1024 * 1024;
+
+/// What becomes of an image a prompt names in the session's media store.
+#[derive(Clone, Copy)]
+enum MediaFiles<'a> {
+    /// The conversation: read back from this media store ([`stored_image`]).
+    Read(&'a Path),
+    /// The listing, which keeps no blocks: the image counts, unread.
+    Count,
+}
+
+/// An `image_url` part, as the image block it was sent as: one that holds its
+/// bytes (`data:<mime>;base64,<bytes>`), or one naming the copy in the
+/// session's media store (`kimi-file://<fileId>`, [`stored_image`]), which is
+/// how Kimi records an image sent over ACP from 2.10.1 (and `kimi web` one
+/// before). Kimi keeps no name for an image codeg sent.
+fn inline_image(part: &Value, media: MediaFiles<'_>) -> Option<PromptInputBlock> {
     if part.get("type").and_then(Value::as_str) != Some("image_url") {
         return None;
     }
     let url = part.pointer("/imageUrl/url")?.as_str()?;
+    if let Some(reference) = url.strip_prefix(KIMI_FILE_SCHEME) {
+        return match media {
+            MediaFiles::Read(dir) => stored_image(dir, reference),
+            MediaFiles::Count => Some(PromptInputBlock::Image {
+                data: String::new(),
+                mime_type: String::new(),
+                uri: None,
+            }),
+        };
+    }
     let (mime_type, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
     (!data.is_empty()).then(|| PromptInputBlock::Image {
         data: data.to_string(),
+        mime_type: mime_type.to_string(),
+        uri: None,
+    })
+}
+
+/// An image in a session's media store (`<session>/media`), opened under the
+/// checks Kimi's own store makes (`SessionMediaStoreService`): the file id
+/// (before any `?budget=`) is `f_` and then letters, digits, `_` and `-`
+/// (`isFileId`), and `meta/<id>.json` names the file (`key`: the id, or the
+/// id and an extension, no path separator) and its `mediaType`. An entry that
+/// is gone, fails a check, is not an image or is over
+/// [`STORED_IMAGE_MAX_BYTES`] is left out.
+fn stored_image(media: &Path, reference: &str) -> Option<PromptInputBlock> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let id = reference.split('?').next()?;
+    let tail = id.strip_prefix("f_")?;
+    if !tail.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !tail
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let meta = fs::read(media.join("meta").join(format!("{id}.json"))).ok()?;
+    let meta: Value = serde_json::from_slice(&meta).ok()?;
+    let key = meta.get("key")?.as_str()?;
+    let mime_type = meta.get("mediaType")?.as_str()?;
+    let names_it = key == id || key.strip_prefix(id).is_some_and(|ext| ext.starts_with('.'));
+    if !names_it || key.contains(['/', '\\']) || !mime_type.starts_with("image/") {
+        return None;
+    }
+    let path = media.join(key);
+    let size = fs::metadata(&path).ok()?.len();
+    if !(1..=STORED_IMAGE_MAX_BYTES).contains(&size) {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    (!bytes.is_empty()).then(|| PromptInputBlock::Image {
+        data: STANDARD.encode(&bytes),
         mime_type: mime_type.to_string(),
         uri: None,
     })
@@ -2321,7 +2404,7 @@ mod tests {
 
     /// The text of the bubble `record` gets, `None` when it gets none.
     fn shown_text(record: &Value) -> Option<String> {
-        let shown = prompt_display(record)?;
+        let shown = prompt_display(record, MediaFiles::Count)?;
         Some(
             shown
                 .blocks
@@ -2698,7 +2781,7 @@ mod tests {
             "<resource_link uri=\"x\" />",
         ] {
             let record = json!({"type":"turn.prompt","input":[{"type":"text","text":text}],"origin":{"kind":"user"}});
-            let shown = prompt_display(&record).expect("a typed prompt");
+            let shown = prompt_display(&record, MediaFiles::Count).expect("a typed prompt");
             assert_eq!(
                 serde_json::to_value(&shown.blocks).expect("serialize"),
                 json!([{"type":"text","text":text}]),
@@ -2718,8 +2801,12 @@ mod tests {
             blob: None,
         };
         assert_eq!(
-            serde_json::to_value(prompt_display(&record).expect("typed").blocks)
-                .expect("serialize"),
+            serde_json::to_value(
+                prompt_display(&record, MediaFiles::Count)
+                    .expect("typed")
+                    .blocks
+            )
+            .expect("serialize"),
             serde_json::to_value([user_turn_block(&sent)]).expect("serialize")
         );
         // A link with no name is named by its uri, as every history reader
@@ -2738,7 +2825,7 @@ mod tests {
             {"type":"text","text":caption},
             {"type":"image_url","imageUrl":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAB9A"}}
         ],"origin":{"kind":"user"}});
-        let shown = prompt_display(&record).expect("a typed prompt");
+        let shown = prompt_display(&record, MediaFiles::Count).expect("a typed prompt");
         let expected = vec![
             ContentBlock::Text {
                 text: "and this one?".into(),
@@ -2781,6 +2868,67 @@ mod tests {
             let record = json!({"type":"turn.prompt","input":input,"origin":{"kind":"user"}});
             assert_eq!(shown_text(&record), Some(typed), "{input}");
         }
+    }
+
+    #[test]
+    fn an_image_in_the_session_media_store_is_read_back() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        // 2.10.1 keeps an image sent over ACP in the session's media store and
+        // names it by `kimi-file://` (the real records, the id shortened). A
+        // file that is gone, or an id that is not one, is left out.
+        let root = unique_root("media");
+        let sid = "sess-media";
+        let id = "f_36f92b30f0d4";
+        let wire = [json!({"type":"turn.prompt","input":[
+            {"type":"text","text":"what is this?"},
+            {"type":"image_url","imageUrl":{"url":format!("kimi-file://{id}")}},
+            {"type":"image_url","imageUrl":{"url":"kimi-file://f_gone"}},
+            {"type":"image_url","imageUrl":{"url":"kimi-file://f_../../x"}}
+        ],"origin":{"kind":"user"},"time":1797475947208i64})];
+        write_session(
+            &root,
+            "wd_app_0f0f",
+            sid,
+            &json!({"title":"New Session"}),
+            &wire,
+        );
+        let media = root.join("wd_app_0f0f").join(sid).join("media");
+        std::fs::create_dir_all(media.join("meta")).expect("create media dir");
+        std::fs::write(
+            media.join(format!("{id}.png")),
+            STANDARD.decode(PASTED_PNG).expect("png"),
+        )
+        .expect("write image");
+        std::fs::write(
+            media.join("meta").join(format!("{id}.json")),
+            json!({"version":1,"key":format!("{id}.png"),"name":"image.png","mediaType":"image/png"})
+                .to_string(),
+        )
+        .expect("write meta");
+        let detail = KimiCodeParser::with_base_dir(root.clone())
+            .get_conversation(sid)
+            .expect("detail");
+        std::fs::remove_dir_all(root.parent().unwrap_or(&root)).ok();
+        let user: Vec<&ContentBlock> = detail
+            .turns
+            .iter()
+            .filter(|t| matches!(t.role, TurnRole::User))
+            .flat_map(|t| &t.blocks)
+            .collect();
+        assert_eq!(
+            serde_json::to_value(&user).expect("serialize"),
+            serde_json::to_value([
+                ContentBlock::Text {
+                    text: "what is this?".into(),
+                },
+                ContentBlock::Image {
+                    data: PASTED_PNG.into(),
+                    mime_type: "image/png".into(),
+                    uri: None,
+                },
+            ])
+            .expect("serialize")
+        );
     }
 
     #[test]

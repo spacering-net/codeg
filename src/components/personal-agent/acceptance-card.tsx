@@ -264,7 +264,11 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
         : null
   const againstCheck = against(decision, verdict)
   const asked = phase === "asked" && !superseded
-  const recheck = (phase === "void" || phase === "changed") && !superseded
+  // Not once the task moved on (merged, say): nothing to check again.
+  const recheck =
+    (phase === "void" || phase === "changed") &&
+    !superseded &&
+    data.state !== "stale"
   const canOpen = canOpenWork(target)
 
   return (

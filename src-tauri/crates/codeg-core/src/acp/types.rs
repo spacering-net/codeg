@@ -745,7 +745,9 @@ pub enum AcpEvent {
         /// `data.reason: "thread_active_writer"` (2.1.0+; matched on the wire
         /// message before that), `"provider_mismatch"` for codex 0.166's
         /// refusal of a thread bound to another model provider (`message` is
-        /// then codex's own sentence), or `"session_unavailable"` /
+        /// then codex's own sentence), `"permissions_mismatch"` for
+        /// codex-acp 2.16's refusal of a thread whose stored permissions no
+        /// offered mode represents, or `"session_unavailable"` /
         /// `"session_archived"` matched on the wire message. See
         /// `classify_session_load_error`.
         code: String,

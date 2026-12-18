@@ -7,7 +7,12 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::sync::Arc;
 
+use super::direct_devices::{is_device_token, DirectDevices};
 use super::proxy_auth::{ProxyJwtAuth, Rejection};
+use super::relay_guard::RequestChannel;
+use super::shutdown::ShutdownSignal;
+use crate::app_error::AppCommandError;
+use crate::app_state::AppState;
 
 pub const WS_EVENT_PROTOCOL: &str = "codeg-events";
 const WS_TOKEN_PROTOCOL_PREFIX: &str = "codeg-token.";
@@ -17,13 +22,79 @@ const WS_TOKEN_PROTOCOL_PREFIX: &str = "codeg-token.";
 // proxy can run its login flow); see `src/lib/transport/web-auth.ts`.
 const CODEG_CHALLENGE: &str = r#"Bearer realm="codeg""#;
 
-fn unauthorized(message: &'static str) -> Response {
+/// The detail of the 403 a device token gets where only the shared access
+/// token (or the person at this computer) may act: registering a device,
+/// changing the access token.
+pub const SHARED_TOKEN_REQUIRED_DETAIL: &str = "shared_token_required";
+
+/// How a request got in. [`require_auth`] puts it into every request it
+/// admits; the desktop's own commands pass [`AuthKind::DesktopApp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthKind {
+    /// The shared access token: CLI, scripts, and a browser exchanging it
+    /// for a device token of its own.
+    SharedToken,
+    /// A direct-access browser's own token; the id of its `direct_device`.
+    DeviceToken(i32),
+    /// A proxy in front of codeg-server vouched for the user
+    /// (`CODEG_AUTH=proxy-jwt`).
+    Proxy,
+    /// The relay bridge's internal token: a device paired through a relay.
+    RelayInternal,
+    /// The desktop app itself (Tauri commands).
+    DesktopApp,
+}
+
+impl AuthKind {
+    /// The direct-access device the caller is, if it is one.
+    pub fn device_id(self) -> Option<i32> {
+        match self {
+            Self::DeviceToken(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn is_device(self) -> bool {
+        self.device_id().is_some()
+    }
+}
+
+pub(crate) fn unauthorized(message: &'static str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, CODEG_CHALLENGE)],
         message,
     )
         .into_response()
+}
+
+/// Whether a presented token is the expected one, in a time that tells a
+/// guesser nothing: the SHA-256 digests are compared in constant time, so
+/// neither where they first differ nor the lengths show.
+pub(crate) fn token_eq(presented: &str, expected: &str) -> bool {
+    codeg_relay_proto::ct_eq(
+        &codeg_relay_proto::sha256(presented.as_bytes()),
+        &codeg_relay_proto::sha256(expected.as_bytes()),
+    )
+}
+
+/// Refuses a direct-access device (`cdt_`) where only the shared access
+/// token, or the person at this computer, may act: anything that would let
+/// the device keep a way in after its own removal (pairing or approving
+/// relay devices, the relays and SpaceRing account this computer uses, a
+/// fresh host identity, command-line access). Every other caller passes; a
+/// request through a relay never gets this far (`relay_guard`).
+pub fn refuse_device(auth: &Option<axum::Extension<AuthKind>>) -> Result<(), AppCommandError> {
+    if auth
+        .as_ref()
+        .is_some_and(|axum::Extension(kind)| kind.is_device())
+    {
+        return Err(AppCommandError::permission_denied(
+            "Only the access token can manage who may come in",
+        )
+        .with_detail(SHARED_TOKEN_REQUIRED_DETAIL));
+    }
+    Ok(())
 }
 
 fn token_from_ws_protocols(value: &str) -> Option<String> {
@@ -38,7 +109,10 @@ fn token_from_ws_protocols(value: &str) -> Option<String> {
 fn carries_token(request: &Request, token: &str) -> bool {
     if let Some(auth_header) = request.headers().get("authorization") {
         if let Ok(auth_str) = auth_header.to_str() {
-            if auth_str.strip_prefix("Bearer ").is_some_and(|t| t == token) {
+            if auth_str
+                .strip_prefix("Bearer ")
+                .is_some_and(|t| token_eq(t, token))
+            {
                 return true;
             }
         }
@@ -46,7 +120,9 @@ fn carries_token(request: &Request, token: &str) -> bool {
 
     if let Some(protocol_header) = request.headers().get("sec-websocket-protocol") {
         if let Ok(protocols) = protocol_header.to_str() {
-            if token_from_ws_protocols(protocols).is_some_and(|t| t == token) {
+            if token_from_ws_protocols(protocols)
+                .is_some_and(|t| token_eq(&t, token))
+            {
                 return true;
             }
         }
@@ -133,16 +209,120 @@ fn cross_origin_initiator(headers: &HeaderMap) -> Option<String> {
     Some(format!("Origin: {origin}; sent to: {}", hosts.join(", ")))
 }
 
-pub async fn require_auth(request: Request, next: Next, auth: WebAuth) -> Response {
-    let Some(proxy) = auth.proxy.as_ref() else {
-        return require_token(request, next, auth.token).await;
-    };
-    if !auth.token.is_empty() && carries_token(&request, &auth.token) {
-        return next.run(request).await;
+/// Every token the request presents: the bearer, and the one the event
+/// socket carries in its subprotocols (a browser cannot set headers on a
+/// WebSocket handshake).
+fn presented_tokens(request: &Request) -> Vec<String> {
+    let mut tokens = Vec::with_capacity(2);
+    if let Some(token) = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+    {
+        tokens.push(token.to_string());
     }
+    if let Some(token) = request
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok())
+        .and_then(token_from_ws_protocols)
+    {
+        tokens.push(token);
+    }
+    tokens
+}
+
+async fn admit(mut request: Request, next: Next, kind: AuthKind) -> Response {
+    request.extensions_mut().insert(kind);
+    next.run(request).await
+}
+
+/// Whether a device token admits the request: `Ok(Some(id))` when it is a
+/// live device's. Direct access only — the relay bridge replaces whatever
+/// authorization a tunnelled request carries, so a device token can only
+/// have been put there by something else.
+async fn device_of(
+    state: Option<Arc<AppState>>,
+    tokens: &[String],
+) -> Result<Option<i32>, Response> {
+    let Some(token) = tokens.iter().find(|token| is_device_token(token)) else {
+        return Ok(None);
+    };
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    match DirectDevices::global()
+        .authenticate(&state.db.conn, token)
+        .await
+    {
+        Ok(device) => Ok(device),
+        Err(err) => {
+            // Not a 401: the browser would drop its token over a hiccup.
+            tracing::warn!("[AUTH] could not look up a direct-access device token: {err}");
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Authentication is temporarily unavailable",
+            )
+                .into_response())
+        }
+    }
+}
+
+/// The access check of every app route and WebSocket. What admitted the
+/// request goes into its extensions as an [`AuthKind`].
+pub async fn require_auth(request: Request, next: Next, auth: WebAuth) -> Response {
+    let channel = request
+        .extensions()
+        .get::<RequestChannel>()
+        .copied()
+        .unwrap_or(RequestChannel::Direct);
+
+    if channel == RequestChannel::Direct {
+        // A direct-access request proves its listener is up: the timers that
+        // keep the devices' sockets and the unused-device count going start
+        // with it (`web::direct_devices`).
+        let extensions = request.extensions();
+        if let (Some(state), Some(signal)) = (
+            extensions.get::<Arc<AppState>>(),
+            extensions.get::<Arc<ShutdownSignal>>(),
+        ) {
+            DirectDevices::global().note_listener(&state.db.conn, signal);
+        }
+    }
+
+    let tokens = presented_tokens(&request);
+    // Fail closed on a misconfigured empty token: otherwise `Bearer ` (an
+    // empty bearer value) would match it and silently disable authentication.
+    if !auth.token.is_empty() {
+        if tokens.iter().any(|token| token_eq(token, &auth.token)) {
+            let kind = match channel {
+                RequestChannel::Direct => AuthKind::SharedToken,
+                RequestChannel::Relay => AuthKind::RelayInternal,
+            };
+            return admit(request, next, kind).await;
+        }
+        if channel == RequestChannel::Direct {
+            // Owned before awaiting: the request's body is not `Sync`.
+            let state = request.extensions().get::<Arc<AppState>>().cloned();
+            match device_of(state, &tokens).await {
+                Ok(Some(id)) => return admit(request, next, AuthKind::DeviceToken(id)).await,
+                Ok(None) => {}
+                Err(response) => return response,
+            }
+        }
+    }
+
+    let Some(proxy) = auth.proxy.as_ref() else {
+        return if auth.token.is_empty() {
+            unauthorized("Server token is not configured")
+        } else {
+            unauthorized("Invalid or missing token")
+        };
+    };
     match proxy.authenticate(request.headers()).await {
         Ok(()) => match cross_origin_initiator(request.headers()) {
-            None => next.run(request).await,
+            None => admit(request, next, AuthKind::Proxy).await,
             Some(initiator) => {
                 tracing::warn!(
                     "[AUTH] proxy-jwt: refused a request sent by a page on another origin ({initiator})"
@@ -172,6 +352,31 @@ mod tests {
             token_from_ws_protocols(&format!("codeg-events, codeg-token.{encoded}")).as_deref(),
             Some(token)
         );
+    }
+
+    #[test]
+    fn token_eq_matches_only_the_same_token() {
+        assert!(token_eq("secret", "secret"));
+        assert!(!token_eq("secret", "secreT"));
+        assert!(!token_eq("secret", "secret2"));
+        assert!(!token_eq("", "secret"));
+        assert!(token_eq("", ""));
+    }
+
+    #[test]
+    fn only_a_device_is_refused_by_refuse_device() {
+        use axum::Extension;
+        assert!(refuse_device(&None).is_ok());
+        for kind in [
+            AuthKind::SharedToken,
+            AuthKind::Proxy,
+            AuthKind::RelayInternal,
+            AuthKind::DesktopApp,
+        ] {
+            assert!(refuse_device(&Some(Extension(kind))).is_ok(), "{kind:?}");
+        }
+        let err = refuse_device(&Some(Extension(AuthKind::DeviceToken(3)))).unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some(SHARED_TOKEN_REQUIRED_DETAIL));
     }
 
     #[test]
@@ -472,5 +677,208 @@ mod tests {
             .await;
         ok.assert_status_ok();
         assert!(ok.maybe_header("www-authenticate").is_none());
+    }
+
+    // ─── Auth kinds ─────────────────────────────────────────────────────
+
+    use crate::db::service::direct_device_service::{self, NewDirectDevice};
+    use crate::db::test_helpers::fresh_in_memory_db;
+    use crate::web::direct_devices::{new_device_token, token_hash};
+
+    struct KindServer {
+        server: axum_test::TestServer,
+        state: Arc<AppState>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// A router answering with the kind the middleware recorded, with the
+    /// app state and the channel inserted the way `build_app_router` does.
+    async fn kind_server(auth: WebAuth, channel: RequestChannel) -> KindServer {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new_for_test(db, dir.path().join("app")));
+        let echo =
+            |axum::Extension(kind): axum::Extension<AuthKind>| async move { format!("{kind:?}") };
+        let app = axum::Router::new()
+            .route("/api/kind", axum::routing::post(echo))
+            .route("/ws/kind", axum::routing::get(echo))
+            .layer(axum::middleware::from_fn(move |req, next| {
+                require_auth(req, next, auth.clone())
+            }))
+            .layer(axum::Extension(state.clone()))
+            .layer(axum::Extension(Arc::new(ShutdownSignal::new())))
+            .layer(axum::Extension(channel));
+        KindServer {
+            server: axum_test::TestServer::new(app).unwrap(),
+            state,
+            _dir: dir,
+        }
+    }
+
+    fn token_only(token: &str) -> WebAuth {
+        WebAuth {
+            token: token.into(),
+            proxy: None,
+        }
+    }
+
+    async fn add_device(state: &AppState) -> (i32, String) {
+        let token = new_device_token();
+        let device = direct_device_service::insert_direct_device(
+            &state.db.conn,
+            NewDirectDevice {
+                name: "Phone".into(),
+                user_agent: "UA".into(),
+                token_hash: token_hash(&token),
+            },
+        )
+        .await
+        .unwrap();
+        (device.id, token)
+    }
+
+    #[tokio::test]
+    async fn the_shared_token_is_recorded_as_such() {
+        let kinds = kind_server(token_only("tok"), RequestChannel::Direct).await;
+        let res = kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer("tok")
+            .await;
+        res.assert_status_ok();
+        assert_eq!(res.text(), "SharedToken");
+    }
+
+    #[tokio::test]
+    async fn a_device_token_is_recorded_with_its_device() {
+        let kinds = kind_server(token_only("tok"), RequestChannel::Direct).await;
+        let (id, token) = add_device(&kinds.state).await;
+        let res = kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer(&token)
+            .await;
+        res.assert_status_ok();
+        assert_eq!(res.text(), format!("DeviceToken({id})"));
+
+        // The event socket carries it in its subprotocols.
+        let protocols = format!(
+            "codeg-events, codeg-token.{}",
+            URL_SAFE_NO_PAD.encode(&token)
+        );
+        let res = kinds
+            .server
+            .get("/ws/kind")
+            .add_header("sec-websocket-protocol", protocols)
+            .await;
+        res.assert_status_ok();
+        assert_eq!(res.text(), format!("DeviceToken({id})"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_removed_device_token_gets_codegs_401() {
+        let kinds = kind_server(token_only("tok"), RequestChannel::Direct).await;
+        let unknown = kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer(new_device_token())
+            .await;
+        unknown.assert_status_unauthorized();
+        assert_eq!(unknown.header("www-authenticate"), CODEG_CHALLENGE);
+
+        let (id, token) = add_device(&kinds.state).await;
+        kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer(&token)
+            .await
+            .assert_status_ok();
+        // Removed in this process. Only the lookup is forgotten here: closing
+        // sockets of the process-wide registry would reach other tests'.
+        assert!(
+            direct_device_service::delete_direct_device(&kinds.state.db.conn, id)
+                .await
+                .unwrap()
+        );
+        DirectDevices::global().forget_device(id);
+        let removed = kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer(&token)
+            .await;
+        removed.assert_status_unauthorized();
+        assert_eq!(removed.header("www-authenticate"), CODEG_CHALLENGE);
+    }
+
+    #[tokio::test]
+    async fn through_a_relay_the_token_is_the_internal_one_and_devices_do_not_count() {
+        let kinds = kind_server(token_only("internal"), RequestChannel::Relay).await;
+        let res = kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer("internal")
+            .await;
+        res.assert_status_ok();
+        assert_eq!(res.text(), "RelayInternal");
+
+        let (_, token) = add_device(&kinds.state).await;
+        kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer(&token)
+            .await
+            .assert_status_unauthorized();
+    }
+
+    #[tokio::test]
+    async fn without_a_shared_token_no_device_token_gets_in_either() {
+        let kinds = kind_server(token_only(""), RequestChannel::Direct).await;
+        let (_, token) = add_device(&kinds.state).await;
+        kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer(&token)
+            .await
+            .assert_status_unauthorized();
+    }
+
+    #[tokio::test]
+    async fn proxy_mode_records_the_proxy_and_still_takes_tokens() {
+        let issuer = TestIssuer::new();
+        let kinds = kind_server(
+            WebAuth {
+                token: "tok".into(),
+                proxy: Some(Arc::new(issuer.auth().await)),
+            },
+            RequestChannel::Direct,
+        )
+        .await;
+        let res = kinds
+            .server
+            .post("/api/kind")
+            .add_header(HEADER, issuer.assertion())
+            .await;
+        res.assert_status_ok();
+        assert_eq!(res.text(), "Proxy");
+
+        let res = kinds
+            .server
+            .post("/api/kind")
+            .authorization_bearer("tok")
+            .await;
+        assert_eq!(res.text(), "SharedToken");
+    }
+
+    #[test]
+    fn only_a_device_token_carries_a_device() {
+        assert_eq!(AuthKind::DeviceToken(3).device_id(), Some(3));
+        for kind in [
+            AuthKind::SharedToken,
+            AuthKind::Proxy,
+            AuthKind::RelayInternal,
+            AuthKind::DesktopApp,
+        ] {
+            assert!(!kind.is_device());
+        }
     }
 }

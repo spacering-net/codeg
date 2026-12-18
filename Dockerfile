@@ -1,3 +1,64 @@
+# Two images from one file:
+#   docker build .                  -> codeg-server (the last stage, the default)
+#   docker build --target relay .   -> codeg-relay, the relay server
+# BuildKit (the default builder) builds only the stages the chosen target
+# needs, so neither image pays for the other's.
+
+# Where the relay image takes its binary from: `relay-build` compiles it here;
+# the relay release workflow passes `relay-prebuilt` to package the binaries
+# it has already built for each architecture instead of compiling under QEMU.
+ARG RELAY_BIN_STAGE=relay-build
+
+# Relay stage 1: build only `codeg-relay`. It depends on no other codeg
+# package (its Shell is committed under apps/codeg-relay/shell/, so no node
+# is needed), but cargo needs the whole workspace to resolve it.
+FROM rust:slim-bookworm AS relay-build
+WORKDIR /app/src-tauri
+COPY src-tauri/ ./
+RUN cargo build --release --locked -p codeg-relay \
+ && mkdir -p /out \
+ && cp target/release/codeg-relay /out/codeg-relay
+
+# Relay stage 1, prebuilt variant: `dist/relay/<arch>/codeg-relay` from the
+# build context (see RELAY_BIN_STAGE above).
+FROM scratch AS relay-prebuilt
+ARG TARGETARCH
+COPY dist/relay/${TARGETARCH}/codeg-relay /out/codeg-relay
+
+FROM ${RELAY_BIN_STAGE} AS relay-bin
+
+# Relay stage 2: runtime. TLS is terminated in front of it (Caddy in
+# docker-compose.relay.yml); its own outbound HTTPS (the SpaceRing JWKS)
+# carries its root certificates in the binary, ca-certificates is only a
+# fallback. Runs as an unprivileged user; /data holds relay.json (the hashed
+# access key), so it must persist.
+FROM debian:bookworm-slim AS relay
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 codeg-relay \
+ && useradd --system --uid 10001 --gid codeg-relay --home-dir /data \
+      --no-create-home --shell /usr/sbin/nologin codeg-relay \
+ && mkdir -p /data \
+ && chown codeg-relay:codeg-relay /data \
+ && chmod 700 /data
+COPY --from=relay-bin /out/codeg-relay /usr/local/bin/codeg-relay
+USER codeg-relay
+VOLUME /data
+EXPOSE 8080
+# SIGTERM starts the drain (Hosts are told to move, spliced devices keep
+# their tunnels for 30 s); give the container at least that long to stop
+# (`docker stop -t 40`, compose `stop_grace_period`).
+STOPSIGNAL SIGTERM
+# No curl in the image: the binary fetches its own /healthz (on the default
+# port below; pass `healthcheck --url ...` when listening elsewhere).
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD ["codeg-relay", "healthcheck"]
+ENTRYPOINT ["codeg-relay"]
+# `--public-url` has no default: pass the whole command, e.g.
+#   serve --listen 0.0.0.0:8080 --data-dir /data --public-url https://relay.example.com
+CMD ["serve", "--listen", "0.0.0.0:8080", "--data-dir", "/data"]
+
 # Stage 1: Build Next.js static export
 FROM node:24-alpine AS frontend
 RUN corepack enable

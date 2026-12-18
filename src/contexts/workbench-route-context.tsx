@@ -174,6 +174,10 @@ export function WorkbenchRouteProvider({
     useWorkbenchRouteStore.setState({ route: routeId })
     return () => useWorkbenchRouteStore.setState({ route: null })
   }, [routeId])
+  useEffect(() => {
+    useWorkbenchRouteStore.setState({ openConversations })
+    return () => useWorkbenchRouteStore.setState({ openConversations: null })
+  }, [openConversations])
 
   const value = useMemo<WorkbenchRouteContextValue>(
     () => ({

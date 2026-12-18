@@ -5,7 +5,7 @@
 //! mutex across a main-thread round trip would deadlock the moment the main
 //! thread wants the registry too.
 
-use tauri::Url;
+use tauri::{Manager, Url};
 
 use super::surface_window;
 use super::types::{Bounds, SurfaceKind, ViewportSize};
@@ -185,7 +185,16 @@ impl BrowserSurface {
     }
 
     pub fn hide(&self) -> Result<(), SurfaceError> {
-        per_surface!(self, child: |c| Ok(c.set_visible(false)?), window: |w| Ok(w.hide()?))
+        per_surface!(
+            self,
+            child: |c| Ok(c.set_visible(false)?),
+            window: |w| {
+                crate::secure_input::release_webview_window_focus(w);
+                w.hide()?;
+                crate::secure_input::schedule_drain_if_no_key_window(w.app_handle());
+                Ok(())
+            }
+        )
     }
 
     pub fn show(&self) -> Result<(), SurfaceError> {
@@ -193,7 +202,12 @@ impl BrowserSurface {
             child: |c| Ok(c.set_visible(true)?),
             // Un-hiding alone can leave the window behind its owner; showing
             // it is a request to see it.
-            window: |w| { w.show()?; w.set_focus()?; Ok(()) })
+            window: |w| {
+                w.show()?;
+                w.set_focus()?;
+                crate::secure_input::restore_webview_focus_if_empty(w);
+                Ok(())
+            })
     }
 
     pub fn set_focus(&self) -> Result<(), SurfaceError> {

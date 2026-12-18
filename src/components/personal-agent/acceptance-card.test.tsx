@@ -366,6 +366,14 @@ describe("an acceptance card", () => {
     expect(waitsForOwner(old)).toBe(false)
   })
 
+  it("asks nothing more of a void round once its task moved on (#1505)", () => {
+    const merged = card({ state: "stale", phase: "void", decision: null })
+    draw(merged, { zh: true })
+    expect(screen.getByText("检查期间工作树被改动，这一轮作废")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "重新检查" })).toBeNull()
+    expect(waitsForOwner(merged)).toBe(false)
+  })
+
   it("opens an earlier round's long line whole, and closes it again", async () => {
     // A layout that runs every line over its one: the observer reports it.
     const RO = globalThis.ResizeObserver

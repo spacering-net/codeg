@@ -716,6 +716,13 @@ impl PersonalAgentEngine {
         self.reconcile_briefs().await;
     }
 
+    /// End segment `id` as a delivery does when it starts the next one.
+    #[cfg(test)]
+    pub async fn end_segment_for_test(&self, id: i32, reason: SegmentReason) {
+        let seg = svc::get_segment(&self.db.conn, id).await.unwrap().unwrap();
+        self.end_segment(&seg, reason).await;
+    }
+
     /// Whether the turn in flight was asked to give way to the owner's
     /// message.
     #[cfg(test)]
@@ -1341,6 +1348,8 @@ impl PersonalAgentEngine {
         self.boot_handovers().await;
         // The sessions that were asking died with the process (7.3.1).
         self.sweep_asks().await;
+        // Its own session too: what it was asking the owner is gone.
+        self.withdraw_dead_requests(None).await;
     }
 
     /// Mark a delivery's owner messages interrupted and put its events back
@@ -1625,11 +1634,19 @@ impl PersonalAgentEngine {
     }
 
     /// The connection is gone: forget it, so the next delivery reconnects.
+    /// What it was asking the owner goes with it.
     async fn drop_connection(&self, conn_id: &str) {
-        let mut st = self.state.lock().await;
-        if st.connection_id.as_deref() == Some(conn_id) {
-            st.connection_id = None;
-            st.connection_segment = None;
+        let dropped = {
+            let mut st = self.state.lock().await;
+            if st.connection_id.as_deref() == Some(conn_id) {
+                st.connection_id = None;
+                st.connection_segment.take()
+            } else {
+                None
+            }
+        };
+        if let Some(seg) = dropped {
+            self.withdraw_dead_requests(Some(seg)).await;
         }
     }
 
@@ -1868,6 +1885,36 @@ impl PersonalAgentEngine {
         self.place_in_turn(&mut row).await;
         self.push_row(row).await;
         self.emit(PersonalAgentChange::Status);
+    }
+
+    /// The agent's own permissions, questions and plan approvals still
+    /// pending once the connection they were asked on is gone (a restart,
+    /// its segment ended, the connection lost) are withdrawn: nothing can
+    /// answer them any more, and no resolution of theirs will come — the
+    /// manager's withdrawal is told after the connection was forgotten here,
+    /// or never, with the process gone. `segment`: those of that segment;
+    /// `None`: every one (boot). A mirror follows its own request.
+    async fn withdraw_dead_requests(&self, segment: Option<i32>) {
+        let rows = svc::pending_own_prompt_rows(&self.db.conn, self.bot().await, segment)
+            .await
+            .unwrap_or_default();
+        let mut settled = Vec::new();
+        for r in rows {
+            if !matches!(
+                svc::settle_row_if(&self.db.conn, r.id, "pending", "withdrawn", None).await,
+                Ok(true)
+            ) {
+                continue;
+            }
+            if let Ok(Some(updated)) = svc::get_row(&self.db.conn, r.id).await {
+                self.sync_mirrors(&updated).await;
+                settled.push(svc::to_row(updated));
+            }
+        }
+        if !settled.is_empty() {
+            self.emit_rows(settled);
+            self.emit(PersonalAgentChange::Status);
+        }
     }
 
     /// Record how a question or plan approval was settled — only while its
@@ -2739,6 +2786,7 @@ impl PersonalAgentEngine {
         if let Some(c) = conn {
             let _ = self.manager.disconnect(&c).await;
         }
+        self.withdraw_dead_requests(Some(seg.id)).await;
         let usage_json = usage.map(|u| serde_json::json!({ "used": u.used, "size": u.size }).to_string());
         let _ = svc::end_segment(&self.db.conn, seg.id, reason, usage_json).await;
     }

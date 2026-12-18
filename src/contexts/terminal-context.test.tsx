@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { TerminalProvider, useTerminalContext } from "./terminal-context"
+import { RELAY_APP_FRAME_NAME } from "@/lib/relay/embedded"
+import { enterRelayShell, leaveRelayShell } from "@/lib/relay/testing"
 import {
   commandLinkKey,
   useCommandTerminalLinkStore,
@@ -261,6 +263,69 @@ describe("TerminalProvider reload recovery", () => {
     )
     expect(window.name).toBe("host-window")
     expect(screen.getByTestId("tabs")).toHaveTextContent("0")
+  })
+
+  it("restores after a reload inside the relay Shell, naming the Shell's tab", () => {
+    // The frame's own name marks it as the app to the Shell and must stay;
+    // the page id goes on the Shell's tab, which is what a reload keeps.
+    enterRelayShell(null)
+    try {
+      const first = render(
+        <TerminalProvider>
+          <Probe />
+        </TerminalProvider>
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Run" }))
+      const originalId = screen.getByTestId("active").textContent
+      first.unmount()
+
+      expect(window.name).toBe(RELAY_APP_FRAME_NAME)
+      expect(window.parent.name).toMatch(/^codeg-terminal-page:/)
+
+      render(
+        <TerminalProvider>
+          <Probe />
+        </TerminalProvider>
+      )
+      expect(screen.getByTestId("tabs")).toHaveTextContent("1")
+      expect(screen.getByTestId("active").textContent).toBe(originalId)
+    } finally {
+      leaveRelayShell()
+    }
+  })
+
+  it("still opens terminals inside a Shell whose tab it cannot read, without reload recovery", () => {
+    enterRelayShell(null)
+    // A parent on another origin throws on any property read.
+    Object.defineProperty(window, "parent", {
+      value: {
+        postMessage: () => {},
+        get name(): string {
+          throw new DOMException("cross-origin", "SecurityError")
+        },
+      },
+      configurable: true,
+      writable: true,
+    })
+    try {
+      const first = render(
+        <TerminalProvider>
+          <Probe />
+        </TerminalProvider>
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Run" }))
+      expect(screen.getByTestId("tabs")).toHaveTextContent("1")
+      first.unmount()
+
+      render(
+        <TerminalProvider>
+          <Probe />
+        </TerminalProvider>
+      )
+      expect(screen.getByTestId("tabs")).toHaveTextContent("0")
+    } finally {
+      leaveRelayShell()
+    }
   })
 
   it("does not auto-attach a copied opener session in a new tab", () => {

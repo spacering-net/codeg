@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="theme-color"
+      content="#ffffff"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0a0a0a"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Codeg" />
+    <title>Codeg</title>
+    <link rel="icon" href="/__relay/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/__relay/apple-touch-icon.png" />
+    <!-- The Shell adds ?name=<computer> once it knows the computer. -->
+    <link rel="manifest" href="/__relay/manifest.webmanifest" />
+    <link rel="stylesheet" href="/__relay/shell.css" />
+    <script type="module" src="/__relay/shell.js"></script>
+  </head>
+  <body>
+    <!-- Until the Shell's script runs (it replaces this). -->
+    <div id="shell">
+      <main class="screen">
+        <div class="spinner" aria-hidden="true"></div>
+      </main>
+    </div>
+    <noscript>Codeg needs JavaScript.</noscript>
+  </body>
+</html>

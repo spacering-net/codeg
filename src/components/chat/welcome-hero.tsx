@@ -24,7 +24,7 @@ type TipKey =
   | "shortcutsAuxPanel"
   | "shortcutsTerminalSidebar"
   | "customShortcuts"
-  | "webService"
+  | "remoteAccess"
   | "fusionMode"
   | "quickMessages"
   | "experts"
@@ -84,7 +84,7 @@ const TIPS: TipDef[] = [
     }),
   },
   { key: "customShortcuts" },
-  { key: "webService" },
+  { key: "remoteAccess" },
   { key: "fusionMode" },
   { key: "quickMessages" },
   { key: "experts" },

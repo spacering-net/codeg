@@ -2,11 +2,14 @@ pub mod auth;
 pub mod browser_bridge;
 pub mod browser_tunnel;
 pub mod compression;
+pub mod direct_devices;
 pub use codeg_core::web::event_bridge;
 pub mod handlers;
 pub mod port_probe;
 pub mod proxy_auth;
+pub mod relay_guard;
 pub mod router;
+pub mod runtime;
 pub mod shutdown;
 pub mod socket_inherit;
 pub use codeg_core::web::upload_limit;
@@ -296,6 +299,10 @@ fn parse_bool_metadata(value: Option<String>) -> bool {
 pub struct WebServiceConfig {
     pub token: Option<String>,
     pub port: Option<u16>,
+    /// Whether direct access was left running, so the next launch brings it
+    /// back. Not a setting: written only by the person's own start and stop
+    /// ([`remember_web_service_running`]); an update ignores it.
+    #[serde(default)]
     pub auto_start: bool,
     /// Desktop bind host, one of [`WEB_SERVICE_HOST_CANDIDATES`]. `None` on
     /// load means "never chosen" (the default applies); `None` on update
@@ -341,7 +348,6 @@ pub async fn update_web_service_config_core(
 ) -> Result<WebServiceConfig, AppCommandError> {
     let token = config.token.unwrap_or_default().trim().to_string();
     let port = config.port.unwrap_or(DEFAULT_WEB_SERVICE_PORT);
-    let auto_start = if config.auto_start { "true" } else { "false" }.to_string();
     let port_str = port.to_string();
     let host = match config.host {
         Some(raw) => {
@@ -356,9 +362,6 @@ pub async fn update_web_service_config_core(
                 .await
                 .map_err(AppCommandError::from)?;
             app_metadata_service::upsert_value(txn, WEB_SERVICE_PORT_KEY, &port_str)
-                .await
-                .map_err(AppCommandError::from)?;
-            app_metadata_service::upsert_value(txn, WEB_SERVICE_AUTO_START_KEY, &auto_start)
                 .await
                 .map_err(AppCommandError::from)?;
             if let Some(host) = host {
@@ -379,6 +382,20 @@ pub async fn update_web_service_config_core(
     })?;
 
     load_web_service_config(conn).await
+}
+
+/// Records whether direct access was left running (`auto_start`), so the
+/// next launch brings it back as it was. Called only where the person
+/// starts or stops it: the launch-time start and the app-exit stop leave
+/// the record alone. A failure is logged, not returned: the service itself
+/// did start or stop.
+pub(crate) async fn remember_web_service_running(conn: &DatabaseConnection, running: bool) {
+    let value = if running { "true" } else { "false" };
+    if let Err(err) =
+        app_metadata_service::upsert_value(conn, WEB_SERVICE_AUTO_START_KEY, value).await
+    {
+        tracing::warn!("[WEB] could not remember whether direct access is on: {err}");
+    }
 }
 
 /// Stable i18n-key prefixes — the frontend maps these to localized text.
@@ -626,20 +643,8 @@ pub(crate) async fn do_start_web_server_with_state(
     let host = host.unwrap_or_else(|| "0.0.0.0".to_string());
     let token = resolve_web_service_token(&app_state.db.conn, token).await?;
 
-    // Validate the upload-quota strict-mode posture before any I/O. A
-    // misconfigured env var must surface as a clean `AppCommandError`
-    // on the desktop — the standalone server's process-exit path is
-    // wrong here because that would take down the whole webview app
-    // (and the persisted web-service config would survive the crash,
-    // re-tripping on every relaunch).
-    handlers::files::log_upload_quota_config_at_startup();
-    if let Err(err) = handlers::files::validate_upload_quota_config() {
-        return Err(AppCommandError::new(
-            AppErrorCode::InvalidInput,
-            "Upload quota configuration is invalid",
-        )
-        .with_detail(err.to_string()));
-    }
+    // Validate the upload-quota strict-mode posture before any I/O.
+    runtime::validate_upload_quota()?;
 
     let addr: SocketAddr =
         format!("{}:{}", host, port)
@@ -844,9 +849,9 @@ pub(crate) async fn do_start_web_server_tauri(
     host: Option<String>,
     token: Option<String>,
 ) -> Result<WebServerInfo, AppCommandError> {
-    // In Tauri mode, we still need to start via the legacy path because
-    // the full AppState isn't easily available from tauri::State here.
-    // The embedded web server uses Tauri's resource directory for static files.
+    // The router runs on the shared runtime (`runtime::SharedWebRuntime`);
+    // what this adds is the listener, the token and the sticky shutdown
+    // signal, all of them the web service's alone.
     use tauri::Manager;
 
     let ws = state;
@@ -865,17 +870,11 @@ pub(crate) async fn do_start_web_server_tauri(
     let host_val = resolve_web_service_host(&db.conn, host).await?;
     let token = resolve_web_service_token(&db.conn, token).await?;
 
-    // Same strict-mode validation as `do_start_web_server_with_state`:
-    // run before any I/O so a misconfiguration cleanly fails the toggle
-    // instead of taking the desktop down.
-    handlers::files::log_upload_quota_config_at_startup();
-    if let Err(err) = handlers::files::validate_upload_quota_config() {
-        return Err(AppCommandError::new(
-            AppErrorCode::InvalidInput,
-            "Upload quota configuration is invalid",
-        )
-        .with_detail(err.to_string()));
-    }
+    // The port-independent half, shared with the relay: built (and the
+    // upload-quota settings checked) the first time either needs it, before
+    // any I/O here, so a misconfiguration cleanly fails the toggle instead of
+    // taking the desktop down.
+    let shared = runtime::ensure_shared_web_runtime_tauri(&app).await?;
 
     let addr: SocketAddr =
         format!("{}:{}", host_val, port_val)
@@ -899,158 +898,20 @@ pub(crate) async fn do_start_web_server_tauri(
     // "Web service won't start" loop.
     persist_web_service_config(&db.conn, &token, port_val, Some(host_val)).await?;
 
-    let static_dir = find_static_dir_tauri(&app);
-
-    // Build AppState for the router
-    let app_state = Arc::new(AppState {
-        // The service and access the desktop built at startup, so a CLI
-        // reaching this web service and one on the loopback see the same runs.
-        cli_runs: app
-            .state::<Arc<crate::cli_run::service::CliRunService>>()
-            .inner()
-            .clone(),
-        cli_access: app
-            .state::<Arc<crate::cli_run::listener::CliAccess>>()
-            .inner()
-            .clone(),
-        db: crate::db::AppDatabase {
-            conn: app.state::<crate::db::AppDatabase>().conn.clone(),
-        },
-        connection_manager: (*app.state::<crate::acp::manager::ConnectionManager>()).clone_ref(),
-        terminal_manager: (*app.state::<crate::terminal::manager::TerminalManager>()).clone_ref(),
-        event_broadcaster: app
-            .state::<Arc<crate::web::event_bridge::WebEventBroadcaster>>()
-            .inner()
-            .clone(),
-        // Reuse the same bus the Tauri webview & subscribers read from.
-        acp_event_bus: app
-            .state::<Arc<crate::acp::InternalEventBus>>()
-            .inner()
-            .clone(),
-        emitter: crate::web::event_bridge::EventEmitter::from_app(&app),
-        // Resolve through the effective data dir so a custom
-        // `CODEG_DATA_DIR` reaches the credential helper and any HTTP
-        // handler that reads `state.data_dir`.
-        data_dir: crate::paths::resolve_effective_data_dir(
-            &app.path().app_data_dir().unwrap_or_default(),
-        ),
-        web_server_state: WebServerState::new(), // placeholder; not used by handlers
-        // Reuse the manager Tauri registered and started, NOT a fresh one: a
-        // fresh `ChatChannelManager` has an empty channel registry, so every
-        // handler that renames a bound chat thread (`update_conversation_title`,
-        // the import/scan/list title refreshes) would fail with `NotFound` and
-        // silently never retry — the DB has already converged by then. Falls
-        // back to a standalone manager only if the state is somehow absent.
-        chat_channel_manager: app
-            .try_state::<crate::chat_channel::manager::ChatChannelManager>()
-            .map(|state| state.inner().clone_ref())
-            .unwrap_or_else(crate::app_state::default_chat_channel_manager),
-        workspace_transfer: app
-            .try_state::<Arc<crate::workspace_transfer::WorkspaceTransferManager>>()
-            .map(|state| state.inner().clone())
-            .unwrap_or_else(|| {
-                Arc::new(crate::workspace_transfer::WorkspaceTransferManager::new_from_env())
-            }),
-        // Reuse the same handle the Tauri-mode subscriber writes to so HTTP
-        // and webview readers see the identical snapshot.
-        pet_state: app
-            .state::<crate::pet_state_mapper::PetStateHandle>()
-            .inner()
-            .clone(),
-        // Reuse the live broker / token registry / socket path from the
-        // Tauri-managed state so HTTP-side delegation commands target the
-        // same listener the desktop process is already running.
-        delegation_broker: app
-            .state::<Arc<crate::acp::delegation::broker::DelegationBroker>>()
-            .inner()
-            .clone(),
-        delegation_tokens: app
-            .state::<Arc<crate::acp::delegation::listener::TokenRegistry>>()
-            .inner()
-            .clone(),
-        delegation_socket_path: app
-            .state::<crate::commands::delegation::DelegationSocketPath>()
-            .0
-            .clone(),
-        // Reuse the same live-feedback config handle the desktop MCP injection
-        // reads, so HTTP-side feedback settings target the identical flag.
-        feedback_config: app
-            .state::<crate::acp::feedback::FeedbackRuntimeConfig>()
-            .inner()
-            .clone(),
-        // Reuse the same ask-user-question config handle the desktop MCP
-        // injection reads, so HTTP-side question settings target the same flag.
-        question_config: app
-            .state::<crate::acp::question::QuestionRuntimeConfig>()
-            .inner()
-            .clone(),
-        // Reuse the same get-session-info config handle the desktop MCP injection
-        // reads, so HTTP-side session-info settings target the same flag.
-        session_info_config: app
-            .state::<crate::acp::session_info::SessionInfoRuntimeConfig>()
-            .inner()
-            .clone(),
-        // Reuse the same chat-authoring config handle desktop MCP injection and
-        // the authoring write path read, so HTTP-side saves target the same flags.
-        chat_authoring_config: app
-            .state::<crate::acp::chat_authoring::ChatAuthoringRuntimeConfig>()
-            .inner()
-            .clone(),
-        // Reuse the same browser-tools handle MCP injection and the access impl
-        // read, so a switch flipped over HTTP reaches the running sessions.
-        browser_tools_config: app
-            .state::<crate::acp::browser_tools::BrowserToolsRuntimeConfig>()
-            .inner()
-            .clone(),
-        // Same for computer use: a switch flipped over HTTP reaches the
-        // running sessions and the desktop's computer service.
-        computer_tools_config: app
-            .state::<crate::acp::computer_tools::ComputerToolsRuntimeConfig>()
-            .inner()
-            .clone(),
-        // Never set here: the desktop's screen is shared from its own
-        // window, not by the clients of its web service.
-        computer_service: std::sync::OnceLock::new(),
-        system_op_lock: crate::app_state::default_system_op_lock(),
-        // Reuse the same handle the desktop `app_update` commands write to so
-        // HTTP and webview readers see the identical update snapshot.
-        update_state: app
-            .state::<crate::update::AppUpdateStateHandle>()
-            .inner()
-            .clone(),
-        // The desktop's own switch, so a flip over HTTP moves the one the
-        // extension host follows.
-        extensions_switch: app
-            .state::<crate::commands::experimental::ExtensionsSwitch>()
-            .inner()
-            .clone(),
-        // The desktop's own extension host (built in `setup` before the web
-        // service can start), so both transports drive the same one.
-        extensions: app
-            .state::<Arc<crate::extensions::ExtensionHost>>()
-            .inner()
-            .clone(),
-    });
-
     // See do_start_web_server_with_state for rationale on the reset.
     ws.shutdown_signal.reset();
     let shutdown_signal = ws.shutdown_signal.clone();
-
-    // Sweep abandoned upload staging files. See the matching call in
-    // `do_start_web_server_with_state` for rationale. Quota log/validate
-    // already ran earlier in this function before the bind.
-    handlers::files::purge_upload_staging().await;
 
     // Codeg Web's SRN sign-in for this service's browsers: the same three
     // variables as codeg-server, read when the service first starts, and its
     // key in the keychain (`srn-web-key`). Its own Web client — never the
     // desktop's, whose sign-in this does not touch.
-    crate::srn::web::start_for_desktop(&app_state.db.conn);
+    crate::srn::web::start_for_desktop(&shared.state.db.conn);
 
     let router = router::build_router(
-        app_state,
+        shared.state.clone(),
         token.clone(),
-        static_dir,
+        shared.static_dir.clone(),
         shutdown_signal.clone(),
     );
 
@@ -1106,11 +967,14 @@ fn emit_web_service_status_changed(app: &tauri::AppHandle, running: bool) {
 pub async fn start_web_server(
     app: tauri::AppHandle,
     state: tauri::State<'_, WebServerState>,
+    db: tauri::State<'_, crate::db::AppDatabase>,
     port: Option<u16>,
     host: Option<String>,
     token: Option<String>,
 ) -> Result<WebServerInfo, AppCommandError> {
-    do_start_web_server_tauri(app, &state, port, host, token).await
+    let info = do_start_web_server_tauri(app, &state, port, host, token).await?;
+    remember_web_service_running(&db.conn, true).await;
+    Ok(info)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1118,8 +982,10 @@ pub async fn start_web_server(
 pub async fn stop_web_server(
     app: tauri::AppHandle,
     state: tauri::State<'_, WebServerState>,
+    db: tauri::State<'_, crate::db::AppDatabase>,
 ) -> Result<(), AppCommandError> {
     do_stop_web_server(&state).await;
+    remember_web_service_running(&db.conn, false).await;
     // After the listener is released, so a window reacting to this already
     // finds the service gone. (The app-exit stop does not announce: nothing
     // is left to listen.)
@@ -1133,6 +999,14 @@ pub async fn get_web_server_status(
     state: tauri::State<'_, WebServerState>,
 ) -> Result<Option<WebServerInfo>, AppCommandError> {
     Ok(do_get_web_server_status(&state))
+}
+
+/// Browsers connected through direct access right now (live `/ws/events`
+/// sockets on the web service; relay tunnels are not counted).
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn web_service_online_clients() -> Result<ws::DirectClients, AppCommandError> {
+    Ok(ws::direct_clients())
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1281,9 +1155,9 @@ mod local_address_tests {
 #[cfg(test)]
 mod web_service_host_tests {
     use super::{
-        load_web_service_config, persist_web_service_config, resolve_web_service_host,
-        update_web_service_config_core, WebServiceConfig, DEFAULT_WEB_SERVICE_HOST,
-        ERR_INVALID_ADDRESS, WEB_SERVICE_HOST_KEY,
+        load_web_service_config, persist_web_service_config, remember_web_service_running,
+        resolve_web_service_host, update_web_service_config_core, WebServiceConfig,
+        DEFAULT_WEB_SERVICE_HOST, ERR_INVALID_ADDRESS, WEB_SERVICE_HOST_KEY,
     };
     use crate::db::service::app_metadata_service;
     use crate::db::test_helpers::fresh_in_memory_db;
@@ -1334,14 +1208,41 @@ mod web_service_host_tests {
         let wire: WebServiceConfig = serde_json::from_value(serde_json::json!({
             "token": null,
             "port": 3080,
-            "autoStart": true,
         }))
         .unwrap();
         let saved = update_web_service_config_core(&db.conn, wire)
             .await
             .unwrap();
         assert_eq!(saved.host.as_deref(), Some("127.0.0.1"));
-        assert!(saved.auto_start);
+    }
+
+    /// Whether direct access comes back at launch follows the last start or
+    /// stop, never a settings update (whatever `autoStart` it carries).
+    #[tokio::test]
+    async fn only_a_start_or_stop_records_whether_direct_access_comes_back() {
+        let db = fresh_in_memory_db().await;
+        assert!(!load_web_service_config(&db.conn).await.unwrap().auto_start);
+
+        remember_web_service_running(&db.conn, true).await;
+        assert!(load_web_service_config(&db.conn).await.unwrap().auto_start);
+
+        let wire: WebServiceConfig = serde_json::from_value(serde_json::json!({
+            "token": "tok",
+            "port": 3080,
+            "autoStart": false,
+        }))
+        .unwrap();
+        let saved = update_web_service_config_core(&db.conn, wire)
+            .await
+            .unwrap();
+        assert!(saved.auto_start, "an update leaves the record alone");
+
+        remember_web_service_running(&db.conn, false).await;
+        assert!(!load_web_service_config(&db.conn).await.unwrap().auto_start);
+        let mut on = config(None);
+        on.auto_start = true;
+        let saved = update_web_service_config_core(&db.conn, on).await.unwrap();
+        assert!(!saved.auto_start, "an update leaves the record alone");
     }
 
     #[tokio::test]

@@ -1035,6 +1035,69 @@ describe("StatusBarSrn — commands", () => {
     expect(screen.queryByRole("menu")).toBeNull()
   })
 
+  /** The desktop's account is the one SpaceRing's relay uses: signing it
+   *  out drops the devices connected through it, so that is asked first. */
+  it("asks before signing out while SpaceRing's relay is on", async () => {
+    account(signedIn())
+    runtime.backend.relay_get_status = () => ({
+      links: [{ id: "srn", kind: "srn", enabled: true }],
+    })
+    runtime.backend.srn_sign_out = () => ({
+      state: SIGNED_OUT,
+      remote: "confirmed",
+    })
+    mount()
+    await settle()
+    await open()
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }))
+    await settle()
+    expect(calls("srn_sign_out")).toEqual([])
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Sign out of SpaceRing?")
+    expect(dialog).toHaveTextContent(
+      "Devices connected through SpaceRing will be disconnected"
+    )
+
+    // Kept signed in.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" })
+    )
+    await settle()
+    expect(calls("srn_sign_out")).toEqual([])
+
+    await open()
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }))
+    await settle()
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Sign out",
+      })
+    )
+    await settle()
+    expect(calls("srn_sign_out")).toEqual([
+      ["srn_sign_out", { expectedSrn: 10001, locale: "zh_cn" }],
+    ])
+    expect(trigger()).toHaveAttribute("data-srn-status", "signedOut")
+  })
+
+  it("signs out without asking while SpaceRing's relay is off", async () => {
+    account(signedIn())
+    runtime.backend.relay_get_status = () => ({
+      links: [{ id: "srn", kind: "srn", enabled: false }],
+    })
+    runtime.backend.srn_sign_out = () => ({
+      state: SIGNED_OUT,
+      remote: "confirmed",
+    })
+    mount()
+    await settle()
+    await open()
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }))
+    await settle()
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(calls("srn_sign_out")).toHaveLength(1)
+  })
+
   it("signing out by keyboard leaves the focus on the foot row, now the sign-in", async () => {
     account(signedIn())
     runtime.backend.srn_sign_out = () => ({

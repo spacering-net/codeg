@@ -362,11 +362,21 @@ impl PersonalAgentEngine {
             let (slot_arc, slot) = hold_slot(&conn_id).await;
             let reg = self.state.lock().await.dispatch_conns.get(&conn_id).cloned();
             let Some(reg) = reg.filter(|r| {
-                r.id == d.id && r.round_since.is_some() && r.round_op == fresh.round_op_id
+                r.id == d.id
+                    && (r.round_since.is_some() || r.hold.is_some())
+                    && r.round_op == fresh.round_op_id
             }) else {
                 release_slot(&conn_id, &slot_arc, &slot).await;
                 return Err(Refused::moved("its round just ended"));
             };
+            if reg.hold.is_some() {
+                // On the heap: the next turn's send is a large future, and
+                // this one is awaited deep in others.
+                return Box::pin(self.guide_held_round(
+                    d.id, &conn_id, reg.round_op, text, blocks, op_id, batch, slot_arc, slot,
+                ))
+                .await;
+            }
             let (in_flight, message_id, turns) = {
                 let s = state.read().await;
                 (
@@ -514,6 +524,63 @@ impl PersonalAgentEngine {
         drop(slot);
         self.await_guide_turn(&slot_arc, &conn_id, d.id, op_id, answer)
             .await
+    }
+
+    /// Guidance for a round held open for its agent's background work
+    /// (`dispatch::hold_round`): no turn runs to steer into or stop, so it
+    /// goes out as the next turn now, the hold ending with it — that turn's
+    /// own end holds the round again if the work still runs. Called with the
+    /// session's slot held, which it lets go.
+    #[allow(clippy::too_many_arguments)]
+    async fn guide_held_round(
+        self: &Arc<Self>,
+        id: i32,
+        conn_id: &str,
+        round_op: Option<String>,
+        text: String,
+        blocks: Vec<PromptInputBlock>,
+        op_id: &str,
+        batch: Option<i32>,
+        slot_arc: Arc<Mutex<PaGuideSlot>>,
+        slot: OwnedMutexGuard<PaGuideSlot>,
+    ) -> Result<Guided, Refused> {
+        if !self
+            .set_send_target(op_id, |t| t.delivery = Some(FollowupDelivery::Guide))
+            .await
+        {
+            release_slot(conn_id, &slot_arc, &slot).await;
+            return Err(Refused::not_moved("its record is gone — it is being sent again already"));
+        }
+        if self.take_hold(conn_id, None).await.is_none() {
+            release_slot(conn_id, &slot_arc, &slot).await;
+            return Err(Refused::moved("its round just ended"));
+        }
+        let (done, answer) = oneshot::channel();
+        let g = PendingPaGuide {
+            op_id: op_id.to_string(),
+            text,
+            blocks,
+            batch,
+            handle: None,
+            done,
+        };
+        let round = RoundOf::Open { op: round_op };
+        match self.send_guide_turn(id, conn_id, &round, g).await {
+            TurnEnd::Continued => {}
+            // Not sent: the held round ends as its turn did.
+            TurnEnd::EndTurn => self.settle_turn_ended(id, conn_id, round).await,
+            TurnEnd::Settle(owed) => {
+                self.settle_turn_ended(id, conn_id, round).await;
+                if let Some(g) = owed {
+                    g.refuse_moved("its round just ended");
+                }
+            }
+        }
+        release_slot(conn_id, &slot_arc, &slot).await;
+        match answer.await {
+            Ok(outcome) => outcome.map(|()| Guided::NewTurn),
+            Err(_) => Err(Refused::moved("its round just ended")),
+        }
     }
 
     /// Whether dispatch `id`'s round on `conn_id` (run for `round_op`) is

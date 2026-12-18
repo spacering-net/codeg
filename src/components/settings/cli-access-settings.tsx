@@ -5,6 +5,10 @@ import { Terminal } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+} from "@/components/remote-access/shared-token-confirm"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
@@ -31,6 +35,8 @@ export function CliAccessSettings() {
   const t = useTranslations("SystemSettings")
   const [status, setStatus] = useState<CliAccessStatus | null>(null)
   const [saving, setSaving] = useState(false)
+  // A browser signed in as a device confirms with the access token.
+  const { run: confirmed, dialog: tokenDialog } = useSharedTokenConfirm()
 
   useEffect(() => {
     let alive = true
@@ -51,55 +57,59 @@ export function CliAccessSettings() {
     async (enabled: boolean) => {
       setSaving(true)
       try {
-        setStatus(await setCliAccessEnabled(enabled))
+        setStatus(await confirmed((...o) => setCliAccessEnabled(enabled, ...o)))
       } catch (err) {
+        if (isSharedTokenCancel(err)) return
         toast.error(t("cliAccessSaveFailed", { message: toErrorMessage(err) }))
       } finally {
         setSaving(false)
       }
     },
-    [t]
+    [t, confirmed]
   )
 
   if (!status) return null
 
   return (
-    <SettingsSection
-      icon={Terminal}
-      title={t("cliAccessTitle")}
-      description={t("cliAccessDescription")}
-      htmlFor="cli-access"
-      control={
-        <Switch
-          id="cli-access"
-          checked={status.enabled}
-          disabled={saving}
-          onCheckedChange={(next) => void toggle(next)}
-        />
-      }
-    >
-      {status.enabled && status.error && (
-        <p className="text-2xs text-amber-500">
-          {t("cliAccessUnavailable", { message: status.error })}
-        </p>
-      )}
-      {status.enabled && status.running && (
-        <div className="space-y-1 text-xs text-muted-foreground">
-          <p>
-            {t("cliAccessEndpointFile")}{" "}
-            <code className="break-all">{status.endpointFile}</code>
+    <>
+      <SettingsSection
+        icon={Terminal}
+        title={t("cliAccessTitle")}
+        description={t("cliAccessDescription")}
+        htmlFor="cli-access"
+        control={
+          <Switch
+            id="cli-access"
+            checked={status.enabled}
+            disabled={saving}
+            onCheckedChange={(next) => void toggle(next)}
+          />
+        }
+      >
+        {status.enabled && status.error && (
+          <p className="text-2xs text-amber-500">
+            {t("cliAccessUnavailable", { message: status.error })}
           </p>
-          <p>
-            {t("cliAccessExample")}{" "}
-            <code className="break-all">{CLI_ACCESS_EXAMPLE}</code>
-          </p>
-        </div>
-      )}
-      {!status.enabled && (
-        <p className="text-2xs text-muted-foreground">{t("cliAccessOff")}</p>
-      )}
-      {isDesktop() && !isRemoteDesktopMode() && <CliToolInstall />}
-    </SettingsSection>
+        )}
+        {status.enabled && status.running && (
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>
+              {t("cliAccessEndpointFile")}{" "}
+              <code className="break-all">{status.endpointFile}</code>
+            </p>
+            <p>
+              {t("cliAccessExample")}{" "}
+              <code className="break-all">{CLI_ACCESS_EXAMPLE}</code>
+            </p>
+          </div>
+        )}
+        {!status.enabled && (
+          <p className="text-2xs text-muted-foreground">{t("cliAccessOff")}</p>
+        )}
+        {isDesktop() && !isRemoteDesktopMode() && <CliToolInstall />}
+      </SettingsSection>
+      {tokenDialog}
+    </>
   )
 }
 

@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 
-import { RequiredOptionRow, type OptionRow } from "./agent-options-editor"
+import {
+  buildOptionRows,
+  modelScopeRows,
+  RequiredOptionRow,
+  type OptionRow,
+} from "./agent-options-editor"
 
 afterEach(() => cleanup())
 
@@ -97,5 +102,69 @@ describe("an option row", () => {
     expect(
       screen.queryByText("How hard it thinks before it answers")
     ).toBeNull()
+  })
+})
+
+describe("the rows of a snapshot", () => {
+  const vocabulary = {
+    modes: <T,>(modes: T) => modes,
+    configOption: <T,>(option: T) => option,
+  } as unknown as Parameters<typeof buildOptionRows>[1]
+  const option = (id: string, category: string | null) => ({
+    id,
+    name: id,
+    description: null,
+    category,
+    kind: {
+      type: "select" as const,
+      current_value: "a",
+      options: [{ value: "a", name: "A", description: null }],
+      groups: [],
+    },
+  })
+  const ids = (config_options: ReturnType<typeof option>[]) =>
+    buildOptionRows(
+      {
+        modes: null,
+        config_options,
+        available_commands: [],
+        unapplied_config_ids: [],
+      },
+      vocabulary
+    ).map((row) => row.id)
+
+  it("puts the model ahead of what the agent lists before it", () => {
+    expect(
+      ids([
+        option("mode", "mode"),
+        option("effort", "thought_level"),
+        option("model", "model"),
+        option("fast", null),
+      ])
+    ).toEqual(["model", "mode", "effort", "fast"])
+  })
+
+  // #1504: goose re-lists `model` for the `provider` it lists first.
+  it("keeps what the model list hangs off ahead of it", () => {
+    const rows = [
+      option("provider", null),
+      option("mode", "mode"),
+      option("model", "model"),
+      option("thinking_effort", null),
+    ]
+    expect(ids(rows)).toEqual(["provider", "model", "mode", "thinking_effort"])
+    expect(
+      modelScopeRows(
+        buildOptionRows(
+          {
+            modes: null,
+            config_options: rows,
+            available_commands: [],
+            unapplied_config_ids: [],
+          },
+          vocabulary
+        )
+      ).map((row) => row.id)
+    ).toEqual(["provider"])
   })
 })

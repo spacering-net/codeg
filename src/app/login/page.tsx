@@ -7,9 +7,11 @@ import { workspacePathAfterLogin } from "@/lib/harness-link"
 import { homeRoute, replaceInto } from "@/lib/mobile-ui"
 import { withSrnResultAfterLogin } from "@/lib/srn-account/web-result"
 import { isDesktop } from "@/lib/platform"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import {
   codegAuthHeaders,
   probeProxyAuthentication,
+  signInWithAccessToken,
   unauthorizedSource,
 } from "@/lib/transport/web-auth"
 
@@ -58,6 +60,10 @@ export default function LoginPage() {
     replaceInto(homeRoute(), router.replace)
     return null
   }
+  // Inside the relay Shell the Host's bridge signs this device in, so there
+  // is no token to ask for: the proxy check above answers at once and moves
+  // on to the workspace. Nothing to show meanwhile.
+  if (isRelayEmbedded()) return null
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -76,7 +82,7 @@ export default function LoginPage() {
       })
 
       if (res.ok) {
-        localStorage.setItem("codeg_token", token)
+        await signInWithAccessToken(token)
         replaceInto(afterLogin(), router.replace)
       } else if (
         res.status === 401 &&

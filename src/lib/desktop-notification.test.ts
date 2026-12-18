@@ -22,6 +22,12 @@ import {
   saveDesktopNotificationPrefs,
   type DesktopNotificationPrefs,
 } from "./desktop-notification-prefs"
+import type { PushStatus } from "./relay/push-api"
+import {
+  resetRelayPushStateForTests,
+  setRelayPushStatus,
+} from "./relay/push-state"
+import { enterRelayShell, leaveRelayShell } from "./relay/testing"
 
 /** Put the window in a state that satisfies whichever gate is configured. */
 function setWindowState({
@@ -269,5 +275,69 @@ describe("failure handling", () => {
   it("reports a failed delivery without throwing at the call site", async () => {
     deliver.mockRejectedValueOnce(new Error("notification centre said no"))
     await expect(notifyDesktop("turn_complete", PAYLOAD)).resolves.toBe(false)
+  })
+})
+
+describe("one channel per event inside the relay Shell", () => {
+  const PUSH_ON: PushStatus = {
+    subscribed: true,
+    events: ["turn_complete"],
+    hideContent: false,
+    lastOkAt: null,
+    lastError: null,
+    expired: false,
+  }
+
+  afterEach(() => {
+    resetRelayPushStateForTests()
+    leaveRelayShell()
+  })
+
+  /** Past both cooldowns, so each call is judged on its own. */
+  function later() {
+    vi.advanceTimersByTime(10_000)
+  }
+
+  it("leaves the events the push carries to the push", async () => {
+    enterRelayShell(null)
+    setRelayPushStatus(PUSH_ON)
+
+    // All four, whichever of them this device picked: the push owns them
+    // while it is on.
+    for (const eventId of [
+      "turn_complete",
+      "permission_request",
+      "question_request",
+      "error",
+    ] as const) {
+      await expect(notifyDesktop(eventId, PAYLOAD)).resolves.toBe(false)
+      later()
+    }
+    expect(deliver).not.toHaveBeenCalled()
+
+    // Events the Host does not push are still the page's to raise.
+    await expect(notifyDesktop("background_task", PAYLOAD)).resolves.toBe(true)
+    later()
+    await expect(notifyDesktop("work_task", PAYLOAD)).resolves.toBe(true)
+  })
+
+  it("delivers as before inside the Shell while push is off", async () => {
+    enterRelayShell(null)
+    setRelayPushStatus({ ...PUSH_ON, subscribed: false })
+
+    await expect(notifyDesktop("turn_complete", PAYLOAD)).resolves.toBe(true)
+  })
+
+  it("delivers as before once the subscription expired", async () => {
+    enterRelayShell(null)
+    setRelayPushStatus({ ...PUSH_ON, expired: true })
+
+    await expect(notifyDesktop("turn_complete", PAYLOAD)).resolves.toBe(true)
+  })
+
+  it("delivers as before outside the Shell", async () => {
+    setRelayPushStatus(PUSH_ON)
+
+    await expect(notifyDesktop("turn_complete", PAYLOAD)).resolves.toBe(true)
   })
 })
