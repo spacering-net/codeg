@@ -41,6 +41,64 @@ pub async fn list_all_conversations(
     ))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchConversationsParams {
+    pub query: String,
+    pub scope: Option<crate::db::service::conversation_search_service::ConversationSearchScopeKind>,
+    pub folder_id: Option<i32>,
+    pub agent_type: Option<AgentType>,
+    pub limit: Option<usize>,
+}
+
+pub async fn search_conversations(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SearchConversationsParams>,
+) -> Result<
+    Json<crate::db::service::conversation_search_service::ConversationSearchResponse>,
+    AppCommandError,
+> {
+    Ok(Json(
+        conv_commands::search_conversations_core(
+            &state.db.conn,
+            &state.conversation_search_indexer,
+            params.query,
+            params.scope,
+            params.folder_id,
+            params.agent_type,
+            params.limit,
+        )
+        .await?,
+    ))
+}
+
+pub async fn get_conversation_search_index_status(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<
+    Json<crate::db::service::conversation_search_service::ConversationSearchIndexStatus>,
+    AppCommandError,
+> {
+    Ok(Json(
+        conv_commands::get_conversation_search_index_status_core(
+            &state.db.conn,
+            &state.conversation_search_indexer,
+        )
+        .await?,
+    ))
+}
+
+pub async fn rebuild_conversation_search_index(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<
+    Json<crate::db::service::conversation_search_service::ConversationSearchIndexStatus>,
+    AppCommandError,
+> {
+    Ok(Json(
+        conv_commands::rebuild_conversation_search_index_core(&state.conversation_search_indexer)
+            .await?,
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListChildConversationsParams {

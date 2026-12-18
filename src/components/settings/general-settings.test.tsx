@@ -52,6 +52,18 @@ vi.mock("@/lib/api", () => ({
     behavior,
     tray_available: true,
   })),
+  getConversationSearchIndexStatus: vi.fn(async () => ({
+    indexed_conversations: 0,
+    total_conversations: 0,
+    indexed_turns: 0,
+    is_indexing: false,
+  })),
+  rebuildConversationSearchIndex: vi.fn(async () => ({
+    indexed_conversations: 0,
+    total_conversations: 0,
+    indexed_turns: 0,
+    is_indexing: true,
+  })),
 }))
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))

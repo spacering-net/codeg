@@ -72,6 +72,7 @@ mod m20261208_000001_extension_timeline;
 mod m20261209_000001_work_task_extension_source;
 mod m20261216_000001_relay;
 mod m20261217_000001_direct_device;
+mod m20261218_000001_conversation_search;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -160,6 +161,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261209_000001_work_task_extension_source::Migration),
             Box::new(m20261216_000001_relay::Migration),
             Box::new(m20261217_000001_direct_device::Migration),
+            Box::new(m20261218_000001_conversation_search::Migration),
         ]
     }
 }
@@ -273,6 +275,7 @@ mod tests {
             "m20261209_000001_work_task_extension_source",
             "m20261216_000001_relay",
             "m20261217_000001_direct_device",
+            "m20261218_000001_conversation_search",
         ];
         assert_eq!(names, released);
     }

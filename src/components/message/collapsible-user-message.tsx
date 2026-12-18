@@ -19,14 +19,16 @@ import { ContentPartsRenderer } from "./content-parts-renderer"
  */
 export const CollapsibleUserMessage = memo(function CollapsibleUserMessage({
   parts,
+  forceExpanded = false,
 }: {
   parts: AdaptedContentPart[]
+  forceExpanded?: boolean
 }) {
   const t = useTranslations("Folder.chat.messageList")
   const { contentRef, contentId, isOverflowing, expanded, toggle } =
     useCollapsibleOverflow<HTMLDivElement>(parts)
 
-  const clipped = !expanded
+  const clipped = !expanded && !forceExpanded
 
   return (
     <>

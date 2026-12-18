@@ -2036,7 +2036,15 @@
     "restartRequired": "Saved. Restart the app for the change to take effect.",
     "restartNow": "Restart now",
     "restartFailed": "Failed to restart: {message}",
-    "loadFailed": "Load failed: {message}"
+    "loadFailed": "Load failed: {message}",
+    "searchIndexTitle": "Conversation Search Index",
+    "searchIndexDescription": "Full-text index of user and assistant messages used by Cmd+K search.",
+    "searchIndexRebuild": "Rebuild Index",
+    "searchIndexLoading": "Checking search index status...",
+    "searchIndexIndexing": "Indexing conversations ({indexed} / {total})...",
+    "searchIndexReady": "Indexed {indexed} / {total} conversations ({turns} messages).",
+    "searchIndexRebuildStarted": "Rebuilding conversation search index in the background.",
+    "searchIndexRebuildFailed": "Failed to rebuild search index: {error}"
   },
   "MentionPanelSettings": {
     "title": "Mention panel",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "Type to search conversations",
       "typeToSearchFiles": "Type to search files or directories",
       "noResults": "No results found.",
-      "untitledConversation": "Untitled conversation"
+      "untitledConversation": "Untitled conversation",
+      "scopeLabel": "Search scope",
+      "scopeAll": "All conversations",
+      "scopeChat": "Chat",
+      "roleUser": "User",
+      "roleAssistant": "Assistant",
+      "indexingProgress": "Indexing conversation content ({indexed} / {total})..."
     },
     "folderTitleBar": {
       "showSidebar": "Show Sidebar",
