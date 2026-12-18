@@ -236,22 +236,54 @@ impl SkillsCtx {
         }
     }
 
-    /// The real store, lock and agents, from the environment Codeg runs in.
+    /// The real store, lock and agent directories with inherited environments.
     pub fn user() -> Self {
+        Self::user_with_zcode_dirs(None)
+    }
+
+    /// Resolve the ZCode roots from the same saved overrides as agent launch.
+    /// Read the row for each request so a changed home takes effect on refresh.
+    pub async fn user_for_db(db: &crate::db::AppDatabase) -> Result<Self, AppCommandError> {
+        let setting = crate::db::service::agent_setting_service::get_by_agent_type(
+            &db.conn,
+            AgentType::ZCode,
+        )
+        .await
+        .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))?;
+        let env = crate::parsers::AgentEnv::from_env_json(
+            setting
+                .as_ref()
+                .and_then(|setting| setting.env_json.as_deref()),
+        );
+        let dirs = crate::commands::acp::zcode_global_skill_dirs(&env);
+        Ok(Self::user_with_zcode_dirs(Some(&dirs)))
+    }
+
+    /// Recheck the current registry under the Skills write lock, keeping this
+    /// request's resolved ZCode home fixed.
+    pub(crate) fn refresh_user_dirs(&self) -> Self {
+        Self::user_with_zcode_dirs(self.agent(AgentType::ZCode).map(|zcode| zcode.dirs.as_slice()))
+    }
+
+    fn user_with_zcode_dirs(zcode_dirs: Option<&[PathBuf]>) -> Self {
         use crate::commands::acp::{is_read_only_skill_path, skill_storage_spec, SkillStorageKind};
         let agents = crate::acp::registry::all_acp_agents()
             .into_iter()
             .filter_map(|agent| {
                 let spec = skill_storage_spec(agent)?;
-                let read_only = spec
-                    .global_dirs
+                let dirs = if agent == AgentType::ZCode {
+                    zcode_dirs.map_or(spec.global_dirs, |dirs| dirs.to_vec())
+                } else {
+                    spec.global_dirs
+                };
+                let read_only = dirs
                     .iter()
                     .filter(|dir| is_read_only_skill_path(agent, dir))
                     .cloned()
                     .collect();
                 Some(AgentDirs {
                     agent,
-                    dirs: spec.global_dirs,
+                    dirs,
                     read_only,
                     markdown_files: spec.kind == SkillStorageKind::SkillDirectoryOrMarkdownFile,
                 })

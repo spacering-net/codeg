@@ -152,6 +152,7 @@ pub async fn custom_import_from_agent(
     Json(params): Json<CustomImportFromAgentParams>,
 ) -> Result<Json<Vec<CustomImportResult>>, AppCommandError> {
     let result = custom_skills_commands::custom_import_from_agent_core(
+        crate::skills::SkillsCtx::user_for_db(&state.db).await?,
         &state.emitter,
         params.agent_type,
         params.ids,
@@ -165,8 +166,12 @@ pub async fn custom_delete_skills(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<CustomDeleteParams>,
 ) -> Result<Json<Vec<CustomDeleteResult>>, AppCommandError> {
-    let result = custom_skills_commands::custom_delete_skills_core(&state.emitter, params.ids)
-        .await
-        .map_err(|e| AppCommandError::from(&e))?;
+    let result = custom_skills_commands::custom_delete_skills_core(
+        crate::skills::SkillsCtx::user_for_db(&state.db).await?,
+        &state.emitter,
+        params.ids,
+    )
+    .await
+    .map_err(|e| AppCommandError::from(&e))?;
     Ok(Json(result))
 }

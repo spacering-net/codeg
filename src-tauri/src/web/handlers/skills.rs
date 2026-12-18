@@ -16,8 +16,10 @@ use crate::skills::model::{
     SkillsBackupResult, SkillsBackups, SkillsInventory, SkillsRepairResult,
 };
 
-pub async fn skills_inventory() -> Result<Json<SkillsInventory>, AppCommandError> {
-    Ok(Json(skills::skills_inventory_core().await?))
+pub async fn skills_inventory(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<SkillsInventory>, AppCommandError> {
+    Ok(Json(skills::skills_inventory_core(&state.db).await?))
 }
 
 #[derive(Deserialize)]
@@ -36,7 +38,7 @@ pub async fn skills_apply_links(
         preflight: params.preflight.unwrap_or(false),
     };
     Ok(Json(
-        skills::skills_apply_links_core(&state.emitter, request).await?,
+        skills::skills_apply_links_core(&state.db, &state.emitter, request).await?,
     ))
 }
 
@@ -53,7 +55,14 @@ pub async fn skills_adopt(
     Json(params): Json<AdoptParams>,
 ) -> Result<Json<SkillsAdoptResult>, AppCommandError> {
     Ok(Json(
-        skills::skills_adopt_core(&state.emitter, params.agent, params.skill, params.dir).await?,
+        skills::skills_adopt_core(
+            &state.db,
+            &state.emitter,
+            params.agent,
+            params.skill,
+            params.dir,
+        )
+        .await?,
     ))
 }
 
@@ -73,6 +82,7 @@ pub async fn skills_repair_link(
 ) -> Result<Json<SkillsRepairResult>, AppCommandError> {
     Ok(Json(
         skills::skills_repair_link_core(
+            &state.db,
             &state.emitter,
             params.path,
             params.action,

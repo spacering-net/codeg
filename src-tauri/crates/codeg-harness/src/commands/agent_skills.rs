@@ -29,6 +29,7 @@ use crate::commands::acp::{
 use crate::db::service::agent_setting_service;
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
+use crate::skills::SkillsCtx;
 use crate::web::event_bridge::EventEmitter;
 
 fn scope_rank(scope: AgentSkillScope) -> u8 {
@@ -40,18 +41,30 @@ fn scope_rank(scope: AgentSkillScope) -> u8 {
 
 /// Every skill an agent sees in a scope, for the Skills page — each with where
 /// its link points and whose it is (`AgentSkillItem.owner`). Takes no lock.
-pub async fn acp_list_agent_skills(
+#[cfg(test)]
+async fn acp_list_agent_skills(
     agent_type: AgentType,
     workspace_path: Option<String>,
 ) -> Result<AgentSkillsListResult, AcpError> {
-    acp_list_agent_skills_with(agent_type, workspace_path, false).await
+    list_agent_skills_in(&SkillsCtx::user(), agent_type, workspace_path, false).await
 }
 
-/// [`acp_list_agent_skills`]; with `include_broken`, dangling links under a
-/// skill's name are listed too (owner `broken`), so the page can offer to
-/// repair or remove them.
+/// With `include_broken`, list dangling links too so they can be repaired.
 #[codeg_macros::boxed_async]
 pub async fn acp_list_agent_skills_with(
+    db: &AppDatabase,
+    agent_type: AgentType,
+    workspace_path: Option<String>,
+    include_broken: bool,
+) -> Result<AgentSkillsListResult, AcpError> {
+    let ctx = SkillsCtx::user_for_db(db)
+        .await
+        .map_err(|error| AcpError::protocol(error.message))?;
+    list_agent_skills_in(&ctx, agent_type, workspace_path, include_broken).await
+}
+
+async fn list_agent_skills_in(
+    ctx: &SkillsCtx,
     agent_type: AgentType,
     workspace_path: Option<String>,
     include_broken: bool,
@@ -69,7 +82,7 @@ pub async fn acp_list_agent_skills_with(
     let mut skills_by_key: BTreeMap<String, AgentSkillItem> = BTreeMap::new();
     let mut scanned: Vec<(AgentSkillScope, PathBuf)> = Vec::new();
 
-    for dir in &spec.global_dirs {
+    for dir in global_skill_dirs(ctx, agent_type, &spec.global_dirs) {
         locations.push(AgentSkillLocation {
             scope: AgentSkillScope::Global,
             path: dir.to_string_lossy().to_string(),
@@ -160,15 +173,15 @@ pub async fn acp_list_agent_skills_with(
 /// The skills an agent's sessions can load, for the composer menus. OpenCode
 /// loads skills from more folders than the Skills settings page manages for it
 /// (`acp::opencode_skills`), so its menu reads them all, with the environment
-/// OpenCode is launched with; every other agent's menu lists what
-/// [`acp_list_agent_skills`] does.
+/// OpenCode is launched with; every other agent's menu uses the Skills page
+/// listing.
 pub async fn acp_list_agent_runtime_skills_core(
     agent_type: AgentType,
     workspace_path: Option<String>,
     db: &AppDatabase,
 ) -> Result<AgentSkillsListResult, AcpError> {
     if agent_type != AgentType::OpenCode {
-        return acp_list_agent_skills(agent_type, workspace_path).await;
+        return acp_list_agent_skills_with(db, agent_type, workspace_path, false).await;
     }
     let env = agent_setting_service::load_agent_env(&db.conn, agent_type).await;
     let workspace = workspace_path
@@ -191,8 +204,33 @@ pub async fn acp_list_agent_runtime_skills(
     acp_list_agent_runtime_skills_core(agent_type, workspace_path, &db).await
 }
 
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_read_agent_skill_core(
+    db: &AppDatabase,
+    agent_type: AgentType,
+    scope: AgentSkillScope,
+    skill_id: String,
+    workspace_path: Option<String>,
+) -> Result<AgentSkillContent, AcpError> {
+    let ctx = SkillsCtx::user_for_db(db)
+        .await
+        .map_err(|error| AcpError::protocol(error.message))?;
+    read_agent_skill_in(&ctx, agent_type, scope, skill_id, workspace_path).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
 pub async fn acp_read_agent_skill(
+    db: State<'_, AppDatabase>,
+    agent_type: AgentType,
+    scope: AgentSkillScope,
+    skill_id: String,
+    workspace_path: Option<String>,
+) -> Result<AgentSkillContent, AcpError> {
+    acp_read_agent_skill_core(&db, agent_type, scope, skill_id, workspace_path).await
+}
+
+async fn read_agent_skill_in(
+    ctx: &SkillsCtx,
     agent_type: AgentType,
     scope: AgentSkillScope,
     skill_id: String,
@@ -204,7 +242,13 @@ pub async fn acp_read_agent_skill(
         )));
     };
     let id = validate_skill_id(&skill_id)?;
-    let dirs = scoped_skill_dirs(agent_type, scope, workspace_path.as_deref())?;
+    let dirs = page_scope_dirs(
+        ctx,
+        agent_type,
+        scope,
+        workspace_path.as_deref(),
+        &spec.global_dirs,
+    )?;
 
     let mut skill = locate_existing_skill_across_dirs(&dirs, spec.kind, &id, scope)
         .ok_or_else(|| AcpError::protocol(format!("skill not found: {id}")))?;
@@ -342,8 +386,28 @@ impl SkillPageDirs {
     }
 }
 
-/// The agent's [`SkillPageDirs`] for a scope, from the environment Codeg
-/// runs in.
+fn global_skill_dirs<'a>(
+    ctx: &'a SkillsCtx,
+    agent_type: AgentType,
+    inherited: &'a [PathBuf],
+) -> &'a [PathBuf] {
+    ctx.agent(agent_type).map_or(inherited, |agent| &agent.dirs)
+}
+
+fn page_scope_dirs(
+    ctx: &SkillsCtx,
+    agent_type: AgentType,
+    scope: AgentSkillScope,
+    workspace_path: Option<&str>,
+    inherited: &[PathBuf],
+) -> Result<Vec<PathBuf>, AcpError> {
+    match scope {
+        AgentSkillScope::Global => Ok(global_skill_dirs(ctx, agent_type, inherited).to_vec()),
+        AgentSkillScope::Project => scoped_skill_dirs(agent_type, scope, workspace_path),
+    }
+}
+
+/// The agent's [`SkillPageDirs`] for a scope.
 fn skill_page_dirs(
     ctx: &crate::skills::SkillsCtx,
     agent_type: AgentType,
@@ -362,8 +426,8 @@ fn skill_page_dirs(
         ));
     };
     validate_skill_id(skill_id).map_err(skill_page_input_error)?;
-    let dirs =
-        scoped_skill_dirs(agent_type, scope, workspace_path).map_err(skill_page_input_error)?;
+    let dirs = page_scope_dirs(ctx, agent_type, scope, workspace_path, &spec.global_dirs)
+        .map_err(skill_page_input_error)?;
     Ok(match scope {
         AgentSkillScope::Global => SkillPageDirs::with_readers(ctx, agent_type, spec.kind, dirs),
         AgentSkillScope::Project => SkillPageDirs {
@@ -399,6 +463,7 @@ fn agent_list(agents: &[AgentType]) -> String {
 #[allow(clippy::too_many_arguments)]
 #[codeg_macros::boxed_async]
 pub async fn acp_save_agent_skill_core(
+    ctx: SkillsCtx,
     emitter: &EventEmitter,
     agent_type: AgentType,
     scope: AgentSkillScope,
@@ -408,14 +473,13 @@ pub async fn acp_save_agent_skill_core(
     layout: Option<AgentSkillLayout>,
     create: bool,
 ) -> Result<AgentSkillItem, AppCommandError> {
-    let ctx = crate::skills::SkillsCtx::user();
     // Checked now (an unsupported agent, a bad id), and worked out again
     // under the lock.
     skill_page_dirs(&ctx, agent_type, scope, &skill_id, workspace_path.as_deref())?;
     let id = skill_id.clone();
-    let target = move || {
+    let target = || {
         skill_page_dirs(
-            &crate::skills::SkillsCtx::user(),
+            &ctx.refresh_user_dirs(),
             agent_type,
             scope,
             &id,
@@ -423,15 +487,7 @@ pub async fn acp_save_agent_skill_core(
         )
     };
     acp_save_agent_skill_in(
-        &ctx,
-        emitter,
-        agent_type,
-        scope,
-        skill_id,
-        content,
-        &target,
-        layout,
-        create,
+        &ctx, emitter, agent_type, scope, skill_id, content, &target, layout, create,
     )
     .await
 }
@@ -603,6 +659,7 @@ pub async fn acp_save_agent_skill(
     layout: Option<AgentSkillLayout>,
 ) -> Result<AgentSkillItem, AcpError> {
     acp_save_agent_skill_core(
+        SkillsCtx::user(),
         &EventEmitter::Noop,
         agent_type,
         scope,
@@ -651,6 +708,7 @@ pub struct SkillPageDeleteConfirm {
 /// longer those acknowledged; `i18n_params.detail` = those agents).
 #[codeg_macros::boxed_async]
 pub async fn acp_delete_agent_skill_core(
+    ctx: SkillsCtx,
     emitter: &EventEmitter,
     agent_type: AgentType,
     scope: AgentSkillScope,
@@ -658,13 +716,12 @@ pub async fn acp_delete_agent_skill_core(
     workspace_path: Option<String>,
     confirm: SkillPageDeleteConfirm,
 ) -> Result<SkillPageDeleteResult, AppCommandError> {
-    let ctx = crate::skills::SkillsCtx::user();
     // Checked now, and worked out again under the lock.
     skill_page_dirs(&ctx, agent_type, scope, &skill_id, workspace_path.as_deref())?;
     let id = skill_id.clone();
-    let target = move || {
+    let target = || {
         skill_page_dirs(
-            &crate::skills::SkillsCtx::user(),
+            &ctx.refresh_user_dirs(),
             agent_type,
             scope,
             &id,
@@ -825,6 +882,7 @@ pub async fn acp_delete_agent_skill(
     workspace_path: Option<String>,
 ) -> Result<(), AcpError> {
     acp_delete_agent_skill_core(
+        SkillsCtx::user(),
         &EventEmitter::Noop,
         agent_type,
         scope,
@@ -850,8 +908,10 @@ pub mod skill_page {
         agent_type: AgentType,
         workspace_path: Option<String>,
         include_broken: Option<bool>,
+        db: State<'_, AppDatabase>,
     ) -> Result<AgentSkillsListResult, AcpError> {
         super::acp_list_agent_skills_with(
+            &db,
             agent_type,
             workspace_path,
             include_broken.unwrap_or(false),
@@ -870,8 +930,10 @@ pub mod skill_page {
         layout: Option<AgentSkillLayout>,
         create: Option<bool>,
         app: tauri::AppHandle,
+        db: State<'_, AppDatabase>,
     ) -> Result<AgentSkillItem, AppCommandError> {
         super::acp_save_agent_skill_core(
+            SkillsCtx::user_for_db(&db).await?,
             &EventEmitter::from_app(&app),
             agent_type,
             scope,
@@ -894,8 +956,10 @@ pub mod skill_page {
         preflight: Option<bool>,
         ack: Option<String>,
         app: tauri::AppHandle,
+        db: State<'_, AppDatabase>,
     ) -> Result<SkillPageDeleteResult, AppCommandError> {
         super::acp_delete_agent_skill_core(
+            SkillsCtx::user_for_db(&db).await?,
             &EventEmitter::from_app(&app),
             agent_type,
             scope,
@@ -1022,6 +1086,180 @@ mod zcode_skills_tests {
     }
 
     #[tokio::test]
+    async fn zcode_skills_page_follows_saved_home_for_reads_and_writes() {
+        use crate::commands::custom_skills::{custom_create_skill_in, custom_delete_skills_core};
+        use crate::skills::commands::skills_apply_links_in;
+        use crate::skills::model::{SkillAction, SkillOp, SkillsApplyRequest};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let inherited = tmp.path().join("Codeg Home");
+        let selected = tmp.path().join("ZCode Home Override");
+        let other = tmp.path().join("Ignored home");
+        let native = selected.join(".zcode").join("skills");
+        let shared = selected.join(".agents").join("skills");
+        write_skill(
+            &inherited.join(".zcode/skills"),
+            "inherited-only",
+            "outside",
+        );
+        write_skill(&native, "duplicate", "native");
+        write_skill(&shared, "duplicate", "shared");
+        write_skill(&shared, "shared-only", "shared only");
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        agent_setting_service::ensure_defaults(
+            &db.conn,
+            &[agent_setting_service::AgentDefaultInput {
+                agent_type: AgentType::ZCode,
+                registry_id: "codeg-zcode-acp".into(),
+                default_sort_order: 0,
+            }],
+        )
+        .await
+        .unwrap();
+        let other_home_key = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
+        let env = serde_json::json!({
+            (CHILD_HOME_KEY): selected,
+            (other_home_key): other,
+            "ZCODE_HOME": other,
+        });
+        agent_setting_service::update_preferences(
+            &db.conn,
+            AgentType::ZCode,
+            true,
+            Some(env.to_string()),
+        )
+        .await
+        .unwrap();
+
+        temp_env::async_with_vars([(CHILD_HOME_KEY, Some(inherited.as_path()))], async {
+            let listed = acp_list_agent_skills_with(&db, AgentType::ZCode, None, true)
+                .await
+                .unwrap();
+            assert_eq!(
+                listed
+                    .locations
+                    .iter()
+                    .map(|entry| PathBuf::from(&entry.path))
+                    .collect::<Vec<_>>(),
+                vec![native.clone(), shared.clone()],
+            );
+            assert_eq!(
+                listed
+                    .skills
+                    .iter()
+                    .map(|skill| skill.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["duplicate", "shared-only"],
+            );
+            let content = acp_read_agent_skill_core(
+                &db,
+                AgentType::ZCode,
+                AgentSkillScope::Global,
+                "duplicate".into(),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(content.content, "native");
+
+            let ctx = SkillsCtx::user_for_db(&db).await.unwrap();
+            assert_eq!(
+                ctx.agent(AgentType::ZCode).unwrap().dirs,
+                vec![native.clone(), shared.clone()]
+            );
+            let ctx = SkillsCtx::new(
+                tmp.path().join("store"),
+                tmp.path().join("skills.lock"),
+                ctx.agents,
+                ctx.linker,
+            );
+            let saved = acp_save_agent_skill_core(
+                ctx.clone(),
+                &EventEmitter::Noop,
+                AgentType::ZCode,
+                AgentSkillScope::Global,
+                "new-skill".into(),
+                "new body".into(),
+                None,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(Path::new(&saved.path), native.join("new-skill"));
+            assert!(!inherited.join(".zcode/skills/new-skill").exists());
+            let runtime = acp_list_agent_runtime_skills_core(AgentType::ZCode, None, &db)
+                .await
+                .unwrap();
+            assert!(runtime.skills.iter().any(|skill| skill.id == "new-skill"));
+
+            let deleted = acp_delete_agent_skill_core(
+                ctx.clone(),
+                &EventEmitter::Noop,
+                AgentType::ZCode,
+                AgentSkillScope::Global,
+                "new-skill".into(),
+                None,
+                SkillPageDeleteConfirm::default(),
+            )
+            .await
+            .unwrap();
+            assert!(deleted.deleted);
+            assert!(!native.join("new-skill").exists());
+            assert_eq!(
+                fs::read_to_string(inherited.join(".zcode/skills/inherited-only/SKILL.md"))
+                    .unwrap(),
+                "outside"
+            );
+
+            let linked_id = "linked-skill";
+            custom_create_skill_in(
+                ctx.clone(),
+                &EventEmitter::Noop,
+                linked_id.into(),
+                "---\nname: Linked\n---\nbody\n".into(),
+            )
+            .await
+            .unwrap();
+            let enabled = skills_apply_links_in(
+                ctx.clone(),
+                &EventEmitter::Noop,
+                SkillsApplyRequest {
+                    ops: vec![SkillOp {
+                        skill: linked_id.into(),
+                        agent: AgentType::ZCode,
+                        action: SkillAction::Enable,
+                        ack: None,
+                        replace_modified: false,
+                    }],
+                    preflight: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(enabled.ok, "{enabled:?}");
+            let linked = native.join(linked_id);
+            assert!(linked.join("SKILL.md").is_file());
+            let deleted = custom_delete_skills_core(ctx, &EventEmitter::Noop, vec![linked_id.into()])
+                .await
+                .unwrap();
+            assert!(deleted[0].ok, "{deleted:?}");
+            assert!(fs::symlink_metadata(linked).is_err());
+
+            agent_setting_service::update_preferences(&db.conn, AgentType::ZCode, true, None)
+                .await
+                .unwrap();
+            let inherited_ctx = SkillsCtx::user_for_db(&db).await.unwrap();
+            assert_eq!(
+                inherited_ctx.agent(AgentType::ZCode).unwrap().dirs[0],
+                inherited.join(".zcode/skills")
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn zcode_skills_manage_directory_bundles_in_native_then_shared_order() {
         let tmp = tempfile::tempdir().unwrap();
         let native = tmp.path().join(".zcode");
@@ -1079,7 +1317,8 @@ mod zcode_skills_tests {
                     !relocated.join("skills/new-skill").exists(),
                     "installs never follow ZCODE_HOME"
                 );
-                let read = acp_read_agent_skill(
+                let read = read_agent_skill_in(
+                    &SkillsCtx::user(),
                     AgentType::ZCode,
                     AgentSkillScope::Global,
                     "new-skill".into(),
@@ -1153,10 +1392,15 @@ mod zcode_skills_tests {
             assert_eq!(Path::new(&skill.path), native.join("skills").join(id));
             let listed = acp_list_agent_skills(AgentType::ZCode, None).await.unwrap();
             assert!(listed.skills.iter().any(|s| s.id == id));
-            let content =
-                acp_read_agent_skill(AgentType::ZCode, AgentSkillScope::Global, id.into(), None)
-                    .await
-                    .unwrap();
+            let content = read_agent_skill_in(
+                &SkillsCtx::user(),
+                AgentType::ZCode,
+                AgentSkillScope::Global,
+                id.into(),
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(content.content, "body");
             acp_save_agent_skill(
                 AgentType::ZCode,
@@ -1378,7 +1622,8 @@ mod zcode_skills_tests {
             .await
             .unwrap();
             assert!(!pkg.join(".zcode/skills/level").exists());
-            let read = acp_read_agent_skill(
+            let read = read_agent_skill_in(
+                &SkillsCtx::user(),
                 AgentType::ZCode,
                 AgentSkillScope::Project,
                 "level".into(),
