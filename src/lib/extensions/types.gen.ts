@@ -11363,7 +11363,7 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 4 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 5 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [

@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/popover"
 import type {
   ExtensionContributions,
+  PanelKey,
   StatusBarItem,
   StatusBarTone,
 } from "@/lib/extensions/types.gen"
@@ -38,6 +39,10 @@ import {
 } from "@/stores/extensions-store"
 
 import { ExtensionIcon } from "./extension-icon"
+import {
+  ExtensionPanelShownProvider,
+  useExtensionPanelContext,
+} from "./panel-context"
 import { ExtensionPanelHost } from "./panel-host"
 import { runExtensionCommand } from "./run-command"
 import { useEnabledExtensions, useExtensionName } from "./use-extension-ui"
@@ -163,10 +168,7 @@ function StatusBarExtensionItem({
           data-extension-status-popover={item.id}
           className="max-h-[min(70vh,520px)] w-80 overflow-y-auto p-3"
         >
-          <ExtensionPanelHost
-            panelKey={popoverPanel.key}
-            placement="workspace"
-          />
+          <StatusBarPopoverBody panelKey={popoverPanel.key} />
         </PopoverContent>
       </Popover>
     )
@@ -207,5 +209,22 @@ function StatusBarExtensionItem({
       {icon}
       {label}
     </button>
+  )
+}
+
+// Mounted only while the popover is open, so the window context hooks run
+// only then. An open popover is on screen: the aux tabs' rule (`workspace`
+// panels act while the aux tab of their key is the active one) is not the
+// popover's, as with a sidebar view.
+function StatusBarPopoverBody({ panelKey }: { panelKey: PanelKey }) {
+  const context = useExtensionPanelContext()
+  return (
+    <ExtensionPanelShownProvider shown>
+      <ExtensionPanelHost
+        panelKey={panelKey}
+        placement="workspace"
+        context={context}
+      />
+    </ExtensionPanelShownProvider>
   )
 }

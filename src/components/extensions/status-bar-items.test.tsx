@@ -324,6 +324,63 @@ describe("StatusBarExtensions", () => {
     expect(backend.calls).toEqual([])
   })
 
+  it("runs the popover panel's actions with the window context", async () => {
+    backend.answer("extensions_panel_request", { kind: "ok", value: null })
+    const user = userEvent.setup()
+    const ext: ExtensionContributions = {
+      ...extension("acme.gpu", "GPU", [
+        item("speed", { text: "378 tok/s", icon: "cpu", popover: "quick" }),
+      ]),
+      panels: [
+        {
+          key: "ext:acme.gpu:quick",
+          panel: {
+            id: "quick",
+            title: { en: "GPU Quick" },
+            placements: [],
+            ui: "declarative",
+          },
+          spec: {
+            root: "reset",
+            elements: {
+              reset: {
+                type: "Button",
+                props: { label: "Reset counters" },
+                on: {
+                  press: {
+                    action: "codeg.request",
+                    params: { name: "reset" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    }
+    show([ext])
+    render(
+      <Intl>
+        <StatusBarExtensions />
+      </Intl>
+    )
+    await user.click(screen.getByRole("button", { name: /378 tok\/s/ }))
+    await user.click(
+      await screen.findByRole("button", { name: "Reset counters" })
+    )
+
+    // An open popover is on screen: the press is not held back as it would
+    // be for a `workspace` panel whose aux tab is not the active one.
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_panel_request")).toHaveLength(1)
+    )
+    expect(backend.lastCall("extensions_panel_request")?.args).toMatchObject({
+      key: "ext:acme.gpu:quick",
+      name: "reset",
+      context: { folderId: null, conversationId: null },
+    })
+  })
+
   it("renders nothing while the switch is off", () => {
     show([sentry, guard], false)
     const { container } = render(
