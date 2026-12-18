@@ -31,6 +31,7 @@ vi.mock("@/lib/transport", () => ({
 import { renewOfficeWatch, startOfficeWatch, stopOfficeWatch } from "@/lib/api"
 import {
   KeptOfficePreviews,
+  MAX_KEPT_OFFICE_PREVIEWS,
   isOfficeFileTab,
   nextKeptOfficePreviews,
 } from "./kept-office-previews"
@@ -135,11 +136,27 @@ describe("nextKeptOfficePreviews", () => {
     expect(nextKeptOfficePreviews(first, null, open("a", "b"))).toBe(first)
   })
 
-  it("keeps every tab that has been shown, however many", () => {
+  it("keeps the most recently shown few, however many have been shown", () => {
     const ids = ["a", "b", "c", "d", "e", "f", "g"]
     let kept: readonly string[] = []
     for (const id of ids) kept = nextKeptOfficePreviews(kept, id, open(...ids))
-    expect(kept).toEqual(ids)
+    // Every kept preview costs a live watch process, so the set is bounded.
+    expect(kept).toEqual(ids.slice(-MAX_KEPT_OFFICE_PREVIEWS))
+    expect(kept.length).toBe(MAX_KEPT_OFFICE_PREVIEWS)
+  })
+
+  it("never drops the tab on screen, even when the cap has to give", () => {
+    const ids = ["a", "b", "c", "d"]
+    let kept = nextKeptOfficePreviews([], "a", open(...ids))
+    for (const id of ids.slice(1))
+      kept = nextKeptOfficePreviews(kept, id, open(...ids))
+    expect(kept).toContain("d")
+    expect(kept.length).toBe(MAX_KEPT_OFFICE_PREVIEWS)
+    // Back to the oldest one: it is shown again, so it joins and something
+    // else leaves — and what stays keeps its mount order.
+    kept = nextKeptOfficePreviews(kept, "a", open(...ids))
+    expect(kept[kept.length - 1]).toBe("a")
+    expect(kept.length).toBe(MAX_KEPT_OFFICE_PREVIEWS)
   })
 
   it("never reorders what stays mounted, so no kept iframe is re-inserted", () => {
@@ -222,7 +239,7 @@ describe("KeptOfficePreviews", () => {
     )
   })
 
-  it("keeps every document it has shown mounted, however many", async () => {
+  it("holds only the most recently shown documents, and rebinds one that falls out", async () => {
     const docs = ["a.docx", "b.xlsx", "c.pptx", "d.docx", "e.xlsx", "f.pptx"]
     const tabs = docs.map((file) => fileTab(`/repo/docs/${file}`, "office"))
     show(tabs, tabs[0])
@@ -233,15 +250,24 @@ describe("KeptOfficePreviews", () => {
       await waitFor(() => expect(frameOf(tab.title)).not.toBeNull())
     }
 
-    const frames = docs.map((file) => frameOf(file))
-    expect(frames.every((frame) => frame !== null)).toBe(true)
-    // Back to the first: the very same page, nothing restarted or released.
+    // Every kept preview is a live watch process, so only the newest few stay.
+    const keptNow = docs.slice(-MAX_KEPT_OFFICE_PREVIEWS)
+    expect(keptNow.map((file) => frameOf(file) !== null)).toEqual(
+      keptNow.map(() => true)
+    )
+    expect(frameOf(docs[0])).toBeNull()
+    expect(mockStop).toHaveBeenCalledTimes(
+      docs.length - MAX_KEPT_OFFICE_PREVIEWS
+    )
+    const startsSoFar = mockStart.mock.calls.length
+    expect(startsSoFar).toBe(docs.length)
+
+    // Back to the one that fell out: it mounts again rather than being lost.
     show(tabs, tabs[0])
     rerender(<KeptOfficePreviews />)
-    expect(docs.map((file) => frameOf(file))).toEqual(frames)
-    expect(boxOf(frames[0]!)).not.toHaveAttribute("inert")
-    expect(mockStart).toHaveBeenCalledTimes(docs.length)
-    expect(mockStop).not.toHaveBeenCalled()
+    await waitFor(() => expect(frameOf(docs[0]!)).not.toBeNull())
+    expect(mockStart.mock.calls.length).toBe(startsSoFar + 1)
+    expect(boxOf(frameOf(docs[0]!)!)).not.toHaveAttribute("inert")
   })
 
   it("does not re-insert a kept iframe when the tab strip is reordered", async () => {

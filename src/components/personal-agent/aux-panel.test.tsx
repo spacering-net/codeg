@@ -395,7 +395,7 @@ describe("the panel", () => {
     expect(FIRST_UI_STATE.auxOpen).toBe(true)
   })
 
-  it("has who it is on top, its face alive, and four tabs in a row under its name", async () => {
+  it("has who it is on top, its face alive, and five tabs in a row under its name", async () => {
     draw()
     const head = document.querySelector<HTMLElement>("[data-pa-aux-head]")!
     // Its face, large, and its name — no tab's name over the panel.
@@ -418,6 +418,8 @@ describe("the panel", () => {
       "Output",
       "Workspace",
       "Stats",
+      // The workspace's own file column, mounted as the panel's last tab.
+      "Files",
     ])
     for (const tab of tabs) expect(tab.querySelector("svg")).toBeNull()
     expect(document.querySelector("[data-pa-aux-rail]")).toBeNull()
@@ -710,7 +712,7 @@ describe("the panel", () => {
         within(list)
           .getAllByRole("tab")
           .map((tab) => tab.textContent)
-      ).toEqual(["Activity1", "Output", "Workspace", "Stats"])
+      ).toEqual(["Activity1", "Output", "Workspace", "Stats", "Files"])
     )
     expect(screen.getByRole("heading", { name: "Nova", level: 2 })).toBeTruthy()
   })

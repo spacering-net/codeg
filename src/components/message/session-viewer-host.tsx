@@ -60,8 +60,14 @@ export function SessionViewerHost({
    * they are siblings, not ancestors, so the new viewer neither stacks over
    * them nor lifts what they hold over a native browser page — the page
    * closes them, the same one-slot rule as above.
+   *
+   * Returning `true` says the page has taken the request itself, and the
+   * viewer is not opened here at all: the assistants page shows a web page in
+   * its own column instead of over the transcript (`browser-panel.tsx`), and a
+   * drawer would be a second copy of it — or, worse, the only copy, floating
+   * over a page that already has a column for it.
    */
-  onOpen?: (request: SessionViewerRequest) => void
+  onOpen?: (request: SessionViewerRequest) => boolean | void
 }) {
   const [request, setRequest] = React.useState<SessionViewerRequest | null>(
     null
@@ -75,7 +81,7 @@ export function SessionViewerHost({
   const value = React.useMemo<SessionViewerHostValue>(
     () => ({
       open: (next) => {
-        onOpenRef.current?.(next)
+        if (onOpenRef.current?.(next) === true) return
         setRequest(next)
         setOpen(true)
       },
