@@ -13375,10 +13375,10 @@ async fn try_bridge_pi_select_ask(
         match answer {
             Some(outcome) => {
                 let option_id = crate::acp::question::pi_select_option_id(&outcome, &ask);
-                // Keep the record honest: an answer pi could not be given (a
-                // decline, or free text typed into the card's always-present
-                // "Other" box) is reported as a decline, which is exactly what
-                // pi is about to be told.
+                // Keep the record honest: a decline IS a decline. A free-text
+                // Other answer travels inside `option_id` (pi-acp forwards it
+                // verbatim; pi-ask maps it to the custom answer), so the
+                // outcome stays as the user shaped it.
                 let recorded = if option_id.is_some() {
                     outcome
                 } else {
@@ -18044,6 +18044,11 @@ enum EmptyTurnCause {
     MetadataOnly,
     /// Nothing arrived at all.
     NoOutput,
+    /// The agent never ran the prompt: it is already in the middle of a turn
+    /// it started itself (CodeBuddy's goal loop), and the incoming prompt got
+    /// an immediate empty EndTurn instead. The real turn keeps going — this is
+    /// a BUSY-ACK, not a failure.
+    AgentBusy,
 }
 
 impl EmptyTurnCause {
@@ -18055,6 +18060,7 @@ impl EmptyTurnCause {
             EmptyTurnCause::ProtocolMismatch => "turn_failed_empty_protocol",
             EmptyTurnCause::MetadataOnly => "turn_failed_empty_metadata",
             EmptyTurnCause::HookStopped => "turn_failed_empty_hook",
+            EmptyTurnCause::AgentBusy => "turn_failed_empty_agent_busy",
         }
     }
 
@@ -18075,9 +18081,21 @@ impl EmptyTurnCause {
             EmptyTurnCause::HookStopped => {
                 format!("A hook stopped {agent_type} before it replied.")
             }
+            EmptyTurnCause::AgentBusy => format!(
+                "{agent_type} is already running a turn of its own — it did not run this \
+                 prompt; your message is already in its hands."
+            ),
         }
     }
 }
+
+/// How long after a turn started an empty EndTurn may still be read as a
+/// BUSY-ACK even when no agent-initiated turn is visibly running. Measured
+/// busy-acks arrive 35–260 ms after the prompt goes out; a turn that really
+/// ran and produced nothing almost never finishes under 2 s (one LLM
+/// round-trip takes longer). Beyond it, an empty turn is treated as a real
+/// empty turn (status `Cancelled`, as before).
+const BUSY_ACK_MAX_MS: u64 = 2_000;
 
 /// A diagnosed empty turn: its cause plus the redacted evidence behind it.
 #[derive(Debug, Clone)]
@@ -19683,8 +19701,47 @@ async fn run_conversation_loop(
                             } else {
                                 finish_turn_reason(&probe, raw_reason_str, stderr_tail)
                             };
+                            // BUSY-ACK detection: an empty EndTurn that arrived
+                            // while the agent is still running a turn of its
+                            // own means the prompt was enqueued but NEVER run
+                            // (CodeBuddy's goal loop does not fold an incoming
+                            // prompt into the running turn; it answers it with
+                            // an immediate empty EndTurn and keeps going). The
+                            // realtime channel is the live agent turn; the
+                            // timing channel catches the goal-loop turn that
+                            // produced nothing yet: a measured busy-ack lands
+                            // 35–260 ms in, so a sub-2s empty turn is treated
+                            // the same. Mark the state so the lifecycle worker
+                            // leaves the row `InProgress` for the real turn
+                            // (it maps `empty` + busy-ack to "no write")
+                            // instead of nailing a live session `Cancelled` —
+                            // the bug that made a running CodeBuddy session
+                            // look "stopped" forever.
+                            let agent_busy_ack = reason_str == "empty" && {
+                                let snap = state.read().await;
+                                snap.agent_turn_active()
+                                    || crate::acp_transcript::now_epoch_ms()
+                                        .saturating_sub(turn_started_at_ms)
+                                        < BUSY_ACK_MAX_MS
+                            };
+                            if agent_busy_ack {
+                                state.write().await.set_pending_busy_ack();
+                            }
+                            let toast_report = if agent_busy_ack {
+                                // Swap the misleading "ended the turn without
+                                // producing any response" diagnosis for the
+                                // busy-ack one; keep the event shape so the
+                                // toast path is unchanged.
+                                Some(EmptyTurnReport {
+                                    cause: EmptyTurnCause::AgentBusy,
+                                    details: None,
+                                    hook_stop: None,
+                                })
+                            } else {
+                                empty_report
+                            };
                             if let Some(err_event) =
-                                turn_failure_error_event(reason_str, agent_type, empty_report.as_ref())
+                                turn_failure_error_event(reason_str, agent_type, toast_report.as_ref())
                             {
                                 emit_with_state(state, emitter, err_event).await;
                             }
@@ -44697,6 +44754,7 @@ mod tests {
                 "turn_failed_empty_protocol",
             ),
             (EmptyTurnCause::MetadataOnly, "turn_failed_empty_metadata"),
+            (EmptyTurnCause::AgentBusy, "turn_failed_empty_agent_busy"),
         ] {
             let report = EmptyTurnReport {
                 cause,
