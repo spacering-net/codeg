@@ -2856,6 +2856,14 @@
       "processExited": "进程已退出",
       "processExitedWithCode": "进程已退出（代码 {code}）",
       "unavailable": "终端会话不可用；它可能已结束，或后端已重启。",
+      "clipboard": {
+        "copy": "复制",
+        "paste": "粘贴",
+        "copyTitle": "复制终端输出",
+        "pasteTitle": "粘贴到终端",
+        "copyHint": "选择所需的文本，或点击「复制」来复制此处显示的全部文本。也可以长按打开系统复制菜单。",
+        "pasteHint": "长按输入框，从剪贴板粘贴文本。"
+      },
       "keybar": {
         "label": "终端虚拟键",
         "show": "显示虚拟键",

@@ -2856,6 +2856,14 @@
       "processExited": "程序已結束",
       "processExitedWithCode": "程序已結束（代碼 {code}）",
       "unavailable": "終端工作階段無法使用。它可能已結束，或後端已重新啟動。",
+      "clipboard": {
+        "copy": "複製",
+        "paste": "貼上",
+        "copyTitle": "複製終端機輸出",
+        "pasteTitle": "貼到終端機",
+        "copyHint": "選取所需文字，或點選「複製」以複製此處顯示的所有文字。也可以長按開啟系統複製選單。",
+        "pasteHint": "長按輸入欄位，從剪貼簿貼上文字。"
+      },
       "keybar": {
         "label": "終端虛擬鍵",
         "show": "顯示虛擬鍵",
