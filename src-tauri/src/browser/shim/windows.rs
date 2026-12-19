@@ -193,6 +193,9 @@ struct SurfaceState {
 thread_local! {
     /// State by `ICoreWebView2` pointer. Main thread only.
     static STATES: RefCell<HashMap<usize, Rc<SurfaceState>>> = RefCell::new(HashMap::new());
+    /// The window region `round_corners` last left on each surface's host
+    /// window, by the same key and forgotten with the state. Main thread only.
+    static REGIONS: RefCell<HashMap<usize, AppliedRegion>> = RefCell::new(HashMap::new());
 }
 
 /// The state of a webview, cloned out so no borrow of the map is held while a
@@ -1433,6 +1436,7 @@ pub fn install_navigation_hooks(
 pub fn forget_navigation_delegate(webview: &wry::WebView) {
     let key = webview_pointer(webview);
     STATES.with(|states| states.borrow_mut().remove(&key));
+    REGIONS.with(|regions| regions.borrow_mut().remove(&key));
 }
 
 /// Hook `window.close()`. WebView2 raises `WindowCloseRequested` when the
@@ -1687,6 +1691,14 @@ fn classify_web_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<BrowserEr
     Some(BrowserErrorKind::Failed)
 }
 
+/// What [`round_corners`] last left on a surface's host window: which window
+/// (its handle's value) and the region it has, `None` for none.
+#[derive(PartialEq)]
+struct AppliedRegion {
+    host: usize,
+    plan: Option<corners::RegionPlan>,
+}
+
 /// Round the surface's corners named by `rounding` (`None` = square them all)
 /// with a window region on the window wry hosts the engine in — the
 /// controller's parent, which is also what wry moves and sizes for a tab's
@@ -1696,7 +1708,11 @@ fn classify_web_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<BrowserEr
 /// A region is in the window's device pixels and is sized to it, so this runs
 /// after every move (`surface_child::set_webview_bounds`): the size is read
 /// back from the window rather than recomputed, and the radius is scaled by the
-/// window's DPI — the bounds and the radius arrive in logical pixels.
+/// window's DPI — the bounds and the radius arrive in logical pixels. Most of
+/// those calls are moves (a divider dragged, a sidebar sliding: one a frame)
+/// that leave the size, the DPI and the corners as they were, so the region
+/// the window was last given is remembered and only a different one is
+/// built and set — setting one repaints the whole window.
 pub fn round_corners(webview: &wry::WebView, rounding: Option<Rounding>) {
     let controller = WebViewExtWindows::controller(webview);
     let mut host = HWND::default();
@@ -1712,25 +1728,51 @@ pub fn round_corners(webview: &wry::WebView, rounding: Option<Rounding>) {
     // SAFETY: as above. 0 = the call failed; read as 96 DPI (scale 1).
     let dpi = unsafe { GetDpiForWindow(host) };
     let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
-    let plan = corners::region_plan(
-        rounding,
-        client.right - client.left,
-        client.bottom - client.top,
-        scale,
-    );
-    // SAFETY: GDI regions created and combined here and handed to the window,
-    // which owns one once `SetWindowRgn` takes it (it must not be deleted
-    // after that); every region the window did not take is deleted here.
+    let wanted = AppliedRegion {
+        host: host.0 as usize,
+        plan: corners::region_plan(
+            rounding,
+            client.right - client.left,
+            client.bottom - client.top,
+            scale,
+        ),
+    };
+    let key = webview_pointer(webview);
+    if REGIONS.with(|regions| regions.borrow().get(&key) == Some(&wanted)) {
+        return;
+    }
+    // No borrow held across the call: setting a region sends the window
+    // messages synchronously.
+    let applied = set_window_region(host, wanted.plan.as_ref());
+    REGIONS.with(|regions| {
+        let mut regions = regions.borrow_mut();
+        if applied {
+            regions.insert(key, wanted);
+        } else {
+            // Unknown now: the next call tries again.
+            regions.remove(&key);
+        }
+    });
+}
+
+/// Give `host` the region `plan` describes (`None` = none, the whole window);
+/// `true` when the window has it now. Main thread only, with `host` the live
+/// window of [`round_corners`].
+fn set_window_region(host: HWND, plan: Option<&corners::RegionPlan>) -> bool {
+    // SAFETY: main thread, live window (above). GDI regions created and
+    // combined here and handed to the window, which owns one once
+    // `SetWindowRgn` takes it (it must not be deleted after that); every
+    // region the window did not take is deleted here.
     unsafe {
         let Some(plan) = plan else {
             // No region: the whole window. Only when it has one, so a square
-            // tab (most of them) is not repainted on every move; nothing to
+            // tab (most of them) is not repainted for nothing; nothing to
             // free — the window deletes the region it had.
             let mut had = RECT::default();
             if GetWindowRgnBox(host, &mut had) != RGN_ERROR {
-                let _ = SetWindowRgn(host, None, true);
+                return SetWindowRgn(host, None, true) != 0;
             }
-            return;
+            return true;
         };
         // `CreateRoundRectRgn` leaves out its right and bottom edges, so the
         // full window needs one past each.
@@ -1743,9 +1785,9 @@ pub fn round_corners(webview: &wry::WebView, rounding: Option<Rounding>) {
             plan.diameter,
         );
         if region.is_invalid() {
-            return;
+            return false;
         }
-        for [left, top, right, bottom] in plan.square_patches {
+        for &[left, top, right, bottom] in &plan.square_patches {
             let patch = CreateRectRgn(left, top, right, bottom);
             if patch.is_invalid() {
                 continue;
@@ -1757,7 +1799,9 @@ pub fn round_corners(webview: &wry::WebView, rounding: Option<Rounding>) {
         }
         if SetWindowRgn(host, Some(region), true) == 0 {
             let _ = DeleteObject(region.into());
+            return false;
         }
+        true
     }
 }
 

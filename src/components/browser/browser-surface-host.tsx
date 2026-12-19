@@ -14,6 +14,7 @@ import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
 import { useWorkspaceView } from "@/contexts/workspace-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { detectPlatform } from "@/hooks/use-platform"
 import {
   browserFreezeFrame,
   browserOpenTab,
@@ -629,7 +630,15 @@ export function NativeSurfaceHost({
           alt=""
           draggable={false}
           data-browser-frozen-frame=""
-          className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-left-top"
+          className={cn(
+            "pointer-events-none absolute inset-0 h-full w-full select-none object-left-top",
+            // Linux stops the live view short of a rounded island bottom
+            // (`corners::clear_of_rounded_bottom`), so its still is shorter
+            // than this box: drawn at its own aspect from the top it lines
+            // up with the page it stands in for, where `cover` would stretch
+            // it over the strip below. Elsewhere the still is of the whole box.
+            detectPlatform() === "linux" ? "object-contain" : "object-cover"
+          )}
         />
       ) : null}
       {createOutcome?.kind === "failed" && showCreateError ? (

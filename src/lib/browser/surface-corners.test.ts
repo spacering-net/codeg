@@ -4,7 +4,6 @@ import {
   isSquare,
   matchIslandCorners,
   measureSurfaceCorners,
-  parseCornerRadius,
   sameCorners,
   SQUARE_CORNERS,
 } from "./surface-corners"
@@ -66,24 +65,6 @@ describe("matchIslandCorners", () => {
         RADII
       )
     ).toEqual(SQUARE_CORNERS)
-  })
-})
-
-describe("parseCornerRadius", () => {
-  it("reads computed px, percentages and elliptical pairs", () => {
-    expect(parseCornerRadius("14px", 800, 600)).toBe(14)
-    expect(parseCornerRadius("22.4px", 800, 600)).toBe(22.4)
-    expect(parseCornerRadius("0px", 800, 600)).toBe(0)
-    // Horizontal against the width, vertical against the height; the curve
-    // to stay inside of is the smaller.
-    expect(parseCornerRadius("10%", 800, 600)).toBe(60)
-    expect(parseCornerRadius("20px 12px", 800, 600)).toBe(12)
-  })
-
-  it("reads anything else as square", () => {
-    expect(parseCornerRadius("", 800, 600)).toBe(0)
-    expect(parseCornerRadius("auto", 800, 600)).toBe(0)
-    expect(parseCornerRadius("-4px", 800, 600)).toBe(0)
   })
 })
 
@@ -168,6 +149,15 @@ describe("measureSurfaceCorners", () => {
         bottom: 638,
       })
     ).toEqual({ topLeft: 0, topRight: 0, bottomRight: 12, bottomLeft: 12 })
+  })
+
+  it("reads a radius it cannot use as square", () => {
+    for (const value of ["", "auto", "-4px", "50%", "12px 8px"]) {
+      const surface = mount(islandStyle(value))
+      expect(measureSurfaceCorners(surface, ISLAND)).toEqual(SQUARE_CORNERS)
+      vi.restoreAllMocks()
+      document.body.innerHTML = ""
+    }
   })
 
   it("is square outside any island", () => {

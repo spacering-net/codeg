@@ -55,29 +55,6 @@ export function matchIslandCorners(
   }
 }
 
-/**
- * A computed `border-*-radius` in px for a box `width` × `height`. Computed
- * values are px or a percentage, one value (circular) or two (horizontal and
- * vertical); an elliptical corner is taken at its smaller radius, which is
- * the curve the surface must stay inside of. Anything unreadable is 0.
- */
-export function parseCornerRadius(
-  value: string,
-  width: number,
-  height: number
-): number {
-  const parts = value.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return 0
-  const resolve = (part: string, side: number) => {
-    const n = Number.parseFloat(part)
-    if (!Number.isFinite(n) || n <= 0) return 0
-    return part.endsWith("%") ? (n / 100) * side : n
-  }
-  const horizontal = resolve(parts[0], width)
-  const vertical = resolve(parts[1] ?? parts[0], height)
-  return Math.min(horizontal, vertical)
-}
-
 export function isSquare(radii: CornerRadii): boolean {
   return (
     radii.topLeft <= 0 &&
@@ -107,11 +84,13 @@ export function measureSurfaceCorners(el: Element, rect: Edges): CornerRadii {
   const borderTop = px(style.borderTopWidth)
   const borderRight = px(style.borderRightWidth)
   const borderBottom = px(style.borderBottomWidth)
+  // Islands round in px (`rounded-xl`), which is what a computed radius is
+  // then. Anything else — unreadable, a percentage, an elliptical pair from a
+  // user's own CSS — is read as square rather than as a wrong px radius.
   const radius = (value: string, a: number, b: number) =>
-    Math.max(
-      0,
-      parseCornerRadius(value, box.width, box.height) - Math.max(a, b)
-    )
+    /^\d*\.?\d+px$/.test(value.trim())
+      ? Math.max(0, px(value) - Math.max(a, b))
+      : 0
   return matchIslandCorners(
     rect,
     {
