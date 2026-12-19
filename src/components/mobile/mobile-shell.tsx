@@ -299,7 +299,8 @@ function MobileShellLayout() {
               >
                 <MobileConversationHost
                   view={view}
-                  shown={onConversation && !viewerOpen}
+                  shown={onConversation}
+                  covered={viewerOpen}
                 />
               </Layer>
             ) : null}

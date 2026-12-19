@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { SquareTerminal, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -81,30 +81,116 @@ export function MobileFilesDrawer({
   workingDir: string | null
 }) {
   const t = useTranslations("Mobile")
+  useHistoryBackDismiss(open, () => onOpenChange(false))
+  const close = useCallback(() => onOpenChange(false), [onOpenChange])
+  return (
+    <Drawer
+      open={open}
+      onOpenChange={onOpenChange}
+      swipeDirection="right"
+      disablePointerDismissal={false}
+    >
+      <DrawerContent
+        showCloseButton={false}
+        className={cn(
+          SIDE_PANEL_CONTENT_CLASS,
+          "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+        )}
+      >
+        {open ? (
+          <MobileFilesPanel
+            workingDir={workingDir}
+            onClose={close}
+            onClosedInside={close}
+            renderTitle={(title, className) => (
+              <DrawerTitle className={className}>{title}</DrawerTitle>
+            )}
+          />
+        ) : (
+          <DrawerTitle className="sr-only">{t("files.title")}</DrawerTitle>
+        )}
+      </DrawerContent>
+    </Drawer>
+  )
+}
+
+/**
+ * "Files & changes" pinned beside a conversation with the room for it (a
+ * tablet): the drawer's panel as a column of its own, kept while the
+ * conversations on screen change — it follows the active one. Opening it
+ * shows the session details rather than a terminal picked last: a terminal
+ * is started (and takes the focus) only when its tab is picked here.
+ */
+export function MobileFilesColumn({
+  workingDir,
+  onClose,
+}: {
+  workingDir: string | null
+  /** Its ✕: unpinned. */
+  onClose: () => void
+}) {
+  const { setOpen } = useAuxPanelContext()
+  // A tap on the selected tab, a file opened from the tree, closes the
+  // panel; pinned, it stays (the file viewer covers the screen for the
+  // file).
+  const reopen = useCallback(() => setOpen(true), [setOpen])
+  return (
+    <aside className="flex w-[21rem] shrink-0 flex-col border-s border-border/60">
+      <MobileFilesPanel
+        workingDir={workingDir}
+        onClose={onClose}
+        onClosedInside={reopen}
+        pinned
+        renderTitle={(title, className) => (
+          <h2 className={className}>{title}</h2>
+        )}
+      />
+    </aside>
+  )
+}
+
+/** The panel, held open on the remembered tab while mounted and put back
+ *  as it was after; titled by what holds it (a drawer's title must be the
+ *  drawer's own). */
+function MobileFilesPanel({
+  workingDir,
+  onClose,
+  onClosedInside,
+  renderTitle,
+  pinned = false,
+}: {
+  workingDir: string | null
+  onClose: () => void
+  /** The panel closed from inside, once it has been open. */
+  onClosedInside: () => void
+  renderTitle: (title: string, className: string) => ReactNode
+  /** Opened by itself, beside the conversation: not on the terminal. */
+  pinned?: boolean
+}) {
+  const t = useTranslations("Mobile")
   const { isOpen, activeTab, setOpen, setActiveTab } = useAuxPanelContext()
   const [terminalSelected, setTerminalSelected] = useState(false)
   // Mounted from the first time the terminal is asked for: until then
   // nothing here reads the terminals.
   const [terminalMounted, setTerminalMounted] = useState(false)
-  if (open && terminalSelected && workingDir && !terminalMounted)
+  if (terminalSelected && workingDir && !terminalMounted)
     setTerminalMounted(true)
 
-  const latest = useRef({ isOpen, activeTab, onOpenChange, workingDir })
+  const latest = useRef({ isOpen, activeTab, onClosedInside, workingDir })
   useEffect(() => {
-    latest.current = { isOpen, activeTab, onOpenChange, workingDir }
+    latest.current = { isOpen, activeTab, onClosedInside, workingDir }
   })
 
-  // Open: the panel held open on the remembered tab; closed: put back as it
+  // Shown: the panel held open on the remembered tab; gone: put back as it
   // was.
   useEffect(() => {
-    if (!open) return
     const before = {
       isOpen: latest.current.isOpen,
       activeTab: latest.current.activeTab,
     }
     const want = loadTab()
     setTerminalSelected(
-      want === TERMINAL_TAB && latest.current.workingDir != null
+      !pinned && want === TERMINAL_TAB && latest.current.workingDir != null
     )
     setActiveTab(want === TERMINAL_TAB ? FIRST_TAB : want)
     setOpen(true)
@@ -112,28 +198,26 @@ export function MobileFilesDrawer({
       setActiveTab(before.activeTab)
       setOpen(before.isOpen)
     }
-  }, [open, setActiveTab, setOpen])
+    // Once, for as long as it is shown.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setActiveTab, setOpen])
 
   const onTabPicked = useCallback((key: string) => {
     if (key === TERMINAL_TAB || isAuxTabKey(key)) saveTab(key)
   }, [])
 
-  // The panel closed from inside (once it has been open in the drawer):
-  // the drawer goes with it.
+  // The panel closed from inside (once it has been open here).
   const shownOpen = useRef(false)
   useEffect(() => {
-    if (!open) {
-      shownOpen.current = false
-      return
-    }
     if (isOpen) {
       shownOpen.current = true
       return
     }
-    if (shownOpen.current) latest.current.onOpenChange(false)
-  }, [open, isOpen])
-
-  useHistoryBackDismiss(open, () => onOpenChange(false))
+    if (shownOpen.current) {
+      shownOpen.current = false
+      latest.current.onClosedInside()
+    }
+  }, [isOpen])
 
   const terminalLabel = t("conversation.terminal")
   const extraTab: AuxPanelExtraTab | undefined = workingDir
@@ -153,62 +237,42 @@ export function MobileFilesDrawer({
 
   return (
     <>
-      <Drawer
-        open={open}
-        onOpenChange={onOpenChange}
-        swipeDirection="right"
-        disablePointerDismissal={false}
-      >
-        <DrawerContent
-          showCloseButton={false}
-          className={cn(
-            SIDE_PANEL_CONTENT_CLASS,
-            "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
-          )}
-        >
-          {open ? (
-            <AuxPanel
-              phoneLayout
-              extraTab={extraTab}
-              onTabPicked={onTabPicked}
-              renderHeader={(title) => (
-                // A phone header's measure (`mobile-metrics`): the title on
-                // the 1rem gutter, the ✕ the row's round button — as the
-                // tabs under it and the content (`AuxPanel`'s phone layout).
-                <div
-                  className={cn(
-                    "flex shrink-0 items-center gap-1",
-                    MOBILE_HEADER_ROW
-                  )}
-                >
-                  <DrawerTitle
-                    className={cn(
-                      "min-w-0 flex-1 truncate text-base font-semibold",
-                      MOBILE_HEADER_TITLE_START
-                    )}
-                  >
-                    {title}
-                  </DrawerTitle>
-                  <button
-                    type="button"
-                    aria-label={t("files.close")}
-                    onClick={() => onOpenChange(false)}
-                    className={MOBILE_ICON_BUTTON}
-                  >
-                    <X className={MOBILE_ICON} aria-hidden />
-                  </button>
-                </div>
-              )}
-            />
-          ) : (
-            <DrawerTitle className="sr-only">{t("files.title")}</DrawerTitle>
-          )}
-        </DrawerContent>
-      </Drawer>
+      <AuxPanel
+        phoneLayout
+        extraTab={extraTab}
+        onTabPicked={onTabPicked}
+        renderHeader={(title) => (
+          // A phone header's measure (`mobile-metrics`): the title on the
+          // 1rem gutter, the ✕ the row's round button — as the tabs under
+          // it and the content (`AuxPanel`'s phone layout).
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-1",
+              MOBILE_HEADER_ROW
+            )}
+          >
+            {renderTitle(
+              title,
+              cn(
+                "min-w-0 flex-1 truncate text-base font-semibold",
+                MOBILE_HEADER_TITLE_START
+              )
+            )}
+            <button
+              type="button"
+              aria-label={t("files.close")}
+              onClick={onClose}
+              className={MOBILE_ICON_BUTTON}
+            >
+              <X className={MOBILE_ICON} aria-hidden />
+            </button>
+          </div>
+        )}
+      />
       {terminalMounted && workingDir ? (
         <MobileTerminalControl
           workingDir={workingDir}
-          open={open && terminalSelected}
+          open={terminalSelected}
         />
       ) : null}
     </>

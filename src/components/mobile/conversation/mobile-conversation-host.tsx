@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -11,7 +11,9 @@ import {
   useConnectionStore,
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
+import { useElementWidth } from "@/hooks/use-element-width"
 import { personalAgentConversationTarget } from "@/lib/api"
+import { remPx } from "@/lib/root-rem"
 import { leafIds } from "@/lib/tab-group-layout"
 import { subscribeTabQueuedWork, tabHasQueuedWork } from "@/lib/tab-queued-work"
 import type { AgentType } from "@/lib/types"
@@ -22,15 +24,38 @@ import {
 } from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore, type TabItem } from "@/stores/tab-store"
 
-import { MOBILE_TOGGLE_FILES_EVENT } from "../mobile-layout"
+import { MOBILE_TOGGLE_FILES_EVENT, useMobileLayout } from "../mobile-layout"
 import type { MobileView } from "../mobile-location"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
 import { MobileConversationTopBar } from "./mobile-conversation-top-bar"
+import { MobileFilesColumn } from "./mobile-files-drawer"
 
 /** How many conversations stay open (connected, scrolled where they were)
  *  behind the one on screen. */
 export const MOBILE_KEPT_CONVERSATIONS = 3
+
+/** The width a conversation's screen needs to pin "files & changes" beside
+ *  it: the column, and the conversation's own reading width. */
+const PIN_FILES_MIN_REM = 56
+const FILES_PINNED_KEY = "codeg:mobile-files-pinned"
+
+function loadFilesPinned(): boolean {
+  try {
+    return window.localStorage.getItem(FILES_PINNED_KEY) !== "0"
+  } catch {
+    return true
+  }
+}
+
+function saveFilesPinned(pinned: boolean): void {
+  try {
+    if (pinned) window.localStorage.removeItem(FILES_PINNED_KEY)
+    else window.localStorage.setItem(FILES_PINNED_KEY, "0")
+  } catch {
+    // Not remembered: pinned again on the next visit.
+  }
+}
 
 /** What a view asks of the host: a conversation by id, or a draft. */
 type HostTarget =
@@ -103,14 +128,21 @@ function closableTab(tab: TabItem, connections: ConnectionStoreApi): boolean {
  * recent stay open; an older one is closed once nothing is in flight in it
  * (until then it stays, over the count).
  *
- * `shown`: the layer is on screen (a conversation or draft view).
+ * `shown`: the layer is on screen (a conversation or draft view);
+ * `covered`: a file viewer is over it, so the conversation is not seen.
+ *
+ * With the room for it (a tablet), "files & changes" is pinned beside the
+ * conversation rather than a drawer over it, unless the person unpinned it
+ * (remembered on this device).
  */
 export function MobileConversationHost({
   view,
   shown,
+  covered = false,
 }: {
   view: MobileView | null
   shown: boolean
+  covered?: boolean
 }) {
   const t = useTranslations("Mobile.conversation")
   const nav = useMobileNavigator()
@@ -361,76 +393,115 @@ export function MobileConversationHost({
 
   const firstLeaf = leafIds(groupLayout)[0] ?? ""
   const shownTab = shownTabOf(target, targetKey, tabs, visitDraft)
-  const onConversation = shown
-  // "Files & changes", a drawer over the conversation shown: while it is up
-  // the conversation under it is not "seen" (its read marker). It is that
-  // conversation's: another shown, or the screen left, closes it.
+  const onConversation = shown && !covered
+  // Room to pin "files & changes" beside the conversation: the screen's own
+  // width (a list beside it, put away or not), never on a phone.
+  const compact = useMobileLayout() === "compact"
+  const [hostRef, hostWidth] = useElementWidth<HTMLDivElement>()
+  const canPin = !compact && hostWidth >= remPx(PIN_FILES_MIN_REM)
+  const [pinPref, setPinPref] = useState(true)
+  useEffect(() => {
+    // After mount: the static page has no storage to read.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPinPref(loadFilesPinned())
+  }, [])
+  const setPinned = useCallback((pinned: boolean) => {
+    setPinPref(pinned)
+    saveFilesPinned(pinned)
+  }, [])
+  // On the screen, a file viewer over it or not (one opened from the
+  // column): it stays.
+  const pinnedShown = canPin && pinPref && shown && shownTab !== null
+  // "Files & changes", a drawer over the conversation shown (no room to pin
+  // it): while it is up the conversation under it is not "seen" (its read
+  // marker). It is that conversation's: another shown, or the screen left,
+  // closes it — and so does the room to pin it.
   const [files, setFiles] = useState<{ tabId: string } | null>(null)
   const filesOpen =
-    files !== null && onConversation && files.tabId === shownTab?.id
+    files !== null && onConversation && !canPin && files.tabId === shownTab?.id
   if (files !== null && !filesOpen) setFiles(null)
-  // The aux-panel shortcut (a tablet's keyboard): the drawer, open or shut.
+  // The aux-panel shortcut (a tablet's keyboard): pinned or not, or the
+  // drawer open or shut.
   const shownTabId = onConversation ? (shownTab?.id ?? null) : null
   useEffect(() => {
     if (shownTabId === null) return
-    const toggle = () =>
-      setFiles((open) => (open ? null : { tabId: shownTabId }))
+    const toggle = () => {
+      if (canPin) setPinned(!pinPref)
+      else setFiles((open) => (open ? null : { tabId: shownTabId }))
+    }
     window.addEventListener(MOBILE_TOGGLE_FILES_EVENT, toggle)
     return () => window.removeEventListener(MOBILE_TOGGLE_FILES_EVENT, toggle)
-  }, [shownTabId])
+  }, [shownTabId, canPin, pinPref, setPinned])
+
+  const workingDirOf = (tab: TabItem) =>
+    tab.workingDir ??
+    allFolders.find((f) => f.id === tab.folderId)?.path ??
+    null
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {shownTab ? (
-        <MobileConversationTopBar
-          tab={shownTab}
-          workingDir={
-            shownTab.workingDir ??
-            allFolders.find((f) => f.id === shownTab.folderId)?.path ??
-            null
-          }
-          onBack={leave}
-          filesOpen={filesOpen}
-          onFilesOpenChange={(open) =>
-            setFiles(open ? { tabId: shownTab.id } : null)
-          }
-        />
-      ) : (
-        <MobileTopBar title="" onBack={leave} />
-      )}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        {tabs.map((tab) => {
-          const visible = onConversation && tab.id === shownTab?.id
-          const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
-          return (
-            <div
-              key={tab.id}
-              className={cn(
-                visible
-                  ? "h-full"
-                  : "conversation-tab-hidden pointer-events-none invisible absolute inset-0"
-              )}
-            >
-              <OverlayHostHiddenProvider hidden={!visible}>
-                <ConversationTabView
-                  tabId={tab.id}
-                  conversationId={tab.conversationId}
-                  agentType={tab.agentType}
-                  workingDir={tab.workingDir ?? folderPath}
-                  isActive={tab.id === activeTabId}
-                  showActiveFlow={false}
-                  reloadSignal={0}
-                  groupId={groupOf[tab.id] ?? firstLeaf}
-                  isVisible={visible}
-                />
-                {visible && !filesOpen && tab.conversationId != null ? (
-                  <ConversationReadMarker conversationId={tab.conversationId} />
-                ) : null}
-              </OverlayHostHiddenProvider>
-            </div>
-          )
-        })}
+    <div ref={hostRef} className="flex h-full min-h-0">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {shownTab ? (
+          <MobileConversationTopBar
+            tab={shownTab}
+            workingDir={workingDirOf(shownTab)}
+            onBack={leave}
+            filesOpen={filesOpen}
+            onFilesOpenChange={(open) =>
+              setFiles(open ? { tabId: shownTab.id } : null)
+            }
+            filesPinned={canPin ? pinPref : null}
+            onFilesPinnedChange={setPinned}
+          />
+        ) : (
+          <MobileTopBar title="" onBack={leave} />
+        )}
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          {tabs.map((tab) => {
+            const visible = onConversation && tab.id === shownTab?.id
+            const folderPath = allFolders.find(
+              (f) => f.id === tab.folderId
+            )?.path
+            return (
+              <div
+                key={tab.id}
+                className={cn(
+                  visible
+                    ? "h-full"
+                    : "conversation-tab-hidden pointer-events-none invisible absolute inset-0"
+                )}
+              >
+                <OverlayHostHiddenProvider hidden={!visible}>
+                  <ConversationTabView
+                    tabId={tab.id}
+                    conversationId={tab.conversationId}
+                    agentType={tab.agentType}
+                    workingDir={tab.workingDir ?? folderPath}
+                    isActive={tab.id === activeTabId}
+                    showActiveFlow={false}
+                    reloadSignal={0}
+                    groupId={groupOf[tab.id] ?? firstLeaf}
+                    isVisible={visible}
+                  />
+                  {visible && !filesOpen && tab.conversationId != null ? (
+                    <ConversationReadMarker
+                      conversationId={tab.conversationId}
+                    />
+                  ) : null}
+                </OverlayHostHiddenProvider>
+              </div>
+            )
+          })}
+        </div>
       </div>
+      {/* Not keyed by the conversation: it follows the active one, as the
+          panel does, and keeps its place across them. */}
+      {pinnedShown && shownTab ? (
+        <MobileFilesColumn
+          workingDir={workingDirOf(shownTab)}
+          onClose={() => setPinned(false)}
+        />
+      ) : null}
     </div>
   )
 }

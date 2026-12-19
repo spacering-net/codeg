@@ -14,11 +14,22 @@ vi.mock("./conversations/inbox-sync", () => ({ InboxSync: () => null }))
 vi.mock("./conversation/mobile-conversation-host", async () => {
   const { useEffect } = await import("react")
   return {
-    MobileConversationHost: ({ shown }: { shown: boolean }) => {
+    MobileConversationHost: ({
+      shown,
+      covered,
+    }: {
+      shown: boolean
+      covered?: boolean
+    }) => {
       useEffect(() => {
         h.hostMounts += 1
       }, [])
-      return <div data-testid="conversation-host" data-shown={String(shown)} />
+      return (
+        <div
+          data-testid="conversation-host"
+          data-shown={String(shown && !covered)}
+        />
+      )
     },
   }
 })

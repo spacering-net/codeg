@@ -72,6 +72,8 @@ export function MobileConversationTopBar({
   onBack,
   filesOpen,
   onFilesOpenChange,
+  filesPinned = null,
+  onFilesPinnedChange,
 }: {
   tab: TabItem
   /** Where its terminal opens: the conversation's working directory. */
@@ -81,6 +83,11 @@ export function MobileConversationTopBar({
    *  conversation). */
   filesOpen: boolean
   onFilesOpenChange: (open: boolean) => void
+  /** With the room to pin "files & changes" beside the conversation (a
+   *  tablet): whether it is — the button pins it, no drawer. `null`: no
+   *  room, the drawer. */
+  filesPinned?: boolean | null
+  onFilesPinnedChange?: (pinned: boolean) => void
 }) {
   const t = useTranslations("Mobile.conversation")
   const nav = useMobileNavigator()
@@ -240,8 +247,13 @@ export function MobileConversationTopBar({
             <button
               type="button"
               aria-label={t("files")}
-              className={ICON_BUTTON}
-              onClick={() => onFilesOpenChange(true)}
+              aria-pressed={filesPinned ?? undefined}
+              className={cn(ICON_BUTTON, filesPinned && "bg-muted")}
+              onClick={() =>
+                filesPinned === null
+                  ? onFilesOpenChange(true)
+                  : onFilesPinnedChange?.(!filesPinned)
+              }
             >
               <PanelRight className="size-5 rtl:-scale-x-100" aria-hidden />
             </button>

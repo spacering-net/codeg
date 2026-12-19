@@ -27,6 +27,7 @@ const h = vi.hoisted(() => {
   return {
     target: vi.fn(),
     toastError: vi.fn(),
+    width: 0,
     store,
     setConnection,
     resetConnections: () => {
@@ -65,6 +66,22 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   listOpenedTabs: vi.fn(),
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
+// The screen's width, as measured.
+vi.mock("@/hooks/use-element-width", () => ({
+  useElementWidth: () => [() => {}, h.width],
+}))
+// "Files & changes" itself has tests of its own; here, where it goes.
+vi.mock("./mobile-files-drawer", () => ({
+  MobileFilesDrawer: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="files-drawer" /> : null,
+  MobileFilesColumn: ({ onClose }: { onClose: () => void }) => (
+    <div data-testid="files-column">
+      <button type="button" onClick={onClose}>
+        unpin
+      </button>
+    </div>
+  ),
+}))
 vi.mock("@/contexts/acp-connections-context", () => ({
   useConnectionStore: () => h.store,
 }))
@@ -91,6 +108,7 @@ import {
   useTabStore,
 } from "@/stores/tab-store"
 
+import { MobileLayoutProvider, type MobileLayout } from "../mobile-layout"
 import {
   MobileNavigatorProvider,
   useMobileNavigator,
@@ -107,12 +125,14 @@ function Host() {
   return <MobileConversationHost view={view} shown={shown} />
 }
 
-function renderHost() {
+function renderHost(layout: MobileLayout = "compact") {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <MobileNavigatorProvider>
-        <Host />
-      </MobileNavigatorProvider>
+      <MobileLayoutProvider layout={layout}>
+        <MobileNavigatorProvider>
+          <Host />
+        </MobileNavigatorProvider>
+      </MobileLayoutProvider>
     </NextIntlClientProvider>
   )
 }
@@ -147,6 +167,8 @@ beforeEach(() => {
   __resetTabQueuedWorkForTests()
   h.target.mockReset()
   h.toastError.mockReset()
+  h.width = 0
+  localStorage.removeItem("codeg:mobile-files-pinned")
   window.history.replaceState(null, "", "/mobile?tab=conversations")
 })
 afterEach(() => {
@@ -430,5 +452,60 @@ describe("MobileConversationHost, a conversation deleted on screen", () => {
     act(() => useAppWorkspaceStore.getState().applyConversationRemove(8))
     expect(openIds()).toEqual([8])
     expect(window.location.search).toBe("?tab=conversations")
+  })
+})
+
+describe("MobileConversationHost, files & changes on a wide screen", () => {
+  const filesButton = () =>
+    screen.getByRole("button", { name: enMessages.Mobile.conversation.files })
+
+  it("pins it beside a conversation with the room, without hiding it", async () => {
+    h.width = 1000
+    renderHost("split")
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    expect(screen.getByTestId("files-column")).toBeTruthy()
+    expect(filesButton().getAttribute("aria-pressed")).toBe("true")
+    // The conversation is still seen beside it.
+    expect(screen.getByTestId("read-marker").dataset.conversation).toBe("5")
+    // Kept across conversations.
+    go("?tab=conversations&v=conv&id=6")
+    expect(screen.getByTestId("files-column")).toBeTruthy()
+  })
+
+  it("unpins it from its button or its ✕, remembered", async () => {
+    h.width = 1000
+    renderHost("split")
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    act(() => filesButton().click())
+    expect(screen.queryByTestId("files-column")).toBeNull()
+    expect(localStorage.getItem("codeg:mobile-files-pinned")).toBe("0")
+    // Unpinned, the button pins it again — no drawer.
+    act(() => filesButton().click())
+    expect(screen.getByTestId("files-column")).toBeTruthy()
+    expect(screen.queryByTestId("files-drawer")).toBeNull()
+    act(() => screen.getByRole("button", { name: "unpin" }).click())
+    expect(screen.queryByTestId("files-column")).toBeNull()
+  })
+
+  it("is a drawer over the conversation without the room", async () => {
+    h.width = 700
+    renderHost("split")
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    expect(screen.queryByTestId("files-column")).toBeNull()
+    act(() => filesButton().click())
+    expect(screen.getByTestId("files-drawer")).toBeTruthy()
+    expect(screen.queryByTestId("read-marker")).toBeNull()
+  })
+
+  it("is never pinned on a phone", async () => {
+    h.width = 1000
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    expect(screen.queryByTestId("files-column")).toBeNull()
+    expect(filesButton().getAttribute("aria-pressed")).toBeNull()
   })
 })

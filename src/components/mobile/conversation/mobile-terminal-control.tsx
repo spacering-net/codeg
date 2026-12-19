@@ -48,12 +48,21 @@ export function MobileTerminalControl({
     }
   }, [open, workingDir, createTerminalInDirectory])
 
-  // Closed here: closed for the panel too.
+  // Closed here — or gone, with the drawer or the pinned column holding
+  // it: closed for the panel too.
   useEffect(() => {
     if (open || !opened.current) return
     opened.current = false
     if (latest.current.isOpen) latest.current.toggle()
   }, [open])
+  useEffect(
+    () => () => {
+      if (!opened.current) return
+      opened.current = false
+      if (latest.current.isOpen) latest.current.toggle()
+    },
+    []
+  )
 
   return null
 }
