@@ -161,7 +161,11 @@ function InsightsSection({
       <h3
         className={cn(
           "min-w-0",
-          sticky && cn("ws-surface sticky top-0 z-10", SESSION_DETAILS_GUTTER)
+          sticky &&
+            cn(
+              "ws-surface island-backdrop sticky top-0 z-10",
+              SESSION_DETAILS_GUTTER
+            )
         )}
       >
         <button

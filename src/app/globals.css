@@ -1170,7 +1170,6 @@
     "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji",
     "Segoe UI Symbol", system-ui;
   --color-canvas: var(--canvas);
-  --color-canvas-hover: var(--canvas-hover);
   --color-activity-rail: var(--activity-rail);
   --color-activity-ring: var(--activity-ring);
   --color-activity-ring-done: var(--activity-ring-done);
@@ -1682,16 +1681,15 @@
    侧栏、标签条、状态栏直接画在底色上；右栏图标栏和右栏同在一座岛里，中间一道分割线。
 
    - 岛 = 原来内容区的 --background，岛里的组件（输入框、吸顶头、消息卡）照旧用 bg-background。
-   - 底色从主题自己的色板混出来（亮色取 --muted 再压一点 --foreground，带着每套预设的色相；
-     暗色取 --background 往黑压），每套主题、明暗、自定义样式自动跟随。
+   - 底色直接用主题色板里的颜色：亮色 --muted（改造前标签条、状态栏的颜色），暗色
+     --background（暗色的岛往上提，见 --island-surface）。每套主题、明暗、自定义配色都跟着走。
      var() 在声明它的元素上代入：主题变量写在根元素上，这几行也写在根元素上，所以能跟随。
    - 缝在悬停 / 拖动时正中浮出一枚小握把（--gap-hover / --gap-drag），缝本身不染色、不画线。
    - 岛的圆角是 --radius-xl，跟随外观里的圆角滑块（0 时是方角）。
    - 缝用 rem，随缩放档位等比；宽松档由 <html data-island-gap="roomy"> 切换（外观设置）。 */
 :root {
   --island-gap: 0.375rem;
-  --canvas: color-mix(in oklch, var(--muted) 97%, var(--foreground));
-  --canvas-hover: color-mix(in oklch, var(--canvas) 95%, var(--foreground));
+  --canvas: var(--muted);
   --gap-hover: color-mix(in oklch, var(--foreground) 22%, transparent);
   --gap-drag: color-mix(in oklch, var(--foreground) 40%, transparent);
   /* Under a background image: the islands' outline, and the dividers and
@@ -1703,16 +1701,15 @@
   --island-gap: 0.625rem;
 }
 /* 暗色的 --background 本身已经接近黑（L≈0.13–0.15），再往黑里压拉不开差距——岛和底色
-   几乎同色。所以暗色反过来：岛往前景色提一档（比卡片还亮一点），底色只比 --background
-   略暗。岛里的东西照旧画 --background：岛上把它指向岛色（见下），输入框、吸顶头、渐隐
+   几乎同色。所以暗色反过来：岛往前景色提一档（比卡片还亮一点），底色就是 --background。
+   岛里的东西照旧画 --background：岛上把它指向岛色（见下），输入框、吸顶头、渐隐
    这些都跟着岛走；编辑器画布只认 hex，由 monaco-themes 解析岛色后跟上。亮色岛色就是
    --background。 */
 :root {
   --island-surface: var(--background);
 }
 .dark {
-  --canvas: color-mix(in oklch, var(--background) 86%, black);
-  --canvas-hover: color-mix(in oklch, var(--canvas) 94%, white);
+  --canvas: var(--background);
   --island-surface: color-mix(
     in oklch,
     var(--background) 90%,
@@ -1748,7 +1745,8 @@
      the whole island, header and all, into that overhang. */
   overflow: clip;
 }
-[data-workspace-bg="on"] .island-bg::before {
+[data-workspace-bg="on"]
+  :is(.island-bg, [data-island] .island-backdrop)::before {
   content: "";
   position: absolute;
   inset: calc(var(--ws-image-blur, 0px) * -2);
@@ -1766,6 +1764,27 @@
   background-repeat: no-repeat, var(--ws-image-repeat, no-repeat);
   background-attachment: fixed;
   filter: blur(var(--ws-image-blur, 0px));
+}
+/* 岛里吸顶的标题（会话详情的分组标题）：同样按窗口坐标重画岛的图和面纱，停在原位时和岛
+   一模一样，吸顶时盖住滚到它底下的行。只磨砂的话，停在原位也是横在清晰图上的一条糊带。
+   它不裁剪溢出（裁掉会切掉按钮的焦点环），所以模糊放出去的那圈由遮罩收回到标题本身——
+   遮罩在滤镜之后生效。 */
+[data-workspace-bg="on"] [data-island] .island-backdrop {
+  background-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-workspace-bg="on"] [data-island] .island-backdrop::before {
+  -webkit-mask-image: linear-gradient(#000, #000);
+  mask-image: linear-gradient(#000, #000);
+  -webkit-mask-size: calc(100% - var(--ws-image-blur, 0px) * 4)
+    calc(100% - var(--ws-image-blur, 0px) * 4);
+  mask-size: calc(100% - var(--ws-image-blur, 0px) * 4)
+    calc(100% - var(--ws-image-blur, 0px) * 4);
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
 }
 /* 岛以外的面板层（只在桌面工作区开背景图时由根元素挂出）。底色、标签条、状态栏自己都是
    透明的，透出的就是它。 */
@@ -1913,8 +1932,6 @@
   :root,
   .dark,
   [data-workspace-bg="on"] {
-    --canvas: var(--muted);
-    --canvas-hover: var(--accent);
     --gap-hover: var(--border);
     --gap-drag: var(--muted-foreground);
     --island-surface: var(--background);
