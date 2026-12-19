@@ -47,16 +47,19 @@ export function IslandHeader({
   return (
     <div
       data-island-header=""
+      // Narrowing, the title is the last thing to give: the context (a
+      // repository, a project) shortens first, and below 20rem the count
+      // drops out to leave it room.
       className={cn(
-        "island-px flex h-10 shrink-0 items-center gap-2 border-b border-border/50",
+        "@container/island-header island-px flex h-10 shrink-0 items-center gap-2 border-b border-border/50",
         className
       )}
     >
-      <h2 className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold">
+      <h2 className="shrink-0 whitespace-nowrap text-[0.8125rem] leading-5 font-semibold">
         {title}
       </h2>
       {count != null ? (
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums @max-[20rem]/island-header:hidden">
           {count}
         </span>
       ) : null}

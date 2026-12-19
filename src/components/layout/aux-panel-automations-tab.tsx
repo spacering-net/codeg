@@ -169,12 +169,10 @@ export function AutomationsAuxTab() {
   }
 
   // Which project the list is for — a worktree conversation shows its root's
-  // automations, so the name says whose they are. The desktop island's header
-  // carries it, and the actions; elsewhere the tab's own bar does.
+  // automations, so the name says whose they are. The tab's own bar names it
+  // outside the desktop panel; the island's header carries only the title and
+  // the actions.
   const projectName = project ? (project.alias ?? project.name) : null
-  const projectContext = (
-    <span title={project?.path ?? undefined}>{projectName}</span>
-  )
 
   if (selected != null) {
     const openSelectedPage = (
@@ -192,11 +190,7 @@ export function AutomationsAuxTab() {
     )
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <AuxTabHeader
-          tab="automations"
-          context={projectContext}
-          actions={openSelectedPage}
-        />
+        <AuxTabHeader tab="automations" actions={openSelectedPage} />
         <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-1.5 pr-2">
           <Button
             type="button"
@@ -258,11 +252,7 @@ export function AutomationsAuxTab() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <AuxTabHeader
-        tab="automations"
-        context={projectContext}
-        actions={listActions}
-      />
+      <AuxTabHeader tab="automations" actions={listActions} />
       {headed ? null : (
         <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
           <Folder

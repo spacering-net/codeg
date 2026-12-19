@@ -297,16 +297,16 @@ describe("AutomationsAuxTab", () => {
     expect(document.querySelector("[data-island-header]")).toBeNull()
   })
 
-  it("moves the project and its actions up into the desktop island's header", async () => {
+  it("moves its actions up into the desktop island's header, without the project", async () => {
     const user = userEvent.setup()
     render(<HeadedTab />)
     const header = islandHeader()
     expect(within(header).getByRole("heading", { level: 2 })).toHaveTextContent(
       "Automations"
     )
-    // Said once, up in the header: the tab's own bar is gone.
-    expect(within(header).getByText("Codeg")).toBeInTheDocument()
-    expect(screen.getAllByText("Codeg")).toHaveLength(1)
+    // The header is the title and the actions; the tab's own bar, which named
+    // the project, is gone.
+    expect(screen.queryByText("Codeg")).toBeNull()
     expect(
       screen.getAllByRole("button", { name: "New automation" })
     ).toHaveLength(1)
