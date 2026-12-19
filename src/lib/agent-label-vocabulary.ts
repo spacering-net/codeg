@@ -20,7 +20,8 @@
  *
  * Deliberately NOT translated, even though they are Chinese too:
  * - **Model names and descriptions.** They come from the user's own
- *   `~/.dsh/settings.yaml` (`llm-deepseek.models`); rewriting user data would
+ *   `~/.dsh/profiles/codeg/cordis.patch.yml` (`llm-deepseek.config.models`);
+ *   rewriting user data would
  *   be worse than leaving it. Only the `model` option's own LABEL is ours.
  * - Slash-command and elicitation prose, which carries no stable key and could
  *   only be matched by its Chinese literal.

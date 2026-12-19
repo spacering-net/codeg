@@ -9400,8 +9400,10 @@ export function isCodexCompatEntry(
 // ── DeepSeek Harness model catalog ──
 //
 // Mirrors `src-tauri/src/commands/deepseek_settings.rs`, which reads and writes
-// the `llm-deepseek.models` section of `$DSH_HOME/settings.yaml` — the advisory
-// catalog `deepseek-acp` turns into the composer's model dropdown. Field names
+// the `llm-deepseek` patch entry's `config.models` in
+// `$DSH_HOME/profiles/codeg/cordis.patch.yml` (or a legacy `llm-deepseek.models`
+// section) — the advisory catalog `deepseek-acp` turns into the composer's
+// model dropdown. Field names
 // are the document's own, so the wire shape and the YAML shape are one thing.
 
 /** One entry of the DeepSeek Harness advisory model catalog. Every field but
@@ -9442,7 +9444,7 @@ export interface DeepSeekCatalogModel {
 
 /** What the settings panel reads about the stored catalog. */
 export interface DeepSeekModelCatalog {
-  /** Resolved `settings.yaml` path (shown so the file can be found by hand). */
+  /** Resolved patch-document path (shown so the file can be found by hand). */
   path: string
   /** Whether that document exists at all. */
   exists: boolean

@@ -1,12 +1,34 @@
 //! DeepSeek Harness deployment settings — the advisory model catalog.
 //!
 //! `deepseek-acp` composes `@deepseek-ai/dsh-llm-deepseek`, whose plugin config
-//! doubles as the `llm-deepseek` section of the harness settings document
-//! (`$DSH_HOME/settings.yaml`, default `~/.dsh/settings.yaml`). Its `models`
+//! holds the catalog in `config.models` of its patch entry. Its `models`
 //! key is the catalog the adapter's `listModels` returns verbatim, which the
 //! bridge turns into the ACP `model` config option — i.e. the model dropdown
 //! codeg's composer shows for a DeepSeek session. Absent, the session inherits
 //! the catalog the agent's own composition declares ([`default_models`]).
+//!
+//! codeg keeps that config in its OWN patch layer at
+//! `$DSH_HOME/profiles/codeg/cordis.patch.yml` (default `~/.dsh/profiles/codeg/
+//! cordis.patch.yml`), never in `$DSH_HOME/settings.yaml`: the official desktop
+//! edition renames that file to `settings.yaml.imported` on launch, which used
+//! to take the model list with it. A dedicated patch document is an official
+//! DSH profile overlay — a top-level YAML ARRAY of id-targeted entries:
+//!
+//! ```yaml
+//! - id: llm-deepseek
+//!   name: "@deepseek-ai/dsh-llm-deepseek-api-key"
+//!   config:
+//!     baseURL: https://gateway.example
+//!     models:
+//!       - id: a-model-the-endpoint-accepts
+//! ```
+//!
+//! Both shapes are read and written: the patch array above, and the legacy
+//! mapping-rooted settings document (`llm-deepseek: {models: [...]}`) if one is
+//! found at the patch path. Writes land on the patch path in the document's own
+//! shape, so a hand-edited file keeps its other entries and comments.
+//! [`dsh_settings_path`] is that single path; codeg no longer reads or writes
+//! the desktop-owned `settings.yaml` for the catalog.
 //!
 //! The catalog is *advisory*: a request naming a model outside it still goes
 //! out (the harness only reads the entry for context window, output cap and
@@ -20,12 +42,8 @@
 //! the bridge (measured: a two-model `llm-deepseek.models` list replaces the
 //! dropdown on 0.9.0 and leaves 0.11.0's built-in pair). 0.12.0 (upstream
 //! issue #13) lays the section over that built-in configuration itself
-//! (`mountDeepSeekProvider`), taking it from the first of the bridge's own
-//! document, `$DSH_HOME/deepseek-acp/settings.yaml`, then
-//! `$DSH_HOME/settings.yaml`, then `settings.yaml.imported` that has an
-//! `llm-deepseek` key (`readDeepSeekSection`; unreadable files are skipped, and
-//! nothing merges across files). Mappings merge into the built-in
-//! configuration, while a `models` list replaces the built-in pair. So the
+//! (`mountDeepSeekProvider`): mappings merge into the built-in configuration,
+//! while a `models` list replaces the built-in pair. So the
 //! settings page shows the editor below 0.10.0 and from 0.12.0 on
 //! (`deepseekReadsHarnessCatalog`), and the panel says which release it edits
 //! for ([`CatalogReader`]): that decides the document and the defaults.
@@ -420,47 +438,17 @@ pub struct DeepSeekModelCatalog {
     pub invalid: Option<String>,
 }
 
-/// `$DSH_HOME/settings.yaml` (default `~/.dsh/settings.yaml`) — the document
-/// `@deepseek-ai/dsh-settings-file` resolves with no explicit `path`.
+/// `$DSH_HOME/profiles/codeg/cordis.patch.yml` (default
+/// `~/.dsh/profiles/codeg/cordis.patch.yml`) — codeg's own DSH profile patch
+/// layer. The desktop edition renames `$DSH_HOME/settings.yaml` to
+/// `settings.yaml.imported` on launch; a patch layer under `profiles/codeg`
+/// is applied by the harness after its bundles and is never renamed, so the
+/// deployment's model list survives a desktop update.
 pub fn dsh_settings_path() -> PathBuf {
-    crate::parsers::deepseek::resolve_dsh_home_dir().join("settings.yaml")
-}
-
-/// The document that holds the catalog `reader` reads: for the harness its
-/// `settings.yaml`; for the bridge the first of `own` (its own document) and
-/// `legacy` (`settings.yaml`, `settings.yaml.imported`) whose root has an
-/// `llm-deepseek` key, as `readDeepSeekSection` picks it, skipping what does
-/// not parse as it does. With none, `settings.yaml`: the file this panel has
-/// always written, and the one both readers look at.
-fn catalog_document(reader: CatalogReader, own: &Path, legacy: &[PathBuf]) -> PathBuf {
-    let harness_document = || legacy.first().cloned().unwrap_or_else(dsh_settings_path);
-    if reader == CatalogReader::HarnessDocument {
-        return harness_document();
-    }
-    std::iter::once(own)
-        .chain(legacy.iter().map(PathBuf::as_path))
-        .find(|path| declares_catalog_section(path))
-        .map(Path::to_path_buf)
-        .unwrap_or_else(harness_document)
-}
-
-/// Whether the document at `path` is one `readDeepSeekSection` takes the
-/// section from: it reads and parses with a mapping (or empty) root, and that
-/// root maps `llm-deepseek` to a mapping or to `null`. Upstream's `record()`
-/// throws on any other value, a scalar or a list, and the reader then skips
-/// the document with a warning and goes on to the next one.
-fn declares_catalog_section(path: &Path) -> bool {
-    matches!(read_document(path), Ok(Some(raw)) if section_declared(&raw))
-}
-
-/// [`declares_catalog_section`] for a document's text.
-fn section_declared(raw: &str) -> bool {
-    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(raw) else {
-        return false;
-    };
-    root.as_mapping()
-        .and_then(|map| map.get(serde_yaml::Value::String(SECTION_KEY.to_string())))
-        .is_some_and(|section| section.is_mapping() || section.is_null())
+    crate::parsers::deepseek::resolve_dsh_home_dir()
+        .join("profiles")
+        .join("codeg")
+        .join("cordis.patch.yml")
 }
 
 /// Read the catalog for the settings panel, for the deepseek-acp `version`
@@ -468,8 +456,7 @@ fn section_declared(raw: &str) -> bool {
 /// defaults", and an unreadable one is reported in-band.
 pub fn load_deepseek_model_catalog_core(version: Option<&str>) -> DeepSeekModelCatalog {
     let reader = CatalogReader::for_version(version);
-    let path = catalog_document(reader, &pi_settings_path(), &legacy_pi_settings_paths());
-    load_catalog_for(&path, reader)
+    load_catalog_for(&dsh_settings_path(), reader)
 }
 
 /// [`load_catalog_for`] the harness's own document, as 0.9.0 reads it.
@@ -553,6 +540,10 @@ fn read_models(raw: &str) -> Result<Option<Vec<DeepSeekCatalogModel>>, String> {
     if root.is_null() {
         return Ok(None);
     }
+    // An official DSH patch document is a top-level array, not a mapping.
+    if root.is_sequence() {
+        return patch_models_from_root(&root);
+    }
     let Some(map) = root.as_mapping() else {
         return Err("the settings document's root is not a mapping".to_string());
     };
@@ -568,31 +559,7 @@ fn read_models(raw: &str) -> Result<Option<Vec<DeepSeekCatalogModel>>, String> {
     let Some(models) = section.get(serde_yaml::Value::String(MODELS_KEY.to_string())) else {
         return Ok(None);
     };
-    let Some(entries) = models.as_sequence() else {
-        return Err(format!("`{SECTION_KEY}.{MODELS_KEY}` is not a list"));
-    };
-    for entry in entries {
-        let Some(entry) = entry.as_mapping() else {
-            continue; // caught with a better message by the deserialize below
-        };
-        for key in entry.keys() {
-            let unknown = match key.as_str() {
-                Some(key) => !KNOWN_FIELDS.contains(&key),
-                None => true,
-            };
-            if unknown {
-                let rendered = serde_yaml::to_string(key).unwrap_or_default();
-                return Err(format!(
-                    "`{SECTION_KEY}.{MODELS_KEY}` uses a field codeg does not know \
-                     ({}); edit the document by hand so nothing is lost",
-                    rendered.trim()
-                ));
-            }
-        }
-    }
-    serde_yaml::from_value::<Vec<DeepSeekCatalogModel>>(models.clone())
-        .map(Some)
-        .map_err(|err| format!("`{SECTION_KEY}.{MODELS_KEY}` has an unusable entry: {err}"))
+    models_from_value(models, &format!("`{SECTION_KEY}.{MODELS_KEY}`")).map(Some)
 }
 
 /// Judge a submitted catalog by the adapter's own `resolveModels` rules, so a
@@ -761,91 +728,21 @@ fn validate_models(models: &[DeepSeekCatalogModel]) -> Result<Vec<DeepSeekCatalo
 /// again. Storing `models: []` instead would be a deployment that advertises no
 /// model at all, which is never what deleting the last row asks for.
 ///
-/// The document is the one [`catalog_document`] picks for `version`'s reader.
-/// For the bridge, clearing the list keeps the document's section, as
-/// `llm-deepseek: {}` when `models` was its only key: dropping it would hand
-/// the lookup to the next document, whose own list (or `baseURL`) would then
-/// apply instead of the built-in configuration.
+/// The document is always [`dsh_settings_path`], in whatever shape that file
+/// already has (official patch array, or the legacy mapping if one is there).
+/// Clearing removes only the `models` key — the entry, its `baseURL` and the
+/// patch's other entries stay exactly as they were.
 pub fn update_deepseek_model_catalog_core(
     models: Option<Vec<DeepSeekCatalogModel>>,
-    version: Option<&str>,
+    _version: Option<&str>,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
-    let reader = CatalogReader::for_version(version);
     {
         let _writing = DOCUMENT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-        update_catalog_for(
-            reader,
-            &pi_settings_path(),
-            &legacy_pi_settings_paths(),
-            models,
-        )?;
+        update_deepseek_model_catalog_at(&dsh_settings_path(), models)?;
     }
     emit_acp_agents_updated(emitter, "config_updated", Some(AgentType::DeepSeek));
     Ok(())
-}
-
-fn update_catalog_for(
-    reader: CatalogReader,
-    own: &Path,
-    legacy: &[PathBuf],
-    models: Option<Vec<DeepSeekCatalogModel>>,
-) -> Result<(), AcpError> {
-    let clearing = models.as_ref().is_none_or(Vec::is_empty);
-    let path = catalog_document(reader, own, legacy);
-    if reader != CatalogReader::Bridge || !clearing {
-        return update_deepseek_model_catalog_at(&path, models);
-    }
-    // Cleared for the bridge: the document keeps its section, and the whole
-    // new text is checked before anything is written, so a document the
-    // section cannot be kept in is refused unchanged.
-    let existing = read_document(&path)
-        .map_err(|err| {
-            AcpError::protocol(format!(
-                "could not read the DeepSeek settings document: {err}"
-            ))
-        })?
-        .unwrap_or_default();
-    let mut patched = patch_settings_models(&existing, None)
-        .map_err(|message| AcpError::protocol(format!("DeepSeek settings: {message}")))?;
-    if section_declared(&existing) && !section_declared(&patched) {
-        patched = with_empty_section(&patched)?;
-    }
-    if patched == existing {
-        return Ok(());
-    }
-    write_settings_document(&path, &patched)
-}
-
-/// `body` with `llm-deepseek: {}` appended, for a document clearing its only
-/// key removed the section from: the bridge takes an empty mapping as this
-/// document's section (nothing to lay over the built-in configuration), so the
-/// lookup still ends here. Refused unless the result is one document whose
-/// section is that mapping (a `...` end marker, say, would put it in a second
-/// document).
-fn with_empty_section(body: &str) -> Result<String, AcpError> {
-    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut out = body.to_string();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push_str(newline);
-    }
-    out.push_str(&format!("{SECTION_KEY}: {{}}{newline}"));
-    let kept = serde_yaml::from_str::<serde_yaml::Value>(&out)
-        .ok()
-        .and_then(|root| {
-            root.as_mapping()
-                .and_then(|map| map.get(serde_yaml::Value::String(SECTION_KEY.to_string())))
-                .map(serde_yaml::Value::is_mapping)
-        })
-        .unwrap_or(false);
-    if !kept {
-        return Err(AcpError::protocol(format!(
-            "DeepSeek settings: clearing the model list would drop the `{SECTION_KEY}` \
-             section, and an empty one cannot be added to this document; edit it by hand \
-             instead"
-        )));
-    }
-    Ok(out)
 }
 
 /// One write to the DeepSeek settings documents at a time. The catalog and the
@@ -878,7 +775,7 @@ fn update_deepseek_model_catalog_at(
         }
     };
 
-    let patched = patch_settings_models(&existing, validated.as_deref())
+    let patched = patch_models(&existing, validated.as_deref())
         .map_err(|message| AcpError::protocol(format!("DeepSeek settings: {message}")))?;
     if patched == existing {
         return Ok(());
@@ -1269,9 +1166,9 @@ fn splice_models(
                 section = Some(index);
                 break;
             }
-            // `llm-deepseek: {}`, which clearing writes for the bridge (see
-            // `with_empty_section`): an empty section, so there is nothing to
-            // remove, and a list replaces the line with a block.
+            // An empty inline section (`llm-deepseek: {}`), which a hand
+            // editor may leave behind: nothing to remove, and a list replaces
+            // the line with a block.
             KeyLine::Inline if is_empty_flow_mapping(&line.text) => {
                 let Some(models) = models else {
                     return Ok(existing.to_string());
@@ -1522,6 +1419,399 @@ fn verify_patch(
         return Err(unsafe_edit("another section would have changed"));
     }
 
+    Ok(())
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Official patch document (`cordis.patch.yml`)
+//
+// A DSH profile is composed from its bundle layers plus `cordis.patch.yml`: a
+// top-level YAML ARRAY of id-targeted patches applied after the bundles. codeg
+// owns one such layer under `profiles/codeg`. The catalog lives in the
+// `llm-deepseek` entry's `config.models`, alongside `baseURL` and anything else
+// a deployment sets. Reading and writing reason about the TARGETED ENTRY only:
+// every other entry (and every comment) is carried over verbatim by the block
+// splice, exactly as a neighbour section is in the legacy document.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// The package name the official `llm-deepseek` patch entry carries. Matched
+/// as well as `id`, so a hand-edited entry that spells the id differently is
+/// still recognized (and never silently duplicated on save).
+const PATCH_CATALOG_ENTRY_NAME: &str = "@deepseek-ai/dsh-llm-deepseek-api-key";
+/// The key inside a patch entry holding the plugin's config overrides.
+const CONFIG_KEY: &str = "config";
+
+fn yaml_key(key: &str) -> serde_yaml::Value {
+    serde_yaml::Value::String(key.to_string())
+}
+
+/// Whether a patch entry targets the plugin whose config holds the catalog.
+fn is_catalog_entry(entry: &serde_yaml::Value) -> bool {
+    let Some(map) = entry.as_mapping() else {
+        return false;
+    };
+    let field = |key: &str| map.get(yaml_key(key)).and_then(serde_yaml::Value::as_str);
+    field("id") == Some(SECTION_KEY)
+        || field("name").is_some_and(|name| name.contains("dsh-llm-deepseek"))
+}
+
+/// The `id` of a sequence item whose `- id: …` opens an entry. The dash is the
+/// list marker AND the first key's column, hence the dedicated parsing.
+fn sequence_item_id(text: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix('-')?.trim_start();
+    let rest = rest.strip_prefix("id:")?.trim();
+    Some(rest.trim_matches(|c| c == '\'' || c == '"').to_string())
+}
+
+/// Validate and deserialize a `models` value, whether it came from a legacy
+/// `llm-deepseek.models` section or a patch entry's `config.models`.
+fn models_from_value(
+    models: &serde_yaml::Value,
+    label: &str,
+) -> Result<Vec<DeepSeekCatalogModel>, String> {
+    let entries = models
+        .as_sequence()
+        .ok_or_else(|| format!("{label} is not a list"))?;
+    for entry in entries {
+        let Some(entry) = entry.as_mapping() else {
+            continue; // caught with a better message by the deserialize below
+        };
+        for key in entry.keys() {
+            let unknown = match key.as_str() {
+                Some(key) => !KNOWN_FIELDS.contains(&key),
+                None => true,
+            };
+            if unknown {
+                let rendered = serde_yaml::to_string(key).unwrap_or_default();
+                return Err(format!(
+                    "{label} uses a field codeg does not know \
+                     ({}); edit the document by hand so nothing is lost",
+                    rendered.trim()
+                ));
+            }
+        }
+    }
+    serde_yaml::from_value::<Vec<DeepSeekCatalogModel>>(models.clone())
+        .map_err(|err| format!("{label} has an unusable entry: {err}"))
+}
+
+/// `llm-deepseek.config.models` of a patch document's root.
+fn patch_models_from_root(
+    root: &serde_yaml::Value,
+) -> Result<Option<Vec<DeepSeekCatalogModel>>, String> {
+    let Some(entries) = root.as_sequence() else {
+        return Ok(None);
+    };
+    // A patch layer is an array of entries; a scalar item is a malformed
+    // document the panel must not silently rewrite or inherit from.
+    if entries.iter().any(|entry| !entry.is_mapping()) {
+        return Err("a patch entry is not a mapping".to_string());
+    }
+    let Some(entry) = entries.iter().find(|entry| is_catalog_entry(entry)) else {
+        return Ok(None);
+    };
+    let config = match entry.as_mapping().and_then(|map| map.get(yaml_key(CONFIG_KEY))) {
+        None | Some(serde_yaml::Value::Null) => return Ok(None),
+        Some(config) => config,
+    };
+    let Some(map) = config.as_mapping() else {
+        return Err(format!("`{SECTION_KEY}`.`{CONFIG_KEY}` is not a mapping"));
+    };
+    let Some(models) = map.get(yaml_key(MODELS_KEY)) else {
+        return Ok(None);
+    };
+    if models.is_null() {
+        return Ok(None);
+    }
+    if !models.is_sequence() {
+        return Err(format!(
+            "`{SECTION_KEY}`.`{CONFIG_KEY}`.`{MODELS_KEY}` is not a list"
+        ));
+    }
+    models_from_value(models, &format!("`{SECTION_KEY}`.`{CONFIG_KEY}`.`{MODELS_KEY}`")).map(Some)
+}
+
+/// The stored `models` of a patch document, for verification after a splice.
+fn patch_models_value(root: &serde_yaml::Value) -> Option<serde_yaml::Value> {
+    let entry = root.as_sequence()?.iter().find(|entry| is_catalog_entry(entry))?;
+    let config = entry.as_mapping()?.get(yaml_key(CONFIG_KEY))?;
+    if config.is_null() {
+        return None;
+    }
+    let models = config.as_mapping()?.get(yaml_key(MODELS_KEY))?;
+    if models.is_null() {
+        None
+    } else {
+        Some(models.clone())
+    }
+}
+
+/// A patch document with the catalog entry removed, so a splice that adds or
+/// drops that entry compares equal on everything it was NOT meant to touch.
+fn strip_catalog_entry(value: &serde_yaml::Value) -> serde_yaml::Value {
+    match value {
+        serde_yaml::Value::Sequence(entries) => serde_yaml::Value::Sequence(
+            entries
+                .iter()
+                .filter(|entry| !is_catalog_entry(entry))
+                .cloned()
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Write `models` into a settings document in ITS OWN shape: a patch array
+/// stays a patch array, a legacy mapping stays a legacy mapping, and an empty
+/// document becomes a patch (the format codeg now owns).
+fn patch_models(
+    existing: &str,
+    models: Option<&[DeepSeekCatalogModel]>,
+) -> Result<String, String> {
+    if existing.trim().is_empty() {
+        return match models {
+            Some(models) => {
+                let newline = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+                render_patch_document(Some(models), newline)
+            }
+            None => Ok(String::new()),
+        };
+    }
+    let root: serde_yaml::Value = serde_yaml::from_str(existing)
+        .map_err(|err| format!("could not parse the YAML: {err}"))?;
+    if root.is_sequence() {
+        patch_patch_models(existing, &root, models)
+    } else {
+        patch_settings_models(existing, models)
+    }
+}
+
+/// A brand-new patch document holding only the catalog entry.
+fn render_patch_document(
+    models: Option<&[DeepSeekCatalogModel]>,
+    newline: &str,
+) -> Result<String, String> {
+    let Some(models) = models else {
+        return Ok(String::new());
+    };
+    let body = render_models_block(models, 4, newline)?;
+    Ok(format!(
+        "- id: {SECTION_KEY}{newline}  name: \"{PATCH_CATALOG_ENTRY_NAME}\"{newline}  \
+         {CONFIG_KEY}:{newline}{body}"
+    ))
+}
+
+/// Replace, insert or delete `config.models` of the `llm-deepseek` patch entry,
+/// leaving every other byte of the patch document alone.
+fn patch_patch_models(
+    existing: &str,
+    root: &serde_yaml::Value,
+    models: Option<&[DeepSeekCatalogModel]>,
+) -> Result<String, String> {
+    let newline = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines = split_lines(existing);
+
+    let entry_start = lines.iter().enumerate().find_map(|(index, line)| {
+        if line.indent != Some(0) || line.comment {
+            return None;
+        }
+        sequence_item_id(&line.text)
+            .filter(|id| id == SECTION_KEY)
+            .map(|_| index)
+    });
+
+    let Some(entry_start) = entry_start else {
+        // No entry to edit. Removing nothing is a no-op; adding appends one.
+        return match models {
+            Some(models) => {
+                let mut out = existing.to_string();
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push_str(newline);
+                }
+                out.push_str(&render_patch_document(Some(models), newline)?);
+                verify_patch_models(&out, root, Some(models))?;
+                Ok(out)
+            }
+            None => Ok(existing.to_string()),
+        };
+    };
+
+    // The entry runs to the next top-level list item (or the end of the file).
+    let entry_end = lines
+        .iter()
+        .enumerate()
+        .skip(entry_start + 1)
+        .find(|(_, line)| line.indent == Some(0) && !line.comment)
+        .map_or(lines.len(), |(index, _)| index);
+    let item_indent = lines[entry_start + 1..entry_end]
+        .iter()
+        .find(|line| line.indent.is_some() && !line.comment)
+        .and_then(|line| line.indent)
+        .unwrap_or(2);
+
+    for index in entry_start + 1..entry_end {
+        let line = &lines[index];
+        if line.indent == Some(item_indent)
+            && !line.comment
+            && matches!(classify_key_line(&line.text, CONFIG_KEY), KeyLine::Inline)
+        {
+            return Err(format!(
+                "`{SECTION_KEY}`.`{CONFIG_KEY}` is written inline; edit it by hand instead"
+            ));
+        }
+    }
+    let config_at = (entry_start + 1..entry_end).find(|&index| {
+        let line = &lines[index];
+        line.indent == Some(item_indent)
+            && !line.comment
+            && matches!(classify_key_line(&line.text, CONFIG_KEY), KeyLine::Block)
+    });
+
+    let Some(config_at) = config_at else {
+        return match models {
+            Some(models) => {
+                let prefix_end = if entry_end == lines.len() {
+                    existing.len()
+                } else {
+                    lines[entry_end].range.start
+                };
+                let mut out = String::with_capacity(existing.len() + 256);
+                out.push_str(&existing[..prefix_end]);
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push_str(newline);
+                }
+                out.push_str(&format!("{}{CONFIG_KEY}:{newline}", " ".repeat(item_indent)));
+                out.push_str(&render_models_block(models, item_indent + 2, newline)?);
+                out.push_str(&existing[prefix_end..]);
+                verify_patch_models(&out, root, Some(models))?;
+                Ok(out)
+            }
+            None => Ok(existing.to_string()),
+        };
+    };
+
+    let config_body_end = lines[config_at + 1..entry_end]
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.indent.is_some_and(|indent| indent <= item_indent))
+        .map_or(entry_end, |(offset, _)| config_at + 1 + offset);
+    let child_indent = lines[config_at + 1..config_body_end]
+        .iter()
+        .find(|line| line.indent.is_some() && !line.comment)
+        .and_then(|line| line.indent)
+        .unwrap_or(item_indent + 2);
+
+    let mut models_at = None;
+    for index in config_at + 1..config_body_end {
+        let line = &lines[index];
+        if line.indent != Some(child_indent) || line.comment {
+            continue;
+        }
+        match classify_key_line(&line.text, MODELS_KEY) {
+            KeyLine::Block => {
+                models_at = Some(index);
+                break;
+            }
+            KeyLine::Inline => {
+                return Err(format!(
+                    "`{SECTION_KEY}`.`{CONFIG_KEY}`.`{MODELS_KEY}` is written inline; edit it by hand instead"
+                ))
+            }
+            KeyLine::Other => {}
+        }
+    }
+
+    let (replace_from, replace_to) = match models_at {
+        Some(start) => {
+            let mut end = config_body_end;
+            for (index, line) in lines.iter().enumerate().take(config_body_end).skip(start + 1) {
+                let Some(indent) = line.indent else { continue };
+                if indent > child_indent {
+                    continue;
+                }
+                // A sequence item sitting AT the key's indent belongs to the
+                // block (both serde_yaml and hand-written YAML use this).
+                if indent == child_indent && line.text.trim_start().starts_with('-') {
+                    continue;
+                }
+                end = index;
+                break;
+            }
+            while end > start + 1 && lines[end - 1].indent.is_none() {
+                end -= 1;
+            }
+            (start, end)
+        }
+        None => {
+            let mut end = config_body_end;
+            while end > config_at + 1
+                && (lines[end - 1].indent.is_none() || lines[end - 1].comment)
+            {
+                end -= 1;
+            }
+            (end, end)
+        }
+    };
+
+    let prefix_end = if replace_from == lines.len() {
+        existing.len()
+    } else {
+        lines[replace_from].range.start
+    };
+    let suffix_start = if replace_to == lines.len() {
+        existing.len()
+    } else {
+        lines[replace_to].range.start
+    };
+
+    let mut out = String::with_capacity(existing.len() + 256);
+    out.push_str(&existing[..prefix_end]);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(newline);
+    }
+    if let Some(models) = models {
+        out.push_str(&render_models_block(models, child_indent, newline)?);
+    }
+    out.push_str(&existing[suffix_start..]);
+
+    verify_patch_models(&out, root, models)?;
+    Ok(out)
+}
+
+/// Re-read a patched document and refuse it unless the model list landed on
+/// the catalog entry and no OTHER entry changed.
+fn verify_patch_models(
+    patched: &str,
+    before: &serde_yaml::Value,
+    models: Option<&[DeepSeekCatalogModel]>,
+) -> Result<(), String> {
+    let unsafe_edit = |detail: &str| {
+        format!(
+            "could not update `{SECTION_KEY}`.`{CONFIG_KEY}`.`{MODELS_KEY}` without \
+             disturbing the rest of the patch document ({detail}); edit it by hand instead"
+        )
+    };
+    let after: serde_yaml::Value = if patched.trim().is_empty() {
+        serde_yaml::Value::Null
+    } else {
+        serde_yaml::from_str(patched)
+            .map_err(|err| unsafe_edit(&format!("re-parse failed: {err}")))?
+    };
+    let stored = patch_models_value(&after);
+    let wanted = match models {
+        Some(models) => Some(
+            serde_yaml::to_value(models)
+                .map_err(|err| unsafe_edit(&format!("serialize failed: {err}")))?,
+        ),
+        None => None,
+    };
+    if stored != wanted {
+        return Err(unsafe_edit("the model list did not land where it was aimed"));
+    }
+    if strip_catalog_entry(before) != strip_catalog_entry(&after) {
+        return Err(unsafe_edit("another patch entry would have changed"));
+    }
     Ok(())
 }
 
@@ -3693,157 +3983,111 @@ llm-deepseek:
         assert!(err.contains("tool update"), "{err}");
     }
 
-    /// 0.12.0's `readDeepSeekSection`: the first of the bridge's own document,
-    /// `settings.yaml` and `settings.yaml.imported` with an `llm-deepseek` key,
-    /// skipping one that does not parse; 0.9.0 reads `settings.yaml` alone.
-    #[test]
-    fn the_catalog_document_is_the_one_the_reader_takes_the_section_from() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let own = dir.path().join("deepseek-acp").join("settings.yaml");
-        fs::create_dir_all(own.parent().unwrap()).expect("mkdir");
-        let legacy = dir.path().join("settings.yaml");
-        let imported = dir.path().join("settings.yaml.imported");
-        let roots = [legacy.clone(), imported.clone()];
-        let bridge = |expected: &Path| {
-            assert_eq!(
-                catalog_document(CatalogReader::Bridge, &own, &roots),
-                expected
-            );
-        };
-
-        // Nothing anywhere: the harness document, where the panel always wrote.
-        bridge(&legacy);
-        // Only the imported copy has the section.
-        fs::write(&imported, "llm-deepseek:\n  models:\n    - id: i\n").expect("write");
-        bridge(&imported);
-        // `settings.yaml` with the section outranks it, even a null one.
-        fs::write(&legacy, "llm-deepseek:\n").expect("write");
-        bridge(&legacy);
-        // The bridge's own document without the section does not shadow…
-        fs::write(&own, "llm-pi-ai:\n  providers: {}\n").expect("write");
-        bridge(&legacy);
-        // …and with it, it does.
-        fs::write(
-            &own,
-            "llm-pi-ai:\n  providers: {}\nllm-deepseek:\n  reasoningEffort: max\n",
+    fn patch_doc() -> &'static str {
+        concat!(
+            "# Your patch layer for this dsh profile\n",
+            "- id: llm-deepseek\n",
+            "  name: \"@deepseek-ai/dsh-llm-deepseek-api-key\"\n",
+            "  config:\n",
+            "    baseURL: https://gateway.example   # keep me\n",
+            "    models:\n",
+            "      - id: old\n",
+            "        name: Old\n",
+            "      - id: second\n",
+            "  retryPolicy:\n",
+            "    maxRetries: 3\n",
+            "\n",
+            "- id: ui-chat\n",
+            "  name: \"@deepseek-ai/dsh-client-ui-chat\"\n",
+            "  config:\n",
+            "    enabled: true\n",
         )
-        .expect("write");
-        bridge(&own);
-        // One that does not parse is skipped, and so is one whose section is
-        // neither a mapping nor null.
-        fs::write(&own, "llm-deepseek: [unclosed\n").expect("write");
-        bridge(&legacy);
-        fs::write(&own, "llm-deepseek: false\n").expect("write");
-        bridge(&legacy);
-        fs::write(&own, "llm-deepseek:\n  - a\n").expect("write");
-        bridge(&legacy);
-        // 0.9.0 reads only its own file.
-        fs::write(&own, "llm-deepseek:\n  models:\n    - id: o\n").expect("write");
-        assert_eq!(
-            catalog_document(CatalogReader::HarnessDocument, &own, &roots),
-            legacy
-        );
-
-        // The panel shows the bridge's built-in list for what it inherits.
-        let view = load_catalog_for(&legacy, CatalogReader::Bridge);
-        assert!(!view.configured);
-        assert_eq!(view.models, bridge_default_models());
     }
 
-    /// Saving writes the document the bridge reads; clearing keeps that
-    /// document's section, so the lookup still ends there and nothing behind it
-    /// (a list, a `baseURL`) comes into force.
     #[test]
-    fn bridge_saves_land_where_read_and_clearing_keeps_the_lookup_there() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let own = dir.path().join("deepseek-acp").join("settings.yaml");
-        fs::create_dir_all(own.parent().unwrap()).expect("mkdir");
-        let legacy = dir.path().join("settings.yaml");
-        let imported = dir.path().join("settings.yaml.imported");
-        let roots = [legacy.clone(), imported.clone()];
-        let legacy_doc = "llm-deepseek:\n  baseURL: https://gw.example\n  models:\n    - id: old\n";
-        fs::write(
-            &own,
-            "llm-pi-ai:\n  providers: {}\nllm-deepseek:\n  models:\n    - id: own\n",
-        )
-        .expect("write");
-        fs::write(&legacy, legacy_doc).expect("write");
+    fn reads_the_catalog_from_an_official_patch_document() {
+        let models = models_of(patch_doc());
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["old", "second"]);
 
-        update_catalog_for(
-            CatalogReader::Bridge,
-            &own,
-            &roots,
-            Some(vec![model("mine")]),
-        )
-        .expect("save");
-        assert_eq!(models_of(&fs::read_to_string(&own).unwrap())[0].id, "mine");
+        // An array with no catalog entry inherits the defaults, not an error.
+        assert!(read_models("- id: other\n  config:\n    x: 1\n")
+            .expect("parses")
+            .is_none());
+        // Shapes the panel may not edit blind are reported.
+        assert!(read_models("- id: llm-deepseek\n  config: nope\n").is_err());
+        assert!(read_models("- id: llm-deepseek\n  config:\n    models: nope\n").is_err());
+        assert!(read_models("- id: llm-deepseek\n  config:\n    models:\n      - id: a\n        futureKnob: 1\n")
+            .expect_err("unknown field")
+            .contains("futureKnob"));
+    }
 
-        update_catalog_for(CatalogReader::Bridge, &own, &roots, None).expect("clear");
-        let own_now = fs::read_to_string(&own).unwrap();
-        assert!(own_now.contains("llm-pi-ai:"), "{own_now}");
-        assert!(own_now.ends_with("llm-deepseek: {}\n"), "{own_now}");
-        assert_eq!(read_models(&own_now).expect("parses"), None);
-        // The lookup still ends at the bridge's own document, and the legacy
-        // one is left alone.
-        assert_eq!(catalog_document(CatalogReader::Bridge, &own, &roots), own);
-        assert_eq!(fs::read_to_string(&legacy).unwrap(), legacy_doc);
-        let view = load_catalog_for(&own, CatalogReader::Bridge);
-        assert!(!view.configured);
-        assert!(view.error.is_none());
-        assert_eq!(view.models, bridge_default_models());
-
-        // Clearing again changes nothing, and a list can be saved over the
-        // kept section.
-        update_catalog_for(CatalogReader::Bridge, &own, &roots, None).expect("clear again");
-        assert_eq!(fs::read_to_string(&own).unwrap(), own_now);
-        update_catalog_for(
-            CatalogReader::Bridge,
-            &own,
-            &roots,
-            Some(vec![model("again")]),
-        )
-        .expect("save over the kept section");
-        let saved = fs::read_to_string(&own).unwrap();
-        assert!(saved.contains("llm-pi-ai:"), "{saved}");
-        assert_eq!(models_of(&saved)[0].id, "again");
-        assert_eq!(catalog_document(CatalogReader::Bridge, &own, &roots), own);
-        assert!(is_empty_flow_mapping("llm-deepseek: {} # kept"));
-        assert!(!is_empty_flow_mapping("llm-deepseek: {models: []}"));
-
-        // A section with other keys keeps them and needs nothing added.
-        fs::write(
-            &own,
-            "llm-deepseek:\n  reasoningEffort: max\n  models:\n    - id: own\n",
-        )
-        .expect("write");
-        update_catalog_for(CatalogReader::Bridge, &own, &roots, None).expect("clear");
-        assert_eq!(
-            fs::read_to_string(&own).unwrap(),
-            "llm-deepseek:\n  reasoningEffort: max\n"
+    #[test]
+    fn a_save_rewrites_only_the_catalog_models_in_a_patch_document() {
+        let patched = patch_models(patch_doc(), Some(&[model("new")])).expect("patch");
+        let stored = models_of(&patched);
+        let ids: Vec<&str> = stored.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["new"]);
+        // Neighbouring keys, entries and comments survive verbatim.
+        assert!(
+            patched.contains("baseURL: https://gateway.example   # keep me"),
+            "{patched}"
         );
+        assert!(patched.contains("retryPolicy:\n    maxRetries: 3"), "{patched}");
+        assert!(patched.contains("- id: ui-chat"), "{patched}");
+        assert!(patched.contains("enabled: true"), "{patched}");
+        assert!(patched.starts_with("# Your patch layer"), "{patched}");
+        // A second save over the same list changes nothing.
+        assert_eq!(
+            patch_models(&patched, Some(&[model("new")])).expect("patch again"),
+            patched
+        );
+    }
 
-        // A document the empty section cannot be appended to is refused as it
-        // was, not half changed.
-        let ended = "llm-deepseek:\n  models:\n    - id: own\n...\n";
-        fs::write(&own, ended).expect("write");
-        let err = update_catalog_for(CatalogReader::Bridge, &own, &roots, None)
-            .expect_err("no place for the section");
-        assert!(err.to_string().contains("edit it by hand"), "{err}");
-        assert_eq!(fs::read_to_string(&own).unwrap(), ended);
+    #[test]
+    fn clearing_a_patch_catalog_keeps_the_entry_and_its_other_config() {
+        let patched = patch_models(patch_doc(), None).expect("clear");
+        assert!(read_models(&patched).expect("parses").is_none());
+        assert!(patched.contains("baseURL: https://gateway.example"), "{patched}");
+        assert!(patched.contains("- id: llm-deepseek"), "{patched}");
+        assert!(patched.contains("- id: ui-chat"), "{patched}");
+    }
 
-        // With no section anywhere, clearing writes nothing.
-        let bare = tempfile::tempdir().expect("tempdir");
-        let bare_own = bare.path().join("deepseek-acp").join("settings.yaml");
-        let bare_roots = [bare.path().join("settings.yaml")];
-        update_catalog_for(CatalogReader::Bridge, &bare_own, &bare_roots, None).expect("clear");
-        assert!(!bare_roots[0].exists());
+    #[test]
+    fn a_fresh_document_is_written_as_an_official_patch() {
+        let written = patch_models("", Some(&[model("a")])).expect("write");
+        assert!(
+            written.starts_with("- id: llm-deepseek\n  name:"),
+            "{written}"
+        );
+        assert_eq!(models_of(&written)[0].id, "a");
+        // Nothing to add and nothing to clear: an empty document stays empty.
+        assert_eq!(patch_models("", None).expect("no-op"), "");
+    }
 
-        // 0.9.0 clears its own file the way it always has.
-        fs::write(&legacy, "llm-deepseek:\n  models:\n    - id: old\n").expect("write");
-        update_catalog_for(CatalogReader::HarnessDocument, &own, &roots, None).expect("clear");
-        assert!(!fs::read_to_string(&legacy)
-            .unwrap()
-            .contains("llm-deepseek"));
+    #[test]
+    fn a_catalog_entry_without_config_gets_one() {
+        let doc = "- id: llm-deepseek\n  name: x\n- id: other\n  config:\n    a: 1\n";
+        let patched = patch_models(doc, Some(&[model("a")])).expect("patch");
+        assert_eq!(models_of(&patched)[0].id, "a");
+        assert!(
+            patched.contains("config:\n    models:\n      - id: a"),
+            "{patched}"
+        );
+        assert!(patched.contains("- id: other"), "{patched}");
+    }
+
+    #[test]
+    fn the_catalog_path_is_the_codeg_patch_layer() {
+        let path = dsh_settings_path();
+        let parts: Vec<String> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let n = parts.len();
+        assert_eq!(parts[n - 3], "profiles", "{path:?}");
+        assert_eq!(parts[n - 2], "codeg", "{path:?}");
+        assert_eq!(parts[n - 1], "cordis.patch.yml", "{path:?}");
     }
 
     #[test]

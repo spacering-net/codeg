@@ -27,6 +27,7 @@ pub mod cursor_acp_retry_compat;
 pub mod cursor_ext;
 pub mod cursor_workspace_trust;
 pub use codeg_core::acp::custom_registry;
+pub mod deepseek_profile;
 pub mod delegation;
 pub use codeg_core::acp::delegation_shape;
 pub mod emit;
