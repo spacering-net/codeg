@@ -20,8 +20,8 @@ interface GroupSplitHandleProps {
 /**
  * Divider between two adjacent split groups: the canvas gap between their
  * islands (the shells inset themselves by half a gap each), clear at rest,
- * with a centered ~9px pointer hit area; hovered or dragged the gap takes a
- * deeper canvas tone, like the workspace's gap `ResizableHandle`. Dragging maps
+ * with a centered ~9px pointer hit area; hovered or dragged, a small grip
+ * shows in its middle, like the workspace's gap `ResizableHandle`. Dragging maps
  * the cursor to a boundary fraction within the owning split node — the rects
  * are plain percentages of the shared container, so the math is a straight
  * projection against the container's bounding box. In the narrow drawer
@@ -116,11 +116,8 @@ export function GroupSplitHandle({
         className={
           gap
             ? cn(
-                // `shrink-0`: the roomy gap is wider than the 9px hit area.
                 "shrink-0 rounded-full transition-colors duration-150 ease-out",
-                verticalLine
-                  ? "h-full w-[var(--island-gap)]"
-                  : "h-[var(--island-gap)] w-full",
+                verticalLine ? "h-8 w-1" : "h-1 w-8",
                 dragging
                   ? "bg-[var(--gap-drag)]"
                   : "bg-transparent group-hover/split-handle:bg-[var(--gap-hover)]"

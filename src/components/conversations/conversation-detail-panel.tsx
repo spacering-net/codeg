@@ -3951,7 +3951,7 @@ export function ConversationDetailPanel() {
           <div
             className={cn(
               "shrink-0",
-              islands && "island-bg overflow-hidden rounded-t-xl"
+              islands && "island-bg relative overflow-hidden rounded-t-xl"
             )}
             // Clicking a non-focused group's title bar focuses that group
             // (same gesture as clicking its content) — capture phase so the

@@ -185,7 +185,7 @@ const SCRIPT = `
     if (wsbgEnabled === "1") {
       document.documentElement.setAttribute("data-workspace-bg", "on");
       var wsbgAlpha = parseFloat(localStorage.getItem("${STORAGE_KEY_WORKSPACE_BG_PANEL_OPACITY}") || "");
-      if (!isNaN(wsbgAlpha) && wsbgAlpha >= 0.3 && wsbgAlpha <= 1) {
+      if (!isNaN(wsbgAlpha) && wsbgAlpha >= 0 && wsbgAlpha <= 1) {
         document.documentElement.style.setProperty("--ws-surface-alpha", String(wsbgAlpha));
       }
     }

@@ -104,10 +104,12 @@ export function TerminalTabBar({
                 "flex items-center gap-1 h-6 px-2 rounded-sm text-xs cursor-pointer select-none",
                 tab.id === activeTabId
                   ? island
-                    ? "bg-muted text-foreground"
+                    ? // A tint, not an opaque `bg-muted`: in the island it has
+                      // to stay see-through with a workspace background image.
+                      "bg-foreground/[0.07] text-foreground"
                     : "bg-background text-foreground"
                   : island
-                    ? "text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                    ? "text-muted-foreground hover:text-foreground hover:bg-foreground/[0.04]"
                     : "text-muted-foreground hover:text-foreground hover:bg-muted"
               )}
               onClick={() => switchTerminal(tab.id)}

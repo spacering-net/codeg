@@ -791,17 +791,6 @@ export function Sidebar() {
           tagFilter={tagFilter}
         />
       </div>
-      {/* The list's foot on the desktop: the same hairline as the toolbar
-          heading it, spanning the same width. The status bar below sits on
-          the same canvas, and without it the account and stats entries there
-          read as more rows of the list. */}
-      {!isMobile && (
-        <span
-          aria-hidden
-          data-sidebar-list-foot=""
-          className="mr-[0.4375rem] mb-1 ml-[0.875rem] h-0 shrink-0 border-t border-foreground/10 ws-chrome-border"
-        />
-      )}
     </aside>
   )
 }

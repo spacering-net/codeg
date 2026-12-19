@@ -1570,6 +1570,13 @@
    零回归。 */
 [data-workspace-bg="on"] .xterm .xterm-viewport {
   background-color: transparent;
+  /* Its native scrollbar is redundant (xterm draws its own over the canvas),
+     and its track — invisible on an opaque terminal — showed as a solid bar
+     down the terminal's edge over the image. */
+  scrollbar-width: none;
+}
+[data-workspace-bg="on"] .xterm .xterm-viewport::-webkit-scrollbar {
+  display: none;
 }
 
 /* Monaco sticky scroll（钉住的父级作用域行）：开背景图时编辑器画布透明（WSBG_CANVAS_ALPHA=0），
@@ -1678,15 +1685,15 @@
    - 底色从主题自己的色板混出来（亮色取 --muted 再压一点 --foreground，带着每套预设的色相；
      暗色取 --background 往黑压），每套主题、明暗、自定义样式自动跟随。
      var() 在声明它的元素上代入：主题变量写在根元素上，这几行也写在根元素上，所以能跟随。
-   - 缝在悬停 / 拖动时整条染上底色的深一档（--gap-hover / --gap-drag），不另画线。
+   - 缝在悬停 / 拖动时正中浮出一枚小握把（--gap-hover / --gap-drag），缝本身不染色、不画线。
    - 岛的圆角是 --radius-xl，跟随外观里的圆角滑块（0 时是方角）。
    - 缝用 rem，随缩放档位等比；宽松档由 <html data-island-gap="roomy"> 切换（外观设置）。 */
 :root {
   --island-gap: 0.375rem;
   --canvas: color-mix(in oklch, var(--muted) 97%, var(--foreground));
   --canvas-hover: color-mix(in oklch, var(--canvas) 95%, var(--foreground));
-  --gap-hover: var(--canvas-hover);
-  --gap-drag: color-mix(in oklch, var(--canvas) 89%, var(--foreground));
+  --gap-hover: color-mix(in oklch, var(--foreground) 22%, transparent);
+  --gap-drag: color-mix(in oklch, var(--foreground) 40%, transparent);
 }
 :root[data-island-gap="roomy"] {
   --island-gap: 0.625rem;
@@ -1694,26 +1701,64 @@
 .dark {
   --canvas: color-mix(in oklch, var(--background) 72%, black);
   --canvas-hover: color-mix(in oklch, var(--canvas) 94%, white);
-  --gap-drag: color-mix(in oklch, var(--canvas) 86%, white);
-}
-/* 开背景图时底色是透明的，缝的染色改成一层前景色薄纱。 */
-[data-workspace-bg="on"] {
-  --gap-hover: color-mix(in oklch, var(--foreground) 8%, transparent);
-  --gap-drag: color-mix(in oklch, var(--foreground) 14%, transparent);
 }
 
 /* 岛的底色。挂在岛本身、选中的会话/文件标签和标签的反向圆角脚上，让标签和下面的岛是同一块
-   颜色。开背景图时是跟随「面板不透明度」的半透明底色；不做 backdrop 磨砂：磨砂会让岛成为
-   fixed 子元素的包含块（Monaco 的悬浮窗等会错位）。 */
+   颜色。开背景图时是跟随「面板不透明度」的半透明底色加磨砂：底色上是清晰的背景图，岛是一块
+   磨砂玻璃，两者靠这个分开（只靠半透明的白，图淡时岛就融进底色里了）。
+   磨砂画在岛自己的 ::before 衬底上（z-index -1，垫在岛的内容下面），不挂在岛本身：
+   backdrop-filter 会让元素成为 fixed 子孙的包含块，岛里就地 fixed 定位的东西（终端链接菜单的
+   锚点、Monaco diff 编辑器强制打开的 fixedOverflowWidgets 悬浮窗）会整片错位。挂 island-bg
+   的元素都是 position: relative。衬底不另起层叠上下文，所以溢出岛的 fixed 浮层照旧压在
+   相邻的岛上面。 */
 .island-bg {
   background-color: var(--background);
 }
 [data-workspace-bg="on"] .island-bg {
+  background-color: transparent;
+}
+/* Its selected state takes the selected rows' tint (`bg-accent` is opaque). */
+[data-workspace-bg="on"] .sidebar-on-canvas [data-pa-roster-setup].bg-accent {
+  background-color: color-mix(in srgb, var(--primary) 15%, transparent);
+}
+/* Inside an island its own frosted layer is the panel: a `ws-surface` in it
+   (the sticky section titles of the aux tabs) only blurs what scrolls under
+   it. A fill of its own would stack on the island's and read as a lighter
+   band across it. */
+[data-workspace-bg="on"] [data-island] .ws-surface {
+  background-color: transparent;
+}
+/* Cards drawn straight on the canvas (the sidebar's assistant set-up row)
+   take an island's fill, so they read as the same material as the islands
+   rather than as opaque white over the image. */
+[data-workspace-bg="on"]
+  .sidebar-on-canvas
+  [data-pa-roster-setup]:not(:hover, .bg-accent) {
   background-color: color-mix(
     in oklch,
     var(--background) calc(var(--ws-surface-alpha) * 100%),
     transparent
   );
+  -webkit-backdrop-filter: blur(var(--ws-surface-blur));
+  backdrop-filter: blur(var(--ws-surface-blur));
+}
+[data-workspace-bg="on"] .island-bg::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  /* Never below 10%: at a panel opacity of 0 — over an image already blurred
+     by its own slider — a bare frosted layer vanished into the canvas, and the
+     islands with it. */
+  background-color: color-mix(
+    in oklch,
+    var(--background) calc(max(var(--ws-surface-alpha), 0.1) * 100%),
+    transparent
+  );
+  -webkit-backdrop-filter: blur(var(--ws-surface-blur));
+  backdrop-filter: blur(var(--ws-surface-blur));
 }
 
 /* 岛标题行（右栏各页签、终端）左右的留白：圆角大时跟着加大，标题和按钮不会压到圆弧上。 */
@@ -1758,20 +1803,47 @@
   :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]) {
   background-color: color-mix(in srgb, var(--primary) 15%, transparent);
 }
+/* The list fades out at its foot, so the status bar's entries below — on the
+   same canvas — don't read as more rows of it. The scroller's end padding is
+   the fade's height and a little more, so the last row still scrolls clear
+   of it (the scroll area mirrors its host's padding into the viewport). */
+.sidebar-on-canvas {
+  --sidebar-list-fade: 1.25rem;
+}
+.sidebar-on-canvas .sidebar-list-scroll {
+  padding-bottom: calc(var(--sidebar-list-fade) + 0.375rem);
+}
+.sidebar-on-canvas [data-sidebar-list-viewport] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--sidebar-list-fade)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--sidebar-list-fade)),
+    transparent
+  );
+}
 /* With no opaque fill, the sticky folder header can't hide the rows scrolling
    under it, and an opaque band would sit on the image. Instead the list's
-   viewport is masked over exactly the band the header covers (--sticky-cover,
-   kept in step with the header by the list), so the rows vanish beneath it. */
+   viewport is also masked over exactly the band the header covers
+   (--sticky-cover, kept in step with the header by the list), so the rows
+   vanish beneath it. */
 [data-workspace-bg="on"] .sidebar-on-canvas [data-sidebar-list-viewport] {
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent var(--sticky-cover, 0px),
-    #000 var(--sticky-cover, 0px)
+    #000 var(--sticky-cover, 0px),
+    #000 calc(100% - var(--sidebar-list-fade)),
+    transparent
   );
   mask-image: linear-gradient(
     to bottom,
     transparent var(--sticky-cover, 0px),
-    #000 var(--sticky-cover, 0px)
+    #000 var(--sticky-cover, 0px),
+    #000 calc(100% - var(--sidebar-list-fade)),
+    transparent
   );
 }
 @supports not (background: color-mix(in oklch, white, transparent)) {
@@ -1791,8 +1863,8 @@
   [data-workspace-bg="on"] {
     --canvas: var(--muted);
     --canvas-hover: var(--accent);
-    --gap-hover: var(--accent);
-    --gap-drag: var(--border);
+    --gap-hover: var(--border);
+    --gap-drag: var(--muted-foreground);
   }
   [data-workspace-bg="on"] .island-bg {
     background-color: var(--background);
@@ -4101,9 +4173,10 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    tab, feet and island read as one surface. */
 [data-workspace-bg="on"] .browser-tab-seat::before,
 [data-workspace-bg="on"] .browser-tab-seat::after {
+  /* The island fill's own floor (see `.island-bg::before`). */
   background-color: color-mix(
     in oklch,
-    var(--background) calc(var(--ws-surface-alpha) * 100%),
+    var(--background) calc(max(var(--ws-surface-alpha), 0.1) * 100%),
     transparent
   );
 }

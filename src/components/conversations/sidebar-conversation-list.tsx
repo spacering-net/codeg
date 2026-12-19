@@ -3783,7 +3783,9 @@ export function SidebarConversationList({
               <ScrollArea
                 onViewportRef={handleViewportRef}
                 className={cn(
-                  "h-full min-h-0 px-1.5 pb-1.5",
+                  // `sidebar-list-scroll`: the desktop sidebar deepens the end
+                  // padding under its foot fade (globals.css).
+                  "sidebar-list-scroll h-full min-h-0 px-1.5 pb-1.5",
                   "[overflow-anchor:none]",
                   "[--conv-rail-axis:0.875rem]"
                 )}

@@ -529,7 +529,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                 {/* Pane activation on the file content + its detail header, not
                     the top bar (see the conversation section). */}
                 <div
-                  className="island-bg flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl"
+                  className="island-bg relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl"
                   data-island=""
                   data-workspace-pane="files"
                   onPointerDownCapture={markFileActive}
@@ -561,7 +561,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
             <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
           </div>
           <div
-            className="island-bg min-h-0 flex-1 overflow-hidden rounded-xl"
+            className="island-bg relative min-h-0 flex-1 overflow-hidden rounded-xl"
             data-island=""
           >
             <WorkbenchRoutePage />
@@ -1373,9 +1373,11 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
       )}
     >
       {/* 用户背景图片：铺在整个工作区底层。根 div 是 fixed，已建立层叠上下文，故
-          -z-10 绘于自身底色之上、所有流内容之下。遮罩是朝 --background 的
-          面纱（明暗自适配），保证内容可读；结构性面板的半透明由 globals.css 的
-          [data-workspace-bg] 规则处理，不在此。 */}
+          -z-10 绘于自身底色之上、所有流内容之下。遮罩是面纱（明暗自适配），保证
+          内容可读：桌面朝底色 --canvas（侧栏、标签条、状态栏就画在它上面，岛的
+          半透明白再叠在它上面，所以不论遮罩多少，岛都比底色亮一档，和没开背景图
+          时一个层次）；窄屏抽屉布局没有岛，照旧朝 --background。岛和其它表面的
+          半透明由 globals.css 的 [data-workspace-bg] 规则处理，不在此。 */}
       {showBackground && (
         <>
           <div
@@ -1394,9 +1396,9 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
             aria-hidden
             className="pointer-events-none absolute inset-0 -z-10"
             style={{
-              backgroundColor: `color-mix(in oklch, var(--background) ${Math.round(
-                workspaceBgMaskOpacity * 100
-              )}%, transparent)`,
+              backgroundColor: `color-mix(in oklch, var(${
+                isMobile ? "--background" : "--canvas"
+              }) ${Math.round(workspaceBgMaskOpacity * 100)}%, transparent)`,
             }}
           />
         </>
