@@ -67,6 +67,15 @@ function inScope(
   return !row.isChat && rootFolderId(row.folderId, folders) === scope.folderId
 }
 
+/** `list` latest first by the time `timeOf` gives — each one parsed once,
+ *  not twice per comparison. */
+function latestFirst<T>(list: readonly T[], timeOf: (x: T) => string): T[] {
+  return list
+    .map((x) => ({ x, at: Date.parse(timeOf(x)) }))
+    .sort((a, b) => b.at - a.at)
+    .map(({ x }) => x)
+}
+
 /**
  * The conversations tab's groups: the pinned conversations first (whatever they are
  * doing — their badge says it), then what waits on the person, what runs,
@@ -109,11 +118,12 @@ export function buildConversationsSections({
     recent: [],
   }
 
-  const pinned = conversations
-    .filter(
+  const pinned = latestFirst(
+    conversations.filter(
       (c) => c.pinned_at != null && c.parent_id == null && listedKind(c.kind)
-    )
-    .sort((a, b) => Date.parse(b.pinned_at!) - Date.parse(a.pinned_at!))
+    ),
+    (c) => c.pinned_at!
+  )
   const taken = new Set<number>()
   for (const conv of pinned) {
     taken.add(conv.id)
@@ -133,15 +143,16 @@ export function buildConversationsSections({
   }
   sections.unread.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
 
-  const recent = conversations
-    .filter(
+  const recent = latestFirst(
+    conversations.filter(
       (c) =>
         !taken.has(c.id) &&
         c.parent_id == null &&
         listedKind(c.kind) &&
         (c.kind === "chat" || openFolderIds.has(c.folder_id))
-    )
-    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    ),
+    (c) => c.updated_at
+  )
   for (const conv of recent) {
     const row = conversationRowOf(conv, undefined)
     if (row && passes(row, conv)) sections.recent.push(row)

@@ -32,7 +32,7 @@ function isPageRoute(id: WorkbenchRouteId): id is MobilePageRoute {
 /** The workbench route for what the phone shows: the conversations under a
  *  conversation's screens, a page's own, the assistants and the tasks under
  *  their tabs, and "away" for the phone's own screens. */
-export function routeOfMobileLocation({
+function routeOfMobileLocation({
   tab,
   view,
 }: MobileLocation): WorkbenchRouteId {

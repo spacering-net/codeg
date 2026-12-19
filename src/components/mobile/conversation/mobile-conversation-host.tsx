@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -305,7 +305,12 @@ export function MobileConversationHost({
   // happens to be active is not its stand-in.
   const convId = view?.v === "conv" ? view.id : null
   const convTabSeen = useRef<string | null>(null)
-  const conversations = useAppWorkspaceStore((s) => s.conversations)
+  // Whether it has been deleted — a primitive, so the host renders again
+  // when that changes, not on every change to some conversation's status.
+  // (A deletion lands in the store's tombstones as the store notifies.)
+  const convDeleted = useAppWorkspaceStore(
+    () => convId !== null && isConversationDeleted(convId)
+  )
   useEffect(() => {
     if (convId === null || targetKey === null) {
       convTabSeen.current = null
@@ -338,7 +343,7 @@ export function MobileConversationHost({
     const next = draftViewOf(active)
     adopt.current = { key: keyOf(targetOf(next)) as string, tabId: active.id }
     nav.replace(next)
-  }, [tabs, conversations, convId, targetKey, nav])
+  }, [tabs, convDeleted, convId, targetKey, nav])
   useEffect(() => {
     if (leaving.current !== targetKey) leaving.current = null
   }, [targetKey])
@@ -398,7 +403,13 @@ export function MobileConversationHost({
   // width (a list beside it, put away or not), never on a phone.
   const compact = useMobileLayout() === "compact"
   const [hostRef, hostWidth] = useElementWidth<HTMLDivElement>()
-  const canPin = !compact && hostWidth >= remPx(PIN_FILES_MIN_REM)
+  // The rem's pixels (the interface zoom) read again only when the width
+  // changes — a zoom changes the rem-sized widths around it too — not on
+  // every render.
+  const canPin = useMemo(
+    () => !compact && hostWidth >= remPx(PIN_FILES_MIN_REM),
+    [compact, hostWidth]
+  )
   const [pinPref, setPinPref] = useState(true)
   useEffect(() => {
     // After mount: the static page has no storage to read.

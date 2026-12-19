@@ -14,7 +14,7 @@ export const MOBILE_TABS = [
   "settings",
 ] as const
 export type MobileTab = (typeof MOBILE_TABS)[number]
-export const DEFAULT_MOBILE_TAB: MobileTab = "conversations"
+const DEFAULT_MOBILE_TAB: MobileTab = "conversations"
 
 /** Tabs an earlier phone UI had, and where their addresses land now: the
  *  conversation list's pins and filters moved into the inbox, the inbox was

@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, type ComponentType } from "react"
+import { memo, useRef, type ComponentType } from "react"
 import {
   CircleHelp,
   ClipboardList,
@@ -26,10 +26,10 @@ import type {
   FolderDetail,
   InboxItem,
 } from "@/lib/types"
-import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
+import { useSharedNow } from "../use-shared-now"
 import { formatRowDuration, formatRowTime } from "./row-time"
 
 /** What waits on the owner, as a row says it. */
@@ -160,7 +160,7 @@ function StateBadge({ state }: { state: RowState }) {
 
 /** The row's folder, as its second line names it: a worktree under its
  *  repository's name (its branch says which), a folder under its alias. */
-export function folderLabelOf(
+function folderLabelOf(
   folder: Pick<FolderDetail, "name" | "alias" | "parent_id"> | undefined,
   allFolders: readonly FolderDetail[]
 ): string | null {
@@ -189,7 +189,8 @@ function branchWorthNaming(
 
 function RowTime({ row }: { row: ConversationRowData }) {
   const locale = useLocale()
-  const now = useNow(30_000)
+  // The one shared clock: no timer of its own per row.
+  const now = useSharedNow()
   const { state } = row
   if (state.kind === "running") {
     if (state.since == null) return null
@@ -235,25 +236,69 @@ function StatePill({ state }: { state: RowState }) {
   return null
 }
 
+interface MobileConversationRowProps {
+  row: ConversationRowData
+  onOpen: (row: ConversationRowData) => void
+  onMenu?: (row: ConversationRowData) => void
+  /** Its conversation is open beside the list (a wide screen). */
+  selected?: boolean
+}
+
+function sameRowState(a: RowState, b: RowState): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === "needs") {
+    const other = b as typeof a
+    return a.block === other.block && a.since === other.since
+  }
+  if (a.kind === "running") return a.since === (b as typeof a).since
+  return true
+}
+
+/** The same row, field by field (every field of `ConversationRowData`): the
+ *  list builds its rows afresh each time the inbox or the conversations
+ *  change, though most of them say the same. */
+function sameRow(a: ConversationRowData, b: ConversationRowData): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.folderId === b.folderId &&
+      a.agentType === b.agentType &&
+      a.title === b.title &&
+      a.isChat === b.isChat &&
+      a.branch === b.branch &&
+      sameRowState(a.state, b.state) &&
+      a.unread === b.unread &&
+      a.at === b.at &&
+      a.turnEndedAt === b.turnEndedAt &&
+      a.pinned === b.pinned)
+  )
+}
+
 /**
  * A conversation in a phone list, in two lines: its title and when it last
  * moved; where it is (folder · branch — or, in a project's own list,
  * branch · agent) with what it waits on. Its state is in the avatar's badge,
  * the time's colour and the small pill; an unseen end is a bold title and a
  * dot. A tap opens it, a long press (or a right click) asks for its menu.
+ *
+ * Rendered again only when what it shows changes (`sameRow`), its time
+ * aside, which renews itself; the list's callbacks must be stable.
  */
-export function MobileConversationRow({
+export const MobileConversationRow = memo(
+  MobileConversationRowImpl,
+  (prev, next) =>
+    sameRow(prev.row, next.row) &&
+    prev.onOpen === next.onOpen &&
+    prev.onMenu === next.onMenu &&
+    prev.selected === next.selected
+)
+
+function MobileConversationRowImpl({
   row,
   onOpen,
   onMenu,
   selected = false,
-}: {
-  row: ConversationRowData
-  onOpen: (row: ConversationRowData) => void
-  onMenu?: (row: ConversationRowData) => void
-  /** Its conversation is open beside the list (a wide screen). */
-  selected?: boolean
-}) {
+}: MobileConversationRowProps) {
   const t = useTranslations("Mobile")
   const folder = useAppWorkspaceStore((s) =>
     s.allFolders.find((f) => f.id === row.folderId)

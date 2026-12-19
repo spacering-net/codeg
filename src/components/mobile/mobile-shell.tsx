@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -48,7 +49,6 @@ import {
 import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
-import { MobileTopBar } from "./mobile-top-bar"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
 import { MobileAssistantChatScreen } from "./workbench/mobile-assistant-chat-screen"
@@ -345,18 +345,33 @@ function Layer({
   )
 }
 
-function MobileTabRoot({ tab }: { tab: MobileTab }) {
+/** A tab's root. Memoised on its tab alone: the shell renders on every
+ *  navigation and inbox change, and the roots kept mounted behind it read
+ *  what they need themselves — the navigator's moves and the one thing of
+ *  the place they mark (`useMobileNavActions`, `useMobileLocationSelect`),
+ *  not the whole place — so a hidden one stays as it is. */
+const MobileTabRoot = memo(function MobileTabRoot({ tab }: { tab: MobileTab }) {
   if (tab === "conversations") return <ConversationsScreen />
   if (tab === "assistant") return <MobileAssistantScreen />
   if (tab === "tasks") return <MobileTasksScreen />
   return <MobileSettingsScreen />
-}
+})
 
 function MobilePushedScreen({ view }: { view: MobileView }) {
-  const nav = useMobileNavigator()
-  if (view.v === "page") return <MobileWorkbenchScreen view={view} />
-  if (view.v === "task-settings")
-    return <MobileTaskSettingsScreen view={view} />
-  if (view.v === "bot") return <MobileAssistantChatScreen view={view} />
-  return <MobileTopBar title={view.v} onBack={nav.back} />
+  switch (view.v) {
+    case "page":
+      return <MobileWorkbenchScreen view={view} />
+    case "task-settings":
+      return <MobileTaskSettingsScreen view={view} />
+    case "bot":
+      return <MobileAssistantChatScreen view={view} />
+    case "conv":
+    case "new":
+      // The conversation host's, never pushed here.
+      return null
+    default: {
+      const unhandled: never = view
+      return unhandled
+    }
+  }
 }

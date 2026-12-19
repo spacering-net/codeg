@@ -20,6 +20,7 @@ import {
   markConversationRead,
   updateConversationPinned,
 } from "@/lib/api"
+import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
@@ -30,7 +31,7 @@ import {
 import { useTabActions } from "@/stores/tab-store"
 
 import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
-import { useMobileNavigator } from "../mobile-navigator"
+import { useMobileNavActions } from "../mobile-navigator"
 import type { ConversationRowData } from "./conversation-row"
 
 /**
@@ -45,7 +46,7 @@ export function ConversationRowMenu({
   onClose: () => void
 }) {
   const t = useTranslations("Mobile")
-  const nav = useMobileNavigator()
+  const { push } = useMobileNavActions()
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
   )
@@ -99,13 +100,17 @@ export function ConversationRowMenu({
     void refreshConversations()
   }
 
+  // The confirmation opens as the sheet closes (one tap), so it takes over
+  // the entry the sheet held: the next back closes it, not the page.
+  useHistoryBackDismiss(deleting !== null, () => setDeleting(null))
+
   const actions: MobileAction[] = shown
     ? [
         {
           key: "open",
           label: t("conversations.open"),
           icon: ExternalLink,
-          onSelect: () => nav.push({ v: "conv", id: shown.id }),
+          onSelect: () => push({ v: "conv", id: shown.id }),
         },
         ...(shown.unread && shown.turnEndedAt != null
           ? [

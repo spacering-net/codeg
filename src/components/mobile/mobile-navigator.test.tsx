@@ -124,6 +124,25 @@ describe("useMobileNavigator", () => {
     expect(address()).toBe("/mobile?tab=conversations")
   })
 
+  it("goes back in one tap from a sent draft whose drawer was closed without a back", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "new", folderId: 3, chat: false }))
+    // The draft's drawer opened and closed with its ✕: its entry stays.
+    const drawer = renderHook(
+      ({ open }: { open: boolean }) => useHistoryBackDismiss(open, () => {}),
+      { initialProps: { open: true } }
+    )
+    drawer.rerender({ open: false })
+    // The first message sent: the draft's place becomes the conversation's,
+    // on the same entry — the leftover's marker with it.
+    act(() => result.current.replace({ v: "conv", id: 9 }))
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=9")
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations")
+    expect(result.current.location.view).toBeNull()
+    drawer.unmount()
+  })
+
   it("pushes no entry for the place already shown", () => {
     const { result } = renderHook(useMobileNavigator, { wrapper })
     act(() => result.current.push({ v: "conv", id: 7 }))

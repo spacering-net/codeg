@@ -6,7 +6,7 @@ import { onTransportReconnect, subscribe } from "@/lib/platform"
 import type { InboxSummary } from "@/lib/types"
 import { applyInboxSummary, refreshInbox } from "@/stores/inbox-store"
 
-export const INBOX_CHANGED_EVENT = "inbox://changed"
+const INBOX_CHANGED_EVENT = "inbox://changed"
 
 /**
  * Keeps the inbox store current for as long as the phone UI is up: every

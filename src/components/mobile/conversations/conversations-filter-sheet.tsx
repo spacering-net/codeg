@@ -5,6 +5,7 @@ import { Check, Folder, Layers, MessageCircle, Tag } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import type { FolderDetail } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
@@ -63,7 +64,8 @@ function ScopeRow({
  * The conversations tab's filter, from the bottom: tags first, then the scope — every
  * conversation, the folderless chats, or one project, the projects in the
  * groups the sidebar has them in. A choice applies at once; the sheet stays
- * for the next one.
+ * for the next one. A back closes it (it holds a history entry while open),
+ * rather than leaving the phone UI.
  */
 export function ConversationsFilterSheet({
   open,
@@ -79,6 +81,7 @@ export function ConversationsFilterSheet({
   /** How many conversations a scope holds. */
   countOf: (scope: ConversationsScope) => number
 }) {
+  useHistoryBackDismiss(open, () => onOpenChange(false))
   const t = useTranslations("Mobile.filter")
   const tContext = useTranslations("Folder.conversationContextBar")
   const { groups, worktreesOf } = useProjectGroups()

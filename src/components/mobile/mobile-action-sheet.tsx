@@ -8,6 +8,7 @@ import {
   DrawerDescription,
   DrawerTitle,
 } from "@/components/ui/drawer"
+import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import { cn } from "@/lib/utils"
 
 export interface MobileAction {
@@ -51,8 +52,10 @@ function groupActions(actions: readonly MobileAction[]): ActionGroup[] {
  * the thing's name, then one full-width row per action, in groups set off by
  * a rule (and named, where they have a name). Choosing one closes
  * the sheet first, so an action that opens a dialog or pushes a screen never
- * finds the sheet still in the way. Swipe down, Escape or a press outside
- * close it without acting.
+ * finds the sheet still in the way. Swipe down, Escape, a press outside or a
+ * back (it holds a history entry while open, so Android's back closes it
+ * rather than leaving the phone UI) close it without acting. Every sheet —
+ * the row menu's too — holds its entry here, and only here.
  */
 export function MobileActionSheet({
   open,
@@ -67,6 +70,7 @@ export function MobileActionSheet({
   description?: string
   actions: readonly MobileAction[]
 }) {
+  useHistoryBackDismiss(open, () => onOpenChange(false))
   return (
     <Drawer
       open={open}

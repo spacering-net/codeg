@@ -20,7 +20,6 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
@@ -32,7 +31,10 @@ import {
 
 import { MOBILE_GUTTER, MOBILE_ICON } from "../mobile-metrics"
 import { useMobileLayout } from "../mobile-layout"
-import { useMobileNavigator } from "../mobile-navigator"
+import {
+  useMobileLocationSelect,
+  useMobileNavActions,
+} from "../mobile-navigator"
 import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
 import {
   MobileConversationRow,
@@ -40,6 +42,7 @@ import {
 } from "../rows/conversation-row"
 import { ConversationRowMenu } from "../rows/conversation-row-menu"
 import { ROW_TIME_GROUPS, rowTimeGroupOf } from "../rows/row-time"
+import { useSharedNow } from "../use-shared-now"
 import { ConversationsFilterSheet } from "./conversations-filter-sheet"
 import {
   EMPTY_CONVERSATIONS_FILTER,
@@ -107,7 +110,9 @@ function SectionHeading({
 export function ConversationsScreen() {
   const t = useTranslations("Mobile")
   const tSidebar = useTranslations("Folder.sidebar")
-  const nav = useMobileNavigator()
+  // The moves alone, and the one thing of the place it marks (below): kept
+  // behind another tab, it does not render again on every navigation.
+  const { push } = useMobileNavActions()
   const summary = useInboxStore((s) => s.summary)
   const failed = useInboxStore((s) => s.failed)
   const conversations = useAppWorkspaceStore((s) => s.conversations)
@@ -116,7 +121,7 @@ export function ConversationsScreen() {
   const foldersHydrated = useAppWorkspaceStore((s) => s.foldersHydrated)
   const tagsById = useConversationTagsStore((s) => s.tagsById)
   const tagsHydrated = useConversationTagsStore((s) => s.hydrated)
-  const now = useNow(60_000)
+  const now = useSharedNow()
 
   const [storedFilter, setStoredFilter] = useState<ConversationsFilter>(
     EMPTY_CONVERSATIONS_FILTER
@@ -191,13 +196,15 @@ export function ConversationsScreen() {
   )
 
   const open = useCallback(
-    (row: ConversationRowData) => nav.push({ v: "conv", id: row.id }),
-    [nav]
+    (row: ConversationRowData) => push({ v: "conv", id: row.id }),
+    [push]
   )
+  const closeMenu = useCallback(() => setMenuRow(null), [])
   // The conversation open beside the list (a wide screen), marked in it.
   const compact = useMobileLayout() === "compact"
-  const view = nav.location.view
-  const selectedId = !compact && view?.v === "conv" ? view.id : null
+  const selectedId = useMobileLocationSelect(({ view }) =>
+    !compact && view?.v === "conv" ? view.id : null
+  )
   const rows = (list: readonly ConversationRowData[]) => (
     <ul>
       {list.map((row) => (
@@ -420,7 +427,7 @@ export function ConversationsScreen() {
         onChange={setFilter}
         countOf={countOf}
       />
-      <ConversationRowMenu row={menuRow} onClose={() => setMenuRow(null)} />
+      <ConversationRowMenu row={menuRow} onClose={closeMenu} />
     </>
   )
 }

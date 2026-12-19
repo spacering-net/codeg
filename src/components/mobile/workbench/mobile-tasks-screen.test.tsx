@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { ReactNode } from "react"
 
 vi.mock("@/components/tasks/tasks-page", () => ({
   TasksPage: () => <div data-testid="tasks-page" />,
@@ -16,9 +17,18 @@ vi.mock("@/components/forge/forge-page", () => ({
 vi.mock("@/components/forge/forge-chrome-actions", () => ({
   ForgeChromeActions: () => <div data-testid="forge-actions" />,
 }))
-const setViewMode = vi.hoisted(() => vi.fn())
+const pinned = vi.hoisted(() => ({ modes: [] as (string | null)[] }))
 vi.mock("@/contexts/tasks-view-context", () => ({
-  useTasksView: () => ({ setViewMode }),
+  TasksViewModePin: ({
+    mode,
+    children,
+  }: {
+    mode: string | null
+    children: ReactNode
+  }) => {
+    pinned.modes.push(mode)
+    return children
+  },
 }))
 
 import enMessages from "@/i18n/messages/en.json"
@@ -48,7 +58,7 @@ function renderScreen({ hidden = false }: { hidden?: boolean } = {}) {
 }
 
 beforeEach(() => {
-  setViewMode.mockReset()
+  pinned.modes = []
   window.localStorage.clear()
   window.history.replaceState(null, "", "/mobile?tab=tasks")
 })
@@ -75,11 +85,9 @@ describe("MobileTasksScreen", () => {
     expect(screen.getByTestId("forge-page").dataset.tab).toBe("issues")
   })
 
-  it("turns a phone's page to the list only while it is on screen", () => {
-    const { rerender } = renderScreen({ hidden: true })
-    expect(setViewMode).not.toHaveBeenCalled()
-    rerender(tree(false))
-    expect(setViewMode).toHaveBeenCalledWith("list")
+  it("pins a phone's page to the list without storing the pick", () => {
+    renderScreen()
+    expect(pinned.modes[pinned.modes.length - 1]).toBe("list")
   })
 
   it("goes to the to-do tasks when a task is asked for elsewhere", () => {

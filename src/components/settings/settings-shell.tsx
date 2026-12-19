@@ -38,7 +38,7 @@ import { hasRemoteAccessUi } from "@/lib/remote-access/use-remote-access"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
-import { goToUi, MOBILE_UI_PATH } from "@/lib/mobile-ui"
+import { MOBILE_UI_PATH, replaceInto } from "@/lib/mobile-ui"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 
 interface SettingsNavItem {
@@ -288,13 +288,21 @@ export function SettingsShell({ children }: SettingsShellProps) {
           fromMobile || isMobile ? (
             <div className="flex items-center gap-1">
               {fromMobile ? (
-                // A full load, as every move between the two UIs.
+                // A full load, as every move between the two UIs — in place
+                // of this entry, not over it: a push would leave the settings
+                // under the phone UI, and Android's back would bounce between
+                // the two.
                 <Button
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8"
                   aria-label={tMobile("back")}
-                  onClick={() => goToUi(`${MOBILE_UI_PATH}?tab=settings`)}
+                  onClick={() =>
+                    replaceInto(
+                      `${MOBILE_UI_PATH}?tab=settings`,
+                      router.replace
+                    )
+                  }
                 >
                   <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
                 </Button>

@@ -75,7 +75,19 @@ function go(location: MobileLocation, mode: "push" | "replace") {
     // entry (`useHistoryBackDismiss`) must not be carried onto a screen.
     window.history.pushState({ [DEPTH_KEY]: currentDepth() + 1 }, "", href)
   } else {
-    window.history.replaceState({ [DEPTH_KEY]: currentDepth() }, "", href)
+    // The same entry, so its state is kept and only the depth rewritten: a
+    // closed layer's leftover marker on it (`useHistoryBackDismiss`) must
+    // survive, or a back over it would land on the replaced screen's entry
+    // below — a draft since sent, opened afresh.
+    const prev: unknown = window.history.state
+    window.history.replaceState(
+      {
+        ...(prev && typeof prev === "object" ? prev : {}),
+        [DEPTH_KEY]: currentDepth(),
+      },
+      "",
+      href
+    )
   }
   window.dispatchEvent(new Event(NAV_EVENT))
 }
@@ -101,7 +113,11 @@ function restorable(view: MobileView): boolean {
   return view.v === "conv" || view.v === "bot" || view.v === "page"
 }
 
+/** The navigator's moves, without the place. */
+export type MobileNavActions = Omit<MobileNavigator, "location">
+
 const MobileNavigatorContext = createContext<MobileNavigator | null>(null)
+const MobileNavActionsContext = createContext<MobileNavActions | null>(null)
 
 export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
   const search = useSyncExternalStore(subscribe, readSearch, serverSearch)
@@ -176,14 +192,17 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
     [layout]
   )
 
-  const value = useMemo(
-    () => ({ location, push, replace, back, switchTab }),
-    [location, push, replace, back, switchTab]
+  const actions = useMemo(
+    () => ({ push, replace, back, switchTab }),
+    [push, replace, back, switchTab]
   )
+  const value = useMemo(() => ({ location, ...actions }), [location, actions])
   return (
-    <MobileNavigatorContext.Provider value={value}>
-      {children}
-    </MobileNavigatorContext.Provider>
+    <MobileNavActionsContext.Provider value={actions}>
+      <MobileNavigatorContext.Provider value={value}>
+        {children}
+      </MobileNavigatorContext.Provider>
+    </MobileNavActionsContext.Provider>
   )
 }
 
@@ -195,4 +214,37 @@ export function useMobileNavigator(): MobileNavigator {
     )
   }
   return ctx
+}
+
+/**
+ * The navigator's moves alone: the same object across navigations (until the
+ * layout changes), so a tab root kept mounted behind another tab (see
+ * `MobileShell`) does not render again each time the place changes, as it
+ * would through `useMobileNavigator`.
+ */
+export function useMobileNavActions(): MobileNavActions {
+  const ctx = useContext(MobileNavActionsContext)
+  if (!ctx) {
+    throw new Error(
+      "useMobileNavActions must be used within MobileNavigatorProvider"
+    )
+  }
+  return ctx
+}
+
+/**
+ * One thing about the place, read from the address: a component that reads
+ * the place only through this renders again when that thing changes, not on
+ * every navigation. `select` must return a primitive (or a value that is
+ * `Object.is`-equal for the same address) — a fresh object each call would
+ * never settle.
+ */
+export function useMobileLocationSelect<T>(
+  select: (location: MobileLocation) => T
+): T {
+  return useSyncExternalStore(
+    subscribe,
+    () => select(currentLocation()),
+    () => select(parseMobileLocation(serverSearch()))
+  )
 }

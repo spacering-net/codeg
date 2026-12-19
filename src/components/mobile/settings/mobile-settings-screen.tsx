@@ -55,8 +55,11 @@ import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { cn } from "@/lib/utils"
 
 import { useMobileLayout } from "../mobile-layout"
-import type { MobilePageRoute, MobileView } from "../mobile-location"
-import { useMobileNavigator } from "../mobile-navigator"
+import type { MobilePageRoute } from "../mobile-location"
+import {
+  useMobileLocationSelect,
+  useMobileNavActions,
+} from "../mobile-navigator"
 import { MobileTabHeader } from "../mobile-tab-header"
 
 /** Where the phone's settings open: the settings pages, told to lead back
@@ -155,11 +158,18 @@ function Row({
   )
 }
 
-/** The page open beside the list (a wide screen), to mark its row. */
-function useShownPage(): Extract<MobileView, { v: "page" }> | null {
+/** The page open beside the list (a wide screen), to mark its row: its
+ *  route and its extension, each read on its own (a primitive), so the tab
+ *  kept behind another renders again only when they change. */
+function useShownPage(): { route: MobilePageRoute; ext: string | null } | null {
   const compact = useMobileLayout() === "compact"
-  const view = useMobileNavigator().location.view
-  return !compact && view?.v === "page" ? view : null
+  const route = useMobileLocationSelect(({ view }) =>
+    !compact && view?.v === "page" ? view.route : null
+  )
+  const ext = useMobileLocationSelect(({ view }) =>
+    !compact && view?.v === "page" ? view.ext : null
+  )
+  return route === null ? null : { route, ext }
 }
 
 function Tag({ children }: { children: ReactNode }) {
@@ -235,7 +245,7 @@ export function MobileSettingsScreen() {
   const tTokens = useTranslations("TokenUsage")
   const tLimits = useTranslations("UsageLimits")
   const tSettings = useTranslations("SettingsShell")
-  const nav = useMobileNavigator()
+  const { push } = useMobileNavActions()
   const quick = useQuickActions()
   const { updatesCount: harnessUpdates } = useHarnessView()
   const { unseenFailures } = useAutomationsView()
@@ -260,7 +270,7 @@ export function MobileSettingsScreen() {
   )
 
   const page = (route: MobilePageRoute) => () =>
-    nav.push({ v: "page", route, ext: null })
+    push({ v: "page", route, ext: null })
   const shownPage = useShownPage()
   const pageRow = (route: MobilePageRoute) => ({
     onClick: page(route),

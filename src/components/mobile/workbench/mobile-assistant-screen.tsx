@@ -13,7 +13,10 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
 import type { RosterEntry } from "@/lib/types"
 
-import { useMobileNavigator } from "../mobile-navigator"
+import {
+  useMobileLocationSelect,
+  useMobileNavActions,
+} from "../mobile-navigator"
 import { MOBILE_ICON } from "../mobile-metrics"
 import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
 
@@ -26,7 +29,10 @@ import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
  */
 export function MobileAssistantScreen() {
   const t = useTranslations("Mobile")
-  const nav = useMobileNavigator()
+  // The moves alone, and the one thing of the place it marks: kept behind
+  // another tab, it does not render again on every navigation.
+  const { push } = useMobileNavActions()
+  const botShown = useMobileLocationSelect(({ view }) => view?.v === "bot")
   const { snapshot } = usePrimaryAgent()
   const readOnly = snapshot != null && snapshot.status.engine !== "here"
   // A new one opens its conversation (through the route, as the sidebar's).
@@ -34,7 +40,6 @@ export function MobileAssistantScreen() {
   // Kept, hidden, behind another tab: the filter's menu portals to the
   // page's body, where hiding this tab does not reach.
   const hidden = useOverlayHostHidden()
-  const { push } = nav
   const onPick = useCallback(
     (entry?: RosterEntry) =>
       push({
@@ -64,7 +69,7 @@ export function MobileAssistantScreen() {
             readOnly={readOnly}
             dialogs={dialogs.api}
             // Its conversation beside the list (a wide screen): marked in it.
-            active={nav.location.view?.v === "bot"}
+            active={botShown}
             onPick={onPick}
           />
         </div>

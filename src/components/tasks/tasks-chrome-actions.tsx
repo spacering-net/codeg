@@ -27,7 +27,7 @@ export function TasksChromeActions({
   iconClassName,
 }: WorkbenchChromeActionsProps) {
   const t = useTranslations("Tasks")
-  const { tasks, viewMode, setViewMode } = useTasksView()
+  const { tasks, viewMode, setViewMode, viewModePinned } = useTasksView()
   // A single toggle rather than a segmented pair, and it shows the mode it
   // would switch TO: on one button "what happens if I press this" is the only
   // reading that doesn't need a legend.
@@ -37,8 +37,9 @@ export function TasksChromeActions({
   return (
     <>
       {/* Withheld on an empty board, like the page's own toolbar: with no tasks
-          there is nothing to lay out either way. */}
-      {tasks.length > 0 ? (
+          there is nothing to lay out either way. Nor where the layout is
+          pinned (a phone's list). */}
+      {tasks.length > 0 && !viewModePinned ? (
         <Button
           variant="ghost"
           size="icon"

@@ -32,6 +32,8 @@ import {
 } from "@/stores/inbox-store"
 
 import { MobileNavigatorProvider } from "../mobile-navigator"
+import { ConversationsFilterSheet } from "./conversations-filter-sheet"
+import { EMPTY_CONVERSATIONS_FILTER } from "./conversations-model"
 import { ConversationsScreen } from "./conversations-screen"
 
 const M = enMessages.Mobile
@@ -265,5 +267,31 @@ describe("ConversationsScreen", () => {
     )
     expect(screen.getByText("Conversation 10")).toBeTruthy()
     expect(localStorage.getItem("codeg:mobile-conversations-filter")).toBeNull()
+  })
+
+  it("closes the filter on a back, staying on the list", async () => {
+    window.history.replaceState(null, "", "/mobile?tab=conversations")
+    const onOpenChange = vi.fn()
+    const { unmount } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ConversationsFilterSheet
+          open
+          onOpenChange={onOpenChange}
+          filter={EMPTY_CONVERSATIONS_FILTER}
+          onChange={vi.fn()}
+          countOf={() => 0}
+        />
+      </NextIntlClientProvider>
+    )
+    await act(async () => {
+      const popped = new Promise((resolve) =>
+        window.addEventListener("popstate", resolve, { once: true })
+      )
+      window.history.back()
+      await popped
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(window.location.search).toBe("?tab=conversations")
+    unmount()
   })
 })

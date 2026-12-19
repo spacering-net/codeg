@@ -37,7 +37,7 @@ export const MOBILE_TAB_BAR_INSET =
   "calc(3.875rem + max(env(safe-area-inset-bottom), 0.625rem) + 1rem)"
 
 /** The frosted glass both pieces of the bar are made of. */
-export const MOBILE_TAB_GLASS =
+const MOBILE_TAB_GLASS =
   "pointer-events-auto bg-background/60 shadow-[0_8px_26px_rgba(0,0,0,0.12)] ring-1 ring-border/80 backdrop-blur-[14px] backdrop-saturate-[1.8] dark:bg-card/60"
 
 /**
