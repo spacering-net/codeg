@@ -101,7 +101,7 @@ import {
   SidebarTagFilterSubmenu,
 } from "@/components/conversations/sidebar-tag-filter"
 import { SidebarSectionOrderControl } from "./sidebar-section-order-control"
-import { SidebarListToolbar, SidebarListTools } from "./sidebar-list-toolbar"
+import { SidebarListTools } from "./sidebar-list-tools"
 import { cn } from "@/lib/utils"
 import {
   ExtensionSidebarView,
@@ -553,9 +553,8 @@ export function Sidebar() {
           "flex h-10 shrink-0 items-center gap-2 pr-2",
           // Desktop: the header is only the window's top edge beside the fixed
           // left window-chrome overlay (traffic lights, sidebar toggle,
-          // search), so it drops its own left padding and its divider — the
-          // sidebar sits on the bare canvas, where a rule under an empty strip
-          // would only cut the column in two. Mobile (Drawer): the original
+          // search), on the canvas above the sidebar's island, so it drops its
+          // own left padding and its divider. Mobile (Drawer): the original
           // title padding + a full-strength divider — the drawer is unchanged.
           isMobile ? "border-b border-border pl-4" : "pl-0"
         )}
@@ -578,12 +577,25 @@ export function Sidebar() {
         {/* Draggable filler — the header is the window's top edge, so its
             empty space must move the window. */}
         <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-        {/* The drawer has no list toolbar: its header keeps the list tools,
-            beside the title, as it always has. */}
-        {isMobile && <SidebarListTools {...listTools} />}
+        {/* The list tools act on the whole list, so they head it from the
+            header — beside the drawer's title, after the window-chrome
+            reserve on desktop. */}
+        <SidebarListTools {...listTools} />
       </div>
 
-      {/* Fixed actions above the scrollable list. `shrink-0` keeps them pinned —
+      {/* Desktop: everything under the header is the sidebar's island
+          (globals.css `.sidebar-island`), set apart from the window-chrome
+          buttons on the canvas above it. The drawer has no islands, so there
+          it is a plain column — the same element either way, so switching
+          layouts never remounts the list. */}
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          !isMobile && "island-bg relative overflow-hidden rounded-xl"
+        )}
+        data-island={isMobile ? undefined : ""}
+      >
+        {/* Fixed actions above the scrollable list. `shrink-0` keeps them pinned —
           they never scroll with the conversation list. Rows are `rounded-full`
           like the conversation pills, and the icon/text geometry matches the
           folder header: a 0.875rem icon + 0.875rem label at a 0.4375rem gap, with
@@ -591,205 +603,197 @@ export function Sidebar() {
           center on the same 0.875rem rail axis as the folder/conversation icons in
           the list below. Each row is a `group` so its shortcut hint reveals on
           hover / keyboard focus. */}
-      <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pt-1.5">
-        <SidebarNavButton
-          icon={SquarePen}
-          label={t("newChat")}
-          onClick={handleNewConversation}
-          trailing={
-            newConversationShortcutLabel ? (
-              <kbd className={SHORTCUT_BADGE_CLASS}>
-                {newConversationShortcutLabel}
-              </kbd>
-            ) : null
-          }
-        />
-        {/* Search is deliberately NOT a row here: it moved to the fixed top-left
+        <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pt-1.5">
+          <SidebarNavButton
+            icon={SquarePen}
+            label={t("newChat")}
+            onClick={handleNewConversation}
+            trailing={
+              newConversationShortcutLabel ? (
+                <kbd className={SHORTCUT_BADGE_CLASS}>
+                  {newConversationShortcutLabel}
+                </kbd>
+              ) : null
+            }
+          />
+          {/* Search is deliberately NOT a row here: it moved to the fixed top-left
             window chrome (`LeftEdgeChrome`, plus the mobile `FolderTitleBar`),
             which — unlike this sidebar — never unmounts, so the button survives
             a collapse. ⌘K still works from anywhere. */}
-        {/* Each route row can be switched off from the view-options menu's
+          {/* Each route row can be switched off from the view-options menu's
             "Navigation items" group — for a workspace that never uses one of
             them, this block is pure noise above the list. The routes stay
             reachable from the status bar's quick-actions menu either way.
             They all close the mobile Drawer on the way out, like tapping a
             conversation card (handled by the list wrapper below) — otherwise the
             page they just opened stays hidden behind the sidebar. */}
-        {isNavItemVisible(navItems, "automations") && (
-          <SidebarNavButton
-            icon={Zap}
-            label={t("automations")}
-            active={routeId === "automations"}
-            onClick={() => {
-              if (isMobile) toggle()
-              setRoute("automations")
-            }}
-            trailing={
-              unseenFailures > 0 ? (
-                <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-destructive/15 px-1 font-mono text-[0.625rem] font-medium leading-none text-destructive">
-                  {unseenFailures}
-                </span>
-              ) : null
-            }
-          />
-        )}
-        {isNavItemVisible(navItems, "tasks") && (
-          <SidebarNavButton
-            icon={ListTodo}
-            label={t("tasks")}
-            active={routeId === "tasks"}
-            onClick={() => {
-              if (isMobile) toggle()
-              setRoute("tasks")
-            }}
-            trailing={
-              attentionCount > 0 ? (
-                // Attention (not failure): tasks waiting on the user — primary
-                // tint like the shortcut chips, not destructive.
-                <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-primary/10 px-1 font-mono text-[0.625rem] font-medium leading-none text-primary">
-                  {attentionCount}
-                </span>
-              ) : null
-            }
-          />
-        )}
-        {isNavItemVisible(navItems, "forge") && (
-          <SidebarNavButton
-            icon={LayoutTemplate}
-            label={t("forge")}
-            active={routeId === "forge"}
-            onClick={() => {
-              if (isMobile) toggle()
-              setRoute("forge")
-            }}
-          />
-        )}
-        {isNavItemVisible(navItems, "canvas") && (
-          <SidebarNavButton
-            icon={MapIcon}
-            label={t("canvas")}
-            active={routeId === "canvas"}
-            onClick={() => {
-              if (isMobile) toggle()
-              // Coming from elsewhere returns to the canvas that was open;
-              // clicking it again from inside one goes up to the list — the
-              // route's own home, like re-tapping an active tab.
-              if (routeId === "canvas") {
-                useCanvasBoardsStore.getState().closeBoard()
-              }
-              setRoute("canvas")
-            }}
-          />
-        )}
-        {isNavItemVisible(navItems, "harness") && (
-          <SidebarNavButton
-            icon={DraftingCompass}
-            label={t("harness")}
-            hint={t("harnessHint")}
-            active={routeId === "harness"}
-            onClick={() => {
-              if (isMobile) toggle()
-              // Opens on the section the page was last on: which one that is
-              // lives in HarnessViewProvider, not in the route.
-              setRoute("harness")
-            }}
-            trailing={
-              harnessUpdates > 0 ? (
-                // Updates waiting (not a failure): the To-dos chip's primary
-                // tint.
-                <HarnessUpdatesBadge
-                  count={harnessUpdates}
-                  className="ml-auto"
-                />
-              ) : null
-            }
-          />
-        )}
-        {/* Extension pages, after the built-in routes, one per extension by
-            id. The icon is the panel's own (a packaged image or a lucide
-            name), in the glyph's slot; the extension name follows the
-            title in grey unless the two are the same. */}
-        <ExtensionSidebarNavRows
-          visibility={navItems}
-          renderRow={({ row, active, onOpen }) => (
+          {isNavItemVisible(navItems, "automations") && (
             <SidebarNavButton
-              icon={Puzzle}
-              leading={
-                <ExtensionIcon
-                  icon={row.icon}
-                  extension={row.extension}
-                  fallback={Puzzle}
-                  className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
-                />
-              }
-              label={row.title}
-              hint={row.hint ?? undefined}
-              active={active}
-              onClick={onOpen}
+              icon={Zap}
+              label={t("automations")}
+              active={routeId === "automations"}
+              onClick={() => {
+                if (isMobile) toggle()
+                setRoute("automations")
+              }}
               trailing={
-                row.badge ? (
-                  <ExtensionNavBadge
-                    count={row.badge.count}
-                    tone={row.badge.tone}
+                unseenFailures > 0 ? (
+                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-destructive/15 px-1 font-mono text-[0.625rem] font-medium leading-none text-destructive">
+                    {unseenFailures}
+                  </span>
+                ) : null
+              }
+            />
+          )}
+          {isNavItemVisible(navItems, "tasks") && (
+            <SidebarNavButton
+              icon={ListTodo}
+              label={t("tasks")}
+              active={routeId === "tasks"}
+              onClick={() => {
+                if (isMobile) toggle()
+                setRoute("tasks")
+              }}
+              trailing={
+                attentionCount > 0 ? (
+                  // Attention (not failure): tasks waiting on the user — primary
+                  // tint like the shortcut chips, not destructive.
+                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-primary/10 px-1 font-mono text-[0.625rem] font-medium leading-none text-primary">
+                    {attentionCount}
+                  </span>
+                ) : null
+              }
+            />
+          )}
+          {isNavItemVisible(navItems, "forge") && (
+            <SidebarNavButton
+              icon={LayoutTemplate}
+              label={t("forge")}
+              active={routeId === "forge"}
+              onClick={() => {
+                if (isMobile) toggle()
+                setRoute("forge")
+              }}
+            />
+          )}
+          {isNavItemVisible(navItems, "canvas") && (
+            <SidebarNavButton
+              icon={MapIcon}
+              label={t("canvas")}
+              active={routeId === "canvas"}
+              onClick={() => {
+                if (isMobile) toggle()
+                // Coming from elsewhere returns to the canvas that was open;
+                // clicking it again from inside one goes up to the list — the
+                // route's own home, like re-tapping an active tab.
+                if (routeId === "canvas") {
+                  useCanvasBoardsStore.getState().closeBoard()
+                }
+                setRoute("canvas")
+              }}
+            />
+          )}
+          {isNavItemVisible(navItems, "harness") && (
+            <SidebarNavButton
+              icon={DraftingCompass}
+              label={t("harness")}
+              hint={t("harnessHint")}
+              active={routeId === "harness"}
+              onClick={() => {
+                if (isMobile) toggle()
+                // Opens on the section the page was last on: which one that is
+                // lives in HarnessViewProvider, not in the route.
+                setRoute("harness")
+              }}
+              trailing={
+                harnessUpdates > 0 ? (
+                  // Updates waiting (not a failure): the To-dos chip's primary
+                  // tint.
+                  <HarnessUpdatesBadge
+                    count={harnessUpdates}
                     className="ml-auto"
                   />
                 ) : null
               }
             />
           )}
-        />
-      </div>
-
-      {/* Desktop: the whole-list tools, between the nav rows and the list —
-          outside the list, so they head it whichever section is first. The
-          drawer keeps them in its header instead (above). */}
-      {!isMobile && <SidebarListToolbar {...listTools} className="mt-1.5" />}
-
-      {/* On mobile, clicking a conversation card auto-closes the Drawer */}
-      <div
-        className={cn(
-          "flex flex-col flex-1 min-h-0 overflow-hidden",
-          // The toolbar above already spaces the list from the nav rows.
-          isMobile ? "pt-1.5" : "pt-0.5"
-        )}
-        onClick={
-          isMobile
-            ? (e) => {
-                const target = e.target as HTMLElement
-                // A conversation card, or an assistant on its group's row
-                // (`data-pa-roster-bot`, its set-up row too).
-                if (
-                  target.closest(
-                    "[data-conversation-id], [data-pa-roster-bot], [data-pa-roster-setup]"
-                  )
-                ) {
-                  toggle()
+          {/* Extension pages, after the built-in routes, one per extension by
+            id. The icon is the panel's own (a packaged image or a lucide
+            name), in the glyph's slot; the extension name follows the
+            title in grey unless the two are the same. */}
+          <ExtensionSidebarNavRows
+            visibility={navItems}
+            renderRow={({ row, active, onOpen }) => (
+              <SidebarNavButton
+                icon={Puzzle}
+                leading={
+                  <ExtensionIcon
+                    icon={row.icon}
+                    extension={row.extension}
+                    fallback={Puzzle}
+                    className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
+                  />
                 }
-              }
-            : undefined
-        }
-      >
-        {/* An extension's sidebar view takes the list's place (plan §8.5).
+                label={row.title}
+                hint={row.hint ?? undefined}
+                active={active}
+                onClick={onOpen}
+                trailing={
+                  row.badge ? (
+                    <ExtensionNavBadge
+                      count={row.badge.count}
+                      tone={row.badge.tone}
+                      className="ml-auto"
+                    />
+                  ) : null
+                }
+              />
+            )}
+          />
+        </div>
+
+        {/* On mobile, clicking a conversation card auto-closes the Drawer */}
+        <div
+          className="flex flex-col flex-1 min-h-0 overflow-hidden pt-1.5"
+          onClick={
+            isMobile
+              ? (e) => {
+                  const target = e.target as HTMLElement
+                  // A conversation card, or an assistant on its group's row
+                  // (`data-pa-roster-bot`, its set-up row too).
+                  if (
+                    target.closest(
+                      "[data-conversation-id], [data-pa-roster-bot], [data-pa-roster-setup]"
+                    )
+                  ) {
+                    toggle()
+                  }
+                }
+              : undefined
+          }
+        >
+          {/* An extension's sidebar view takes the list's place (plan §8.5).
             The list stays mounted, hidden by itself while the view shows,
             so its scroll, expansion and `listRef` survive the switch. */}
-        {activeExtensionView ? (
-          <ExtensionSidebarView panelKey={activeExtensionView} />
-        ) : (
-          <SidebarTagFilterBar
-            filter={tagFilter}
-            onChange={handleSetTagFilter}
+          {activeExtensionView ? (
+            <ExtensionSidebarView panelKey={activeExtensionView} />
+          ) : (
+            <SidebarTagFilterBar
+              filter={tagFilter}
+              onChange={handleSetTagFilter}
+            />
+          )}
+          <SidebarConversationList
+            ref={listRef}
+            showCompleted={showCompleted}
+            showAssistant={showAssistant}
+            showWorktrees={showWorktrees}
+            showRecent={showRecent}
+            sortMode={sortMode}
+            sectionOrder={sectionOrder}
+            tagFilter={tagFilter}
           />
-        )}
-        <SidebarConversationList
-          ref={listRef}
-          showCompleted={showCompleted}
-          showAssistant={showAssistant}
-          showWorktrees={showWorktrees}
-          showRecent={showRecent}
-          sortMode={sortMode}
-          sectionOrder={sectionOrder}
-          tagFilter={tagFilter}
-        />
+        </div>
       </div>
     </aside>
   )

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
@@ -6,9 +6,9 @@ import { describe, expect, it, vi } from "vitest"
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import enMessages from "@/i18n/messages/en.json"
-import { SidebarListToolbar } from "./sidebar-list-toolbar"
+import { SidebarListTools } from "./sidebar-list-tools"
 
-/** The toolbar with its menu state held the way the sidebar holds it. */
+/** The tools with their menu state held the way the sidebar holds it. */
 function Host({
   allExpanded,
   onLocate,
@@ -20,7 +20,7 @@ function Host({
 }) {
   const [open, setOpen] = useState(false)
   return (
-    <SidebarListToolbar
+    <SidebarListTools
       onLocate={onLocate}
       allExpanded={allExpanded}
       onToggleExpandAll={onToggleExpandAll}
@@ -31,7 +31,7 @@ function Host({
   )
 }
 
-function renderToolbar({
+function renderTools({
   allExpanded = true,
   onLocate = vi.fn(),
   onToggleExpandAll = vi.fn(),
@@ -47,20 +47,11 @@ function renderToolbar({
   )
 }
 
-describe("SidebarListToolbar", () => {
-  it("is a hairline followed by the three list tools", () => {
-    const { container } = renderToolbar()
-    const toolbar = container.querySelector<HTMLElement>(
-      "[data-sidebar-list-toolbar]"
-    )!
-    const [rule, tools] = Array.from(toolbar.children)
-    // The rule is decoration only: hidden from assistive tech, no content.
-    expect(rule).toHaveAttribute("aria-hidden")
-    expect(rule.textContent).toBe("")
+describe("SidebarListTools", () => {
+  it("is the three list tools, in order", () => {
+    renderTools()
     expect(
-      within(tools as HTMLElement)
-        .getAllByRole("button")
-        .map((b) => b.getAttribute("aria-label"))
+      screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))
     ).toEqual([
       "Locate Active Conversation",
       "Collapse All Groups",
@@ -71,7 +62,7 @@ describe("SidebarListToolbar", () => {
   it("runs locate and expand / collapse on click", async () => {
     const onLocate = vi.fn()
     const onToggleExpandAll = vi.fn()
-    renderToolbar({ onLocate, onToggleExpandAll })
+    renderTools({ onLocate, onToggleExpandAll })
 
     await userEvent.click(
       screen.getByRole("button", { name: "Locate Active Conversation" })
@@ -84,7 +75,7 @@ describe("SidebarListToolbar", () => {
   })
 
   it("offers to expand once the sections are collapsed", () => {
-    renderToolbar({ allExpanded: false })
+    renderTools({ allExpanded: false })
     expect(
       screen.getByRole("button", { name: "Expand All Groups" })
     ).toBeTruthy()
@@ -94,7 +85,7 @@ describe("SidebarListToolbar", () => {
   })
 
   it("opens the view-options menu with the rows it is given", async () => {
-    renderToolbar()
+    renderTools()
     expect(screen.queryByRole("menuitem", { name: "Sort rows" })).toBeNull()
     await userEvent.click(screen.getByRole("button", { name: "View options" }))
     expect(screen.getByRole("menuitem", { name: "Sort rows" })).toBeTruthy()

@@ -3939,7 +3939,7 @@ export function ConversationDetailPanel() {
           <div
             className={cn(
               "flex h-10 shrink-0 items-stretch",
-              !islands && "bg-muted ws-transparent-bg"
+              islands ? "island-strip" : "bg-muted ws-transparent-bg"
             )}
           >
             {touchesLeft && <SplitStripCornerReserve side="left" />}
@@ -3953,6 +3953,9 @@ export function ConversationDetailPanel() {
               "shrink-0",
               islands && "island-bg relative overflow-hidden rounded-t-xl"
             )}
+            // The island's top half: its outline stops at the bottom edge
+            // (globals.css `[data-island-part]`).
+            data-island-part={islands ? "top" : undefined}
             // Clicking a non-focused group's title bar focuses that group
             // (same gesture as clicking its content) — capture phase so the
             // header's own controls still receive the event afterwards.
@@ -3981,6 +3984,7 @@ export function ConversationDetailPanel() {
             islands && (selTab ? "rounded-b-xl" : "rounded-xl")
           )}
           data-island={islands ? "" : undefined}
+          data-island-part={islands && selTab ? "bottom" : undefined}
         >
           <TileScrollContainer canTile={canTileG}>
             <div

@@ -825,25 +825,12 @@ describe("Sidebar — List tools placement", () => {
     mockState.isMobile = false
   })
 
-  it("sits between the nav rows and the list on desktop, not in the header", () => {
+  it("sits in the header on desktop, after the window-chrome reserve", () => {
     const { container } = renderSidebar()
-    const toolbar = container.querySelector<HTMLElement>(
-      "[data-sidebar-list-toolbar]"
-    )
-    expect(toolbar).not.toBeNull()
+    const header = headerOf(container)
     for (const name of TOOL_NAMES) {
-      expect(within(toolbar!).getByRole("button", { name })).toBeTruthy()
+      expect(within(header).getByRole("button", { name })).toBeTruthy()
     }
-
-    // After the last nav row, so it heads the list whatever section is first.
-    const lastNavRow = screen.getByRole("button", { name: /^Harness/ })
-    expect(
-      lastNavRow.compareDocumentPosition(toolbar!) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
-
-    // The header keeps only the window-chrome reserve and drag region.
-    expect(within(headerOf(container)).queryAllByRole("button")).toEqual([])
   })
 
   it("locates the active conversation in the list", async () => {
@@ -854,10 +841,9 @@ describe("Sidebar — List tools placement", () => {
     expect(spies.scrollToActive).toHaveBeenCalledTimes(1)
   })
 
-  it("stays in the drawer's header on narrow screens, with no toolbar", () => {
+  it("sits in the drawer's header on narrow screens, beside the title", () => {
     mockState.isMobile = true
     const { container } = renderSidebar()
-    expect(container.querySelector("[data-sidebar-list-toolbar]")).toBeNull()
 
     const header = headerOf(container)
     expect(within(header).getByText("Conversations")).toBeTruthy()

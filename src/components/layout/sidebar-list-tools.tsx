@@ -14,7 +14,6 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { cn } from "@/lib/utils"
 
 export interface SidebarListToolsProps {
   /** Scroll the list to the conversation on screen. */
@@ -34,8 +33,8 @@ export interface SidebarListToolsProps {
 /**
  * The three tools that act on the whole conversation list rather than on one
  * section: locate the open conversation, expand / collapse every section, and
- * the view-options menu. Both homes render this one cluster — the desktop
- * list toolbar and the narrow drawer's header — so the two cannot drift.
+ * the view-options menu. The sidebar's header hosts it, on desktop and in the
+ * narrow drawer alike.
  */
 export function SidebarListTools({
   onLocate,
@@ -112,35 +111,6 @@ export function SidebarListTools({
           {viewOptions}
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
-  )
-}
-
-/**
- * The desktop sidebar's list toolbar: a hairline that runs to the list tools at
- * its end, between the fixed nav rows and the list. It sits outside the list,
- * so it heads the list whichever section comes first — the tools act on every
- * section, not on the top one.
- */
-export function SidebarListToolbar({
-  className,
-  ...tools
-}: SidebarListToolsProps & { className?: string }) {
-  return (
-    <div
-      data-sidebar-list-toolbar=""
-      // Left: the hairline starts where the section labels do. Right: the
-      // glyphs end on the same line as the section headers' action glyphs.
-      className={cn(
-        "flex h-[1.875rem] shrink-0 items-center pr-[0.4375rem] pl-[0.875rem]",
-        className
-      )}
-    >
-      <span
-        aria-hidden
-        className="mr-1.5 h-0 min-w-0 flex-1 border-t border-foreground/10 ws-chrome-border"
-      />
-      <SidebarListTools {...tools} />
     </div>
   )
 }

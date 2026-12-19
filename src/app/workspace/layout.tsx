@@ -13,6 +13,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
 } from "react"
 import type { ImperativePanelGroupHandle } from "react-resizable-panels"
 import { FolderTitleBar } from "@/components/layout/folder-title-bar"
@@ -397,7 +398,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                   corner reserves themselves (see SplitStripCornerReserve in
                   conversation-detail-panel). */}
                 {!isConvSplit && (
-                  <div className="flex h-10 shrink-0 items-stretch">
+                  <div className="flex h-10 shrink-0 items-stretch island-strip">
                     <ChromeReserve width={leftCornerWidth} />
                     <div className="flex min-w-0 flex-1 items-stretch">
                       {showConvStrip ? (
@@ -519,7 +520,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                     render branch. Like the conversation column: the strip is
                     the canvas, the header and the file below it one island,
                     which the active tab runs into. */}
-                <div className="flex h-10 shrink-0 items-stretch">
+                <div className="flex h-10 shrink-0 items-stretch island-strip">
                   {fileHoldsLeft && <ChromeReserve width={leftCornerWidth} />}
                   <div className="flex min-w-0 flex-1 items-stretch">
                     <FileWorkspaceTabBar />
@@ -1258,10 +1259,10 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
             minSize={sidebarOpen ? sidebarSizeRange.minSize : 0}
             maxSize={sidebarOpen ? sidebarSizeRange.maxSize : 0}
           >
-            {/* The sidebar is not an island: it sits on the canvas, and
-                `sidebar-on-canvas` (globals.css) points its sidebar colors at
-                the canvas ones. */}
-            <div className="sidebar-on-canvas h-full min-h-0 overflow-hidden">
+            {/* The sidebar draws its own island under the window-chrome row
+                (sidebar.tsx); `sidebar-island` (globals.css) points its
+                sidebar colors at the island ones. */}
+            <div className="sidebar-island h-full min-h-0 overflow-hidden">
               {sidebarElement}
             </div>
           </ResizablePanel>
@@ -1371,20 +1372,38 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
         // (drawer) layout keeps the plain background.
         isMobile ? "bg-background" : "bg-canvas"
       )}
+      style={
+        showBackground
+          ? ({
+              "--ws-image": `url("${workspaceBgImageUrl}")`,
+              "--ws-image-size": fillStyle.size,
+              "--ws-image-repeat": fillStyle.repeat,
+              "--ws-image-blur": `${workspaceBgImageBlur}px`,
+              "--ws-image-base": "var(--canvas)",
+              "--ws-veil": `color-mix(in oklch, var(--background) ${Math.round(
+                workspaceBgMaskOpacity * 100
+              )}%, transparent)`,
+            } as CSSProperties)
+          : undefined
+      }
     >
       {/* 用户背景图片：铺在整个工作区底层。根 div 是 fixed，已建立层叠上下文，故
-          -z-10 绘于自身底色之上、所有流内容之下。遮罩是面纱（明暗自适配），保证
-          内容可读：桌面朝底色 --canvas（侧栏、标签条、状态栏就画在它上面，岛的
-          半透明白再叠在它上面，所以不论遮罩多少，岛都比底色亮一档，和没开背景图
-          时一个层次）；窄屏抽屉布局没有岛，照旧朝 --background。岛和其它表面的
-          半透明由 globals.css 的 [data-workspace-bg] 规则处理，不在此。 */}
+          -z-10 绘于自身底色之上、所有流内容之下。遮罩是面纱（明暗自适配），保证内容
+          可读。
+          桌面的岛是内容区：透出朝 --background 的面纱下清晰的背景图；岛以外的底色
+          （窗口顶条、标签条、状态栏、岛之间的缝）是面板：面纱朝 --canvas，再盖一层跟随
+          「面板不透明度」的底色加磨砂——两边的面纱各朝各的底色，所以不论滑块怎么拉，
+          岛都比底色亮一档，和没开背景图时一个层次。面板层铺满整个窗口，岛在自己的
+          ::before 衬底上按窗口坐标（fixed）重画同一张图和岛的面纱，把它盖掉——所以根上
+          要把图、铺法、模糊、岛的面纱交给 CSS 变量（globals.css `.island-bg::before`）。
+          窄屏抽屉布局没有岛：面纱朝 --background，没有面板层。 */}
       {showBackground && (
         <>
           <div
             aria-hidden
             className="pointer-events-none absolute inset-0 -z-10 bg-center"
             style={{
-              backgroundImage: `url("${workspaceBgImageUrl}")`,
+              backgroundImage: "var(--ws-image)",
               backgroundSize: fillStyle.size,
               backgroundRepeat: fillStyle.repeat,
               filter: workspaceBgImageBlur
@@ -1396,11 +1415,19 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
             aria-hidden
             className="pointer-events-none absolute inset-0 -z-10"
             style={{
-              backgroundColor: `color-mix(in oklch, var(${
-                isMobile ? "--background" : "--canvas"
-              }) ${Math.round(workspaceBgMaskOpacity * 100)}%, transparent)`,
+              backgroundColor: isMobile
+                ? "var(--ws-veil)"
+                : `color-mix(in oklch, var(--canvas) ${Math.round(
+                    workspaceBgMaskOpacity * 100
+                  )}%, transparent)`,
             }}
           />
+          {!isMobile && (
+            <div
+              aria-hidden
+              className="ws-canvas-panel pointer-events-none absolute inset-0 -z-10"
+            />
+          )}
         </>
       )}
       {/* Global shortcuts + the search / remote-directory dialogs (formerly
