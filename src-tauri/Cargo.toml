@@ -486,11 +486,13 @@ junction = "1"
 # snapshots, find, history, the sign-in identity, the subframe fence, and the
 # workspace window's own resize hook — see `shim::windows::hold_resize_hook`,
 # which is why `Win32_UI_Shell` carries window subclassing here as well as the
-# stream helper).
+# stream helper), and a tab's rounded corners — a window region and the DPI it
+# is scaled by, see `shim::windows::round_corners` (`Win32_Graphics_Gdi`,
+# `Win32_UI_HiDpi`; wry turns both on already).
 # Versions track the ones wry 0.57 uses so the types line up with the handles
 # wry hands out — a second copy of either crate would make them distinct types.
 webview2-com = { version = "0.39", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Built-in browser Linux shim (isolated world, world-scoped eval, snapshots,

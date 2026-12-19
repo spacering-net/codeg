@@ -64,7 +64,12 @@ use webview2_com::{
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn,
+    RGN_ERROR, RGN_OR,
+};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass, SHCreateMemStream,
 };
@@ -76,6 +81,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::super::agent::PointerButton;
 use super::super::channel::MessageSink;
 use super::super::console;
+use super::super::corners::{self, Rounding};
 use super::super::hooks::LoadFailure;
 use super::super::profile;
 use super::super::surface::{PointerFailure, PointerGesture};
@@ -1679,6 +1685,80 @@ fn classify_web_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<BrowserEr
         return Some(BrowserErrorKind::Tls);
     }
     Some(BrowserErrorKind::Failed)
+}
+
+/// Round the surface's corners named by `rounding` (`None` = square them all)
+/// with a window region on the window wry hosts the engine in — the
+/// controller's parent, which is also what wry moves and sizes for a tab's
+/// bounds. The engine's own window is a child of it, and a child is clipped to
+/// its parent's region.
+///
+/// A region is in the window's device pixels and is sized to it, so this runs
+/// after every move (`surface_child::set_webview_bounds`): the size is read
+/// back from the window rather than recomputed, and the radius is scaled by the
+/// window's DPI — the bounds and the radius arrive in logical pixels.
+pub fn round_corners(webview: &wry::WebView, rounding: Option<Rounding>) {
+    let controller = WebViewExtWindows::controller(webview);
+    let mut host = HWND::default();
+    // SAFETY: main thread, live controller.
+    if unsafe { controller.ParentWindow(&mut host) }.is_err() || host.is_invalid() {
+        return;
+    }
+    let mut client = RECT::default();
+    // SAFETY: main thread; `host` is wry's window, alive with the webview.
+    if unsafe { GetClientRect(host, &mut client) }.is_err() {
+        return;
+    }
+    // SAFETY: as above. 0 = the call failed; read as 96 DPI (scale 1).
+    let dpi = unsafe { GetDpiForWindow(host) };
+    let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
+    let plan = corners::region_plan(
+        rounding,
+        client.right - client.left,
+        client.bottom - client.top,
+        scale,
+    );
+    // SAFETY: GDI regions created and combined here and handed to the window,
+    // which owns one once `SetWindowRgn` takes it (it must not be deleted
+    // after that); every region the window did not take is deleted here.
+    unsafe {
+        let Some(plan) = plan else {
+            // No region: the whole window. Only when it has one, so a square
+            // tab (most of them) is not repainted on every move; nothing to
+            // free — the window deletes the region it had.
+            let mut had = RECT::default();
+            if GetWindowRgnBox(host, &mut had) != RGN_ERROR {
+                let _ = SetWindowRgn(host, None, true);
+            }
+            return;
+        };
+        // `CreateRoundRectRgn` leaves out its right and bottom edges, so the
+        // full window needs one past each.
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            plan.width + 1,
+            plan.height + 1,
+            plan.diameter,
+            plan.diameter,
+        );
+        if region.is_invalid() {
+            return;
+        }
+        for [left, top, right, bottom] in plan.square_patches {
+            let patch = CreateRectRgn(left, top, right, bottom);
+            if patch.is_invalid() {
+                continue;
+            }
+            if CombineRgn(Some(region), Some(region), Some(patch), RGN_OR) == RGN_ERROR {
+                tracing::debug!("[browser] a square corner was not patched back");
+            }
+            let _ = DeleteObject(patch.into());
+        }
+        if SetWindowRgn(host, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
 }
 
 /// Subclass id of the hook below. A subclass is named by (procedure, id) and

@@ -681,6 +681,65 @@ describe("BrowserSurfaceHost", () => {
     )
   })
 
+  // An island clips its DOM to its rounded corners, but no CSS reaches a
+  // native view: the corners the placeholder shares with its island go out
+  // with the bounds, and the backend rounds the page to match.
+  it("sends the island corners the page fills, and sends them again when the radius changes", async () => {
+    const radius = { current: "14px" }
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
+      el instanceof HTMLElement && el.hasAttribute("data-island")
+        ? ({
+            // A header above the page: only the bottom corners are rounded
+            // where the page is.
+            borderTopLeftRadius: "0px",
+            borderTopRightRadius: "0px",
+            borderBottomRightRadius: radius.current,
+            borderBottomLeftRadius: radius.current,
+            borderLeftWidth: "0px",
+            borderTopWidth: "0px",
+            borderRightWidth: "0px",
+            borderBottomWidth: "0px",
+          } as CSSStyleDeclaration)
+        : real(el, pseudo)
+    )
+    api.browserOpenTab.mockImplementation(() =>
+      Promise.resolve(state("round1"))
+    )
+    render(
+      <div data-island="">
+        <BrowserSurfaceHost tab={tab("round1")} />
+      </div>
+    )
+    await flush()
+    expect(api.browserOpenTab.mock.calls[0][0].bounds).toEqual({
+      x: 100,
+      y: 50,
+      width: 800,
+      height: 600,
+      radii: { topLeft: 0, topRight: 0, bottomRight: 14, bottomLeft: 14 },
+    })
+
+    // The radius set under Appearance changes: nothing moves or resizes —
+    // only the root element's style does — and the corners follow at once.
+    api.browserSetBounds.mockClear()
+    radius.current = "20px"
+    act(() => document.documentElement.style.setProperty("--radius", "1rem"))
+    await flushPaint()
+    expect(api.browserSetBounds).toHaveBeenLastCalledWith(
+      "round1",
+      {
+        x: 100,
+        y: 50,
+        width: 800,
+        height: 600,
+        radii: { topLeft: 0, topRight: 0, bottomRight: 20, bottomLeft: 20 },
+      },
+      null
+    )
+    document.documentElement.style.removeProperty("--radius")
+  })
+
   // An owned window is sized to the device instead (`BrowserTabView`): it is
   // never zoomed, so no zoom goes out for one.
   it("pushes no bounds or zoom for an owned window", async () => {

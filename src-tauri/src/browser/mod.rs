@@ -29,6 +29,7 @@
 //! - `registry`   — tab id → surface + last known state
 //! - `surface`    — the enum over the concrete surfaces and their common ops
 //! - `surface_child` / `surface_window` — the concrete builders
+//! - `corners`    — an embedded surface's share of its panel's rounded corners
 //! - `channel`    — page → host messages from the isolated-world helper
 //! - `confirm`    — the one question `browser_eval` puts to a person, and the
 //!   quiet period a refusal buys
@@ -69,6 +70,12 @@ pub mod blank_page;
 pub mod channel;
 #[cfg(feature = "tauri-runtime")]
 pub mod confirm;
+#[cfg(all(
+    feature = "browser-child",
+    feature = "tauri-runtime",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+pub mod corners;
 #[cfg(feature = "tauri-runtime")]
 pub mod doc_guest;
 #[cfg(feature = "tauri-runtime")]

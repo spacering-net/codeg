@@ -306,7 +306,13 @@ impl ProbePage {
     ) -> Result<Self, String> {
         let probe_id = format!("egress-probe-{key}");
         let label = crate::browser::tab_label(&probe_id);
-        let bounds = crate::browser::types::Bounds { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+        let bounds = crate::browser::types::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            ..Default::default()
+        };
         let handle = crate::browser::surface_child::create(app, owner, &probe_id, &label, bounds, true, false, profile_id)
             .map_err(|e| e.to_string())?;
         // Owned from here: a failed load still closes the webview.

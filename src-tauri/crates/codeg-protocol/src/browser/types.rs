@@ -47,6 +47,23 @@ pub struct Bounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The corners of the panel the surface fills that are rounded where the
+    /// surface reaches them. CSS clips the page's DOM placeholder to them, but
+    /// not a native view painted over it, so the surface rounds (or, where the
+    /// platform cannot, steps clear of) those corners itself. Square when left
+    /// out.
+    #[serde(default)]
+    pub radii: CornerRadii,
+}
+
+/// Per-corner radii, in the same logical pixels as [`Bounds`]. 0 = square.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CornerRadii {
+    pub top_left: f64,
+    pub top_right: f64,
+    pub bottom_right: f64,
+    pub bottom_left: f64,
 }
 
 /// A page's viewport, in CSS pixels: the device a tab emulates (see
@@ -417,6 +434,22 @@ mod tests {
         let bounds: Bounds =
             serde_json::from_str(r#"{"x":1,"y":2.5,"width":300,"height":200}"#).unwrap();
         assert_eq!(bounds.y, 2.5);
+        // Square unless the frontend says otherwise.
+        assert_eq!(bounds.radii, CornerRadii::default());
+        let rounded: Bounds = serde_json::from_str(
+            r#"{"x":0,"y":0,"width":300,"height":200,
+                "radii":{"topLeft":0,"topRight":0,"bottomRight":14,"bottomLeft":14}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rounded.radii,
+            CornerRadii {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_right: 14.0,
+                bottom_left: 14.0,
+            }
+        );
         let viewport: ViewportSize = serde_json::from_str(r#"{"width":390,"height":844}"#).unwrap();
         assert_eq!(
             viewport,
