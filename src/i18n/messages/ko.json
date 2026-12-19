@@ -184,6 +184,14 @@
       "sectionDescription": "새 대화 페이지에서 입력창 위에 표시되는 '코드 개발 / 일상 업무' 바로가기 카드입니다.",
       "showQuickActions": "새 대화 페이지에 표시"
     },
+    "islandGap": {
+      "sectionTitle": "아일랜드 간격",
+      "sectionDescription": "작업 공간에서 대화, 파일, 터미널 등 패널 사이의 간격입니다.",
+      "options": {
+        "compact": "촘촘하게",
+        "roomy": "여유 있게"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "채팅 애니메이션",
       "sectionDescription": "대화 영역의 접기/펼치기, 도구 호출, 작업 상태 등의 애니메이션과 부드러운 스크롤을 제어합니다. 끄면 즉시 갱신됩니다. 스피너는 계속 회전합니다.",

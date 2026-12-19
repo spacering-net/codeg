@@ -184,6 +184,14 @@
       "sectionDescription": "Las tarjetas de acceso rápido «Desarrollo de código / Ofimática» que se muestran sobre el editor en la página de nueva conversación.",
       "showQuickActions": "Mostrar en la página de nueva conversación"
     },
+    "islandGap": {
+      "sectionTitle": "Espaciado entre islas",
+      "sectionDescription": "El espacio entre los paneles del espacio de trabajo, como las conversaciones, los archivos y el terminal.",
+      "options": {
+        "compact": "Compacto",
+        "roomy": "Amplio"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "Animaciones del chat",
       "sectionDescription": "Animaciones de plegado/desplegado, llamadas a herramientas y estado de trabajo en el área de conversación, además del desplazamiento suave. Desactívalas para actualizaciones inmediatas. Los indicadores de carga siguen girando.",

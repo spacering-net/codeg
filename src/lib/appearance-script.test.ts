@@ -8,6 +8,7 @@ import {
   STORAGE_KEY_CUSTOM_STYLE_SUSPENDED,
   STORAGE_KEY_CUSTOM_THEME,
   STORAGE_KEY_CUSTOM_THEME_ENABLED,
+  STORAGE_KEY_ISLAND_GAP,
   STORAGE_KEY_THEME_COLOR,
   STORAGE_KEY_ZOOM_LEVEL,
 } from "./appearance-script"
@@ -35,6 +36,7 @@ function resetDocument() {
   root.removeAttribute("data-theme")
   root.removeAttribute("data-workspace-bg")
   root.removeAttribute("data-chat-animations")
+  root.removeAttribute("data-island-gap")
   root.classList.remove("dark")
   document.getElementById(CUSTOM_CSS_ELEMENT_ID)?.remove()
   document
@@ -332,6 +334,25 @@ describe("APPEARANCE_INIT_SCRIPT — chat area", () => {
       localStorage.setItem(STORAGE_KEY_CHAT_CONTENT_WIDTH, raw)
       runInitScript()
       expect(chatWidth()).toBe("")
+    }
+  )
+})
+
+describe("APPEARANCE_INIT_SCRIPT — island gap", () => {
+  const gap = () => document.documentElement.getAttribute("data-island-gap")
+
+  it("marks <html> for a stored roomy gap", () => {
+    localStorage.setItem(STORAGE_KEY_ISLAND_GAP, "roomy")
+    runInitScript()
+    expect(gap()).toBe("roomy")
+  })
+
+  it.each([null, "compact", "", "wide", "ROOMY"])(
+    "leaves the compact default for a stored %j",
+    (raw) => {
+      if (raw !== null) localStorage.setItem(STORAGE_KEY_ISLAND_GAP, raw)
+      runInitScript()
+      expect(gap()).toBeNull()
     }
   )
 })

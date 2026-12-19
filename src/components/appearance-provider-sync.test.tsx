@@ -22,11 +22,12 @@ import { useAppearance } from "@/hooks/use-appearance"
 import { STORAGE_KEY_UI_FONT_STACK } from "@/lib/appearance-script"
 
 function WidthProbe() {
-  const { setChatContentWidth, setThemeColor } = useAppearance()
+  const { setChatContentWidth, setThemeColor, setIslandGap } = useAppearance()
   return (
     <>
       <button onClick={() => setChatContentWidth(900)}>width</button>
       <button onClick={() => setThemeColor("red")}>color</button>
+      <button onClick={() => setIslandGap("roomy")}>gap</button>
     </>
   )
 }
@@ -61,6 +62,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   document.documentElement.removeAttribute("style")
+  document.documentElement.removeAttribute("data-island-gap")
 })
 
 describe("appearance mirroring for config sync", () => {
@@ -97,5 +99,15 @@ describe("appearance mirroring for config sync", () => {
     expect(mirrored()[1]).toEqual(
       expect.objectContaining({ "codeg-theme-color": "red" })
     )
+  })
+
+  it("mirrors the island gap", async () => {
+    renderProvider()
+    await settle()
+    fireEvent.click(screen.getByText("gap"))
+    await settle()
+    expect(mirrored()).toEqual([
+      expect.objectContaining({ "codeg-island-gap": "roomy" }),
+    ])
   })
 })

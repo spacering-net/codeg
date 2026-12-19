@@ -59,6 +59,7 @@ import { PetManagerSection } from "./pet-manager-section"
 import { FontSettingsSection } from "./font-settings-section"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { WorkspaceBackgroundSection } from "./workspace-background-section"
+import { IslandGapSection } from "./island-gap-section"
 import { CustomStyleSection } from "./custom-style-section"
 import { ChatHtmlSettingsSection } from "./chat-html-settings"
 
@@ -454,6 +455,10 @@ export function AppearanceSettings() {
 
         {/* ===== Terminal colors (extensions only) ===== */}
         <TerminalColorsSection />
+
+        {/* ===== Island gap ===== */}
+        {/* Not on the phone, whose workspace has no islands side by side. */}
+        {mobileUi ? null : <IslandGapSection />}
 
         {/* ===== Workspace background ===== */}
         <WorkspaceBackgroundSection />

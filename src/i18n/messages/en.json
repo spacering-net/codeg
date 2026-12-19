@@ -184,6 +184,14 @@
       "sectionDescription": "The Code Development / Office Work shortcut cards shown above the composer on the new conversation page.",
       "showQuickActions": "Show on the new conversation page"
     },
+    "islandGap": {
+      "sectionTitle": "Island spacing",
+      "sectionDescription": "The spacing between the workspace's panels, such as conversations, files and the terminal.",
+      "options": {
+        "compact": "Compact",
+        "roomy": "Roomy"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "Chat animations",
       "sectionDescription": "Entrance, expand/collapse, tool-call and working-status animations in the conversation area, plus smooth scrolling. Turn off for instant, motion-free updates. Spinners keep rotating.",

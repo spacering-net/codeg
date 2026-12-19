@@ -184,6 +184,14 @@
       "sectionDescription": "新會話頁面輸入框上方顯示的「程式開發 / 日常辦公」快捷卡片區域。",
       "showQuickActions": "在新會話頁面顯示"
     },
+    "islandGap": {
+      "sectionTitle": "島嶼間距",
+      "sectionDescription": "工作區裡對話、檔案、終端機等面板之間的間距。",
+      "options": {
+        "compact": "緊湊",
+        "roomy": "寬鬆"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "聊天區域動畫",
       "sectionDescription": "對話區域內的摺疊/展開、工具呼叫、工作狀態等動畫，以及平滑捲動。關閉後介面會立即更新、不再有過渡動畫；載入轉圈圖示仍會旋轉。",

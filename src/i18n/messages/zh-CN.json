@@ -184,6 +184,14 @@
       "sectionDescription": "新会话页面输入框上方显示的「代码开发 / 日常办公」快捷卡片区域。",
       "showQuickActions": "在新会话页面显示"
     },
+    "islandGap": {
+      "sectionTitle": "岛屿间距",
+      "sectionDescription": "工作区里会话、文件、终端等面板之间的间距。",
+      "options": {
+        "compact": "紧凑",
+        "roomy": "宽松"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "聊天区域动画",
       "sectionDescription": "会话区域内的折叠/展开、工具调用、工作状态等动画，以及平滑滚动。关闭后界面立即更新、不再有过渡动画；加载转圈图标仍会旋转。",

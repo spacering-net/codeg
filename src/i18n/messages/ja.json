@@ -184,6 +184,14 @@
       "sectionDescription": "新しい会話ページで入力欄の上に表示される「コード開発 / 日常業務」のショートカットカードです。",
       "showQuickActions": "新しい会話ページに表示する"
     },
+    "islandGap": {
+      "sectionTitle": "アイランドの間隔",
+      "sectionDescription": "ワークスペース内の会話・ファイル・ターミナルなどのパネル同士の間隔です。",
+      "options": {
+        "compact": "コンパクト",
+        "roomy": "ゆったり"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "チャットのアニメーション",
       "sectionDescription": "会話エリア内の折りたたみ/展開、ツール呼び出し、作業状態などのアニメーションとスムーズスクロールを制御します。オフにすると即時に更新されます。スピナーは回転し続けます。",

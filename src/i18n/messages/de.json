@@ -184,6 +184,14 @@
       "sectionDescription": "Die Shortcut-Karten „Code-Entwicklung / Büroarbeit“ über dem Eingabefeld auf der Seite für eine neue Konversation.",
       "showQuickActions": "Auf der Seite für neue Konversationen anzeigen"
     },
+    "islandGap": {
+      "sectionTitle": "Inselabstand",
+      "sectionDescription": "Der Abstand zwischen den Bereichen des Arbeitsbereichs, etwa Unterhaltungen, Dateien und Terminal.",
+      "options": {
+        "compact": "Kompakt",
+        "roomy": "Großzügig"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "Chat-Animationen",
       "sectionDescription": "Animationen für Ein-/Ausklappen, Tool-Aufrufe und Arbeitsstatus im Unterhaltungsbereich sowie sanftes Scrollen. Wenn deaktiviert, werden Änderungen sofort angezeigt. Ladeanzeigen drehen sich weiterhin.",

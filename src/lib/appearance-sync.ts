@@ -37,6 +37,7 @@ export const SYNCED_APPEARANCE_KEYS = [
   "codeg-welcome-quick-actions",
   "codeg-chat-animations",
   "codeg-chat-content-width",
+  "codeg-island-gap",
   "codeg-ui-font",
   "codeg-ui-font-custom",
   "codeg-ui-font-stack",

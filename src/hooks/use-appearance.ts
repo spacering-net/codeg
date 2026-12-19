@@ -11,6 +11,7 @@ import {
   readChatContentWidth,
 } from "@/lib/chat-content-width"
 import { resolveFontStack } from "@/lib/font-presets"
+import { DEFAULT_ISLAND_GAP, type IslandGap } from "@/lib/island-gap"
 
 export function useAppearance() {
   const ctx = useContext(AppearanceContext)
@@ -67,6 +68,23 @@ export function useChatContentWidth() {
       ctx?.previewChatContentWidth ?? applyChatContentWidth,
     /** The stored width as of now, not as of the last render. */
     getChatContentWidth: ctx?.getChatContentWidth ?? readChatContentWidth,
+  }
+}
+
+const noopSetIslandGap: (gap: IslandGap) => void = () => {}
+
+/**
+ * 工作区岛屿间距（工作区布局与外观设置页共用）。在 Provider 之外（测试、独立窗口）
+ * 回退为紧凑、设置为空操作，不抛错。
+ */
+export function useIslandGap(): {
+  islandGap: IslandGap
+  setIslandGap: (gap: IslandGap) => void
+} {
+  const ctx = useContext(AppearanceContext)
+  return {
+    islandGap: ctx ? ctx.islandGap : DEFAULT_ISLAND_GAP,
+    setIslandGap: ctx ? ctx.setIslandGap : noopSetIslandGap,
   }
 }
 

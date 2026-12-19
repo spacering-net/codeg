@@ -38,6 +38,7 @@ import {
   STORAGE_KEY_ZOOM_LEVEL,
   STORAGE_KEY_CHAT_ANIMATIONS,
   STORAGE_KEY_CHAT_CONTENT_WIDTH,
+  STORAGE_KEY_ISLAND_GAP,
   STORAGE_KEY_WELCOME_QUICK_ACTIONS,
   STORAGE_KEY_UI_FONT,
   STORAGE_KEY_UI_FONT_CUSTOM,
@@ -78,6 +79,11 @@ import {
   notifyExtensionThemeApplied,
   useExtensionTheme,
 } from "@/lib/extensions/declarative-contributions"
+import {
+  DEFAULT_ISLAND_GAP,
+  isIslandGap,
+  type IslandGap,
+} from "@/lib/island-gap"
 import { readableAccent } from "@/lib/readable-accent"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import {
@@ -151,6 +157,9 @@ type AppearanceContextValue = {
    * 宽度就结束时，手柄用它把已存的宽度放回 <html>。
    */
   getChatContentWidth: () => number | null
+  /** 工作区岛屿间距，默认紧凑；宽松时 <html> 带 data-island-gap="roomy" */
+  islandGap: IslandGap
+  setIslandGap: (gap: IslandGap) => void
   /** 界面字体（普通组件，驱动 --font-sans） */
   uiFont: FontSelection
   setUiFont: (id: string, custom?: string) => void
@@ -326,6 +335,21 @@ function readNumber(
   }
 }
 
+function readIslandGap(): IslandGap {
+  if (typeof document === "undefined") return DEFAULT_ISLAND_GAP
+  const raw = readStored(STORAGE_KEY_ISLAND_GAP)
+  return isIslandGap(raw) ? raw : DEFAULT_ISLAND_GAP
+}
+
+/** 与 inline 脚本同一约定：只有宽松打属性，紧凑即无属性（globals.css 的 :root 默认）。 */
+function applyIslandGap(gap: IslandGap) {
+  if (gap === "roomy") {
+    document.documentElement.setAttribute("data-island-gap", "roomy")
+  } else {
+    document.documentElement.removeAttribute("data-island-gap")
+  }
+}
+
 function readWorkspaceBgFillMode(): WorkspaceBgFillMode {
   if (typeof document === "undefined") return DEFAULT_WORKSPACE_BG_FILL_MODE
   try {
@@ -450,6 +474,13 @@ export function AppearanceProvider({
       document.documentElement.setAttribute("data-chat-animations", "off")
     }
   }, [chatAnimations])
+
+  // 岛屿间距：DOM 属性由 inline 脚本预置，这里的 effect 只负责让后续切换/跨窗口
+  // 同步落到 <html>。
+  const [islandGap, setIslandGapState] = useState<IslandGap>(readIslandGap)
+  useEffect(() => {
+    applyIslandGap(islandGap)
+  }, [islandGap])
 
   // 聊天内容宽度：DOM 变量由 inline 脚本预置，这里持有状态供设置页回显。
   const [chatContentWidth, setChatContentWidthState] = useState<number | null>(
@@ -613,6 +644,11 @@ export function AppearanceProvider({
   const setChatAnimations = useCallback((on: boolean) => {
     setChatAnimationsState(on)
     persist(STORAGE_KEY_CHAT_ANIMATIONS, on ? "1" : "0")
+  }, [])
+
+  const setIslandGap = useCallback((gap: IslandGap) => {
+    setIslandGapState(gap)
+    persist(STORAGE_KEY_ISLAND_GAP, gap)
   }, [])
 
   const setChatContentWidth = useCallback((px: number | null) => {
@@ -1114,6 +1150,10 @@ export function AppearanceProvider({
       if (e.key === STORAGE_KEY_CHAT_ANIMATIONS) {
         setChatAnimationsState(readBool(STORAGE_KEY_CHAT_ANIMATIONS, true))
       }
+      // removeItem（newValue 为 null）同样走 readIslandGap，回落到紧凑。
+      if (e.key === STORAGE_KEY_ISLAND_GAP) {
+        setIslandGapState(readIslandGap())
+      }
       if (e.key && FONT_KEYS.has(e.key)) {
         rehydrateFonts()
       }
@@ -1224,6 +1264,8 @@ export function AppearanceProvider({
         setChatContentWidth,
         previewChatContentWidth: applyChatContentWidth,
         getChatContentWidth,
+        islandGap,
+        setIslandGap,
         uiFont,
         setUiFont,
         editorFont,

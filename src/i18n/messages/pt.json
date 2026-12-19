@@ -184,6 +184,14 @@
       "sectionDescription": "Os cartões de atalho «Desenvolvimento / Escritório» exibidos acima do campo de entrada na página de nova conversa.",
       "showQuickActions": "Mostrar na página de nova conversa"
     },
+    "islandGap": {
+      "sectionTitle": "Espaçamento entre ilhas",
+      "sectionDescription": "O espaço entre os painéis do espaço de trabalho, como conversas, arquivos e o terminal.",
+      "options": {
+        "compact": "Compacto",
+        "roomy": "Amplo"
+      }
+    },
     "chatAnimations": {
       "sectionTitle": "Animações do chat",
       "sectionDescription": "Animações de recolher/expandir, chamadas de ferramentas e estado de trabalho na área de conversa, além da rolagem suave. Desative para atualizações instantâneas. Os indicadores de carregamento continuam girando.",
