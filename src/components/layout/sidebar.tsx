@@ -547,7 +547,7 @@ export function Sidebar() {
   }
 
   return (
-    <aside className="@container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">
+    <aside className="group/sidebar @container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">
       <div
         className={cn(
           "flex h-10 shrink-0 items-center gap-2 pr-2",
@@ -579,8 +579,20 @@ export function Sidebar() {
         <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
         {/* The list tools act on the whole list, so they head it from the
             header — beside the drawer's title, after the window-chrome
-            reserve on desktop. */}
-        <SidebarListTools {...listTools} />
+            reserve on desktop. On desktop they show while the pointer is over
+            the sidebar (or a tool has focus, or its menu is open), so the
+            header beside the window-chrome buttons stays quiet; the drawer is
+            touch-first and keeps them shown. */}
+        <div
+          className={cn(
+            !isMobile &&
+              !viewOptionsOpen &&
+              "opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 focus-within:opacity-100"
+          )}
+          data-sidebar-list-tools=""
+        >
+          <SidebarListTools {...listTools} />
+        </div>
       </div>
 
       {/* Desktop: everything under the header is the sidebar's island

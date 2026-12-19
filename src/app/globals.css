@@ -1702,9 +1702,21 @@
 :root[data-island-gap="roomy"] {
   --island-gap: 0.625rem;
 }
+/* 暗色的 --background 本身已经接近黑（L≈0.13–0.15），再往黑里压拉不开差距——岛和底色
+   几乎同色。所以暗色反过来：岛往前景色提一档（和卡片差不多亮），底色只比 --background
+   略暗。岛里的东西照旧画 --background：岛上把它指向岛色（见下），输入框、吸顶头、渐隐
+   这些都跟着岛走。亮色岛色就是 --background。 */
+:root {
+  --island-surface: var(--background);
+}
 .dark {
-  --canvas: color-mix(in oklch, var(--background) 72%, black);
+  --canvas: color-mix(in oklch, var(--background) 86%, black);
   --canvas-hover: color-mix(in oklch, var(--canvas) 94%, white);
+  --island-surface: color-mix(
+    in oklch,
+    var(--background) 93%,
+    var(--foreground)
+  );
 }
 
 /* 岛的底色。挂在岛本身和选中的会话/文件标签上（标签的反向圆角脚见 .browser-tab-seat），
@@ -1721,8 +1733,11 @@
    - 衬底 z-index -1，垫在岛的内容下面，不另起层叠上下文，所以溢出岛的 fixed 浮层照旧压在
      相邻的岛上面；filter 挂在衬底上而不是岛上，岛里就地 fixed 定位的东西（终端链接菜单的
      锚点、Monaco diff 编辑器强制打开的 fixedOverflowWidgets 悬浮窗）不会改认它当包含块。 */
+:is([data-island], .island-bg) {
+  --background: var(--island-surface);
+}
 .island-bg {
-  background-color: var(--background);
+  background-color: var(--island-surface);
 }
 [data-workspace-bg="on"] .island-bg {
   background-color: transparent;
@@ -1841,7 +1856,7 @@
    desktop wrapper (workspace layout) carries the class, so the narrow-screen
    drawer keeps its own colours. */
 .sidebar-island {
-  --sidebar: var(--background);
+  --sidebar: var(--island-surface);
 }
 /* The selected row (conversation, folder while tabs follow it, nav route,
    assistant): a tint of the theme's primary, as the aux rail's selected tab —
@@ -1901,6 +1916,7 @@
     --canvas-hover: var(--accent);
     --gap-hover: var(--border);
     --gap-drag: var(--muted-foreground);
+    --island-surface: var(--background);
   }
   [data-workspace-bg="on"] .island-bg {
     background-color: var(--background);
@@ -4166,6 +4182,12 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   width: var(--tab-foot);
   background-color: var(--background);
 }
+/* On the desktop islands the active tab is the island's colour, and so are
+   its feet. (The narrow layout's tabs have no island: the page colour.) */
+.browser-tab-strip .browser-tab-seat::before,
+.browser-tab-strip .browser-tab-seat::after {
+  background-color: var(--island-surface);
+}
 /* ★ The mask's radius is in the box's own unit (the box is --tab-foot square):
    a fixed px radius in a box that grows with zoom only nibbles its corner and
    leaves a square foot. The 1/16rem band is the anti-aliasing edge. */
@@ -4237,7 +4259,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   bottom: calc(var(--tab-foot-bleed) * -1);
   width: calc(var(--tab-foot) + var(--tab-foot-bleed) * 2);
   height: calc(var(--tab-foot) + var(--tab-foot-bleed) * 2);
-  background-color: var(--ws-image-base, var(--background));
+  background-color: var(--ws-image-base, var(--island-surface));
   background-image:
     linear-gradient(var(--ws-veil), var(--ws-veil)), var(--ws-image, none);
   background-position: center;

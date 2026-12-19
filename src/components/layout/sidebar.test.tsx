@@ -833,6 +833,17 @@ describe("Sidebar — List tools placement", () => {
     }
   })
 
+  it("shows on desktop only while the sidebar is hovered or a tool has focus", () => {
+    const { container } = renderSidebar()
+    const tools = container.querySelector("[data-sidebar-list-tools]")!
+    expect(tools.className).toContain("opacity-0")
+    expect(tools.className).toContain("group-hover/sidebar:opacity-100")
+    expect(tools.className).toContain("focus-within:opacity-100")
+    expect(container.querySelector("aside")!.className).toContain(
+      "group/sidebar"
+    )
+  })
+
   it("locates the active conversation in the list", async () => {
     renderSidebar()
     await userEvent.click(
@@ -844,6 +855,10 @@ describe("Sidebar — List tools placement", () => {
   it("sits in the drawer's header on narrow screens, beside the title", () => {
     mockState.isMobile = true
     const { container } = renderSidebar()
+    // Touch-first: always shown.
+    expect(
+      container.querySelector("[data-sidebar-list-tools]")!.className
+    ).not.toContain("opacity-0")
 
     const header = headerOf(container)
     expect(within(header).getByText("Conversations")).toBeTruthy()

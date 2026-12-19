@@ -1380,7 +1380,7 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
               "--ws-image-repeat": fillStyle.repeat,
               "--ws-image-blur": `${workspaceBgImageBlur}px`,
               "--ws-image-base": "var(--canvas)",
-              "--ws-veil": `color-mix(in oklch, var(--background) ${Math.round(
+              "--ws-veil": `color-mix(in oklch, var(--island-surface) ${Math.round(
                 workspaceBgMaskOpacity * 100
               )}%, transparent)`,
             } as CSSProperties)
@@ -1390,7 +1390,7 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
       {/* 用户背景图片：铺在整个工作区底层。根 div 是 fixed，已建立层叠上下文，故
           -z-10 绘于自身底色之上、所有流内容之下。遮罩是面纱（明暗自适配），保证内容
           可读。
-          桌面的岛是内容区：透出朝 --background 的面纱下清晰的背景图；岛以外的底色
+          桌面的岛是内容区：透出朝岛色（--island-surface）的面纱下清晰的背景图；岛以外的底色
           （窗口顶条、标签条、状态栏、岛之间的缝）是面板：面纱朝 --canvas，再盖一层跟随
           「面板不透明度」的底色加磨砂——两边的面纱各朝各的底色，所以不论滑块怎么拉，
           岛都比底色亮一档，和没开背景图时一个层次。面板层铺满整个窗口，岛在自己的
@@ -1415,11 +1415,9 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
             aria-hidden
             className="pointer-events-none absolute inset-0 -z-10"
             style={{
-              backgroundColor: isMobile
-                ? "var(--ws-veil)"
-                : `color-mix(in oklch, var(--canvas) ${Math.round(
-                    workspaceBgMaskOpacity * 100
-                  )}%, transparent)`,
+              backgroundColor: `color-mix(in oklch, var(${
+                isMobile ? "--background" : "--canvas"
+              }) ${Math.round(workspaceBgMaskOpacity * 100)}%, transparent)`,
             }}
           />
           {!isMobile && (
