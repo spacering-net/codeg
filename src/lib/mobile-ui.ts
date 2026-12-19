@@ -45,14 +45,13 @@ export function isMobileShell(): boolean {
   )
 }
 
-const PHONE_MAX_WIDTH_PX = 768
-
 /**
  * Whether this visit should get the phone UI. The Tauri app (a local or a
  * remote-workspace window) never does; a native wrapper always does; a
  * browser does when the person said so, or — left on "auto" — when it is a
- * touch device narrower than a tablet. A narrow desktop window keeps the
- * desktop layout and its drawers.
+ * touch device, phone or tablet: `/mobile` lays itself out for the width it
+ * gets. A desktop or laptop with a mouse keeps the desktop layout at any
+ * width.
  */
 export function prefersMobileUi(): boolean {
   if (typeof window === "undefined") return false
@@ -60,16 +59,27 @@ export function prefersMobileUi(): boolean {
   if (isMobileShell()) return true
   const pref = readUiModePref()
   if (pref !== "auto") return pref === "mobile"
-  return looksLikePhone()
+  return looksLikeTouchDevice()
 }
 
-/** A touch device narrower than a tablet — what "auto" takes for a phone. */
-export function looksLikePhone(): boolean {
+/**
+ * A phone or a tablet — what "auto" sends to the phone UI. A coarse primary
+ * pointer, or an iPad: iPadOS says it is a Mac, one with a touch screen, and
+ * with a trackpad attached its primary pointer turns fine.
+ */
+export function looksLikeTouchDevice(): boolean {
   if (typeof window === "undefined") return false
-  const coarse =
+  if (
     typeof window.matchMedia === "function" &&
     window.matchMedia("(pointer: coarse)").matches
-  return coarse && window.innerWidth < PHONE_MAX_WIDTH_PX
+  ) {
+    return true
+  }
+  if (typeof navigator === "undefined") return false
+  const ua = navigator.userAgent
+  return (
+    /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+  )
 }
 
 /** Where a visit with no particular destination should land. */

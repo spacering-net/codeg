@@ -12,7 +12,24 @@ import {
   writeUiModePref,
 } from "./mobile-ui"
 
-function device({ coarse, width }: { coarse: boolean; width: number }) {
+const DESKTOP_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+const IPADOS_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+const OLD_IPAD_UA =
+  "Mozilla/5.0 (iPad; CPU OS 12_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1 Mobile/15E148 Safari/604.1"
+
+function device({
+  coarse,
+  width,
+  ua = DESKTOP_UA,
+  touchPoints = 0,
+}: {
+  coarse: boolean
+  width: number
+  ua?: string
+  touchPoints?: number
+}) {
   vi.stubGlobal(
     "matchMedia",
     (query: string) =>
@@ -21,6 +38,11 @@ function device({ coarse, width }: { coarse: boolean; width: number }) {
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     value: width,
+  })
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    userAgent: ua,
+    maxTouchPoints: touchPoints,
   })
 }
 
@@ -35,10 +57,28 @@ afterEach(() => {
 
 describe("prefersMobileUi", () => {
   it.each([
-    [{ coarse: true, width: 390 }, true],
-    [{ coarse: true, width: 820 }, false],
-    [{ coarse: false, width: 390 }, false],
-  ])("on auto follows the device %o → %s", (dev, expected) => {
+    ["a phone", { coarse: true, width: 390 }, true],
+    ["a tablet", { coarse: true, width: 820 }, true],
+    ["a large tablet", { coarse: true, width: 1366 }, true],
+    ["a narrow mouse window", { coarse: false, width: 390 }, false],
+    ["a desktop", { coarse: false, width: 1440 }, false],
+    [
+      "an iPad with a trackpad (iPadOS UA)",
+      { coarse: false, width: 1180, ua: IPADOS_UA, touchPoints: 5 },
+      true,
+    ],
+    [
+      "an older iPad UA",
+      { coarse: false, width: 1024, ua: OLD_IPAD_UA, touchPoints: 5 },
+      true,
+    ],
+    ["a Mac", { coarse: false, width: 1440, ua: IPADOS_UA }, false],
+    [
+      "a touch-screen laptop with a mouse",
+      { coarse: false, width: 1440, touchPoints: 10 },
+      false,
+    ],
+  ])("on auto follows the device: %s → %s", (_label, dev, expected) => {
     device(dev)
     expect(prefersMobileUi()).toBe(expected)
   })

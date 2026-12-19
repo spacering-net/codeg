@@ -15099,7 +15099,7 @@
     "back": "返回",
     "linkNotFound": "找不到連結指向的會話",
     "offer": {
-      "text": "正在用手機？手機版介面更合適。",
+      "text": "在觸控裝置上？行動版介面更順手。",
       "switch": "切換",
       "dismiss": "關閉"
     },
@@ -15166,7 +15166,7 @@
       "projects": "專案",
       "system": "系統",
       "switchToDesktop": "切換到桌面版介面",
-      "switchToDesktopHint": "平板或想用完整版面時"
+      "switchToDesktopHint": "想用完整的桌面版面時"
     },
     "newConversation": "新對話",
     "row": {

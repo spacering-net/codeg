@@ -15099,7 +15099,7 @@
     "back": "Voltar",
     "linkNotFound": "Conversa vinculada não encontrada",
     "offer": {
-      "text": "Usando um celular? A versão móvel se adapta melhor.",
+      "text": "Usando um dispositivo touch? A versão móvel é mais prática.",
       "switch": "Alternar",
       "dismiss": "Fechar"
     },
@@ -15166,7 +15166,7 @@
       "projects": "Projetos",
       "system": "Sistema",
       "switchToDesktop": "Mudar para a interface de desktop",
-      "switchToDesktopHint": "Para tablets ou o layout completo"
+      "switchToDesktopHint": "Para o layout completo de desktop"
     },
     "newConversation": "Nova conversa",
     "row": {

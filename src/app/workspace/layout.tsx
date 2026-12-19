@@ -1422,6 +1422,9 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
           beneath these (see leftChromeReserve / rightChromeReserve). */}
       {!isMobile && (
         <>
+          {/* A tablet showing the desktop workspace (an earlier "switch to the
+              desktop layout") keeps a way back to the touch UI. */}
+          <MobileUiOffer floating />
           <div className="absolute left-0 top-0 z-50 h-10">
             <LeftEdgeChrome />
           </div>

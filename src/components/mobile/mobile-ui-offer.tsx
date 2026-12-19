@@ -8,16 +8,17 @@ import { Button } from "@/components/ui/button"
 import {
   MOBILE_UI_PATH,
   goToUi,
-  looksLikePhone,
+  looksLikeTouchDevice,
   writeUiModePref,
 } from "@/lib/mobile-ui"
 import { isDesktop } from "@/lib/platform"
+import { cn } from "@/lib/utils"
 
 const DISMISSED_KEY = "codeg:mobile-ui-offer-dismissed"
 
 function shouldOffer(): boolean {
   if (typeof window === "undefined") return false
-  if (isDesktop() || !looksLikePhone()) return false
+  if (isDesktop() || !looksLikeTouchDevice()) return false
   try {
     return localStorage.getItem(DISMISSED_KEY) !== "1"
   } catch {
@@ -26,16 +27,26 @@ function shouldOffer(): boolean {
 }
 
 /**
- * On a phone that is showing the desktop workspace — a bookmark, a link, or
- * an earlier "switch to the desktop layout" — a line offering the phone UI.
+ * On a phone or a tablet that is showing the desktop workspace — a bookmark,
+ * a link, or an earlier "switch to the desktop layout" — a line offering the
+ * phone UI.
  * Never a redirect (plan §2.1); dismissed for good on this device.
  */
-export function MobileUiOffer() {
+export function MobileUiOffer({ floating = false }: { floating?: boolean }) {
   const t = useTranslations("Mobile.offer")
   const [shown, setShown] = useState(shouldOffer)
   if (!shown) return null
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/50 px-3 py-1.5 text-xs">
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs",
+        floating
+          ? // Clear of the window chrome in the top corners and of the toasts
+            // in the bottom-right one.
+            "absolute bottom-10 left-1/2 z-50 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-lg border border-border bg-popover shadow-md"
+          : "border-b border-border/60 bg-muted/50"
+      )}
+    >
       <Smartphone
         className="size-3.5 shrink-0 text-muted-foreground"
         aria-hidden

@@ -15099,7 +15099,7 @@
     "back": "뒤로",
     "linkNotFound": "링크된 대화를 찾을 수 없습니다",
     "offer": {
-      "text": "휴대폰을 사용 중이신가요? 모바일 화면이 더 잘 맞습니다.",
+      "text": "터치 기기를 사용 중이신가요? 모바일 화면이 더 편합니다.",
       "switch": "전환",
       "dismiss": "닫기"
     },
@@ -15166,7 +15166,7 @@
       "projects": "프로젝트",
       "system": "시스템",
       "switchToDesktop": "데스크톱 화면으로 전환",
-      "switchToDesktopHint": "태블릿이거나 전체 레이아웃이 필요할 때"
+      "switchToDesktopHint": "전체 데스크톱 레이아웃이 필요할 때"
     },
     "newConversation": "새 대화",
     "row": {
