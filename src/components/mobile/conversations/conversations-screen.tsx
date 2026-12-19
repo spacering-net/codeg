@@ -19,6 +19,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -409,9 +410,9 @@ export function ConversationsScreen() {
           </button>
         }
       />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[var(--mobile-tabbar-inset,1rem)]">
-        {body}
-      </div>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="pb-[var(--mobile-tabbar-inset,1rem)]">{body}</div>
+      </ScrollArea>
       <ConversationsFilterSheet
         open={filterOpen}
         onOpenChange={setFilterOpen}

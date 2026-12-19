@@ -9,6 +9,7 @@ import {
   useSidebarRosterDialogs,
 } from "@/components/personal-agent/sidebar-assistants"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
 import type { RosterEntry } from "@/lib/types"
 
@@ -56,16 +57,18 @@ export function MobileAssistantScreen() {
           )
         }
       />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[var(--mobile-tabbar-inset,1rem)]">
-        <PersonalAgentRoster
-          variant="page"
-          readOnly={readOnly}
-          dialogs={dialogs.api}
-          // Its conversation beside the list (a wide screen): marked in it.
-          active={nav.location.view?.v === "bot"}
-          onPick={onPick}
-        />
-      </div>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="pb-[var(--mobile-tabbar-inset,1rem)]">
+          <PersonalAgentRoster
+            variant="page"
+            readOnly={readOnly}
+            dialogs={dialogs.api}
+            // Its conversation beside the list (a wide screen): marked in it.
+            active={nav.location.view?.v === "bot"}
+            onPick={onPick}
+          />
+        </div>
+      </ScrollArea>
       {dialogs.node}
     </>
   )

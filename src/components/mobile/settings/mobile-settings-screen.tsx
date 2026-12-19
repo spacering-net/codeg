@@ -47,6 +47,7 @@ import { StatusBarStats } from "@/components/layout/status-bar-stats"
 import { StatusBarTasks } from "@/components/layout/status-bar-tasks"
 import { StatusBarUpdate } from "@/components/layout/status-bar-update"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { useHarnessView } from "@/contexts/harness-view-context"
 import { useAutomationsView } from "@/contexts/automations-view-context"
 import { DESKTOP_UI_PATH, goToUi, writeUiModePref } from "@/lib/mobile-ui"
@@ -269,145 +270,147 @@ export function MobileSettingsScreen() {
   return (
     <>
       <MobileTabHeader title={t("tabs.settings")} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[var(--mobile-tabbar-inset,1.5rem)]">
-        {relayed ? null : (
-          <div className="min-h-[4.375rem] px-4 pt-4">
-            {hidden ? null : <SrnAccountCard />}
-          </div>
-        )}
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="pb-[var(--mobile-tabbar-inset,1.5rem)]">
+          {relayed ? null : (
+            <div className="min-h-[4.375rem] px-4 pt-4">
+              {hidden ? null : <SrnAccountCard />}
+            </div>
+          )}
 
-        <Section title={tMe("machine")}>
-          <Row
-            icon={Monitor}
-            label={tMe("thisMachine")}
-            hint={host || undefined}
-            trailing={<Tag>{tMe("current")}</Tag>}
-          />
-          <Row
-            icon={QrCode}
-            label={tMe("addMachine")}
-            hint={tMe("addMachineHint")}
-            trailing={<Tag>{tMe("comingSoon")}</Tag>}
-            disabled
-          />
-        </Section>
+          <Section title={tMe("machine")}>
+            <Row
+              icon={Monitor}
+              label={tMe("thisMachine")}
+              hint={host || undefined}
+              trailing={<Tag>{tMe("current")}</Tag>}
+            />
+            <Row
+              icon={QrCode}
+              label={tMe("addMachine")}
+              hint={tMe("addMachineHint")}
+              trailing={<Tag>{tMe("comingSoon")}</Tag>}
+              disabled
+            />
+          </Section>
 
-        <Section title={tMe("workbench")}>
-          <Row
-            icon={LayoutTemplate}
-            label={tSidebar("forge")}
-            {...pageRow("forge")}
-          />
-          <Row
-            icon={Zap}
-            label={tSidebar("automations")}
-            trailing={
-              unseenFailures > 0 ? (
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive/15 px-1.5 text-2xs font-medium text-destructive">
-                  {unseenFailures}
-                </span>
-              ) : null
-            }
-            {...pageRow("automations")}
-          />
-          <Row
-            icon={MapIcon}
-            label={tSidebar("canvas")}
-            {...pageRow("canvas")}
-          />
-          <Row
-            icon={DraftingCompass}
-            label={tSidebar("harness")}
-            hint={tSidebar("harnessHint")}
-            trailing={
-              harnessUpdates > 0 ? (
-                <HarnessUpdatesBadge count={harnessUpdates} />
-              ) : null
-            }
-            {...pageRow("harness")}
-          />
-          <Row
-            icon={ChartNoAxesColumn}
-            label={tTokens("title")}
-            {...pageRow("tokenUsage")}
-          />
-          <Row
-            icon={Gauge}
-            label={tLimits("tabLimits")}
-            {...pageRow("usageLimits")}
-          />
-        </Section>
+          <Section title={tMe("workbench")}>
+            <Row
+              icon={LayoutTemplate}
+              label={tSidebar("forge")}
+              {...pageRow("forge")}
+            />
+            <Row
+              icon={Zap}
+              label={tSidebar("automations")}
+              trailing={
+                unseenFailures > 0 ? (
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive/15 px-1.5 text-2xs font-medium text-destructive">
+                    {unseenFailures}
+                  </span>
+                ) : null
+              }
+              {...pageRow("automations")}
+            />
+            <Row
+              icon={MapIcon}
+              label={tSidebar("canvas")}
+              {...pageRow("canvas")}
+            />
+            <Row
+              icon={DraftingCompass}
+              label={tSidebar("harness")}
+              hint={tSidebar("harnessHint")}
+              trailing={
+                harnessUpdates > 0 ? (
+                  <HarnessUpdatesBadge count={harnessUpdates} />
+                ) : null
+              }
+              {...pageRow("harness")}
+            />
+            <Row
+              icon={ChartNoAxesColumn}
+              label={tTokens("title")}
+              {...pageRow("tokenUsage")}
+            />
+            <Row
+              icon={Gauge}
+              label={tLimits("tabLimits")}
+              {...pageRow("usageLimits")}
+            />
+          </Section>
 
-        <ExtensionRows />
+          <ExtensionRows />
 
-        {/* The status bar's own items, each with its popover, in the two
+          {/* The status bar's own items, each with its popover, in the two
             clusters the desktop's bar keeps at its two ends: the workspace's
             numbers (its other left item, the account, is the card at the
             top), then the services, the updates and the commands to run. */}
-        <Section title={tMe("status")} plain>
-          <div className="flex flex-col gap-2">
-            {/* No numbers to show yet — nothing in it, or `StatusBarStats`'s
+          <Section title={tMe("status")} plain>
+            <div className="flex flex-col gap-2">
+              {/* No numbers to show yet — nothing in it, or `StatusBarStats`'s
                 own row with nothing in that: no card. */}
-            <div
-              className={cn(
-                CARD,
-                STATUS_ROW,
-                "empty:hidden has-[>div:empty]:hidden"
-              )}
-            >
-              {hidden ? null : <StatusBarStats />}
+              <div
+                className={cn(
+                  CARD,
+                  STATUS_ROW,
+                  "empty:hidden has-[>div:empty]:hidden"
+                )}
+              >
+                {hidden ? null : <StatusBarStats />}
+              </div>
+              <div className={cn(CARD, STATUS_ROW)}>
+                {hidden ? null : (
+                  <>
+                    <StatusBarExtensions compact />
+                    <StatusBarUpdate />
+                    <StatusBarTasks />
+                    <CommandDropdown />
+                    <StatusBarMcp />
+                    <StatusBarRemoteAccess />
+                    <StatusBarAlerts />
+                  </>
+                )}
+              </div>
             </div>
-            <div className={cn(CARD, STATUS_ROW)}>
-              {hidden ? null : (
-                <>
-                  <StatusBarExtensions compact />
-                  <StatusBarUpdate />
-                  <StatusBarTasks />
-                  <CommandDropdown />
-                  <StatusBarMcp />
-                  <StatusBarRemoteAccess />
-                  <StatusBarAlerts />
-                </>
-              )}
-            </div>
-          </div>
-        </Section>
+          </Section>
 
-        <Section title={tMe("projects")}>
-          <Row
-            icon={FolderOpenDot}
-            label={tFolder("openFolder")}
-            onClick={() => quick.setFolderDialogOpen(true)}
-          />
-          <Row
-            icon={FolderGit2}
-            label={tFolder("cloneRepository")}
-            onClick={() => quick.setCloneOpen(true)}
-          />
-          <Row
-            icon={Rocket}
-            label={tFolder("projectBoot")}
-            onClick={quick.handleProjectBoot}
-          />
-        </Section>
+          <Section title={tMe("projects")}>
+            <Row
+              icon={FolderOpenDot}
+              label={tFolder("openFolder")}
+              onClick={() => quick.setFolderDialogOpen(true)}
+            />
+            <Row
+              icon={FolderGit2}
+              label={tFolder("cloneRepository")}
+              onClick={() => quick.setCloneOpen(true)}
+            />
+            <Row
+              icon={Rocket}
+              label={tFolder("projectBoot")}
+              onClick={quick.handleProjectBoot}
+            />
+          </Section>
 
-        <Section title={tMe("system")}>
-          <Row
-            icon={Settings}
-            label={tSettings("title")}
-            onClick={() => goToUi(MOBILE_SETTINGS_HREF)}
-          />
-          <Row
-            icon={Smartphone}
-            label={tMe("switchToDesktop")}
-            hint={tMe("switchToDesktopHint")}
-            onClick={() => {
-              writeUiModePref("desktop")
-              goToUi(DESKTOP_UI_PATH)
-            }}
-          />
-        </Section>
-      </div>
+          <Section title={tMe("system")}>
+            <Row
+              icon={Settings}
+              label={tSettings("title")}
+              onClick={() => goToUi(MOBILE_SETTINGS_HREF)}
+            />
+            <Row
+              icon={Smartphone}
+              label={tMe("switchToDesktop")}
+              hint={tMe("switchToDesktopHint")}
+              onClick={() => {
+                writeUiModePref("desktop")
+                goToUi(DESKTOP_UI_PATH)
+              }}
+            />
+          </Section>
+        </div>
+      </ScrollArea>
       <QuickActionsDialogs actions={quick} />
     </>
   )
