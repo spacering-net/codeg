@@ -1703,9 +1703,10 @@
   --island-gap: 0.625rem;
 }
 /* 暗色的 --background 本身已经接近黑（L≈0.13–0.15），再往黑里压拉不开差距——岛和底色
-   几乎同色。所以暗色反过来：岛往前景色提一档（和卡片差不多亮），底色只比 --background
+   几乎同色。所以暗色反过来：岛往前景色提一档（比卡片还亮一点），底色只比 --background
    略暗。岛里的东西照旧画 --background：岛上把它指向岛色（见下），输入框、吸顶头、渐隐
-   这些都跟着岛走。亮色岛色就是 --background。 */
+   这些都跟着岛走；编辑器画布只认 hex，由 monaco-themes 解析岛色后跟上。亮色岛色就是
+   --background。 */
 :root {
   --island-surface: var(--background);
 }
@@ -1714,7 +1715,7 @@
   --canvas-hover: color-mix(in oklch, var(--canvas) 94%, white);
   --island-surface: color-mix(
     in oklch,
-    var(--background) 93%,
+    var(--background) 90%,
     var(--foreground)
   );
 }
