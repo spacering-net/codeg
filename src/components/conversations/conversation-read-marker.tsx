@@ -46,22 +46,21 @@ export function ConversationReadMarker({
 }) {
   const covered = useOverlayHostHidden()
   const attending = useWindowAttention() && !covered
-  const turnEndedAt = useAppWorkspaceStore(
-    (s) =>
-      s.conversations.find((c) => c.id === conversationId)?.turn_ended_at ??
-      null
-  )
-  const readThroughAt = useAppWorkspaceStore(
-    (s) =>
-      s.conversations.find((c) => c.id === conversationId)?.read_through_at ??
-      null
-  )
+  // The `turn_ended_at` of the turn on screen while it is unread, else null:
+  // one lookup, and a primitive, so the marker re-renders only when that
+  // changes.
+  const unreadTurnEndedAt = useAppWorkspaceStore((s) => {
+    const row = s.conversations.find((c) => c.id === conversationId)
+    const ended = row?.turn_ended_at ?? null
+    if (ended == null) return null
+    const readThrough = row?.read_through_at ?? null
+    return readThrough != null && readThrough >= ended ? null : ended
+  })
 
   useEffect(() => {
-    if (!attending || turnEndedAt == null) return
-    if (readThroughAt != null && readThroughAt >= turnEndedAt) return
-    reportSeen(conversationId, turnEndedAt)
-  }, [attending, conversationId, turnEndedAt, readThroughAt])
+    if (!attending || unreadTurnEndedAt == null) return
+    reportSeen(conversationId, unreadTurnEndedAt)
+  }, [attending, conversationId, unreadTurnEndedAt])
 
   return null
 }

@@ -4982,14 +4982,14 @@ export async function updateConversationPinned(
   })
 }
 
-/** The user saw the turn that ended at `seenTurnEndedAt` (the summary's
- *  `turn_ended_at` as shown): move the read watermark up to it. A late or
- *  repeated report is a no-op; a move is broadcast as a `read` change. */
 /** The phone UI's inbox, as `inbox://changed` publishes it. */
 export async function getInboxSummary(): Promise<InboxSummary> {
   return getTransport().call("get_inbox_summary")
 }
 
+/** The user saw the turn that ended at `seenTurnEndedAt` (the summary's
+ *  `turn_ended_at` as shown): move the read watermark up to it. A late or
+ *  repeated report is a no-op; a move is broadcast as a `read` change. */
 export async function markConversationRead(
   conversationId: number,
   seenTurnEndedAt: number

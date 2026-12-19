@@ -10,6 +10,7 @@ use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::{conversation, folder};
 use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
+use crate::models::inbox::UnreadFinishedCounts;
 use crate::models::{AgentType, AssistantRunSnapshot, ConversationSelection, DbConversationSummary};
 
 #[codeg_macros::boxed_async]
@@ -2303,7 +2304,9 @@ pub async fn list_page_by_activity(
 /// Soft-deleted children are filtered out so a removed sub-session stays hidden
 /// in the parent's tool-call view too.
 /// The live (not deleted) conversations among `ids`, in no particular order;
-/// an id with no such row is left out.
+/// an id with no such row is left out. For the inbox only: `child_count` and
+/// `tag_ids` are left empty (no [`fill_summary_extras`]), so these summaries
+/// must not reach the sidebar.
 pub async fn list_by_ids(
     conn: &DatabaseConnection,
     ids: &[i32],
@@ -2316,23 +2319,19 @@ pub async fn list_by_ids(
         .filter(conversation::Column::DeletedAt.is_null())
         .all(conn)
         .await?;
-    let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
-    fill_summary_extras(conn, &mut summaries).await?;
-    Ok(summaries)
+    Ok(rows.into_iter().map(conv_to_summary).collect())
 }
 
 /// The conversations the inbox lists as finished and unseen: top-level
 /// project or chat conversations (no sub-session, assistant, loop, ask or
 /// check) whose latest turn ended — waiting for review or cancelled — at or
-/// after `ended_since_ms`, and that nobody has read since. Latest first, at
-/// most `limit`. See `models::conversation::is_unread`.
-pub async fn list_unread_finished(
-    conn: &DatabaseConnection,
-    ended_since_ms: i64,
-    limit: u64,
-) -> Result<Vec<DbConversationSummary>, DbError> {
+/// after `ended_since_ms`, and that nobody has read since. See
+/// `models::conversation::is_unread`. `deleted_at IS NULL`, `parent_id IS
+/// NULL` and the bound on `turn_ended_at` are what `idx_conversation_turn_ended`
+/// serves.
+fn unread_finished(ended_since_ms: i64) -> sea_orm::Select<conversation::Entity> {
     use sea_orm::sea_query::Expr;
-    let rows = conversation::Entity::find()
+    conversation::Entity::find()
         .filter(conversation::Column::DeletedAt.is_null())
         .filter(conversation::Column::ParentId.is_null())
         .filter(conversation::Column::Kind.is_in([ConversationKind::Regular, ConversationKind::Chat]))
@@ -2346,14 +2345,47 @@ pub async fn list_unread_finished(
                 .add(conversation::Column::ReadThroughAt.is_null())
                 .add(Expr::cust("\"read_through_at\" < \"turn_ended_at\"")),
         )
+}
+
+/// The [`unread_finished`] conversations, latest first, at most `limit`. For
+/// the inbox only: like [`list_by_ids`], no [`fill_summary_extras`].
+pub async fn list_unread_finished(
+    conn: &DatabaseConnection,
+    ended_since_ms: i64,
+    limit: u64,
+) -> Result<Vec<DbConversationSummary>, DbError> {
+    let rows = unread_finished(ended_since_ms)
         .order_by_desc(conversation::Column::TurnEndedAt)
         .order_by_desc(conversation::Column::Id)
         .limit(limit)
         .all(conn)
         .await?;
-    let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
-    fill_summary_extras(conn, &mut summaries).await?;
-    Ok(summaries)
+    Ok(rows.into_iter().map(conv_to_summary).collect())
+}
+
+/// How many [`unread_finished`] conversations there are, past any limit on
+/// the list: cancelled, and the rest (waiting for review) as done.
+pub async fn count_unread_finished(
+    conn: &DatabaseConnection,
+    ended_since_ms: i64,
+) -> Result<UnreadFinishedCounts, DbError> {
+    let pairs: Vec<(conversation::ConversationStatus, i64)> = unread_finished(ended_since_ms)
+        .select_only()
+        .column(conversation::Column::Status)
+        .column_as(conversation::Column::Id.count(), "cnt")
+        .group_by(conversation::Column::Status)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    let mut counts = UnreadFinishedCounts::default();
+    for (status, cnt) in pairs {
+        let cnt = cnt.max(0) as u32;
+        match status {
+            conversation::ConversationStatus::Cancelled => counts.cancelled += cnt,
+            _ => counts.done += cnt,
+        }
+    }
+    Ok(counts)
 }
 
 pub async fn list_children(
@@ -5346,5 +5378,44 @@ mod tests {
 
         // No such row.
         assert_eq!(mark_read(&db.conn, 9_999, 1).await.expect("mark"), None);
+    }
+
+    #[tokio::test]
+    async fn unseen_finished_turns_are_counted_past_the_listed_ones() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-unread-count").await;
+        let mut ids = Vec::new();
+        for status in [PendingReview, Cancelled, PendingReview, Cancelled, PendingReview] {
+            let id = create(&db.conn, folder, AgentType::Codex, None, None)
+                .await
+                .expect("create")
+                .id;
+            update_status(&db.conn, id, status).await.expect("end");
+            ids.push(id);
+        }
+        // Seen: neither listed nor counted.
+        let last = read_state(&db.conn, ids[4]).await.0.expect("stamped");
+        mark_read(&db.conn, ids[4], last).await.expect("mark");
+
+        let listed = list_unread_finished(&db.conn, 0, 2).await.expect("list");
+        assert_eq!(
+            listed.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![ids[3], ids[2]]
+        );
+        assert_eq!(
+            count_unread_finished(&db.conn, 0).await.expect("count"),
+            UnreadFinishedCounts {
+                cancelled: 2,
+                done: 2,
+            }
+        );
+        // Ended before the window: neither.
+        assert_eq!(
+            count_unread_finished(&db.conn, last + 1)
+                .await
+                .expect("count"),
+            UnreadFinishedCounts::default()
+        );
     }
 }

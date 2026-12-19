@@ -937,6 +937,15 @@ mod tauri_app {
                 .map_err(|e| e.to_string())?;
                 app.manage(database);
 
+                // Broadcast every turn's end, so each client sees the
+                // conversation turn unread. As soon as there is a database:
+                // before anything that can end a turn starts (the chat
+                // channels, the relay, the extension host, the web service).
+                crate::commands::conversations::install_turn_end_broadcast(
+                    web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<db::AppDatabase>().conn.clone(),
+                );
+
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the
                 // web service and the extension host below — and moved only by
@@ -1459,13 +1468,6 @@ mod tauri_app {
                     });
                     broker
                 };
-
-                // Broadcast every turn's end, so each client sees the
-                // conversation turn unread. Before anything can end a turn.
-                crate::commands::conversations::install_turn_end_broadcast(
-                    web::event_bridge::EventEmitter::from_app(app.handle()),
-                    app.state::<db::AppDatabase>().conn.clone(),
-                );
 
                 // Spawn the LifecycleSubscriber: persists cross-connection DB state
                 // (currently `external_id` on conversation rows when SessionStarted fires)

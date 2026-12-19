@@ -15,12 +15,15 @@ use crate::acp::manager::{ConnectionManager, SessionGlance};
 use crate::app_error::AppCommandError;
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::service::conversation_service;
-use crate::models::inbox::{InboxBlocking, InboxBucket, InboxCounts, InboxItem, InboxSummary};
+use crate::models::inbox::{
+    InboxBlocking, InboxBucket, InboxCounts, InboxItem, InboxSummary, UnreadFinishedCounts,
+};
 use crate::models::DbConversationSummary;
 
 /// How far back an unseen finished turn is still listed.
 const FINISHED_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-/// At most this many unseen finished turns are listed.
+/// At most this many unseen finished turns are listed; the counts take in
+/// all of them.
 const FINISHED_LIMIT: u64 = 50;
 /// How many sub-session levels are followed up to the top-level
 /// conversation. Delegation is never nearly this deep; it only bounds a
@@ -66,7 +69,8 @@ pub async fn get_inbox_summary_core(
     }
     let since = chrono::Utc::now().timestamp_millis() - FINISHED_WINDOW_MS;
     let finished = conversation_service::list_unread_finished(db, since, FINISHED_LIMIT).await?;
-    Ok(build_inbox(&glances, &rows, finished))
+    let finished_total = conversation_service::count_unread_finished(db, since).await?;
+    Ok(build_inbox(&glances, &rows, finished, finished_total))
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -155,7 +159,8 @@ fn add_wait(draft: &mut Draft, glance: &SessionGlance, child: Option<i32>) {
 }
 
 /// Sort and count `drafts`: by bucket, then latest first within one.
-fn finish(drafts: HashMap<i32, Draft>) -> InboxSummary {
+/// `unlisted`: the unseen finished turns past the end of the list.
+fn finish(drafts: HashMap<i32, Draft>, unlisted: UnreadFinishedCounts) -> InboxSummary {
     let mut items: Vec<InboxItem> = drafts
         .into_values()
         .map(|mut d| {
@@ -181,16 +186,19 @@ fn finish(drafts: HashMap<i32, Draft>) -> InboxSummary {
             .then_with(|| key(b).cmp(&key(a)))
             .then_with(|| b.conversation_id.cmp(&a.conversation_id))
     });
-    let counts = InboxCounts::of(&items);
+    let counts = InboxCounts::of(&items, unlisted);
     InboxSummary { items, counts }
 }
 
 /// The inbox from the live sessions, the rows they (and their parents) are
-/// on, and the unseen finished turns. Pure, for the tests.
+/// on, and the unseen finished turns: the latest of them (`finished`) and
+/// how many there are in all (`finished_total`, which the list may stop
+/// short of). Pure, for the tests.
 pub fn build_inbox(
     glances: &[SessionGlance],
     rows: &HashMap<i32, DbConversationSummary>,
     finished: Vec<DbConversationSummary>,
+    finished_total: UnreadFinishedCounts,
 ) -> InboxSummary {
     let mut drafts: HashMap<i32, Draft> = HashMap::new();
     let mut idle_errors: HashMap<i32, String> = HashMap::new();
@@ -236,11 +244,18 @@ pub fn build_inbox(
         }
     }
 
+    // What the list leaves out is counted on top of the rows built here.
+    let mut unlisted = finished_total;
     for row in finished {
         let bucket = match row.status.as_str() {
             "cancelled" => InboxBucket::Cancelled,
             _ => InboxBucket::Done,
         };
+        let total = match bucket {
+            InboxBucket::Cancelled => &mut unlisted.cancelled,
+            _ => &mut unlisted.done,
+        };
+        *total = total.saturating_sub(1);
         let draft = draft_for(&mut drafts, &row, bucket);
         draft.item.unread = true;
         if draft.item.last_error.is_none() {
@@ -248,7 +263,7 @@ pub fn build_inbox(
         }
     }
 
-    finish(drafts)
+    finish(drafts, unlisted)
 }
 
 #[cfg(test)]
@@ -341,6 +356,22 @@ mod tests {
         }
     }
 
+    /// [`build_inbox`] with every unseen finished turn listed.
+    fn inbox(
+        glances: &[SessionGlance],
+        rows: &HashMap<i32, DbConversationSummary>,
+        finished: Vec<DbConversationSummary>,
+    ) -> InboxSummary {
+        let mut total = UnreadFinishedCounts::default();
+        for row in &finished {
+            match row.status.as_str() {
+                "cancelled" => total.cancelled += 1,
+                _ => total.done += 1,
+            }
+        }
+        build_inbox(glances, rows, finished, total)
+    }
+
     fn rows(list: Vec<DbConversationSummary>) -> HashMap<i32, DbConversationSummary> {
         list.into_iter().map(|r| (r.id, r)).collect()
     }
@@ -361,7 +392,7 @@ mod tests {
             row(3, ConversationKind::Regular, None),
             row(4, ConversationKind::Regular, None),
         ]);
-        let summary = build_inbox(
+        let summary = inbox(
             &[waiting(1, 10, 0), running(2, 5), running(3, 7), glance(4)],
             &live,
             vec![
@@ -412,7 +443,7 @@ mod tests {
             row(2, ConversationKind::Regular, None),
             row(21, ConversationKind::Delegate, Some(2)),
         ]);
-        let summary = build_inbox(
+        let summary = inbox(
             &[
                 running(1, 0),
                 waiting(11, 30, 2),
@@ -447,7 +478,7 @@ mod tests {
             // Its parent is gone: nothing to show it on.
             row(222, ConversationKind::Delegate, Some(22)),
         ]);
-        let summary = build_inbox(
+        let summary = inbox(
             &[running(11, 0), waiting(111, 5, 0), waiting(222, 1, 0)],
             &live,
             vec![],
@@ -467,7 +498,7 @@ mod tests {
             row(1, ConversationKind::Regular, None),
             row(11, ConversationKind::Delegate, Some(1)),
         ]);
-        let summary = build_inbox(&[waiting(1, 20, 1), waiting(11, 10, 0)], &live, vec![]);
+        let summary = inbox(&[waiting(1, 20, 1), waiting(11, 10, 0)], &live, vec![]);
         let item = &summary.items[0];
         assert_eq!(item.blocking.as_ref().map(|b| b.since), Some(at(10)));
         // Own (1 + 1 queued) and the sub-session's, less the one shown.
@@ -486,7 +517,7 @@ mod tests {
         ]);
         let mut assistant = waiting(5, 0, 0);
         assistant.personal_agent = true;
-        let summary = build_inbox(
+        let summary = inbox(
             &[
                 waiting(1, 0, 0),
                 waiting(2, 0, 0),
@@ -507,12 +538,45 @@ mod tests {
     }
 
     #[test]
+    fn counts_the_unseen_finished_turns_past_the_list() {
+        let listed: Vec<DbConversationSummary> = (1..=FINISHED_LIMIT as i32)
+            .map(|id| {
+                let status = if id % 5 == 0 { "cancelled" } else { "pending_review" };
+                finished(id, status, 1_000 + i64::from(id))
+            })
+            .collect();
+        // Listed, and running now: counted as running, not as done.
+        let live = rows(vec![row(1, ConversationKind::Regular, None)]);
+        let summary = build_inbox(
+            &[running(1, 0)],
+            &live,
+            listed,
+            UnreadFinishedCounts {
+                cancelled: 30,
+                done: 90,
+            },
+        );
+        assert_eq!(summary.items.len(), FINISHED_LIMIT as usize);
+        // Listed: 10 cancelled, 40 done (one of them running).
+        assert_eq!(
+            summary.counts,
+            InboxCounts {
+                needs_you: 0,
+                running: 1,
+                cancelled: 30,
+                done: 89,
+                badge: 30,
+            }
+        );
+    }
+
+    #[test]
     fn a_failed_turn_says_why_while_its_connection_remembers() {
         let live = rows(vec![
             row(1, ConversationKind::Regular, None),
             row(2, ConversationKind::Regular, None),
         ]);
-        let summary = build_inbox(
+        let summary = inbox(
             &[
                 SessionGlance {
                     last_error: Some("quota".into()),
@@ -532,7 +596,7 @@ mod tests {
         assert_eq!(summary.items[1].last_error.as_deref(), Some("quota"));
         assert!(summary.items[1].unread);
         // An idle connection's error alone lists nothing.
-        let summary = build_inbox(
+        let summary = inbox(
             &[SessionGlance {
                 last_error: Some("quota".into()),
                 ..glance(1)

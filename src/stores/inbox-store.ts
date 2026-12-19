@@ -72,9 +72,17 @@ export function inboxCountsOf(items: readonly InboxItem[]): InboxCounts {
   return counts
 }
 
+/** `summary` without the row of `id`: the backend's counts less that row's
+ *  bucket — not the counts of what is left, since the list is capped and the
+ *  counts are not (an inbox past the cap would drop to the cap at once). */
 function withoutItem(summary: InboxSummary, id: number): InboxSummary {
-  const items = summary.items.filter((item) => item.conversation_id !== id)
-  return { items, counts: inboxCountsOf(items) }
+  const gone = summary.items.find((item) => item.conversation_id === id)
+  if (!gone) return summary
+  const items = summary.items.filter((item) => item !== gone)
+  const counts = { ...summary.counts }
+  counts[gone.bucket] = Math.max(0, counts[gone.bucket] - 1)
+  counts.badge = counts.needs_you + counts.cancelled
+  return { items, counts }
 }
 
 /**

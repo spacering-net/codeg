@@ -26,6 +26,15 @@ END"#;
 
 const DROP_TRIGGER: &str = "DROP TRIGGER IF EXISTS conversation_turn_ended";
 
+/// For the inbox's unseen finished turns (`list_unread_finished` and its
+/// count): live top-level rows by when their latest turn ended. `parent_id`
+/// leads so the query's `parent_id IS NULL` is a seek here — with
+/// `turn_ended_at` alone the planner takes `idx_conversation_parent_id`
+/// instead and walks every top-level row.
+const CREATE_TURN_ENDED_INDEX: &str = r#"CREATE INDEX IF NOT EXISTS "idx_conversation_turn_ended" ON "conversation" ("parent_id", "turn_ended_at") WHERE "deleted_at" IS NULL"#;
+
+const DROP_TURN_ENDED_INDEX: &str = r#"DROP INDEX IF EXISTS "idx_conversation_turn_ended""#;
+
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -62,10 +71,18 @@ impl MigrationTrait for Migration {
             .get_connection()
             .execute_unprepared(CREATE_TRIGGER)
             .await?;
+        manager
+            .get_connection()
+            .execute_unprepared(CREATE_TURN_ENDED_INDEX)
+            .await?;
         Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .get_connection()
+            .execute_unprepared(DROP_TURN_ENDED_INDEX)
+            .await?;
         manager
             .get_connection()
             .execute_unprepared(DROP_TRIGGER)
@@ -165,6 +182,14 @@ mod tests {
             .expect("row exists");
         assert_eq!(row.turn_ended_at, None);
         assert_eq!(row.read_through_at, None);
+        assert!(
+            conn.query_one_raw(sql("SELECT 1 FROM sqlite_master WHERE type = 'index' \
+                 AND name = 'idx_conversation_turn_ended'"))
+                .await
+                .expect("schema query")
+                .is_some(),
+            "the inbox index is created"
+        );
 
         // Not a turn end: from something other than in_progress, or into
         // something other than pending_review / cancelled.

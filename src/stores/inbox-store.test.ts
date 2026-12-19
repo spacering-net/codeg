@@ -122,6 +122,21 @@ describe("inbox store", () => {
     ).toEqual([1])
   })
 
+  it("takes one off the backend's counts, not the capped list's", () => {
+    applyInboxSummary({
+      items: [item(1, { bucket: "cancelled" }), item(2)],
+      counts: { needs_you: 1, running: 0, cancelled: 70, done: 60, badge: 71 },
+    })
+    forgetInboxItem(1)
+    expect(useInboxStore.getState().summary?.counts).toEqual({
+      needs_you: 1,
+      running: 0,
+      cancelled: 69,
+      done: 60,
+      badge: 70,
+    })
+  })
+
   it("forgets a deleted row", () => {
     applyInboxSummary(summary([item(1), item(2)]))
     forgetInboxItem(1)

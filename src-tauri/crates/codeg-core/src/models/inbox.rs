@@ -74,9 +74,23 @@ pub struct InboxCounts {
     pub badge: u32,
 }
 
+/// The unseen finished turns there are in all, by how they ended — the
+/// inbox lists only the latest of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnreadFinishedCounts {
+    pub cancelled: u32,
+    pub done: u32,
+}
+
 impl InboxCounts {
-    pub fn of(items: &[InboxItem]) -> Self {
-        let mut counts = Self::default();
+    /// `unlisted`: the unseen finished turns past the end of the list,
+    /// counted as if they were listed.
+    pub fn of(items: &[InboxItem], unlisted: UnreadFinishedCounts) -> Self {
+        let mut counts = Self {
+            cancelled: unlisted.cancelled,
+            done: unlisted.done,
+            ..Self::default()
+        };
         for item in items {
             match item.bucket {
                 InboxBucket::NeedsYou => counts.needs_you += 1,

@@ -163,7 +163,7 @@ export const webSrnAccount: SrnAccountSource = {
       throw new Error("A sign-in without its page")
     }
     learnOrigin(authorizationUrl)
-    // This tab goes to SpaceRing, and comes back to `/workspace?srn=…`.
+    // This tab goes to SpaceRing, and comes back to `/?srn=…`.
     sendTabTo(authorizationUrl)
     return {
       status: "pending",
