@@ -97,19 +97,15 @@ const idField = (index: number) =>
   screen.getAllByLabelText("Model id")[index] as HTMLInputElement
 
 describe("deepseekReadsHarnessCatalog", () => {
-  it("is false only for 0.10.0 and 0.11.0, which ignore the catalog", () => {
+  it("is true for every version, because dsh --profile codeg reads the patch", () => {
+    expect(deepseekReadsHarnessCatalog("0.2.1-rc.5")).toBe(true)
     expect(deepseekReadsHarnessCatalog("0.9.0")).toBe(true)
-    expect(deepseekReadsHarnessCatalog(" v0.9.0 ")).toBe(true)
-    expect(deepseekReadsHarnessCatalog("0.6.3")).toBe(true)
-    expect(deepseekReadsHarnessCatalog("0.10.0")).toBe(false)
-    expect(deepseekReadsHarnessCatalog("0.11.0")).toBe(false)
-    expect(deepseekReadsHarnessCatalog("0.11.9")).toBe(false)
+    expect(deepseekReadsHarnessCatalog("0.10.0")).toBe(true)
     expect(deepseekReadsHarnessCatalog("0.12.0")).toBe(true)
-    expect(deepseekReadsHarnessCatalog("v0.12.1")).toBe(true)
     expect(deepseekReadsHarnessCatalog("1.0.0")).toBe(true)
   })
 
-  it("treats a missing or unparseable version as the pinned release", () => {
+  it("treats a missing or unparseable version as readable", () => {
     expect(deepseekReadsHarnessCatalog(null)).toBe(true)
     expect(deepseekReadsHarnessCatalog(undefined)).toBe(true)
     expect(deepseekReadsHarnessCatalog("")).toBe(true)

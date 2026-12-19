@@ -2455,6 +2455,16 @@ async fn build_agent(
             for a in args.iter().chain(npx_launch_extra_args(agent_type)) {
                 parts.push((*a).into());
             }
+            if agent_type == AgentType::DeepSeek {
+                // `dsh --profile codeg` needs the profile to mount ACP and
+                // honour its default model; small generated overlays/edits
+                // live here so the profile itself stays the source of truth.
+                for a in crate::acp::deepseek_profile::prepare_launch()
+                    .map_err(AcpError::protocol)?
+                {
+                    parts.push(a);
+                }
+            }
             // Translate OpenClaw-specific env vars to CLI flags
             if agent_type == AgentType::OpenClaw {
                 if let Some(url) = runtime_env
