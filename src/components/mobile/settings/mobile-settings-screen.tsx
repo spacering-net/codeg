@@ -55,7 +55,7 @@ import { cn } from "@/lib/utils"
 
 import type { MobilePageRoute } from "../mobile-location"
 import { useMobileNavigator } from "../mobile-navigator"
-import { MobileTopBar } from "../mobile-top-bar"
+import { MobileTabHeader } from "../mobile-tab-header"
 
 /** Where the phone's settings open: the settings pages, told to lead back
  *  here (plan §2.4, seam S8). A full load, as every move between the UIs. */
@@ -63,15 +63,29 @@ export const MOBILE_SETTINGS_HREF = "/settings/appearance?from=mobile"
 
 const noSubscribe = () => () => {}
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** A card's row of status-bar items. */
+const STATUS_ROW =
+  "flex min-h-11 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-xs text-muted-foreground"
+
+/** A settings card. */
+const CARD = "overflow-hidden rounded-xl border border-border/60 bg-card"
+
+/** A titled group: its rows in one card, or — `plain` — its own cards. */
+function Section({
+  title,
+  plain = false,
+  children,
+}: {
+  title: string
+  plain?: boolean
+  children: ReactNode
+}) {
   return (
     <section className="px-4 pt-5">
       <h2 className="px-1 pb-1.5 text-xs font-medium text-muted-foreground">
         {title}
       </h2>
-      <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
-        {children}
-      </div>
+      {plain ? children : <div className={CARD}>{children}</div>}
     </section>
   )
 }
@@ -185,13 +199,15 @@ function ExtensionSection({
 }
 
 /**
- * The fifth tab (plan §6.6): the account, this machine, the workbench's
- * pages, the extensions' pages, how the services are, the project actions,
- * settings and the way back to the desktop layout. Everything here opens
+ * The navigation tab (plan §6.6; id `settings`, "me" before), under the
+ * SpaceRing ring: the SpaceRing account, this machine (and the
+ * others it will reach), the workbench's pages, the extensions' pages, how
+ * the services are, the project actions, the settings and the way back to
+ * the desktop layout. Everything here opens
  * what the desktop has — its pages pushed as screens, its status items and
  * their popovers, its dialogs.
  */
-export function MobileMeScreen() {
+export function MobileSettingsScreen() {
   const t = useTranslations("Mobile")
   const tMe = useTranslations("Mobile.me")
   const tSidebar = useTranslations("Folder.sidebar")
@@ -228,8 +244,8 @@ export function MobileMeScreen() {
 
   return (
     <>
-      <MobileTopBar title={t("tabs.me")} />
-      <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+      <MobileTabHeader title={t("tabs.settings")} />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[var(--mobile-tabbar-inset,1.5rem)]">
         {relayed ? null : (
           <div className="min-h-[4.375rem] px-4 pt-4">
             {hidden ? null : <SrnAccountCard />}
@@ -300,22 +316,36 @@ export function MobileMeScreen() {
 
         <ExtensionRows />
 
-        <Section title={tMe("status")}>
-          {/* The status bar's own items, each with its popover: the phone
-              layout of the workspace shows the same row. */}
-          <div className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-xs text-muted-foreground">
-            {hidden ? null : (
-              <>
-                <StatusBarStats />
-                <StatusBarTasks />
-                <StatusBarExtensions compact />
-                <StatusBarUpdate />
-                <CommandDropdown />
-                <StatusBarMcp />
-                <StatusBarRemoteAccess />
-                <StatusBarAlerts />
-              </>
-            )}
+        {/* The status bar's own items, each with its popover, in the two
+            clusters the desktop's bar keeps at its two ends: the workspace's
+            numbers (its other left item, the account, is the card at the
+            top), then the services, the updates and the commands to run. */}
+        <Section title={tMe("status")} plain>
+          <div className="flex flex-col gap-2">
+            {/* No numbers to show yet — nothing in it, or `StatusBarStats`'s
+                own row with nothing in that: no card. */}
+            <div
+              className={cn(
+                CARD,
+                STATUS_ROW,
+                "empty:hidden has-[>div:empty]:hidden"
+              )}
+            >
+              {hidden ? null : <StatusBarStats />}
+            </div>
+            <div className={cn(CARD, STATUS_ROW)}>
+              {hidden ? null : (
+                <>
+                  <StatusBarExtensions compact />
+                  <StatusBarUpdate />
+                  <StatusBarTasks />
+                  <CommandDropdown />
+                  <StatusBarMcp />
+                  <StatusBarRemoteAccess />
+                  <StatusBarAlerts />
+                </>
+              )}
+            </div>
           </div>
         </Section>
 

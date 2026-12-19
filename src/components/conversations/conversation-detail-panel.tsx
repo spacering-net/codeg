@@ -79,6 +79,7 @@ import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { QuickActions } from "@/components/chat/quick-actions"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
@@ -434,6 +435,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const tMessageList = useTranslations("Folder.chat.messageList")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tAskConversations = useTranslations("Folder.askConversations")
+  const mobileUi = useMobileUi()
   const tExt = useTranslations("extensions.X3")
   // An extension by its name in the window's language; by its instance id
   // while it is not loaded (turned off since, or not read yet).
@@ -3168,7 +3170,9 @@ export const ConversationTabView = memo(function ConversationTabView({
 
   return (
     <ConversationShell
-      resizableWidth
+      // A phone has no width to drag: no handles, nor the gutter kept for
+      // them — the column runs to the page's own margins.
+      resizableWidth={!mobileUi}
       getSentHistory={getSentHistory}
       topBanner={
         <>
@@ -3290,10 +3294,14 @@ export const ConversationTabView = memo(function ConversationTabView({
             <div className="flex-1" />
             <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 px-4 py-4">
               <WelcomeHero />
-              <QuickActions
-                onSelect={handleQuickAction}
-                agentType={selectedAgent}
-              />
+              {/* The phone's new conversation is the heading, the agent and
+                  the box: no mode cards or skills. */}
+              {mobileUi ? null : (
+                <QuickActions
+                  onSelect={handleQuickAction}
+                  agentType={selectedAgent}
+                />
+              )}
               <div className="flex justify-center">
                 <AgentSelector
                   // The selector spans the row it is given (it has to measure
@@ -3371,7 +3379,6 @@ export const ConversationTabView = memo(function ConversationTabView({
                 onInjectConsumed={handleComposerInjectConsumed}
                 conversationId={dbConversationId}
                 flush
-                tall
               />
             </div>
             <div className="flex-1" />

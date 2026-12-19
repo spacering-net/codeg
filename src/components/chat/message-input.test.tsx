@@ -221,10 +221,11 @@ import type {
 } from "@/lib/types"
 
 import { MessageInput } from "./message-input"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import {
-  composerBoxMinHeight,
-  composerEditableMinHeight,
-} from "./composer/composer-sizing"
+  COMPOSER_TEXT_LINE,
+  COMPOSER_TEXT_OPEN,
+} from "./composer/composer-frame"
 
 const CAPS: PromptCapabilitiesInfo = {
   image: true,
@@ -2941,28 +2942,24 @@ describe("MessageInput right-click token selection", () => {
     return editor.state.doc.textBetween(from, to)
   }
 
-  it("keeps an empty box open while its right-click menu is open", async () => {
+  it("leaves an empty box on its one line under its right-click menu", async () => {
     await mountWithEditor()
     const shape = () =>
       document
         .querySelector("[data-composer-shape]")!
         .getAttribute("data-composer-shape")
     act(() => composerHandle.current!.focus())
-    await waitFor(() => expect(shape()).toBe("open"))
     fireEvent.contextMenu(editingSurface(), { clientX: 40, clientY: 12 })
     const item = await screen.findByRole("menuitem", { name: "Select all" })
-    // The menu takes the focus; the box must not fold behind it.
+    // The menu takes the focus: nothing for one line to make room for.
     act(() => item.focus())
     act(() => (editingSurface() as HTMLElement).blur())
-    expect(shape()).toBe("open")
+    expect(shape()).toBe("line")
     fireEvent.keyDown(item, { key: "Escape" })
     await waitFor(() =>
       expect(screen.queryByRole("menuitem", { name: "Select all" })).toBeNull()
     )
-    // Closed with nothing in the box focused: it folds on the next move.
-    act(() => (document.activeElement as HTMLElement | null)?.blur())
-    fireEvent.pointerUp(document.body)
-    await waitFor(() => expect(shape()).toBe("line"))
+    expect(shape()).toBe("line")
   })
 
   it("selects the address under the pointer and offers to write to it", async () => {
@@ -3233,13 +3230,12 @@ describe("MessageInput composer box sizing (#746)", () => {
   // height comes from flex free space — what #746 was: an engine that hands a
   // min-height-only flex column's children none left the editor at 0px.
   it("lays the box out on a grid whose rows sum to its height", async () => {
-    const { container } = renderInput({ tall: true })
+    const { container } = renderInput({})
     await waitFor(() =>
       expect(container.querySelector('[role="textbox"]')).not.toBeNull()
     )
     const chrome = container.querySelector(".codeg-composer-chrome")!
     const frame = chrome.querySelector("[data-composer-shape]")!
-    expect(frame).toHaveAttribute("data-composer-shape", "open")
     const grid = frame.firstElementChild as HTMLElement
     expect(grid.className.split(/\s+/)).toContain("grid")
     expect(grid.style.gridTemplateAreas).toContain("editor")
@@ -3247,33 +3243,28 @@ describe("MessageInput composer box sizing (#746)", () => {
     expect(editorRoot.className.split(/\s+/)).not.toContain("flex-1")
   })
 
-  // Open, both floors land, and on the right element: the box's on the box,
-  // the editable area's on the editor. One line carries neither.
-  for (const tall of [false, true]) {
-    it(`states both height floors on the open ${tall ? "tall" : "compact"} box`, async () => {
-      const { container } = renderInput({ tall, autoFocus: true })
-      await waitFor(() =>
-        expect(container.querySelector('[role="textbox"]')).not.toBeNull()
-      )
-      const chrome = container.querySelector(".codeg-composer-chrome")!
-      if (!tall) {
-        act(() => composerHandle.current!.focus())
-      }
-      await waitFor(() =>
-        expect(chrome.querySelector("[data-composer-shape]")).toHaveAttribute(
-          "data-composer-shape",
-          "open"
-        )
-      )
-      const editorRoot = chrome.querySelector(".codeg-composer")!
-      expect(chrome.className.split(/\s+/)).toContain(
-        composerBoxMinHeight(tall)
-      )
-      expect(editorRoot.className.split(/\s+/)).toContain(
-        composerEditableMinHeight(tall, false)
-      )
+  // No floor, open or not: the box is as tall as its rows (as the
+  // assistant's box), so nothing is left to free space.
+  it("states no height floor on the box or the editor", async () => {
+    const { container } = renderInput({
+      isEditingQueueItem: true,
+      editingItemId: "q1",
+      editingDraftText: "",
+      onSaveQueueEdit: vi.fn(),
+      onCancelQueueEdit: vi.fn(),
     })
-  }
+    await waitFor(() =>
+      expect(container.querySelector('[role="textbox"]')).not.toBeNull()
+    )
+    const chrome = container.querySelector(".codeg-composer-chrome")!
+    expect(chrome.querySelector("[data-composer-shape]")).toHaveAttribute(
+      "data-composer-shape",
+      "open"
+    )
+    const editorRoot = chrome.querySelector(".codeg-composer")!
+    expect(chrome.className).not.toMatch(/(^|\s)min-h-/)
+    expect(editorRoot.className).not.toMatch(/(^|\s)min-h-(?!0\b)/)
+  })
 
   it("puts the action buttons after the editor, in the send cell", async () => {
     const { container } = renderInput({ isPrompting: true, onCancel: vi.fn() })
@@ -3312,50 +3303,28 @@ describe("MessageInput one line ⇄ open", () => {
     )
     expect(shapeOf(container)).toBe("line")
     expect(addButton(container)).not.toBeNull()
-    expect(container.querySelector(".codeg-composer-line")).not.toBeNull()
-    // No floor on one line: it is its own height.
-    const chrome = container.querySelector(".codeg-composer-chrome")!
-    expect(chrome.className.split(/\s+/)).not.toContain(
-      composerBoxMinHeight(false)
-    )
+    // The assistant's box's measure: the one line's text padding.
+    const editorRoot = container.querySelector(".codeg-composer")!
+    expect(editorRoot.className).toContain(COMPOSER_TEXT_LINE)
+    expect(container.querySelector(".codeg-composer-pill")).not.toBeNull()
   })
 
-  it("opens on focus and keeps the same editor node", async () => {
+  it("stays one line on focus and with a short text, as the assistant's box", async () => {
     const { container } = renderInput({})
     await waitFor(() =>
       expect(composerHandle.current?.getEditor()).toBeTruthy()
     )
     const editorDom = composerHandle.current!.getEditor()!.view.dom
-    act(() => composerHandle.current!.focus())
-    await waitFor(() => expect(shapeOf(container)).toBe("open"))
-    expect(addButton(container)).not.toBeNull()
-    expect(composerHandle.current!.getEditor()!.view.dom).toBe(editorDom)
-    expect(container.querySelector(".codeg-composer-line")).toBeNull()
-  })
-
-  it("stays open with text after the focus leaves, and folds once emptied", async () => {
-    const { container } = renderInput({})
-    await waitFor(() =>
-      expect(composerHandle.current?.getEditor()).toBeTruthy()
-    )
     const handle = composerHandle.current!
     act(() => handle.focus())
     act(() => handle.insertTextAtCursor("draft"))
+    expect(shapeOf(container)).toBe("line")
     act(() => (document.activeElement as HTMLElement | null)?.blur())
-    await waitFor(() => expect(shapeOf(container)).toBe("open"))
-    act(() => handle.clear())
-    await waitFor(() => expect(shapeOf(container)).toBe("line"))
+    expect(shapeOf(container)).toBe("line")
+    expect(composerHandle.current!.getEditor()!.view.dom).toBe(editorDom)
   })
 
-  it("keeps the welcome input open", async () => {
-    const { container } = renderInput({ tall: true })
-    await waitFor(() =>
-      expect(composerHandle.current?.getEditor()).toBeTruthy()
-    )
-    expect(shapeOf(container)).toBe("open")
-  })
-
-  it("keeps a queued message being edited open", async () => {
+  it("opens for a queued message being edited, the text's padding the open one", async () => {
     const { container } = renderInput({
       isEditingQueueItem: true,
       editingItemId: "q1",
@@ -3367,6 +3336,8 @@ describe("MessageInput one line ⇄ open", () => {
       expect(composerHandle.current?.getEditor()).toBeTruthy()
     )
     expect(shapeOf(container)).toBe("open")
+    const editorRoot = container.querySelector(".codeg-composer")!
+    expect(editorRoot.className).toContain(COMPOSER_TEXT_OPEN)
   })
 
   it("sits the settings chip between the extension buttons and send", async () => {
@@ -3440,11 +3411,9 @@ describe("MessageInput folder data arriving after mount", () => {
 describe("MessageInput predicted follow-up prompt", () => {
   afterEach(() => cleanup())
 
-  const offered = (suggestion: string) =>
-    enMessages.Folder.chat.messageInput.promptSuggestion.replace(
-      "{suggestion}",
-      suggestion
-    )
+  const HINT = enMessages.Folder.chat.messageInput.promptSuggestionHint
+  const shownHint = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>("[data-prompt-suggestion]")
 
   async function mounted(
     props: Partial<React.ComponentProps<typeof MessageInput>>
@@ -3460,88 +3429,93 @@ describe("MessageInput predicted follow-up prompt", () => {
     return result
   }
 
-  it("shows the suggestion as the placeholder between turns and fills it in on Tab", async () => {
-    const { container } = await mounted({ promptSuggestion: "Run the tests" })
-    expect(
-      container.querySelector(
-        `[data-placeholder="${offered("Run the tests")}"]`
+  const press = (key: string) => {
+    const dom = composerHandle.current!.getEditor()!.view.dom as HTMLElement
+    act(() => {
+      dom.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
       )
-    ).not.toBeNull()
+    })
+  }
+
+  it("shows the suggestion with its Space hint in the placeholder's place, and fills it in on Space", async () => {
+    const onSend = vi.fn()
+    const { container } = await mounted({
+      promptSuggestion: "Run the tests",
+      onSend,
+    })
+    const hint = shownHint(container)!
+    expect(hint).toHaveTextContent("Run the tests")
+    expect(hint).toHaveTextContent(HINT)
+    // No placeholder of its own under it, and no button for it.
+    expect(
+      container.querySelector('[data-placeholder="Send a message..."]')
+    ).toBeNull()
     // The textbox keeps its own name; the suggestion is only the hint.
     expect(container.querySelector('[role="textbox"]')).toHaveAttribute(
       "aria-label",
       "Send a message..."
     )
 
-    const dom = composerHandle.current!.getEditor()!.view.dom as HTMLElement
-    act(() => {
-      dom.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-          cancelable: true,
-        })
-      )
-    })
+    press(" ")
     expect(composerHandle.current!.getText()).toBe("Run the tests")
     // Filled, not sent: Send is now enabled for the user to press.
+    expect(onSend).not.toHaveBeenCalled()
     const sendButton = container.querySelector<HTMLButtonElement>(
       `button[title="${enMessages.Folder.chat.messageInput.send}"]`
     )
     expect(sendButton).not.toBeDisabled()
-  })
+    await waitFor(() => expect(shownHint(container)).toBeNull())
 
-  it("offers a button beside Send that fills it in, gone once the composer holds text", async () => {
-    const onSend = vi.fn()
-    const { container } = await mounted({
-      promptSuggestion: "Run the tests",
-      onSend,
-    })
-    const useLabel = enMessages.Folder.chat.messageInput.usePromptSuggestion
-    const useButton = () =>
-      container.querySelector<HTMLButtonElement>(
-        `button[aria-label="${useLabel}"]`
-      )
-    expect(useButton()).not.toBeNull()
-
-    fireEvent.click(useButton()!)
-    expect(composerHandle.current!.getText()).toBe("Run the tests")
-    // Filled, not sent.
-    expect(onSend).not.toHaveBeenCalled()
-    await waitFor(() => expect(useButton()).toBeNull())
-
-    // Clearing the composer brings it back.
+    // Cleared, it is back; text of one's own hides it.
     act(() => composerHandle.current!.clear())
-    await waitFor(() => expect(useButton()).not.toBeNull())
-
-    // Text the user typed hides it too.
+    await waitFor(() => expect(shownHint(container)).not.toBeNull())
     act(() => composerHandle.current!.setText("my own words"))
-    await waitFor(() => expect(useButton()).toBeNull())
+    await waitFor(() => expect(shownHint(container)).toBeNull())
   })
 
-  it("shows no fill button without a suggestion or while one is not offered", async () => {
-    const useLabel = enMessages.Folder.chat.messageInput.usePromptSuggestion
-    for (const props of [
-      { promptSuggestion: null },
-      {
-        promptSuggestion: "Run the tests",
-        isPrompting: true,
-        onCancel: vi.fn(),
-      },
-      { promptSuggestion: "Run the tests", disabled: true },
-      { promptSuggestion: "Run the tests", isEditingQueueItem: true },
-    ]) {
-      const { container, unmount } = await mounted(props)
-      expect(
-        container.querySelector(`button[aria-label="${useLabel}"]`)
-      ).toBeNull()
-      unmount()
-    }
+  it("opens the box for a suggestion of more than one line, until it is gone", async () => {
+    const shape = (container: HTMLElement) =>
+      container
+        .querySelector("[data-composer-shape]")!
+        .getAttribute("data-composer-shape")
+    const { container, rerender } = await mounted({
+      promptSuggestion: "Run the tests\nReport failures",
+    })
+    await waitFor(() => expect(shape(container)).toBe("open"))
+    // Withdrawn: back on the one line.
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          placeholder="Send a message..."
+          promptSuggestion={null}
+        />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() => expect(shape(container)).toBe("line"))
+    expect(shownHint(container)).toBeNull()
+  })
+
+  it("keeps a suggestion that fits on the one line", async () => {
+    const { container } = await mounted({ promptSuggestion: "Run the tests" })
+    expect(
+      container
+        .querySelector("[data-composer-shape]")!
+        .getAttribute("data-composer-shape")
+    ).toBe("line")
+  })
+
+  it("fills it in on Tab too", async () => {
+    await mounted({ promptSuggestion: "Run the tests" })
+    press("Tab")
+    expect(composerHandle.current!.getText()).toBe("Run the tests")
   })
 
   it("does not offer it while a turn runs, while disabled, or while editing a queued message", async () => {
     for (const props of [
-      { isPrompting: true },
+      { isPrompting: true, onCancel: vi.fn() },
       { disabled: true },
       { isEditingQueueItem: true },
     ]) {
@@ -3549,22 +3523,10 @@ describe("MessageInput predicted follow-up prompt", () => {
         promptSuggestion: "Run the tests",
         ...props,
       })
-      expect(
-        container.querySelector(
-          `[data-placeholder="${offered("Run the tests")}"]`
-        )
-      ).toBeNull()
-      const dom = composerHandle.current!.getEditor()!.view.dom as HTMLElement
-      act(() => {
-        dom.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Tab",
-            bubbles: true,
-            cancelable: true,
-          })
-        )
-      })
-      expect(composerHandle.current!.isEmpty()).toBe(true)
+      expect(shownHint(container)).toBeNull()
+      press("Tab")
+      press(" ")
+      expect(composerHandle.current!.getText()).not.toBe("Run the tests")
       unmount()
     }
   })
@@ -3780,5 +3742,68 @@ describe("MessageInput live content for draft tidying", () => {
     })
     expect(markedAtStart).toBe(true)
     await waitFor(() => expect(hasLiveComposerContent(draftKey)).toBe(false))
+  })
+})
+
+describe("MessageInput on a phone", () => {
+  afterEach(() => cleanup())
+
+  function renderPhone(props: Partial<ComponentProps<typeof MessageInput>>) {
+    return render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MobileUiProvider>
+          <MessageInput onSend={vi.fn()} promptCapabilities={CAPS} {...props} />
+        </MobileUiProvider>
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("stays one line while typed in, the chip down to the agent's icon", async () => {
+    const { container } = renderPhone({ configOptions: [MODEL_OPTION] })
+    const textbox = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[role="textbox"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const shape = () =>
+      container
+        .querySelector("[data-composer-shape]")!
+        .getAttribute("data-composer-shape")
+    const summary = () =>
+      screen
+        .getByRole("button", { name: SETTINGS })
+        .querySelector('[data-slot="settings-summary"]')
+    expect(shape()).toBe("line")
+    // Empty on one line: the model (and the effort) shown — focused or not.
+    expect(summary()).not.toHaveAttribute("hidden")
+    act(() => textbox.focus())
+    fireEvent.focus(textbox)
+    fireEvent.pointerDown(textbox)
+    expect(summary()).not.toHaveAttribute("hidden")
+    // Text in it: the chip keeps its name (every value) but shows none, and
+    // the box its one line.
+    act(() => composerHandle.current!.setText("hi"))
+    await waitFor(() => expect(summary()).toHaveAttribute("hidden"))
+    expect(shape()).toBe("line")
+    expect(container.querySelector(".codeg-composer-pill")).not.toBeNull()
+    // Empty again: shown again.
+    act(() => composerHandle.current!.clear())
+    await waitFor(() => expect(summary()).not.toHaveAttribute("hidden"))
+  })
+
+  it("keeps the chip to the agent's icon while a suggested reply is offered", async () => {
+    const { container } = renderPhone({
+      configOptions: [MODEL_OPTION],
+      promptSuggestion: "Run the tests",
+    })
+    await waitFor(() =>
+      expect(container.querySelector('[role="textbox"]')).not.toBeNull()
+    )
+    expect(container.querySelector("[data-prompt-suggestion]")).not.toBeNull()
+    expect(
+      screen
+        .getByRole("button", { name: SETTINGS })
+        .querySelector('[data-slot="settings-summary"]')
+    ).toHaveAttribute("hidden")
   })
 })

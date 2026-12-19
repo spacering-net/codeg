@@ -1,71 +1,112 @@
 "use client"
 
 import type { ComponentType, ReactNode } from "react"
-import {
-  CircleUser,
-  Inbox,
-  ListChecks,
-  MessagesSquare,
-  Sparkles,
-} from "lucide-react"
+import { Bot, ListTodo, MessagesSquare, SquarePen } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { cn } from "@/lib/utils"
 
 import { MOBILE_TABS, type MobileTab } from "./mobile-location"
 
 const ICONS: Record<MobileTab, ComponentType<{ className?: string }>> = {
-  inbox: Inbox,
-  sessions: MessagesSquare,
-  assistant: Sparkles,
-  tasks: ListChecks,
-  me: CircleUser,
+  conversations: MessagesSquare,
+  assistant: Bot,
+  tasks: ListTodo,
+  // The navigation tab, under the SpaceRing ring: the account, the
+  // machines, the rest of the app.
+  settings: SrnRingIcon,
 }
 
+/** Each icon's size: on a 1.4375rem square, as drawn. A lucide glyph keeps
+ *  1/12 of its box clear on every side; the ring fills its own edge to edge,
+ *  so it is drawn on the lucide glyph's 5/6 of the square, in its middle. */
+const ICON_SIZE: Record<MobileTab, string> = {
+  conversations: "size-[1.4375rem]",
+  assistant: "size-[1.4375rem]",
+  tasks: "size-[1.4375rem]",
+  settings: "m-[0.1171875rem] size-[1.203125rem]",
+}
+
+/** How far a tab root's list must keep its last row above the bar's top
+ *  edge: the bar floats over the list, which scrolls on under it. */
+export const MOBILE_TAB_BAR_INSET =
+  "calc(3.875rem + max(env(safe-area-inset-bottom), 0.625rem) + 1rem)"
+
+/** The frosted glass both pieces of the bar are made of. */
+const GLASS =
+  "pointer-events-auto bg-background/60 shadow-[0_8px_26px_rgba(0,0,0,0.12)] ring-1 ring-border/80 backdrop-blur-[14px] backdrop-saturate-[1.8] dark:bg-card/60"
+
 /**
- * The five tabs along the bottom, above the home indicator's safe area.
+ * The tabs along the bottom: a floating capsule of the four tab roots, and
+ * set apart from it a round "new conversation" button — which opens a
+ * screen above the tab shown rather than being a tab of its own, so the
+ * capsule keeps the tab it had. Nothing is painted behind them: the list
+ * under them shows through the glass and the gap between the two.
  * `badges` puts a count (or a dot, for `true`) on a tab's icon.
  */
 export function MobileTabBar({
   active,
   onSelect,
+  onNew,
   badges,
 }: {
   active: MobileTab
   onSelect: (tab: MobileTab) => void
+  onNew: () => void
   badges?: Partial<Record<MobileTab, number | boolean>>
 }) {
   const t = useTranslations("Mobile")
   return (
     <nav
       aria-label={t("tabBar")}
-      className="shrink-0 border-t border-border/60 bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur supports-[backdrop-filter]:bg-background/80"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(env(safe-area-inset-bottom),0.625rem)]"
     >
-      <ul className="grid grid-cols-5">
+      <ul
+        className={cn(
+          "grid h-[3.875rem] min-w-0 flex-1 grid-cols-4 rounded-full p-1",
+          GLASS
+        )}
+      >
         {MOBILE_TABS.map((tab) => {
           const Icon = ICONS[tab]
           const selected = tab === active
           return (
-            <li key={tab}>
+            <li key={tab} className="min-w-0">
               <button
                 type="button"
                 onClick={() => onSelect(tab)}
                 aria-current={selected ? "page" : undefined}
                 className={cn(
-                  "flex h-14 w-full flex-col items-center justify-center gap-0.5 text-[0.6875rem] font-medium",
-                  selected ? "text-primary" : "text-muted-foreground"
+                  "flex h-full w-full flex-col items-center justify-center gap-px rounded-full text-[0.65625rem] transition-transform active:scale-[0.96]",
+                  selected
+                    ? "bg-foreground/[0.08] font-semibold text-foreground"
+                    : "font-medium text-muted-foreground"
                 )}
               >
                 <span className="relative">
-                  <Icon className="size-[1.375rem]" />
+                  <Icon className={ICON_SIZE[tab]} />
                   <TabBadge value={badges?.[tab]} />
                 </span>
-                {t(`tabs.${tab}`)}
+                <span className="max-w-full truncate px-1">
+                  {t(`tabs.${tab}`)}
+                </span>
               </button>
             </li>
           )
         })}
       </ul>
+      <button
+        type="button"
+        onClick={onNew}
+        aria-label={t("newConversation")}
+        className={cn(
+          "flex size-[3.875rem] shrink-0 items-center justify-center rounded-full text-foreground transition-transform active:scale-[0.96]",
+          GLASS
+        )}
+      >
+        <SquarePen className="size-6" aria-hidden />
+      </button>
     </nav>
   )
 }
@@ -85,7 +126,7 @@ function TabBadge({
     )
   }
   return (
-    <span className="absolute -end-2 -top-1 min-w-4 rounded-full bg-destructive px-1 text-center text-[0.625rem] leading-4 text-white ring-2 ring-background">
+    <span className="absolute -end-2.5 -top-1 min-w-4 rounded-full bg-destructive px-1 text-center text-[0.625rem] leading-4 font-semibold text-white ring-2 ring-background">
       {value > 99 ? "99+" : value}
     </span>
   )

@@ -643,6 +643,19 @@ describe("ForgePage pagination", () => {
     await waitFor(() => expect(sentQueries()[0].tab).toBe("prs"))
   })
 
+  it("held to one kind of item, shows no switcher and remembers nothing", async () => {
+    vi.mocked(forgeListIssues).mockResolvedValue(listOf([issue(1, "a row")]))
+    localStorage.setItem("workspace:forge-tab", "issues")
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ForgePage tab="prs" />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() => expect(sentQueries()[0].tab).toBe("prs"))
+    expect(screen.queryByRole("tab", { name: /Pull requests/ })).toBeNull()
+    expect(localStorage.getItem("workspace:forge-tab")).toBe("issues")
+  })
+
   it("opens on Issues when nothing was remembered, or the entry is junk", async () => {
     vi.mocked(forgeListIssues).mockResolvedValue(listOf([issue(1, "a row")]))
     mount()

@@ -8,6 +8,7 @@ import {
   type WorkbenchRouteId,
 } from "@/contexts/workbench-route-context"
 import { useExtensionsStore } from "@/stores/extensions-store"
+import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 import {
   subscribeConversationActivations,
   useTabStore,
@@ -35,10 +36,12 @@ export function routeOfMobileLocation({
   view,
 }: MobileLocation): WorkbenchRouteId {
   if (view === null) {
-    if (tab === "assistant") return "personalAgent"
     if (tab === "tasks") return "tasks"
+    // The assistants' list is the phone's own: an assistant's page is its
+    // conversation's screen.
     return "away"
   }
+  if (view.v === "bot") return "personalAgent"
   if (view.v === "page") return view.route
   if (view.v === "task-settings") return "tasks"
   return "conversations"
@@ -50,10 +53,7 @@ function showsTab(
   tab: { conversationId: number | null }
 ): boolean {
   if (tab.conversationId == null) return view?.v === "new"
-  return (
-    (view?.v === "conv" || view?.v === "files") &&
-    view.id === tab.conversationId
-  )
+  return view?.v === "conv" && view.id === tab.conversationId
 }
 
 /**
@@ -66,7 +66,8 @@ function showsTab(
  * - the route follows the address (`routeOfMobileLocation`) — what the
  *   conversation surfaces, the file links and the presence beat check to
  *   tell what is on screen;
- * - a page asked for is pushed, the assistants and the tasks are their tabs;
+ * - a page asked for is pushed, an assistant on its conversation's screen,
+ *   the tasks are their tab;
  * - a conversation (or draft) a tab action brings forward is pushed, unless
  *   it is what is on screen already. Not one brought forward by closing the
  *   active tab: a conversation deleted from its screen goes back, one
@@ -101,7 +102,12 @@ export function MobileRouteBridge() {
       subscribeWorkbenchRouteRequests((id) => {
         if (syncing.current) return
         if (id === "personalAgent") {
-          switchTab("assistant")
+          // The assistant asked for (`viewBot`), on its conversation's
+          // screen — unless that is on screen already.
+          const bot = usePersonalAgentUi.getState().viewBot
+          const now = parseMobileLocation(window.location.search).view
+          if (now?.v === "bot" && now.id === bot) return
+          push({ v: "bot", id: bot })
           return
         }
         if (id === "tasks") {
@@ -151,7 +157,7 @@ export function MobileRouteBridge() {
           // The conversation on screen was closed under it (its load failed
           // and "new session" took its place): the host follows that.
           if (
-            (now?.v === "conv" || now?.v === "files") &&
+            now?.v === "conv" &&
             !tabs.some((x) => x.conversationId === now.id)
           )
             return

@@ -1,38 +1,71 @@
 "use client"
 
-import {
-  PersonalAgentChromeActions,
-  PersonalAgentPage,
-  PersonalAgentPageTitle,
-} from "@/components/personal-agent/personal-agent-page"
+import { useCallback } from "react"
+import { useTranslations } from "next-intl"
 
+import { PersonalAgentRoster } from "@/components/personal-agent/roster"
 import {
-  MOBILE_CHROME_BUTTON,
-  MOBILE_CHROME_ICON,
-  MobileWorkbenchBar,
-} from "./mobile-workbench-bar"
+  AssistantsSectionActions,
+  useSidebarRosterDialogs,
+} from "@/components/personal-agent/sidebar-assistants"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { usePrimaryAgent } from "@/contexts/personal-agent-context"
+import type { RosterEntry } from "@/lib/types"
+
+import { useMobileNavigator } from "../mobile-navigator"
+import { MOBILE_ICON } from "../mobile-metrics"
+import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
 
 /**
- * The third tab (plan §6.4): the assistants page as it is — it already lays
- * itself out for a phone (its panel a drawer, its settings' navigation a
- * select) — under its own title capsule (the roster to switch assistants)
- * and buttons.
+ * The assistants tab: the roster as a page of its own — the primary on top,
+ * large (a tap on its face opens its conversation); the others in the sidebar's groups —
+ * with the sidebar's filter and "new assistant" in the header. An assistant
+ * opens its conversation on a screen above the tab (`{ v: "bot" }`), which
+ * has no tab bar.
  */
 export function MobileAssistantScreen() {
+  const t = useTranslations("Mobile")
+  const nav = useMobileNavigator()
+  const { snapshot } = usePrimaryAgent()
+  const readOnly = snapshot != null && snapshot.status.engine !== "here"
+  // A new one opens its conversation (through the route, as the sidebar's).
+  const dialogs = useSidebarRosterDialogs()
+  // Kept, hidden, behind another tab: the filter's menu portals to the
+  // page's body, where hiding this tab does not reach.
+  const hidden = useOverlayHostHidden()
+  const { push } = nav
+  const onPick = useCallback(
+    (entry?: RosterEntry) =>
+      push({
+        v: "bot",
+        id: entry == null || entry.kind === "primary" ? null : entry.id,
+      }),
+    [push]
+  )
   return (
     <>
-      <MobileWorkbenchBar
-        title={<PersonalAgentPageTitle />}
+      <MobileTabHeader
+        title={t("tabs.assistant")}
         actions={
-          <PersonalAgentChromeActions
-            buttonClassName={MOBILE_CHROME_BUTTON}
-            iconClassName={MOBILE_CHROME_ICON}
-          />
+          hidden ? null : (
+            <AssistantsSectionActions
+              dialogs={dialogs.api}
+              className={MOBILE_HEADER_BUTTON}
+              iconClassName={MOBILE_ICON}
+            />
+          )
         }
       />
-      <div className="min-h-0 flex-1">
-        <PersonalAgentPage />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[var(--mobile-tabbar-inset,1rem)]">
+        <PersonalAgentRoster
+          variant="page"
+          readOnly={readOnly}
+          dialogs={dialogs.api}
+          active={false}
+          onPick={onPick}
+        />
       </div>
+      {dialogs.node}
     </>
   )
 }

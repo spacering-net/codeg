@@ -28,15 +28,13 @@ import { MobileConversationTopBar } from "./mobile-conversation-top-bar"
  *  behind the one on screen. */
 export const MOBILE_KEPT_CONVERSATIONS = 3
 
-/** What a view asks of the host: a conversation by id (its own screen, or
- *  its files screen above it), or a draft. */
+/** What a view asks of the host: a conversation by id, or a draft. */
 type HostTarget =
   | { kind: "conv"; id: number }
   | { kind: "new"; folderId: number | null; chat: boolean }
 
 function targetOf(view: MobileView | null): HostTarget | null {
-  if (view?.v === "conv" || view?.v === "files")
-    return { kind: "conv", id: view.id }
+  if (view?.v === "conv") return { kind: "conv", id: view.id }
   if (view?.v === "new")
     return { kind: "new", folderId: view.folderId, chat: view.chat }
   return null
@@ -345,12 +343,31 @@ export function MobileConversationHost({
 
   const firstLeaf = leafIds(groupLayout)[0] ?? ""
   const shownTab = shownTabOf(target, targetKey, tabs, visitDraft)
-  const onConversation = shown && view?.v !== "files"
+  const onConversation = shown
+  // "Files & changes", a drawer over the conversation shown: while it is up
+  // the conversation under it is not "seen" (its read marker). It is that
+  // conversation's: another shown, or the screen left, closes it.
+  const [files, setFiles] = useState<{ tabId: string } | null>(null)
+  const filesOpen =
+    files !== null && onConversation && files.tabId === shownTab?.id
+  if (files !== null && !filesOpen) setFiles(null)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {shownTab ? (
-        <MobileConversationTopBar tab={shownTab} onBack={leave} />
+        <MobileConversationTopBar
+          tab={shownTab}
+          workingDir={
+            shownTab.workingDir ??
+            allFolders.find((f) => f.id === shownTab.folderId)?.path ??
+            null
+          }
+          onBack={leave}
+          filesOpen={filesOpen}
+          onFilesOpenChange={(open) =>
+            setFiles(open ? { tabId: shownTab.id } : null)
+          }
+        />
       ) : (
         <MobileTopBar title="" onBack={leave} />
       )}
@@ -379,7 +396,7 @@ export function MobileConversationHost({
                   groupId={groupOf[tab.id] ?? firstLeaf}
                   isVisible={visible}
                 />
-                {visible && tab.conversationId != null ? (
+                {visible && !filesOpen && tab.conversationId != null ? (
                   <ConversationReadMarker conversationId={tab.conversationId} />
                 ) : null}
               </OverlayHostHiddenProvider>

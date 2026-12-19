@@ -1,29 +1,34 @@
 import type { WorkbenchRouteId } from "@/contexts/workbench-route-context"
-import { AUX_PANEL_TABS, type AuxPanelTab } from "@/lib/aux-panel-tab-order"
 import { MOBILE_UI_PATH } from "@/lib/mobile-ui"
 
 /**
- * Where the phone UI is: one of the five tab roots, and at most one screen
+ * Where the phone UI is: one of the four tab roots, and at most one screen
  * pushed above it — all of it in the address's query, the only place a static
  * export can keep it (plan §2.3). A reload restores exactly these two layers.
  */
 
 export const MOBILE_TABS = [
-  "inbox",
-  "sessions",
+  "conversations",
   "assistant",
   "tasks",
-  "me",
+  "settings",
 ] as const
 export type MobileTab = (typeof MOBILE_TABS)[number]
-export const DEFAULT_MOBILE_TAB: MobileTab = "inbox"
+export const DEFAULT_MOBILE_TAB: MobileTab = "conversations"
 
-/** The aux panel's tabs, which the conversation's "files & changes" screen
- *  shows (by their own keys; an extension's tab is not kept in the
- *  address). */
-export const MOBILE_FILES_TABS = AUX_PANEL_TABS
-export type MobileFilesTab = AuxPanelTab
-export const DEFAULT_MOBILE_FILES_TAB: MobileFilesTab = "session_details"
+/** Tabs an earlier phone UI had, and where their addresses land now: the
+ *  conversation list's pins and filters moved into the inbox, the inbox was
+ *  renamed to the conversations, and "me" to the settings. */
+const RETIRED_TABS: ReadonlyMap<string, MobileTab> = new Map([
+  ["sessions", "conversations"],
+  ["inbox", "conversations"],
+  ["me", "settings"],
+])
+
+function tabOf(value: string | null): MobileTab | null {
+  if (value == null) return null
+  return oneOf(MOBILE_TABS, value) ?? RETIRED_TABS.get(value) ?? null
+}
 
 /** The workbench pages a phone opens as a pushed screen. The conversations
  *  and the assistant are tabs, and so are the tasks. */
@@ -41,7 +46,8 @@ export type MobilePageRoute = (typeof MOBILE_PAGE_ROUTES)[number]
 export type MobileView =
   | { v: "conv"; id: number }
   | { v: "new"; folderId: number | null; chat: boolean }
-  | { v: "files"; id: number; t: MobileFilesTab }
+  /** An assistant's conversation (`null`: the primary's). */
+  | { v: "bot"; id: number | null }
   | { v: "page"; route: MobilePageRoute; ext: string | null }
   | { v: "task-settings"; folderId: number | "global" }
 
@@ -68,25 +74,20 @@ function idOf(value: string | null): number | null {
 
 function viewOf(params: URLSearchParams): MobileView | null {
   switch (params.get("v")) {
-    case "conv": {
-      const id = idOf(params.get("id"))
-      return id == null ? null : { v: "conv", id }
-    }
     case "new": {
       const chat = params.get("chat") === "1"
       const folderId = idOf(params.get("folderId"))
       if (!chat && folderId == null) return null
       return { v: "new", folderId: chat ? null : folderId, chat }
     }
-    case "files": {
+    case "bot":
+      return { v: "bot", id: idOf(params.get("id")) }
+    // A conversation's "files & changes" was a screen of its own; it is a
+    // drawer over the conversation now, which an old address lands on.
+    case "files":
+    case "conv": {
       const id = idOf(params.get("id"))
-      if (id == null) return null
-      return {
-        v: "files",
-        id,
-        t:
-          oneOf(MOBILE_FILES_TABS, params.get("t")) ?? DEFAULT_MOBILE_FILES_TAB,
-      }
+      return id == null ? null : { v: "conv", id }
     }
     case "page": {
       const route = oneOf(MOBILE_PAGE_ROUTES, params.get("route"))
@@ -113,7 +114,7 @@ export function parseMobileLocation(search: string): MobileLocation {
   const params = new URLSearchParams(search)
   return {
     tab:
-      oneOf(MOBILE_TABS, params.get("tab")) ??
+      tabOf(params.get("tab")) ??
       // "Open the assistant" (`personal-agent-open`): its tab.
       (params.has(ASSISTANT_ENTRY_PARAM) ? "assistant" : DEFAULT_MOBILE_TAB),
     view:
@@ -172,9 +173,8 @@ export function mobileHref(location: MobileLocation): string {
         else if (view.folderId != null)
           params.set("folderId", String(view.folderId))
         break
-      case "files":
-        params.set("id", String(view.id))
-        params.set("t", view.t)
+      case "bot":
+        if (view.id != null) params.set("id", String(view.id))
         break
       case "page":
         params.set("route", view.route)

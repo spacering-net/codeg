@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "Connexion...",
         "agentResponding": "{agent} répond...",
-        "sendMessage": "Tapez / pour les commandes et compétences · @ pour mentionner fichiers, agents, etc."
+        "sendMessage": "Tapez / pour les commandes et compétences · @ pour mentionner fichiers, agents, etc.",
+        "askAnything": "Posez votre question"
       },
       "messageInput": {
         "askAnything": "Tapez / pour les commandes et compétences · @ pour mentionner fichiers, agents, etc.",
-        "promptSuggestion": "{suggestion} (Tab pour l’utiliser)",
-        "usePromptSuggestion": "Utiliser la réponse suggérée",
         "removeAttachmentAria": "Retirer {name}",
         "attachFiles": "Joindre des fichiers",
         "addActions": "Ajouter",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Compétences",
         "mentionGroupAssistant": "Assistants",
-        "mentionManageAssistants": "Gérer les assistants…"
+        "mentionManageAssistants": "Gérer les assistants…",
+        "promptSuggestionHint": "Espace pour utiliser"
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "Masqué",
         "setUpPrimary": "Configurer l'assistant principal",
         "filter": "Filtrer",
-        "showHidden": "Afficher les assistants masqués ({count})"
+        "showHidden": "Afficher les assistants masqués ({count})",
+        "primary": "Principal"
       },
       "choice": {
         "other": "Autre",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "Boîte",
-      "sessions": "Sessions",
+      "conversations": "Sessions",
       "assistant": "Assistant",
       "tasks": "Tâches",
-      "me": "Moi"
+      "settings": "Navigation"
     },
     "tabBar": "Navigation principale",
     "back": "Retour",
@@ -15103,30 +15103,19 @@
       "switch": "Basculer",
       "dismiss": "Fermer"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "Vous attend",
         "running": "En cours",
-        "cancelled": "Annulé",
-        "done": "Terminé"
+        "pinned": "Épinglées",
+        "unread": "Nouveaux résultats",
+        "recent": "Récentes"
       },
-      "empty": "Rien ne vous attend pour l'instant",
-      "loadFailed": "Impossible de charger la boîte de réception",
+      "empty": "Aucune conversation pour l’instant",
+      "loadFailed": "Impossible de charger les sessions",
       "retry": "Réessayer",
       "untitled": "Session sans titre",
       "unread": "Non lu",
-      "more": "Plus d'actions",
-      "blocking": {
-        "permission": "Autorisation",
-        "question": "Question",
-        "plan": "Approbation du plan",
-        "other": "Vous attend"
-      },
-      "running": "En cours",
-      "cancelled": "Annulé",
-      "done": "Terminé",
-      "morePending": "+{count} autres",
-      "children": "{count, plural, one {# sous-tâche} other {# sous-tâches}}",
       "open": "Ouvrir",
       "markRead": "Marquer comme lu",
       "markReadFailed": "Impossible de marquer comme lu",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "Supprimer cette session ?",
       "deleteText": "La session et ses messages seront supprimés.",
       "deleteFailed": "Impossible de supprimer la session",
-      "cancel": "Annuler"
+      "cancel": "Annuler",
+      "emptyFiltered": "Rien ne correspond à ce filtre",
+      "markAllRead": "Tout marquer comme lu"
     },
     "conversation": {
       "newTitle": "Nouvelle conversation",
@@ -15155,10 +15146,12 @@
       "deleteText": "La conversation et ses messages seront supprimés.",
       "deleteFailed": "Impossible de supprimer la conversation",
       "notFound": "Cette conversation n'existe plus",
-      "folderNotFound": "Ce dossier n'est pas dans l'espace de travail"
+      "folderNotFound": "Ce dossier n'est pas dans l'espace de travail",
+      "terminal": "Terminal"
     },
     "files": {
-      "title": "Fichiers et modifications"
+      "title": "Fichiers et modifications",
+      "close": "Fermer"
     },
     "me": {
       "machine": "Machine",
@@ -15174,6 +15167,35 @@
       "system": "Système",
       "switchToDesktop": "Passer à l’interface de bureau",
       "switchToDesktopHint": "Pour une tablette ou la mise en page complète"
+    },
+    "newConversation": "Nouvelle conversation",
+    "row": {
+      "needs": {
+        "permission": "À approuver",
+        "question": "À répondre",
+        "plan": "Plan à valider",
+        "other": "En attente"
+      },
+      "cancelled": "Annulée"
+    },
+    "filter": {
+      "title": "Filtrer",
+      "tags": "Étiquettes",
+      "scope": "Portée",
+      "all": "Toutes les conversations",
+      "chatHint": "Sans projet",
+      "count": "{count, plural, one {# conversation} other {# conversations}}",
+      "branchWithWorktrees": "{branch} +{count, plural, one {# worktree} other {# worktrees}}",
+      "ungrouped": "Sans groupe"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "À faire",
+        "prs": "Pull requests",
+        "issues": "Issues"
+      },
+      "switchTo": "Afficher",
+      "closeMenu": "Fermer le menu"
     }
   }
 }

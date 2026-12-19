@@ -1,0 +1,419 @@
+"use client"
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react"
+import {
+  ChevronDown,
+  ChevronsUp,
+  CircleCheckBig,
+  ListFilter,
+  Loader2,
+  Pin,
+} from "lucide-react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+
+import { Button } from "@/components/ui/button"
+import { useNow } from "@/lib/usage-limits/use-now"
+import { cn } from "@/lib/utils"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useConversationTagsStore } from "@/stores/conversation-tags-store"
+import {
+  markInboxItemRead,
+  refreshInbox,
+  useInboxStore,
+} from "@/stores/inbox-store"
+
+import { MOBILE_GUTTER, MOBILE_ICON } from "../mobile-metrics"
+import { useMobileNavigator } from "../mobile-navigator"
+import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
+import {
+  MobileConversationRow,
+  type ConversationRowData,
+} from "../rows/conversation-row"
+import { ConversationRowMenu } from "../rows/conversation-row-menu"
+import { ROW_TIME_GROUPS, rowTimeGroupOf } from "../rows/row-time"
+import { ConversationsFilterSheet } from "./conversations-filter-sheet"
+import {
+  EMPTY_CONVERSATIONS_FILTER,
+  buildConversationsSections,
+  countConversationsScopes,
+  isConversationsFilterActive,
+  loadConversationsFilter,
+  pruneConversationsFilter,
+  saveConversationsFilter,
+  type ConversationsFilter,
+  type ConversationsScope,
+} from "./conversations-model"
+
+const TIME_GROUP_KEYS = {
+  today: "timeGroupToday",
+  yesterday: "timeGroupYesterday",
+  previous7Days: "timeGroupPrevious7Days",
+  previous30Days: "timeGroupPrevious30Days",
+  older: "timeGroupOlder",
+} as const
+
+/** How many of the past conversations "Recent" shows at first, and how many
+ *  more each "show more" adds — and what "reset" goes back to. */
+const RECENT_PAGE = 20
+
+/** The tab's gutter, its title's (`mobile-metrics`): the headings and the
+ *  rows all start and end on it. */
+const GUTTER = MOBILE_GUTTER
+
+/** A round button under "Recent". */
+const MORE_BUTTON =
+  "inline-flex h-8 items-center gap-1.5 rounded-full bg-muted px-3.5 text-[0.8125rem] font-medium text-muted-foreground active:bg-muted/70"
+
+/** A section's heading: its name over its rows, on the gutter, on a 1.25rem
+ *  line its marks sit centred on (the pin, the chevron). Each holds to the
+ *  top while its section scrolls under it, until the next one's takes its
+ *  place. */
+const HEADING =
+  "sticky top-0 z-10 flex h-10 items-end gap-2 bg-background/95 pb-1.5 text-[0.8125rem] leading-5 font-semibold text-muted-foreground backdrop-blur"
+
+function SectionHeading({
+  children,
+  action,
+}: {
+  children: ReactNode
+  action?: ReactNode
+}) {
+  return (
+    <div className={cn(HEADING, GUTTER)}>
+      {children}
+      {action ? <span className="ms-auto">{action}</span> : null}
+    </div>
+  )
+}
+
+/**
+ * The first tab: the pinned conversations, then what waits on you, what
+ * runs and the turns that ended unseen (the inbox summary's live groups),
+ * then every other conversation in reach, most recent first, by day. The
+ * filter narrows it to the chats or one project and to tags. A row opens
+ * its conversation; a long
+ * press, its menu. Nothing is approved from here: the request cards stay
+ * the conversation's own.
+ */
+export function ConversationsScreen() {
+  const t = useTranslations("Mobile")
+  const tSidebar = useTranslations("Folder.sidebar")
+  const nav = useMobileNavigator()
+  const summary = useInboxStore((s) => s.summary)
+  const failed = useInboxStore((s) => s.failed)
+  const conversations = useAppWorkspaceStore((s) => s.conversations)
+  const allFolders = useAppWorkspaceStore((s) => s.allFolders)
+  const folders = useAppWorkspaceStore((s) => s.folders)
+  const foldersHydrated = useAppWorkspaceStore((s) => s.foldersHydrated)
+  const tagsById = useConversationTagsStore((s) => s.tagsById)
+  const tagsHydrated = useConversationTagsStore((s) => s.hydrated)
+  const now = useNow(60_000)
+
+  const [storedFilter, setStoredFilter] = useState<ConversationsFilter>(
+    EMPTY_CONVERSATIONS_FILTER
+  )
+  useEffect(() => {
+    // After mount: the static page has no storage to read.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setStoredFilter(loadConversationsFilter())
+  }, [])
+  const filter = useMemo(
+    () =>
+      foldersHydrated
+        ? pruneConversationsFilter(
+            storedFilter,
+            allFolders,
+            tagsHydrated ? new Set(tagsById.keys()) : null
+          )
+        : storedFilter,
+    [storedFilter, allFolders, foldersHydrated, tagsById, tagsHydrated]
+  )
+  const setFilter = useCallback((next: ConversationsFilter) => {
+    setStoredFilter(next)
+    saveConversationsFilter(next)
+  }, [])
+
+  const [pinsClosed, setPinsClosed] = useState(false)
+  const [recentShown, setRecentShown] = useState(RECENT_PAGE)
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [menuRow, setMenuRow] = useState<ConversationRowData | null>(null)
+
+  const openFolderIds = useMemo(
+    () => new Set(folders.map((f) => f.id)),
+    [folders]
+  )
+  const sections = useMemo(
+    () =>
+      buildConversationsSections({
+        items: summary?.items ?? [],
+        conversations,
+        allFolders,
+        openFolderIds,
+        filter,
+      }),
+    [summary, conversations, allFolders, openFolderIds, filter]
+  )
+  // The filter sheet's counts: every conversation a scope holds — worked
+  // out while the sheet is open.
+  const counts = useMemo(
+    () =>
+      filterOpen
+        ? countConversationsScopes(
+            buildConversationsSections({
+              items: summary?.items ?? [],
+              conversations,
+              allFolders,
+              openFolderIds,
+              filter: EMPTY_CONVERSATIONS_FILTER,
+            }),
+            allFolders
+          )
+        : null,
+    [filterOpen, summary, conversations, allFolders, openFolderIds]
+  )
+  const countOf = useCallback(
+    (scope: ConversationsScope) => {
+      if (!counts) return 0
+      if (scope.kind === "all") return counts.all
+      if (scope.kind === "chat") return counts.chat
+      return counts.byFolder.get(scope.folderId) ?? 0
+    },
+    [counts]
+  )
+
+  const open = useCallback(
+    (row: ConversationRowData) => nav.push({ v: "conv", id: row.id }),
+    [nav]
+  )
+  const rows = (list: readonly ConversationRowData[]) => (
+    <ul>
+      {list.map((row) => (
+        <MobileConversationRow
+          key={row.id}
+          row={row}
+          onOpen={open}
+          onMenu={setMenuRow}
+        />
+      ))}
+    </ul>
+  )
+
+  const markAllRead = () => {
+    const items = summary?.items ?? []
+    const ids = new Set(sections.unread.map((r) => r.id))
+    const targets = items.filter((i) => ids.has(i.conversation_id))
+    void Promise.allSettled(targets.map((i) => markInboxItemRead(i))).then(
+      (results) => {
+        if (results.some((r) => r.status === "rejected"))
+          toast.error(t("conversations.markReadFailed"))
+      }
+    )
+  }
+
+  const filtered = isConversationsFilterActive(filter)
+
+  const live = {
+    needs: sections.needs,
+    running: sections.running,
+    unread: sections.unread,
+  }
+  const anything =
+    sections.pinned.length +
+      sections.needs.length +
+      sections.running.length +
+      sections.unread.length +
+      sections.recent.length >
+    0
+
+  // "Recent", by day.
+  const recent = sections.recent.slice(0, recentShown)
+  const recentLeft = Math.max(0, sections.recent.length - recentShown)
+  const recentGroups = ROW_TIME_GROUPS.map((group) => ({
+    group,
+    rows: recent.filter((row) => rowTimeGroupOf(row.at, now) === group),
+  })).filter((g) => g.rows.length > 0)
+
+  const liveSection = (
+    key: "needs" | "running" | "unread",
+    title: string,
+    action?: ReactNode
+  ) =>
+    live[key].length > 0 ? (
+      <section key={key} aria-label={title}>
+        <SectionHeading action={action}>
+          {title}
+          <span className="font-medium tabular-nums opacity-70">
+            {live[key].length}
+          </span>
+        </SectionHeading>
+        {rows(live[key])}
+      </section>
+    ) : null
+
+  let body: ReactNode
+  if (summary === null && failed) {
+    body = (
+      <div className="flex flex-col items-center gap-3 px-6 py-16 text-center text-sm text-muted-foreground">
+        <p>{t("conversations.loadFailed")}</p>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void refreshInbox()}
+        >
+          {t("conversations.retry")}
+        </Button>
+      </div>
+    )
+  } else if (summary === null) {
+    body = (
+      <div className="flex justify-center py-16 text-muted-foreground">
+        <Loader2 className="size-5 animate-spin" aria-hidden />
+      </div>
+    )
+  } else {
+    body = (
+      <>
+        {sections.pinned.length > 0 ? (
+          <section aria-label={t("conversations.groups.pinned")}>
+            <button
+              type="button"
+              aria-expanded={!pinsClosed}
+              onClick={() => setPinsClosed((v) => !v)}
+              // A heading's place and type (`SectionHeading`), as a button.
+              className={cn(HEADING, GUTTER, "w-full")}
+            >
+              <Pin className="mb-[0.1875rem] size-3.5 shrink-0" aria-hidden />
+              {t("conversations.groups.pinned")}
+              <span className="font-medium tabular-nums opacity-70">
+                {sections.pinned.length}
+              </span>
+              <ChevronDown
+                aria-hidden
+                className={cn(
+                  "ms-auto mb-0.5 size-4 shrink-0 transition-transform",
+                  pinsClosed && "-rotate-90 rtl:rotate-90"
+                )}
+              />
+            </button>
+            {pinsClosed ? null : rows(sections.pinned)}
+          </section>
+        ) : null}
+        {liveSection("needs", t("conversations.groups.needs_you"))}
+        {liveSection("running", t("conversations.groups.running"))}
+        {liveSection(
+          "unread",
+          t("conversations.groups.unread"),
+          <button
+            type="button"
+            onClick={markAllRead}
+            className="text-[0.8125rem] font-medium text-muted-foreground active:text-foreground"
+          >
+            {t("conversations.markAllRead")}
+          </button>
+        )}
+        {recentGroups.length > 0 ? (
+          <section aria-label={t("conversations.groups.recent")}>
+            <SectionHeading>{t("conversations.groups.recent")}</SectionHeading>
+            {recentGroups.map(({ group, rows: list }) => (
+              <div key={group}>
+                <h3
+                  className={cn(
+                    "pt-2 pb-0.5 text-xs font-medium text-muted-foreground/80",
+                    GUTTER
+                  )}
+                >
+                  {tSidebar(TIME_GROUP_KEYS[group])}
+                </h3>
+                {rows(list)}
+              </div>
+            ))}
+            {/* As the desktop's sidebar: another page while there are
+                more, and back to the first page once more than it is
+                shown. */}
+            {recentLeft > 0 || recentShown > RECENT_PAGE ? (
+              <div
+                className={cn(
+                  "flex flex-wrap justify-center gap-2 py-3",
+                  GUTTER
+                )}
+              >
+                {recentLeft > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setRecentShown((n) => n + RECENT_PAGE)}
+                    className={MORE_BUTTON}
+                  >
+                    <ChevronDown className="size-3.5" aria-hidden />
+                    {tSidebar("showMoreRecent", { count: recentLeft })}
+                  </button>
+                ) : null}
+                {recentShown > RECENT_PAGE ? (
+                  <button
+                    type="button"
+                    onClick={() => setRecentShown(RECENT_PAGE)}
+                    className={MORE_BUTTON}
+                  >
+                    <ChevronsUp className="size-3.5" aria-hidden />
+                    {tSidebar("resetRecentLimit", { count: RECENT_PAGE })}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+        {anything ? null : (
+          <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">
+            <CircleCheckBig className="size-8 opacity-40" aria-hidden />
+            <p>
+              {filtered
+                ? t("conversations.emptyFiltered")
+                : t("conversations.empty")}
+            </p>
+          </div>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <>
+      <MobileTabHeader
+        title={t("tabs.conversations")}
+        actions={
+          <button
+            type="button"
+            aria-label={t("filter.title")}
+            onClick={() => setFilterOpen(true)}
+            className={MOBILE_HEADER_BUTTON}
+          >
+            <ListFilter className={MOBILE_ICON} aria-hidden />
+            {filtered ? (
+              <span
+                aria-hidden
+                className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
+              />
+            ) : null}
+          </button>
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[var(--mobile-tabbar-inset,1rem)]">
+        {body}
+      </div>
+      <ConversationsFilterSheet
+        open={filterOpen}
+        onOpenChange={setFilterOpen}
+        filter={filter}
+        onChange={setFilter}
+        countOf={countOf}
+      />
+      <ConversationRowMenu row={menuRow} onClose={() => setMenuRow(null)} />
+    </>
+  )
+}

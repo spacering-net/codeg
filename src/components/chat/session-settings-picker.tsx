@@ -29,11 +29,12 @@ import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import { useScrollbarSafeDismiss } from "@/hooks/use-scrollbar-safe-dismiss"
 import { fitSummaryParts } from "@/lib/fit-summary-parts"
 import { flattenModelGroups } from "@/lib/model-config-groups"
-import type {
-  SessionChoiceSetting,
-  SessionSetting,
-  SessionSettingTarget,
-  SessionSwitchSetting,
+import {
+  isBriefSetting,
+  type SessionChoiceSetting,
+  type SessionSetting,
+  type SessionSettingTarget,
+  type SessionSwitchSetting,
 } from "@/lib/session-settings"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -57,6 +58,13 @@ interface SessionSettingsPickerProps {
    * a flexible track and the chip never shrinks its own room.
    */
   fit?: boolean
+  /** The agent's icon and the chevron only — no values (a phone's box on
+   *  one line). The popover is the same. */
+  iconOnly?: boolean
+  /** Of the values, the model's and the effort's only (a box resting on one
+   *  line) — all of them for an agent with neither. The accessible name and
+   *  the popover still carry every one. */
+  brief?: boolean
   slotClassName?: string
   slotStyle?: CSSProperties
 }
@@ -182,6 +190,8 @@ export function SessionSettingsPicker({
   loadingLabel,
   onChange,
   fit = false,
+  iconOnly = false,
+  brief = false,
   slotClassName,
   slotStyle,
 }: SessionSettingsPickerProps) {
@@ -199,7 +209,11 @@ export function SessionSettingsPicker({
   if (settings.length === 0) {
     if (!loadingLabel) return null
     const placeholder = (
-      <SettingsPlaceholder agentType={agentType} label={loadingLabel} />
+      <SettingsPlaceholder
+        agentType={agentType}
+        label={loadingLabel}
+        iconOnly={iconOnly}
+      />
     )
     // In its slot too: the host places the slot, not the chip.
     return fit ? (
@@ -230,7 +244,11 @@ export function SessionSettingsPicker({
       return `${setting.title} ${value}`
     })
     .join(", ")}`
-  const parts = settings.filter((setting) => setting.summary)
+  const shown = settings.filter((setting) => setting.summary)
+  // Brief: the model and the effort — or, for an agent with neither (a
+  // legacy mode list), what it has.
+  const briefParts = brief ? shown.filter(isBriefSetting) : []
+  const parts = briefParts.length > 0 ? briefParts : shown
   // The chip's measuring hooks live in `SettingsChip`, past the early returns.
   return (
     <SettingsChip
@@ -245,6 +263,7 @@ export function SessionSettingsPicker({
       onPointerDownOutside={onPointerDownOutside}
       onFocusOutside={onFocusOutside}
       fit={fit}
+      iconOnly={iconOnly}
       slotClassName={slotClassName}
       slotStyle={slotStyle}
     />
@@ -263,6 +282,7 @@ function SettingsChip({
   onPointerDownOutside,
   onFocusOutside,
   fit,
+  iconOnly,
   slotClassName,
   slotStyle,
 }: {
@@ -277,6 +297,7 @@ function SettingsChip({
   onPointerDownOutside: Dismiss["onPointerDownOutside"]
   onFocusOutside: Dismiss["onFocusOutside"]
   fit: boolean
+  iconOnly: boolean
   slotClassName?: string
   slotStyle?: CSSProperties
 }) {
@@ -285,7 +306,8 @@ function SettingsChip({
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const summaryRef = useRef<HTMLSpanElement | null>(null)
   const measureRef = useRef<HTMLSpanElement | null>(null)
-  const fitting = useSummaryFit(fit, parts, {
+  // Nothing to fit with no values shown.
+  const fitting = useSummaryFit(fit && !iconOnly, parts, {
     slotRef,
     triggerRef,
     summaryRef,
@@ -324,6 +346,7 @@ function SettingsChip({
                 than drawn underneath it. */}
             <span
               ref={summaryRef}
+              hidden={iconOnly}
               data-slot="settings-summary"
               className="flex min-w-0 items-center overflow-hidden"
             >
@@ -439,6 +462,7 @@ function SettingsChip({
       {/* Each value at its natural width, out of the layout and unseen, in
           the chip's own text style. */}
       <span
+        hidden={iconOnly}
         ref={measureRef}
         aria-hidden
         className="invisible pointer-events-none absolute top-0 start-0 flex h-0 items-center overflow-hidden text-xs whitespace-nowrap"
@@ -475,9 +499,11 @@ function TriggerIcon({ agentType }: { agentType: AgentType | null }) {
 function SettingsPlaceholder({
   agentType,
   label,
+  iconOnly,
 }: {
   agentType: AgentType | null
   label: string
+  iconOnly: boolean
 }) {
   return (
     <div
@@ -495,8 +521,12 @@ function SettingsPlaceholder({
           theme color: the bars pulse, and an animated layer can mis-draw an
           out-of-gamut primary (orange's came out cyan in Chrome's software
           compositor). */}
-      <Skeleton className="h-3 w-16 rounded-sm bg-foreground/10" />
-      <Skeleton className="h-3 w-10 rounded-sm bg-foreground/10" />
+      {iconOnly ? null : (
+        <>
+          <Skeleton className="h-3 w-16 rounded-sm bg-foreground/10" />
+          <Skeleton className="h-3 w-10 rounded-sm bg-foreground/10" />
+        </>
+      )}
     </div>
   )
 }

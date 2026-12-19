@@ -69,9 +69,9 @@ describe("ConversationDetailPanel new conversation layout", () => {
     // The welcome input is flushed: the welcome column already supplies px-4, so
     // the input must not double-pad (would make it narrower than the cards).
     expect(welcomeBranch).toContain("flush")
-    // The welcome composer is taller (min-h-30) than the compact default kept by
-    // active/historical conversations.
-    expect(welcomeBranch).toContain("tall")
+    // The welcome composer has no floor of its own any more: one line, as
+    // every composer, until its text needs a second.
+    expect(welcomeBranch).not.toMatch(/^\s*tall$/m)
   })
 
   it("snaps the hidden keep-alive tab so `transition-all` descendants don't ghost", () => {
@@ -243,14 +243,16 @@ describe("ConversationDetailPanel new conversation layout", () => {
     // attached folder-branch-picker treatment still adds a solid surface
     // (`bg-background`, which goes transparent to reveal a workspace-bg image via
     // `ws-transparent-bg` instead of frosting) + the inset focus ring on top.
-    // The resting border is `border-foreground/20` (a touch darker than the
-    // near-invisible default `border-input`, and legible over a background image).
+    // The resting border is `border-foreground/15`, the assistant's box's:
+    // the two boxes share one measure (`ComposerFrame`), round-ended, the
+    // focus on the border alone.
     expect(messageInputSource).toContain(
-      "rounded-xl border border-foreground/20 bg-transparent transition-colors"
+      "codeg-composer-chrome codeg-composer-pill @container relative flex flex-col border border-foreground/15 bg-transparent transition-colors"
     )
-    expect(messageInputSource).toContain(
-      '"bg-background ws-transparent-bg focus-within:border-ring focus-within:ring-[3px] focus-within:ring-inset focus-within:ring-ring/50"'
-    )
+    expect(messageInputSource).toContain("COMPOSER_PILL_ROUND,")
+    expect(messageInputSource).toContain('"bg-background ws-transparent-bg"')
+    expect(messageInputSource).toContain('"focus-within:border-ring",')
+    expect(messageInputSource).not.toContain("focus-within:ring-[3px]")
     expect(pickerWrapper).not.toContain("border-t border-input")
     expect(pickerWrapper).not.toContain("bg-muted/30")
     expect(pickerWrapper).toContain("pt-1")
@@ -286,12 +288,9 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(chatInputSource).toContain(
       'cn("pt-0", flush ? "pb-1" : "px-4 pb-1")'
     )
-    // The composer's ceiling is still the caller's, but its FLOOR travels
-    // through `tall` rather than a `min-h-*` smuggled in via `className`: the
-    // box's floor and the editable area's are two halves of one number, and
-    // only MessageInput knows the action row between them (composer-sizing.ts,
-    // #746). A `min-h-*` set from out here would re-open that split.
-    expect(chatInputSource).toContain("tall={tall}")
+    // No floor travels from out here: the box is as tall as its rows.
+    expect(chatInputSource).not.toContain("tall")
+    expect(chatInputSource).not.toMatch(/min-h-(?!0\b)/)
     // The ceiling is on the editor now (`COMPOSER_EDITOR_MAX_HEIGHT`, the old
     // box cap less the action row): the frame eases to its grid's height, so
     // a cap on the box would clip the text instead of scrolling it.

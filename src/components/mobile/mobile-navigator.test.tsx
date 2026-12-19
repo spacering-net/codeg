@@ -2,6 +2,8 @@ import { act, renderHook } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it } from "vitest"
 
+import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
+
 import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -23,7 +25,7 @@ async function back(nav: { back: () => void }) {
 }
 
 beforeEach(() => {
-  window.history.replaceState(null, "", "/mobile?tab=sessions")
+  window.history.replaceState(null, "", "/mobile?tab=conversations")
 })
 
 describe("useMobileNavigator", () => {
@@ -46,34 +48,54 @@ describe("useMobileNavigator", () => {
 
   it("reads the place from the address", () => {
     const { result } = renderHook(useMobileNavigator, { wrapper })
-    expect(result.current.location).toEqual({ tab: "sessions", view: null })
+    expect(result.current.location).toEqual({
+      tab: "conversations",
+      view: null,
+    })
   })
 
   it("pushes a screen and goes back to the root it came from", async () => {
     const { result } = renderHook(useMobileNavigator, { wrapper })
     act(() => result.current.push({ v: "conv", id: 7 }))
-    expect(address()).toBe("/mobile?tab=sessions&v=conv&id=7")
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
     expect(result.current.location.view).toEqual({ v: "conv", id: 7 })
     await back(result.current)
-    expect(address()).toBe("/mobile?tab=sessions")
+    expect(address()).toBe("/mobile?tab=conversations")
     expect(result.current.location.view).toBeNull()
   })
 
+  it("goes back in one tap after a drawer on the screen was closed without a back", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    // A drawer opened and closed with its own button: its history entry
+    // stays behind (see `useHistoryBackDismiss`).
+    const drawer = renderHook(
+      ({ open }: { open: boolean }) => useHistoryBackDismiss(open, () => {}),
+      { initialProps: { open: true } }
+    )
+    drawer.rerender({ open: false })
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations")
+    expect(result.current.location.view).toBeNull()
+    drawer.unmount()
+  })
+
   it("goes to the root in place from a screen opened cold", () => {
-    window.history.replaceState(null, "", "/mobile?tab=me&v=conv&id=7")
+    window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
     const { result } = renderHook(useMobileNavigator, { wrapper })
     const length = window.history.length
     act(() => result.current.back())
-    expect(address()).toBe("/mobile?tab=me")
+    expect(address()).toBe("/mobile?tab=settings")
     expect(window.history.length).toBe(length)
   })
 
   it("switches tabs without stacking them", () => {
     const { result } = renderHook(useMobileNavigator, { wrapper })
     const length = window.history.length
-    act(() => result.current.switchTab("inbox"))
-    act(() => result.current.switchTab("me"))
-    expect(address()).toBe("/mobile?tab=me")
+    act(() => result.current.switchTab("conversations"))
+    act(() => result.current.switchTab("settings"))
+    expect(address()).toBe("/mobile?tab=settings")
     expect(window.history.length).toBe(length)
   })
 
@@ -81,8 +103,8 @@ describe("useMobileNavigator", () => {
     const { result } = renderHook(useMobileNavigator, { wrapper })
     act(() => result.current.push({ v: "new", folderId: 3, chat: false }))
     act(() => result.current.replace({ v: "conv", id: 9 }))
-    expect(address()).toBe("/mobile?tab=sessions&v=conv&id=9")
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=9")
     await back(result.current)
-    expect(address()).toBe("/mobile?tab=sessions")
+    expect(address()).toBe("/mobile?tab=conversations")
   })
 })

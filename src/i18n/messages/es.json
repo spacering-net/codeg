@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "Conectando...",
         "agentResponding": "{agent} está respondiendo...",
-        "sendMessage": "Escribe / para comandos y habilidades · @ para mencionar archivos, agentes y más"
+        "sendMessage": "Escribe / para comandos y habilidades · @ para mencionar archivos, agentes y más",
+        "askAnything": "Pregunta lo que quieras"
       },
       "messageInput": {
         "askAnything": "Escribe / para comandos y habilidades · @ para mencionar archivos, agentes y más",
-        "promptSuggestion": "{suggestion} (Tab para usarla)",
-        "usePromptSuggestion": "Usar la respuesta sugerida",
         "removeAttachmentAria": "Quitar {name}",
         "attachFiles": "Adjuntar archivos",
         "addActions": "Añadir",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Habilidades",
         "mentionGroupAssistant": "Asistentes",
-        "mentionManageAssistants": "Gestionar asistentes…"
+        "mentionManageAssistants": "Gestionar asistentes…",
+        "promptSuggestionHint": "Espacio para usar"
       },
       "messageQueue": {
         "addToQueue": "Agregar a la cola",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "Oculto",
         "setUpPrimary": "Configurar el asistente principal",
         "filter": "Filtrar",
-        "showHidden": "Mostrar asistentes ocultos ({count})"
+        "showHidden": "Mostrar asistentes ocultos ({count})",
+        "primary": "Principal"
       },
       "choice": {
         "other": "Otro",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "Bandeja",
-      "sessions": "Sesiones",
+      "conversations": "Sesiones",
       "assistant": "Asistente",
       "tasks": "Tareas",
-      "me": "Yo"
+      "settings": "Navegación"
     },
     "tabBar": "Navegación principal",
     "back": "Atrás",
@@ -15103,30 +15103,19 @@
       "switch": "Cambiar",
       "dismiss": "Cerrar"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "Te necesita",
         "running": "En curso",
-        "cancelled": "Cancelado",
-        "done": "Terminado"
+        "pinned": "Fijadas",
+        "unread": "Resultados nuevos",
+        "recent": "Recientes"
       },
-      "empty": "Nada te necesita ahora",
-      "loadFailed": "No se pudo cargar la bandeja",
+      "empty": "Aún no hay conversaciones",
+      "loadFailed": "No se pudieron cargar las sesiones",
       "retry": "Reintentar",
       "untitled": "Sesión sin título",
       "unread": "No leído",
-      "more": "Más acciones",
-      "blocking": {
-        "permission": "Permiso",
-        "question": "Pregunta",
-        "plan": "Aprobar plan",
-        "other": "Esperándote"
-      },
-      "running": "En curso",
-      "cancelled": "Cancelado",
-      "done": "Terminado",
-      "morePending": "+{count} más",
-      "children": "{count, plural, one {# subtarea} other {# subtareas}}",
       "open": "Abrir",
       "markRead": "Marcar como leído",
       "markReadFailed": "No se pudo marcar como leído",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "¿Eliminar esta sesión?",
       "deleteText": "Se eliminarán la sesión y sus mensajes.",
       "deleteFailed": "No se pudo eliminar la sesión",
-      "cancel": "Cancelar"
+      "cancel": "Cancelar",
+      "emptyFiltered": "Nada coincide con este filtro",
+      "markAllRead": "Marcar todo como leído"
     },
     "conversation": {
       "newTitle": "Nueva conversación",
@@ -15155,10 +15146,12 @@
       "deleteText": "Se eliminarán la conversación y sus mensajes.",
       "deleteFailed": "No se pudo eliminar la conversación",
       "notFound": "Esta conversación ya no existe",
-      "folderNotFound": "Esa carpeta no está en el espacio de trabajo"
+      "folderNotFound": "Esa carpeta no está en el espacio de trabajo",
+      "terminal": "Terminal"
     },
     "files": {
-      "title": "Archivos y cambios"
+      "title": "Archivos y cambios",
+      "close": "Cerrar"
     },
     "me": {
       "machine": "Equipo",
@@ -15174,6 +15167,35 @@
       "system": "Sistema",
       "switchToDesktop": "Cambiar a la interfaz de escritorio",
       "switchToDesktopHint": "Para una tableta o el diseño completo"
+    },
+    "newConversation": "Nueva conversación",
+    "row": {
+      "needs": {
+        "permission": "Aprobar",
+        "question": "Responder",
+        "plan": "Revisar plan",
+        "other": "Pendiente"
+      },
+      "cancelled": "Cancelada"
+    },
+    "filter": {
+      "title": "Filtrar",
+      "tags": "Etiquetas",
+      "scope": "Alcance",
+      "all": "Todas las conversaciones",
+      "chatHint": "Sin proyecto",
+      "count": "{count, plural, one {# conversación} other {# conversaciones}}",
+      "branchWithWorktrees": "{branch} +{count, plural, one {# worktree} other {# worktrees}}",
+      "ungrouped": "Sin grupo"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "Pendientes",
+        "prs": "Pull requests",
+        "issues": "Issues"
+      },
+      "switchTo": "Mostrar",
+      "closeMenu": "Cerrar menú"
     }
   }
 }

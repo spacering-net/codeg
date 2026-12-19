@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const h = vi.hoisted(() => ({ toastError: vi.fn(), viewerOpen: false }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
-// The inbox's own tests cover its sync; here it would only reach a backend.
-vi.mock("./inbox/inbox-sync", () => ({ InboxSync: () => null }))
+// The conversations list's own tests cover its sync; here it would only reach a backend.
+vi.mock("./conversations/inbox-sync", () => ({ InboxSync: () => null }))
 // The screens' own tests cover them; here only where the shell puts them.
 vi.mock("./conversation/mobile-conversation-host", () => ({
   MobileConversationHost: ({ shown }: { shown: boolean }) => (
@@ -16,20 +16,26 @@ vi.mock("./conversation/mobile-file-viewer", () => ({
   MobileFileViewer: () => null,
   useMobileFileViewerOpen: (enabled: boolean) => enabled && h.viewerOpen,
 }))
+vi.mock("@/contexts/personal-agent-context", () => ({
+  usePrimaryAgent: () => ({ needsOwner: false, snapshot: null }),
+}))
+vi.mock("@/components/personal-agent/use-assistants-badge", () => ({
+  useAssistantsBadge: () => ({ unreadBots: 2, needsOwner: false }),
+}))
+vi.mock("./workbench/mobile-assistant-chat-screen", () => ({
+  MobileAssistantChatScreen: () => <h1>assistant-chat-screen</h1>,
+}))
 vi.mock("./workbench/mobile-assistant-screen", () => ({
   MobileAssistantScreen: () => <h1>assistant-screen</h1>,
 }))
-vi.mock("./me/mobile-me-screen", () => ({
-  MobileMeScreen: () => <h1>Me</h1>,
+vi.mock("./settings/mobile-settings-screen", () => ({
+  MobileSettingsScreen: () => <h1>Navigation</h1>,
 }))
 vi.mock("./workbench/mobile-tasks-screen", () => ({
   MobileTasksScreen: () => <h1>tasks-screen</h1>,
 }))
 vi.mock("./workbench/mobile-workbench-screen", () => ({
   MobileWorkbenchScreen: () => <h1>workbench-screen</h1>,
-}))
-vi.mock("./sessions/mobile-sessions-screen", () => ({
-  MobileSessionsScreen: () => <div data-testid="sessions-screen" />,
 }))
 
 import enMessages from "@/i18n/messages/en.json"
@@ -80,17 +86,25 @@ afterEach(() => {
 })
 
 describe("MobileShell", () => {
-  it("opens on the inbox and switches tabs in place", () => {
+  it("opens on the conversations and switches tabs in place", () => {
     renderShell()
+    // The assistants' badge: how many have something unread.
     expect(
-      screen.getByRole("button", { name: M.tabs.inbox, current: "page" })
+      screen.getByRole("button", { name: new RegExp(M.tabs.assistant) })
+        .textContent
+    ).toContain("2")
+    expect(
+      screen.getByRole("button", {
+        name: M.tabs.conversations,
+        current: "page",
+      })
     ).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: M.tabs.me }))
-    expect(address()).toBe("/mobile?tab=me")
-    expect(screen.getByRole("heading", { name: M.tabs.me })).toBeVisible()
-    // The inbox stays mounted, hidden.
+    fireEvent.click(screen.getByRole("button", { name: M.tabs.settings }))
+    expect(address()).toBe("/mobile?tab=settings")
+    expect(screen.getByRole("heading", { name: M.tabs.settings })).toBeVisible()
+    // The conversations stay mounted, hidden.
     expect(
-      screen.getByRole("heading", { name: M.tabs.inbox, hidden: true })
+      screen.getByRole("heading", { name: M.tabs.conversations, hidden: true })
     ).not.toBeVisible()
   })
 
@@ -103,7 +117,7 @@ describe("MobileShell", () => {
     renderShell()
     hydrate([42])
     await waitFor(() =>
-      expect(address()).toBe("/mobile?tab=inbox&v=conv&id=42")
+      expect(address()).toBe("/mobile?tab=conversations&v=conv&id=42")
     )
     // The conversation layer on screen, no tab bar.
     expect(screen.queryByRole("navigation", { name: M.tabBar })).toBeNull()
@@ -112,7 +126,11 @@ describe("MobileShell", () => {
 
   it("does not show a conversation a file viewer covers", () => {
     h.viewerOpen = true
-    window.history.replaceState(null, "", "/mobile?tab=inbox&v=conv&id=42")
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=conversations&v=conv&id=42"
+    )
     renderShell()
     expect(screen.getByTestId("conversation-host").dataset.shown).toBe("false")
   })
@@ -124,12 +142,25 @@ describe("MobileShell", () => {
       "/mobile?folderId=7&conversationId=42"
     )
     renderShell()
-    fireEvent.click(screen.getByRole("button", { name: M.tabs.sessions }))
-    expect(address()).toBe("/mobile?tab=sessions")
+    fireEvent.click(screen.getByRole("button", { name: M.tabs.tasks }))
+    expect(address()).toBe("/mobile?tab=tasks")
     hydrate([42])
     await waitFor(() =>
-      expect(address()).toBe("/mobile?tab=sessions&v=conv&id=42")
+      expect(address()).toBe("/mobile?tab=tasks&v=conv&id=42")
     )
+  })
+
+  it("opens a draft above the tab shown, which stays selected under it", () => {
+    useAppWorkspaceStore.setState({
+      allFolders: [{ id: 7, kind: "regular" }] as never,
+      activeFolderId: 7,
+    })
+    window.history.replaceState(null, "", "/mobile?tab=tasks")
+    renderShell()
+    fireEvent.click(screen.getByRole("button", { name: M.newConversation }))
+    expect(address()).toBe("/mobile?tab=tasks&v=new&folderId=7")
+    expect(screen.queryByRole("navigation", { name: M.tabBar })).toBeNull()
+    act(() => window.history.back())
   })
 
   it("says so when the linked conversation is gone", async () => {
@@ -141,7 +172,7 @@ describe("MobileShell", () => {
     renderShell()
     hydrate([1])
     await waitFor(() => expect(h.toastError).toHaveBeenCalled())
-    expect(address()).toBe("/mobile?tab=inbox")
+    expect(address()).toBe("/mobile?tab=conversations")
   })
 
   it("keeps --kb-inset on the root", () => {

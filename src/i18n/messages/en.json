@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "Connecting...",
         "agentResponding": "{agent} is responding...",
-        "sendMessage": "Type / for commands and skills · @ to mention files, agents and more"
+        "sendMessage": "Type / for commands and skills · @ to mention files, agents and more",
+        "askAnything": "Ask anything"
       },
       "messageInput": {
         "askAnything": "Type / for commands and skills · @ to mention files, agents and more",
-        "promptSuggestion": "{suggestion} (Tab to use)",
-        "usePromptSuggestion": "Use suggested reply",
         "removeAttachmentAria": "Remove {name}",
         "attachFiles": "Attach files",
         "attachLocalUpload": "Upload local file",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Skills",
         "mentionGroupAssistant": "Assistants",
-        "mentionManageAssistants": "Manage assistants…"
+        "mentionManageAssistants": "Manage assistants…",
+        "promptSuggestionHint": "Space to use"
       },
       "messageQueue": {
         "addToQueue": "Queue message",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "Hidden",
         "setUpPrimary": "Set up the primary assistant",
         "filter": "Filter",
-        "showHidden": "Show hidden assistants ({count})"
+        "showHidden": "Show hidden assistants ({count})",
+        "primary": "Primary"
       },
       "choice": {
         "other": "Other",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "Inbox",
-      "sessions": "Sessions",
+      "conversations": "Sessions",
       "assistant": "Assistant",
       "tasks": "Tasks",
-      "me": "Me"
+      "settings": "Navigation"
     },
     "tabBar": "Main",
     "back": "Back",
@@ -15103,30 +15103,19 @@
       "switch": "Switch",
       "dismiss": "Dismiss"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "Needs you",
         "running": "Running",
-        "cancelled": "Cancelled",
-        "done": "Done"
+        "pinned": "Pinned",
+        "unread": "New results",
+        "recent": "Recent"
       },
-      "empty": "Nothing needs you right now",
-      "loadFailed": "Couldn't load the inbox",
+      "empty": "No conversations yet",
+      "loadFailed": "Couldn't load sessions",
       "retry": "Retry",
       "untitled": "Untitled session",
       "unread": "Unread",
-      "more": "More actions",
-      "blocking": {
-        "permission": "Permission",
-        "question": "Question",
-        "plan": "Plan approval",
-        "other": "Waiting for you"
-      },
-      "running": "Running",
-      "cancelled": "Cancelled",
-      "done": "Finished",
-      "morePending": "+{count} more",
-      "children": "{count, plural, one {# subtask} other {# subtasks}}",
       "open": "Open",
       "markRead": "Mark as read",
       "markReadFailed": "Couldn't mark it as read",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "Delete this session?",
       "deleteText": "The session and its messages will be deleted.",
       "deleteFailed": "Couldn't delete the session",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "emptyFiltered": "Nothing matches this filter",
+      "markAllRead": "Mark all read"
     },
     "conversation": {
       "newTitle": "New conversation",
@@ -15155,10 +15146,12 @@
       "deleteText": "The conversation and its messages will be deleted.",
       "deleteFailed": "Couldn't delete the conversation",
       "notFound": "This conversation no longer exists",
-      "folderNotFound": "That folder isn't in the workspace"
+      "folderNotFound": "That folder isn't in the workspace",
+      "terminal": "Terminal"
     },
     "files": {
-      "title": "Files & changes"
+      "title": "Files & changes",
+      "close": "Close"
     },
     "me": {
       "machine": "Machine",
@@ -15174,6 +15167,35 @@
       "system": "System",
       "switchToDesktop": "Switch to the desktop layout",
       "switchToDesktopHint": "For a tablet, or the full layout"
+    },
+    "newConversation": "New conversation",
+    "row": {
+      "needs": {
+        "permission": "Approve",
+        "question": "Answer",
+        "plan": "Review plan",
+        "other": "Waiting"
+      },
+      "cancelled": "Cancelled"
+    },
+    "filter": {
+      "title": "Filter",
+      "tags": "Tags",
+      "scope": "Scope",
+      "all": "All conversations",
+      "chatHint": "No project",
+      "count": "{count, plural, one {# conversation} other {# conversations}}",
+      "branchWithWorktrees": "{branch} +{count, plural, one {# worktree} other {# worktrees}}",
+      "ungrouped": "Ungrouped"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "To-dos",
+        "prs": "Pull requests",
+        "issues": "Issues"
+      },
+      "switchTo": "Show",
+      "closeMenu": "Close menu"
     }
   }
 }

@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "연결 중...",
         "agentResponding": "{agent} 응답 중...",
-        "sendMessage": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션"
+        "sendMessage": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
+        "askAnything": "무엇이든 물어보세요"
       },
       "messageInput": {
         "askAnything": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
-        "promptSuggestion": "{suggestion} (Tab 키로 입력)",
-        "usePromptSuggestion": "추천 답장 입력",
         "removeAttachmentAria": "{name} 제거",
         "attachFiles": "파일 첨부",
         "addActions": "추가",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "커밋",
         "mentionGroupSkill": "스킬",
         "mentionGroupAssistant": "어시스턴트",
-        "mentionManageAssistants": "어시스턴트 관리…"
+        "mentionManageAssistants": "어시스턴트 관리…",
+        "promptSuggestionHint": "스페이스로 입력"
       },
       "messageQueue": {
         "addToQueue": "대기열에 추가",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "숨김",
         "setUpPrimary": "메인 어시스턴트 설정",
         "filter": "필터",
-        "showHidden": "숨긴 어시스턴트 표시 ({count})"
+        "showHidden": "숨긴 어시스턴트 표시 ({count})",
+        "primary": "기본"
       },
       "choice": {
         "other": "기타",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "받은함",
-      "sessions": "대화",
+      "conversations": "세션",
       "assistant": "어시스턴트",
       "tasks": "작업",
-      "me": "내 정보"
+      "settings": "탐색"
     },
     "tabBar": "기본 탐색",
     "back": "뒤로",
@@ -15103,30 +15103,19 @@
       "switch": "전환",
       "dismiss": "닫기"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "처리 필요",
         "running": "실행 중",
-        "cancelled": "취소됨",
-        "done": "완료"
+        "pinned": "고정됨",
+        "unread": "새 결과",
+        "recent": "최근"
       },
-      "empty": "지금 처리할 일이 없습니다",
-      "loadFailed": "받은 편지함을 불러오지 못했습니다",
+      "empty": "아직 대화가 없습니다",
+      "loadFailed": "세션을 불러오지 못했습니다",
       "retry": "다시 시도",
       "untitled": "제목 없는 세션",
       "unread": "읽지 않음",
-      "more": "더 보기",
-      "blocking": {
-        "permission": "권한 요청",
-        "question": "답변 대기",
-        "plan": "계획 승인 대기",
-        "other": "처리 대기"
-      },
-      "running": "실행 중",
-      "cancelled": "취소됨",
-      "done": "완료",
-      "morePending": "외 {count}건",
-      "children": "하위 작업 {count}개",
       "open": "열기",
       "markRead": "읽음으로 표시",
       "markReadFailed": "읽음으로 표시하지 못했습니다",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "이 세션을 삭제할까요?",
       "deleteText": "세션과 메시지가 삭제됩니다.",
       "deleteFailed": "세션을 삭제하지 못했습니다",
-      "cancel": "취소"
+      "cancel": "취소",
+      "emptyFiltered": "이 필터에 맞는 대화가 없습니다",
+      "markAllRead": "모두 읽음"
     },
     "conversation": {
       "newTitle": "새 세션",
@@ -15155,10 +15146,12 @@
       "deleteText": "세션과 메시지가 삭제됩니다.",
       "deleteFailed": "세션을 삭제하지 못했습니다",
       "notFound": "이 세션은 더 이상 없습니다",
-      "folderNotFound": "작업 공간에 그 폴더가 없습니다"
+      "folderNotFound": "작업 공간에 그 폴더가 없습니다",
+      "terminal": "터미널"
     },
     "files": {
-      "title": "파일 및 변경 사항"
+      "title": "파일 및 변경 사항",
+      "close": "닫기"
     },
     "me": {
       "machine": "머신",
@@ -15174,6 +15167,35 @@
       "system": "시스템",
       "switchToDesktop": "데스크톱 화면으로 전환",
       "switchToDesktopHint": "태블릿이거나 전체 레이아웃이 필요할 때"
+    },
+    "newConversation": "새 대화",
+    "row": {
+      "needs": {
+        "permission": "승인 대기",
+        "question": "답변 대기",
+        "plan": "계획 확인 대기",
+        "other": "대기 중"
+      },
+      "cancelled": "취소됨"
+    },
+    "filter": {
+      "title": "필터",
+      "tags": "태그",
+      "scope": "범위",
+      "all": "모든 대화",
+      "chatHint": "프로젝트 없음",
+      "count": "{count}개",
+      "branchWithWorktrees": "{branch} +{count}개 워크트리",
+      "ungrouped": "그룹 없음"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "할 일",
+        "prs": "풀 리퀘스트",
+        "issues": "이슈"
+      },
+      "switchTo": "보기",
+      "closeMenu": "메뉴 닫기"
     }
   }
 }

@@ -627,7 +627,16 @@ export interface ForgePageEmbed {
   onOpenFullPage: () => void
 }
 
-export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
+export function ForgePage({
+  embed,
+  tab: fixedTab,
+}: {
+  embed?: ForgePageEmbed
+  /** The full page held to one kind of item, its switcher not shown: the
+   *  phone's tasks tab, whose title switches between them. The repository
+   *  picker and everything else stay. */
+  tab?: ForgeTab
+} = {}) {
   const embedded = embed != null
   const t = useTranslations("Forge")
   // Root-scoped translator: backend errors carry FULL dotted keys
@@ -669,7 +678,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   // Restored synchronously, like the page size below and for the same reason.
   // Embedded, the tab is fixed by the host and nothing is remembered.
   const [pageTab, setTab] = useState<ForgeTab>(loadForgeTab)
-  const tab = embed?.tab ?? pageTab
+  const tab = embed?.tab ?? fixedTab ?? pageTab
   // Open by default: a triage list opens on the work that is still work.
   const [stateFilter, setStateFilter] = useState<StateFilter>("open")
   const [assignedMe, setAssignedMe] = useState(false)
@@ -1849,39 +1858,41 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
               </Button>
             ) : null}
 
-            <Tabs
-              className="shrink-0 sm:ms-auto"
-              value={tab}
-              onValueChange={(v) => {
-                // Written on the CLICK, not from an effect on `tab`: the value
-                // worth remembering is the one the user chose, and an effect
-                // would also persist the initial value it just read back.
-                saveForgeTab(v as ForgeTab)
-                // Issues and changes are never handled together: the other
-                // tab starts with nothing picked.
-                clearSelection()
-                resetTo(() => setTab(v as ForgeTab))
-              }}
-            >
-              <TabsList className="h-8">
-                <TabsTrigger value="issues">
-                  {t("tabIssues")}
-                  <TabCount
-                    value={badge("issues")}
-                    state={stateFilter}
-                    pending={pending}
-                  />
-                </TabsTrigger>
-                <TabsTrigger value="prs">
-                  {t(changeNounKey)}
-                  <TabCount
-                    value={badge("prs")}
-                    state={stateFilter}
-                    pending={pending}
-                  />
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
+            {fixedTab ? null : (
+              <Tabs
+                className="shrink-0 sm:ms-auto"
+                value={tab}
+                onValueChange={(v) => {
+                  // Written on the CLICK, not from an effect on `tab`: the value
+                  // worth remembering is the one the user chose, and an effect
+                  // would also persist the initial value it just read back.
+                  saveForgeTab(v as ForgeTab)
+                  // Issues and changes are never handled together: the other
+                  // tab starts with nothing picked.
+                  clearSelection()
+                  resetTo(() => setTab(v as ForgeTab))
+                }}
+              >
+                <TabsList className="h-8">
+                  <TabsTrigger value="issues">
+                    {t("tabIssues")}
+                    <TabCount
+                      value={badge("issues")}
+                      state={stateFilter}
+                      pending={pending}
+                    />
+                  </TabsTrigger>
+                  <TabsTrigger value="prs">
+                    {t(changeNounKey)}
+                    <TabCount
+                      value={badge("prs")}
+                      state={stateFilter}
+                      pending={pending}
+                    />
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            )}
           </div>
         )}
 

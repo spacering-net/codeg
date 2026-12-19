@@ -112,10 +112,13 @@ export function useSidebarAssistantsCount(): number {
 export function AssistantsSectionActions({
   dialogs,
   className,
+  iconClassName = "h-[0.875rem] w-[0.875rem]",
 }: {
   dialogs: RosterDialogs
   /** The head's own button look. */
   className: string
+  /** Its glyphs' size: the sidebar's small ones unless the head says. */
+  iconClassName?: string
 }) {
   const t = useTranslations("PersonalAgent.bots.roster")
   useRosterHold()
@@ -144,7 +147,7 @@ export function AssistantsSectionActions({
               showHidden && "opacity-100 text-sidebar-foreground/80"
             )}
           >
-            <ListFilter className="h-[0.875rem] w-[0.875rem]" />
+            <ListFilter className={iconClassName} />
           </button>
         </DropdownMenuTrigger>
         {/* As wide as its words, on one line in every language. */}
@@ -175,7 +178,7 @@ export function AssistantsSectionActions({
           data-pa-sidebar-add
           className={className}
         >
-          <Plus className="h-[0.875rem] w-[0.875rem]" />
+          <Plus className={iconClassName} />
         </button>
       ) : null}
     </>

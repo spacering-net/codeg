@@ -19,7 +19,7 @@ vi.mock("@/components/layout/status-bar-srn", () => ({
   SrnAccountCard: () => <div data-testid="account" />,
 }))
 vi.mock("@/components/layout/status-bar-stats", () => ({
-  StatusBarStats: h.nothing,
+  StatusBarStats: () => <span data-testid="stats" />,
 }))
 vi.mock("@/components/layout/status-bar-tasks", () => ({
   StatusBarTasks: h.nothing,
@@ -40,7 +40,7 @@ vi.mock("@/components/layout/status-bar-alerts", () => ({
   StatusBarAlerts: () => <span data-testid="alerts" />,
 }))
 vi.mock("@/components/layout/command-dropdown", () => ({
-  CommandDropdown: h.nothing,
+  CommandDropdown: () => <span data-testid="commands" />,
 }))
 vi.mock("@/components/extensions/status-bar-items", () => ({
   StatusBarExtensions: h.nothing,
@@ -79,7 +79,7 @@ vi.mock("@/lib/mobile-ui", async (importOriginal) => ({
 import enMessages from "@/i18n/messages/en.json"
 
 import { MobileNavigatorProvider } from "../mobile-navigator"
-import { MobileMeScreen } from "./mobile-me-screen"
+import { MobileSettingsScreen } from "./mobile-settings-screen"
 
 const M = enMessages.Mobile.me
 
@@ -87,7 +87,7 @@ function renderMe() {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <MobileNavigatorProvider>
-        <MobileMeScreen />
+        <MobileSettingsScreen />
       </MobileNavigatorProvider>
     </NextIntlClientProvider>
   )
@@ -98,19 +98,21 @@ beforeEach(() => {
   h.rows = []
   h.hidden = false
   h.relayed = false
-  window.history.replaceState(null, "", "/mobile?tab=me")
+  window.history.replaceState(null, "", "/mobile?tab=settings")
 })
 
-describe("MobileMeScreen", () => {
+describe("MobileSettingsScreen", () => {
   it("pushes the workbench's pages", () => {
     renderMe()
     fireEvent.click(
       screen.getByRole("button", { name: enMessages.Folder.sidebar.forge })
     )
-    expect(window.location.search).toBe("?tab=me&v=page&route=forge")
-    window.history.replaceState(null, "", "/mobile?tab=me")
+    expect(window.location.search).toBe("?tab=settings&v=page&route=forge")
+    window.history.replaceState(null, "", "/mobile?tab=settings")
     fireEvent.click(screen.getByRole("button", { name: /Automations/ }))
-    expect(window.location.search).toBe("?tab=me&v=page&route=automations")
+    expect(window.location.search).toBe(
+      "?tab=settings&v=page&route=automations"
+    )
   })
 
   it("lists the extensions' pages only when there are any", () => {
@@ -171,6 +173,16 @@ describe("MobileMeScreen", () => {
     expect(screen.getByText(M.thisMachine)).toBeTruthy()
   })
 
+  it("splits the status items as the desktop bar's two ends do", () => {
+    renderMe()
+    const stats = screen.getByTestId("stats").parentElement!
+    const services = screen.getByTestId("mcp").parentElement!
+    expect(stats).not.toBe(services)
+    expect(stats.childElementCount).toBe(1)
+    for (const id of ["commands", "remote-access", "alerts"])
+      expect(services.contains(screen.getByTestId(id))).toBe(true)
+  })
+
   it("leaves the account out inside the relay Shell", () => {
     h.relayed = true
     renderMe()
@@ -183,6 +195,7 @@ describe("MobileMeScreen", () => {
     renderMe()
     expect(screen.queryByTestId("account")).toBeNull()
     expect(screen.queryByTestId("mcp")).toBeNull()
+    expect(screen.queryByTestId("commands")).toBeNull()
     expect(h.setFolderDialogOpen).toHaveBeenCalledWith(false)
     expect(h.setCloneOpen).toHaveBeenCalledWith(false)
   })

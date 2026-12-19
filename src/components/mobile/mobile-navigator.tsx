@@ -10,6 +10,8 @@ import {
   type ReactNode,
 } from "react"
 
+import { leftoverBackDismissEntries } from "@/hooks/use-history-back-dismiss"
+
 import {
   explicitEntrySearch,
   mobileHref,
@@ -114,7 +116,10 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
   }, [])
   const back = useCallback(() => {
     if (currentDepth() > 0) {
-      window.history.back()
+      // Over the entries closed layers left (a drawer closed with its ✕, not
+      // with a back): a back onto one shows nothing, so this one tap would
+      // take two.
+      window.history.go(-(1 + leftoverBackDismissEntries()))
       return
     }
     go({ tab: currentLocation().tab, view: null }, "replace")

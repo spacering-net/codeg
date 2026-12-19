@@ -1,15 +1,25 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { ChevronLeft } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { WorkbenchTitleBackHidden } from "@/components/workbench/workbench-page-title"
+import { cn } from "@/lib/utils"
 
-/** The chrome buttons' metrics in a phone header (`WorkbenchChromeActionsProps`). */
+import {
+  MOBILE_HEADER_ROW,
+  MOBILE_ICON_BUTTON,
+  MOBILE_BACK_ICON,
+  MOBILE_HEADER_TITLE_START,
+  MOBILE_ICON,
+} from "../mobile-metrics"
+
+/** The chrome buttons' metrics in a phone header (`WorkbenchChromeActionsProps`):
+ *  the look of its back button (`MOBILE_ICON_BUTTON`). */
 export const MOBILE_CHROME_BUTTON =
-  "size-10 shrink-0 rounded-full text-muted-foreground hover:bg-muted active:bg-muted"
-export const MOBILE_CHROME_ICON = "size-5"
+  "size-10 shrink-0 rounded-full text-foreground hover:bg-muted active:bg-muted dark:hover:bg-muted"
+export const MOBILE_CHROME_ICON = MOBILE_ICON
 
 /**
  * A workbench page's header on the phone: ← back on a pushed screen, the
@@ -28,18 +38,28 @@ export function MobileWorkbenchBar({
 }) {
   const t = useTranslations("Mobile")
   return (
-    <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+    <header
+      className={cn(
+        "flex shrink-0 items-center gap-1 border-b border-border/60",
+        MOBILE_HEADER_ROW
+      )}
+    >
       {onBack ? (
         <button
           type="button"
           onClick={onBack}
           aria-label={t("back")}
-          className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-foreground hover:bg-muted active:bg-muted"
+          className={MOBILE_ICON_BUTTON}
         >
-          <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
+          <ArrowLeft className={MOBILE_BACK_ICON} aria-hidden />
         </button>
       ) : null}
-      <div className="flex min-w-0 flex-1 items-center overflow-hidden">
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 items-center overflow-hidden",
+          !onBack && MOBILE_HEADER_TITLE_START
+        )}
+      >
         <WorkbenchTitleBackHidden>{title}</WorkbenchTitleBackHidden>
       </div>
       {actions ? (

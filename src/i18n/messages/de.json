@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "Verbinden...",
         "agentResponding": "{agent} antwortet...",
-        "sendMessage": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a."
+        "sendMessage": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
+        "askAnything": "Frag einfach"
       },
       "messageInput": {
         "askAnything": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
-        "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
-        "usePromptSuggestion": "Vorgeschlagene Antwort übernehmen",
         "removeAttachmentAria": "{name} entfernen",
         "attachFiles": "Dateien anhängen",
         "addActions": "Hinzufügen",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Fähigkeiten",
         "mentionGroupAssistant": "Assistenten",
-        "mentionManageAssistants": "Assistenten verwalten…"
+        "mentionManageAssistants": "Assistenten verwalten…",
+        "promptSuggestionHint": "Leertaste zum Übernehmen"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "Ausgeblendet",
         "setUpPrimary": "Hauptassistenten einrichten",
         "filter": "Filtern",
-        "showHidden": "Ausgeblendete Assistenten anzeigen ({count})"
+        "showHidden": "Ausgeblendete Assistenten anzeigen ({count})",
+        "primary": "Haupt"
       },
       "choice": {
         "other": "Andere",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "Eingang",
-      "sessions": "Sitzungen",
+      "conversations": "Sitzungen",
       "assistant": "Assistent",
       "tasks": "Aufgaben",
-      "me": "Ich"
+      "settings": "Navigation"
     },
     "tabBar": "Hauptnavigation",
     "back": "Zurück",
@@ -15103,30 +15103,19 @@
       "switch": "Wechseln",
       "dismiss": "Schließen"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "Braucht dich",
         "running": "Läuft",
-        "cancelled": "Abgebrochen",
-        "done": "Fertig"
+        "pinned": "Angeheftet",
+        "unread": "Neue Ergebnisse",
+        "recent": "Zuletzt"
       },
-      "empty": "Gerade braucht dich nichts",
-      "loadFailed": "Posteingang konnte nicht geladen werden",
+      "empty": "Noch keine Unterhaltungen",
+      "loadFailed": "Sitzungen konnten nicht geladen werden",
       "retry": "Erneut versuchen",
       "untitled": "Unbenannte Sitzung",
       "unread": "Ungelesen",
-      "more": "Weitere Aktionen",
-      "blocking": {
-        "permission": "Berechtigung",
-        "question": "Frage",
-        "plan": "Plan freigeben",
-        "other": "Wartet auf dich"
-      },
-      "running": "Läuft",
-      "cancelled": "Abgebrochen",
-      "done": "Fertig",
-      "morePending": "+{count} weitere",
-      "children": "{count, plural, one {# Unteraufgabe} other {# Unteraufgaben}}",
       "open": "Öffnen",
       "markRead": "Als gelesen markieren",
       "markReadFailed": "Konnte nicht als gelesen markiert werden",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "Diese Sitzung löschen?",
       "deleteText": "Die Sitzung und ihre Nachrichten werden gelöscht.",
       "deleteFailed": "Sitzung konnte nicht gelöscht werden",
-      "cancel": "Abbrechen"
+      "cancel": "Abbrechen",
+      "emptyFiltered": "Nichts passt zu diesem Filter",
+      "markAllRead": "Alle als gelesen markieren"
     },
     "conversation": {
       "newTitle": "Neue Unterhaltung",
@@ -15155,10 +15146,12 @@
       "deleteText": "Die Unterhaltung und ihre Nachrichten werden gelöscht.",
       "deleteFailed": "Unterhaltung konnte nicht gelöscht werden",
       "notFound": "Diese Unterhaltung gibt es nicht mehr",
-      "folderNotFound": "Dieser Ordner ist nicht im Arbeitsbereich"
+      "folderNotFound": "Dieser Ordner ist nicht im Arbeitsbereich",
+      "terminal": "Terminal"
     },
     "files": {
-      "title": "Dateien & Änderungen"
+      "title": "Dateien & Änderungen",
+      "close": "Schließen"
     },
     "me": {
       "machine": "Rechner",
@@ -15174,6 +15167,35 @@
       "system": "System",
       "switchToDesktop": "Zur Desktop-Ansicht wechseln",
       "switchToDesktopHint": "Für Tablets oder das vollständige Layout"
+    },
+    "newConversation": "Neue Unterhaltung",
+    "row": {
+      "needs": {
+        "permission": "Freigeben",
+        "question": "Antworten",
+        "plan": "Plan prüfen",
+        "other": "Wartet"
+      },
+      "cancelled": "Abgebrochen"
+    },
+    "filter": {
+      "title": "Filtern",
+      "tags": "Tags",
+      "scope": "Bereich",
+      "all": "Alle Unterhaltungen",
+      "chatHint": "Ohne Projekt",
+      "count": "{count, plural, one {# Unterhaltung} other {# Unterhaltungen}}",
+      "branchWithWorktrees": "{branch} +{count, plural, one {# Worktree} other {# Worktrees}}",
+      "ungrouped": "Ohne Gruppe"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "Aufgaben",
+        "prs": "Pull Requests",
+        "issues": "Issues"
+      },
+      "switchTo": "Anzeigen",
+      "closeMenu": "Menü schließen"
     }
   }
 }

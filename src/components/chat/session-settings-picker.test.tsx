@@ -135,11 +135,13 @@ function renderPicker({
   modes = [],
   currentModeId = null,
   loadingLabel = null,
+  brief = false,
 }: {
   configOptions?: SessionConfigOptionInfo[]
   modes?: SessionModeInfo[]
   currentModeId?: string | null
   loadingLabel?: string | null
+  brief?: boolean
 } = {}) {
   const onChange = vi.fn()
   const tree = (options: SessionConfigOptionInfo[]) => (
@@ -154,6 +156,7 @@ function renderPicker({
         })}
         loadingLabel={loadingLabel}
         onChange={onChange}
+        brief={brief}
       />
     </NextIntlClientProvider>
   )
@@ -188,6 +191,19 @@ describe("SessionSettingsPicker — the chip", () => {
       ) as SessionConfigOptionInfo[],
     })
     expect(summary()).toBe("Opus 5.5/High/Plan")
+  })
+
+  it("reads the model and the effort only when brief, and still speaks every one", () => {
+    renderPicker({
+      brief: true,
+      configOptions: CLAUDE.map((option) =>
+        option.id === "mode"
+          ? { ...option, kind: { ...option.kind, current_value: "plan" } }
+          : option
+      ) as SessionConfigOptionInfo[],
+    })
+    expect(summary()).toBe("Opus 5.5/High")
+    expect(trigger().getAttribute("aria-label")).toContain("Plan")
   })
 
   it("leaves a default value and a switch that is off out of the label", () => {

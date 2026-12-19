@@ -1,10 +1,17 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { ChevronLeft } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
+
+import {
+  MOBILE_HEADER_ROW,
+  MOBILE_ICON_BUTTON,
+  MOBILE_BACK_ICON,
+  MOBILE_HEADER_TITLE_START,
+} from "./mobile-metrics"
 
 /**
  * A phone screen's header: ← back (on a pushed screen), the title — two lines
@@ -28,7 +35,8 @@ export function MobileTopBar({
   return (
     <header
       className={cn(
-        "flex h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2",
+        "flex shrink-0 items-center gap-1 border-b border-border/60",
+        MOBILE_HEADER_ROW,
         className
       )}
     >
@@ -37,12 +45,15 @@ export function MobileTopBar({
           type="button"
           onClick={onBack}
           aria-label={t("back")}
-          className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-foreground hover:bg-muted active:bg-muted"
+          className={MOBILE_ICON_BUTTON}
         >
-          <ChevronLeft className="size-5 rtl:rotate-180" aria-hidden />
+          <ArrowLeft className={MOBILE_BACK_ICON} aria-hidden />
         </button>
       ) : null}
-      <div className={cn("min-w-0 flex-1", !onBack && "ps-2")}>
+      {/* Without a back button, the title on the gutter. */}
+      <div
+        className={cn("min-w-0 flex-1", !onBack && MOBILE_HEADER_TITLE_START)}
+      >
         <h1 className="truncate text-[0.9375rem] font-semibold leading-tight">
           {title}
         </h1>

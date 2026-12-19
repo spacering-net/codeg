@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -781,6 +781,50 @@ describe("AuxPanel", () => {
 
     await user.click(screen.getByRole("tab", { name: "Changes" }))
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it("adds a host's own tab at the end of the mobile row, and titles the header with the tab shown", async () => {
+    scene.mobile = true
+    const user = userEvent.setup()
+    function Host() {
+      const [selected, setSelected] = useState(false)
+      return (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <AuxPanel
+            extraTab={{
+              key: "extra",
+              label: "Terminal",
+              icon: <span />,
+              content: <div data-testid="extra-body" />,
+              selected,
+              onSelectedChange: setSelected,
+            }}
+            renderHeader={(title) => <h3>{title}</h3>}
+          />
+        </NextIntlClientProvider>
+      )
+    }
+    render(<Host />)
+    const names = within(screen.getByRole("tablist"))
+      .getAllByRole("tab")
+      .map((tab) => tab.getAttribute("aria-label"))
+    expect(names[names.length - 1]).toBe("Terminal")
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent(
+      "Session Details"
+    )
+    expect(screen.queryByTestId("extra-body")).toBeNull()
+
+    await user.click(screen.getByRole("tab", { name: "Terminal" }))
+    expect(screen.getByTestId("extra-body")).toBeVisible()
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent(
+      "Terminal"
+    )
+    // One of the panel's own takes over again.
+    await user.click(screen.getByRole("tab", { name: "Changes" }))
+    expect(screen.queryByTestId("extra-body")).toBeNull()
+    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent(
+      "Changes"
+    )
   })
 
   it("opens a work tab from the rail, mounting its body on first view", () => {

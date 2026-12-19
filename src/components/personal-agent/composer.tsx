@@ -6,13 +6,12 @@
  * on the right of the same size, in the theme's colour — solid once there is
  * something to send, a tint of it until then; no shadow, and focus only
  * colours the border.
- * It opens up while it has the focus or holds something — and always while
- * the text needs a second line, or a quote or a picture is attached: the text
- * takes the box's whole width at the top and the two buttons sit on a row of
- * their own under it, so no line ever runs into them; a wrapped text keeps it
- * open until the text is gone (closing at the wrap point would make it flap).
- * Left empty without the focus it folds back to one line, the same rule the
- * conversation's box follows (`ComposerFrame`). It grows with what is typed —
+ * It opens up only for what one line has no room for — the text needing a
+ * second line, a quote, a picture: the text takes the box's whole width at
+ * the top and the two buttons sit on a row of their own under it, so no line
+ * ever runs into them; a wrapped text keeps it open until it fits on the one
+ * line again, or is gone (`useTextWrapped`). The focus and a short text leave
+ * it one line — the same rule the conversation's box follows. It grows with what is typed —
  * the height eases between sizes — up to 40% of the window, then scrolls, the
  * text fading out at the edge it is cut at. Sizes are in rem, so the ends stay
  * round at any app zoom.
@@ -43,9 +42,15 @@ import { toast } from "sonner"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
 import {
+  COMPOSER_CELL_GAP,
+  COMPOSER_FRAME_PAD,
+  COMPOSER_PILL_ROUND,
   COMPOSER_PLUS_FILL,
+  COMPOSER_TEXT_LINE,
+  COMPOSER_TEXT_OPEN,
   ComposerFrame,
-  useComposerFocusWithin,
+  composerOpenShape,
+  useTextWrapped,
 } from "@/components/chat/composer/composer-frame"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import {
@@ -99,22 +104,6 @@ const DRAFT_SAVE_MS = 300
 /** Where the parts sit: one row, or the text over the buttons. */
 const COLUMNS = "auto minmax(0,1fr) auto"
 const SHAPE_LINE = { areas: '"plus editor send"', columns: COLUMNS }
-const SHAPE_OPEN = {
-  areas:
-    '"quote quote quote" "media media media" "editor editor editor" "plus . send"',
-  columns: COLUMNS,
-}
-
-/** Whether the editor's text takes more than one line. */
-function textWraps(dom: HTMLElement): boolean {
-  const first = dom.firstElementChild
-  if (!first) return false
-  if (dom.childElementCount > 1) return true
-  const line = parseFloat(getComputedStyle(dom).lineHeight)
-  return (
-    Number.isFinite(line) && first.getBoundingClientRect().height > line * 1.4
-  )
-}
 
 interface ComposerProps {
   agent: PersonalAgentInfo
@@ -278,20 +267,26 @@ export function PersonalAgentComposer({
     embeddedBlocks().length === 0
   const canSend = !readOnly && !busy && !empty
   const hasImages = attach.imageAttachments.length > 0
-  // The text has needed a second line since the box was last empty.
-  const [wrapped, setWrapped] = useState(false)
   // The editor mounts after the first render (`onReady`).
   const [editorReady, setEditorReady] = useState(false)
-  const { focused, onFocusCapture, onBlurCapture } =
-    useComposerFocusWithin(containerRef)
-  // `!empty` keeps a box that is sending open too: what goes is still in it.
-  const open =
-    focused ||
-    !empty ||
-    wrapped ||
-    quoting != null ||
-    answering != null ||
-    hasImages
+  // The focus and the text leave it one line, as the conversation's box: only
+  // what one line has no room for opens it.
+  const openAnyway = quoting != null || answering != null || hasImages
+  // The text needs a second line on the one line (until it fits on one again
+  // or is gone).
+  const wrapped = useTextWrapped(editorRef, editorReady, openAnyway)
+  const open = wrapped || openAnyway
+  // Only the rows it has: an empty one would still take its gap.
+  const quoteRow = answering != null || quoting != null
+  const shapeOpen = useMemo(
+    () =>
+      composerOpenShape(
+        COLUMNS,
+        [quoteRow && "quote", hasImages && "media", "editor"],
+        "plus . send"
+      ),
+    [quoteRow, hasImages]
+  )
 
   // The box is one assistant's (the page keys it by them): a send that
   // lands once it is gone — the owner switched assistants meanwhile — leaves
@@ -372,7 +367,6 @@ export function PersonalAgentComposer({
         pendingDraft.current = null
         writeDraft()
         setText("")
-        setWrapped(false)
       }
       if (lastSendWent.get(draftKey)) setAttachments([])
       setAwaiting(false)
@@ -473,7 +467,6 @@ export function PersonalAgentComposer({
       writeDraft()
       attach.clearAttachments()
       setText("")
-      setWrapped(false)
       if (sentQuote != null) onQuoteSent?.(sentQuote)
       onSent?.()
     } catch (e) {
@@ -537,22 +530,6 @@ export function PersonalAgentComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftN, hydrated])
 
-  // Open the box once the text wraps (the editor's own size changes with
-  // every wrap, and with the box's width); `onChange` closes it once the
-  // text is gone.
-  useEffect(() => {
-    if (!editorReady) return
-    const dom = editorRef.current?.getEditor()?.view.dom
-    if (!dom || typeof ResizeObserver === "undefined") return
-    // An empty document is one line (its placeholder takes no height), so
-    // only real lines open it — blank ones included.
-    const ro = new ResizeObserver(() => {
-      if (textWraps(dom)) setWrapped(true)
-    })
-    ro.observe(dom)
-    return () => ro.disconnect()
-  }, [editorReady])
-
   // Text scrolled past the editor's top or bottom edge fades out there.
   // Wired once the editor is there: TipTap remounts its scroller when the
   // editor arrives, so the one present at first render goes away.
@@ -608,7 +585,7 @@ export function PersonalAgentComposer({
       : t("placeholder", { name: agentName })
 
   const buttonBase =
-    "inline-flex size-7.5 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
 
   return (
     <div className="shrink-0 pt-1 pb-4">
@@ -617,29 +594,25 @@ export function PersonalAgentComposer({
           ref={containerRef}
           {...chromeFocus}
           {...attach.containerDragProps}
-          onFocusCapture={onFocusCapture}
-          onBlurCapture={onBlurCapture}
           data-open={open || undefined}
           className={cn(
-            // Round ends: half the one-line height (1.875rem buttons,
-            // 0.5rem padding, a 1px border), in rem so app zoom keeps them
-            // round. Border and surface as the conversation's own box: a
-            // border that stays visible over a workspace background image,
-            // and no fill there (the image shows through, as on the rest of
-            // the canvas). No shadow, and no ring on focus: the border takes
-            // the ring colour.
-            "pa-composer codeg-composer-chrome relative rounded-[calc(1.4375rem+1px)] border border-foreground/15 bg-background ws-transparent-bg transition-colors focus-within:border-ring",
+            // The conversation's box's measure (`ComposerFrame`): round
+            // ends, in rem so app zoom keeps them round. A border that stays
+            // visible over a workspace background image, and no fill there
+            // (the image shows through, as on the rest of the canvas). No
+            // shadow, and no ring on focus: the border takes the ring colour.
+            "pa-composer codeg-composer-pill codeg-composer-chrome relative border border-foreground/15 bg-background ws-transparent-bg transition-colors focus-within:border-ring",
+            COMPOSER_PILL_ROUND,
             readOnly && "opacity-60"
           )}
         >
-          {/* The buttons sit 0.5rem in from the border all round, and on one
-              line the text starts as far from the "+" (the editor's own
-              start padding: no gap between the columns). */}
+          {/* 0.5rem in from the border and between the parts, the text
+              included (see `COMPOSER_FRAME_PAD`). */}
           <ComposerFrame
             open={open}
             line={SHAPE_LINE}
-            expanded={SHAPE_OPEN}
-            className="p-2"
+            expanded={shapeOpen}
+            className={COMPOSER_FRAME_PAD}
           >
             <div className="flex" style={{ gridArea: "plus" }}>
               <ComposerAddMenu
@@ -649,13 +622,13 @@ export function PersonalAgentComposer({
                 // `border-0`: the button's transparent border would clip
                 // the fill a pixel short of the send button's on each side.
                 triggerClassName={cn(
-                  "size-7.5 rounded-full border-0 text-foreground hover:text-foreground [&_svg]:size-4",
+                  "size-8 rounded-full border-0 text-foreground hover:text-foreground [&_svg]:size-4",
                   COMPOSER_PLUS_FILL
                 )}
               />
             </div>
             {answering ? (
-              <div className="pb-1.5" style={{ gridArea: "quote" }}>
+              <div style={{ gridArea: "quote" }}>
                 <AnswerBar
                   question={answering}
                   onDismiss={() => {
@@ -665,7 +638,7 @@ export function PersonalAgentComposer({
                 />
               </div>
             ) : quoting != null ? (
-              <div className="pb-1.5" style={{ gridArea: "quote" }}>
+              <div style={{ gridArea: "quote" }}>
                 <QuoteBar
                   targetId={quoting}
                   onDismiss={() => {
@@ -678,7 +651,7 @@ export function PersonalAgentComposer({
             ) : null}
             {hasImages ? (
               <div
-                className="flex gap-2 overflow-x-auto px-1 pb-1.5"
+                className="flex gap-2 overflow-x-auto"
                 style={{ gridArea: "media" }}
               >
                 <ComposerImageThumbnails
@@ -688,7 +661,10 @@ export function PersonalAgentComposer({
                 />
               </div>
             ) : null}
-            <div className="min-w-0" style={{ gridArea: "editor" }}>
+            <div
+              className={cn("min-w-0", !open && COMPOSER_CELL_GAP)}
+              style={{ gridArea: "editor" }}
+            >
               <RichComposer
                 ref={editorRef}
                 defaultText=""
@@ -703,24 +679,24 @@ export function PersonalAgentComposer({
                 newlineShortcut={shortcuts.newline_in_message}
                 onChange={(next) => {
                   setText(next)
-                  if (next.length === 0) setWrapped(false)
                   noteDraft()
                 }}
                 onReady={() => setEditorReady(true)}
                 onSubmit={() => void send()}
                 onPasteFiles={attach.handlePasteFiles}
                 onDropFiles={attach.handleEditorDrop}
-                // The text's size and line: `.pa-composer` in globals.css.
-                // No end padding: the strip kept for the scroll bar (10px,
-                // globals.css) is the room before the send button. Half a
-                // pixel more under the text than over it, the 0.5rem the
-                // same: the glyphs sit a little low in their line (the
-                // Chinese ones by up to 0.75px, a lowercase line more), so
-                // on one line the text is centred on the buttons to the eye.
-                className="max-h-[40vh] [&_.codeg-composer-scroll]:ps-2 [&_.codeg-composer-scroll]:pe-0 [&_.codeg-composer-scroll]:pt-[0.21875rem] [&_.codeg-composer-scroll]:pb-[0.28125rem]"
+                // The text's line: `.codeg-composer-pill` in globals.css; its
+                // padding by the shape (see `ComposerFrame`'s measure).
+                className={cn(
+                  "max-h-[40vh]",
+                  open ? COMPOSER_TEXT_OPEN : COMPOSER_TEXT_LINE
+                )}
               />
             </div>
-            <div className="flex" style={{ gridArea: "send" }}>
+            <div
+              className={cn("flex", COMPOSER_CELL_GAP)}
+              style={{ gridArea: "send" }}
+            >
               <button
                 type="button"
                 className={cn(
@@ -743,7 +719,7 @@ export function PersonalAgentComposer({
             </div>
           </ComposerFrame>
           {attach.isDragActive ? (
-            <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-[1.1875rem] border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
+            <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-[1.25rem] border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
               {tInput("dropFilesToAttach")}
             </div>
           ) : null}

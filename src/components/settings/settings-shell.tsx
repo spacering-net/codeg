@@ -39,6 +39,7 @@ import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { goToUi, MOBILE_UI_PATH } from "@/lib/mobile-ui"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 
 interface SettingsNavItem {
   href: string
@@ -293,7 +294,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
                   size="icon"
                   className="h-8 w-8"
                   aria-label={tMobile("back")}
-                  onClick={() => goToUi(`${MOBILE_UI_PATH}?tab=me`)}
+                  onClick={() => goToUi(`${MOBILE_UI_PATH}?tab=settings`)}
                 >
                   <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
                 </Button>
@@ -348,7 +349,13 @@ export function SettingsShell({ children }: SettingsShellProps) {
         )}
 
         <section className="flex-1 min-w-0 min-h-0 overflow-hidden">
-          {children}
+          {/* The phone UI's settings: its pages leave out what the phone
+              does not have (`useMobileUi`). */}
+          {fromMobile ? (
+            <MobileUiProvider>{children}</MobileUiProvider>
+          ) : (
+            children
+          )}
         </section>
       </div>
       <AppToaster position="bottom-right" closeButton duration={4000} />

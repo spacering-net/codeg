@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "连接中...",
         "agentResponding": "{agent} 正在响应...",
-        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等"
+        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
+        "askAnything": "有问题，尽管问"
       },
       "messageInput": {
         "askAnything": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
-        "promptSuggestion": "{suggestion}（按 Tab 填入）",
-        "usePromptSuggestion": "填入推荐回复",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加文件",
         "attachLocalUpload": "附加本地文件",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "提交",
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
-        "mentionManageAssistants": "管理助手…"
+        "mentionManageAssistants": "管理助手…",
+        "promptSuggestionHint": "空格填入"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "已隐藏",
         "setUpPrimary": "初始化主助手",
         "filter": "筛选",
-        "showHidden": "显示已隐藏的助手（{count}）"
+        "showHidden": "显示已隐藏的助手（{count}）",
+        "primary": "主助手"
       },
       "choice": {
         "other": "其他",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "收件箱",
-      "sessions": "会话",
+      "conversations": "会话",
       "assistant": "助手",
       "tasks": "任务",
-      "me": "我的"
+      "settings": "导航"
     },
     "tabBar": "主导航",
     "back": "返回",
@@ -15103,30 +15103,19 @@
       "switch": "切换",
       "dismiss": "关闭"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "需要你处理",
         "running": "运行中",
-        "cancelled": "已取消",
-        "done": "已完成"
+        "pinned": "置顶",
+        "unread": "有新结果",
+        "recent": "最近"
       },
-      "empty": "暂时没有需要你处理的事",
-      "loadFailed": "收件箱加载失败",
+      "empty": "这里还没有会话",
+      "loadFailed": "会话加载失败",
       "retry": "重试",
       "untitled": "未命名会话",
       "unread": "未读",
-      "more": "更多操作",
-      "blocking": {
-        "permission": "请求权限",
-        "question": "等待回答",
-        "plan": "等待批准计划",
-        "other": "等待你处理"
-      },
-      "running": "运行中",
-      "cancelled": "已取消",
-      "done": "已完成",
-      "morePending": "还有 {count} 项",
-      "children": "{count} 个子任务",
       "open": "打开",
       "markRead": "标为已读",
       "markReadFailed": "标为已读失败",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "删除这个会话？",
       "deleteText": "会话及其消息将被删除。",
       "deleteFailed": "删除会话失败",
-      "cancel": "取消"
+      "cancel": "取消",
+      "emptyFiltered": "这个筛选下没有会话",
+      "markAllRead": "全部已读"
     },
     "conversation": {
       "newTitle": "新会话",
@@ -15155,10 +15146,12 @@
       "deleteText": "会话及其消息将被删除。",
       "deleteFailed": "删除会话失败",
       "notFound": "这个会话已经不存在了",
-      "folderNotFound": "工作区里没有这个文件夹"
+      "folderNotFound": "工作区里没有这个文件夹",
+      "terminal": "终端"
     },
     "files": {
-      "title": "文件与改动"
+      "title": "文件与改动",
+      "close": "关闭"
     },
     "me": {
       "machine": "机器",
@@ -15174,6 +15167,35 @@
       "system": "系统",
       "switchToDesktop": "切换到桌面版界面",
       "switchToDesktopHint": "平板或想用完整布局时"
+    },
+    "newConversation": "新会话",
+    "row": {
+      "needs": {
+        "permission": "待批准",
+        "question": "待回答",
+        "plan": "待确认计划",
+        "other": "待处理"
+      },
+      "cancelled": "已取消"
+    },
+    "filter": {
+      "title": "筛选",
+      "tags": "标签",
+      "scope": "范围",
+      "all": "全部会话",
+      "chatHint": "不绑定项目",
+      "count": "{count} 个",
+      "branchWithWorktrees": "{branch} +{count} 工作树",
+      "ungrouped": "未分组"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "待办",
+        "prs": "Pull Request",
+        "issues": "Issues"
+      },
+      "switchTo": "显示",
+      "closeMenu": "关闭菜单"
     }
   }
 }

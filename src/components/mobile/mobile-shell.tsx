@@ -1,8 +1,17 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react"
 
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import { useAssistantsBadge } from "@/components/personal-agent/use-assistants-badge"
+import { useActiveFolder } from "@/contexts/active-folder-context"
+import { usePrimaryAgent } from "@/contexts/personal-agent-context"
 import { DESKTOP_UI_PATH } from "@/lib/mobile-ui"
 import { isDesktop } from "@/lib/platform"
 import { claimSrnResultFromAddress } from "@/lib/srn-account/web-result"
@@ -14,25 +23,26 @@ import {
   MobileFileViewer,
   useMobileFileViewerOpen,
 } from "./conversation/mobile-file-viewer"
-import { MobileFilesScreen } from "./conversation/mobile-files-screen"
-import { InboxScreen } from "./inbox/inbox-screen"
-import { InboxSync } from "./inbox/inbox-sync"
+import { ConversationsScreen } from "./conversations/conversations-screen"
+import { InboxSync } from "./conversations/inbox-sync"
 import { MobileDeepLink } from "./mobile-deep-link"
 import { MobileRouteBridge } from "./mobile-route-bridge"
-import { MobileSessionsScreen } from "./sessions/mobile-sessions-screen"
 import { MOBILE_TABS, type MobileTab, type MobileView } from "./mobile-location"
 import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
-import { MobileTabBar } from "./mobile-tab-bar"
+import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTopBar } from "./mobile-top-bar"
-import { MobileMeScreen } from "./me/mobile-me-screen"
+import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
+import { MobileAssistantChatScreen } from "./workbench/mobile-assistant-chat-screen"
 import { MobileAssistantScreen } from "./workbench/mobile-assistant-screen"
 import { MobileTaskSettingsScreen } from "./workbench/mobile-task-settings-screen"
 import { MobileTasksScreen } from "./workbench/mobile-tasks-screen"
 import { MobileWorkbenchScreen } from "./workbench/mobile-workbench-screen"
 
 /**
- * The phone UI (`/mobile`): five tab roots and one pushed screen above them.
+ * The phone UI (`/mobile`): four tab roots and one pushed screen above them.
+ * The tab bar floats over the roots' lists (`--mobile-tabbar-inset` is the
+ * room a list leaves under its last row); a pushed screen has none.
  *
  * A tab root is mounted the first time it is shown and then kept, hidden —
  * its list's scroll position and anything it loaded survive a trip to
@@ -67,7 +77,15 @@ function MobileShellLayout() {
   useKeyboardInset()
   const nav = useMobileNavigator()
   const { tab, view } = nav.location
-  const inboxBadge = useInboxStore((s) => s.summary?.counts.badge ?? 0)
+  const conversationsBadge = useInboxStore((s) => s.summary?.counts.badge ?? 0)
+  const { needsOwner, snapshot } = usePrimaryAgent()
+  const assistants = useAssistantsBadge(
+    snapshot?.agent?.id ?? null,
+    snapshot?.status.unseen ?? 0,
+    needsOwner
+  )
+  const assistantBadge =
+    assistants.unreadBots > 0 ? assistants.unreadBots : assistants.needsOwner
   // The roots shown so far, kept mounted from then on. Adjusted during
   // render (not in an effect) so a tab is never painted empty first.
   const [visited, setVisited] = useState<ReadonlySet<MobileTab>>(
@@ -78,15 +96,32 @@ function MobileShellLayout() {
   // A file opened from the screen on top covers it — a conversation under
   // it is not "seen" (its read marker) while it does.
   const viewerOpen = useMobileFileViewerOpen(view !== null)
-  const [hostMounted, setHostMounted] = useState(
-    () => onConversation || view?.v === "files"
+  const [hostMounted, setHostMounted] = useState(() => onConversation)
+  if (!hostMounted && onConversation) setHostMounted(true)
+  // "New conversation": a draft above the tab shown — the tab stays
+  // selected under it, and back returns to it.
+  const { activeFolder } = useActiveFolder()
+  const activeFolderId =
+    activeFolder?.kind === "regular" ? activeFolder.id : null
+  const { push } = nav
+  const newConversation = useCallback(
+    () =>
+      push(
+        activeFolderId == null
+          ? { v: "new", folderId: null, chat: true }
+          : { v: "new", folderId: activeFolderId, chat: false }
+      ),
+    [push, activeFolderId]
   )
-  if (!hostMounted && (onConversation || view?.v === "files"))
-    setHostMounted(true)
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
-      <div className="relative min-h-0 flex-1">
+      <div
+        className="relative min-h-0 flex-1"
+        style={
+          { "--mobile-tabbar-inset": MOBILE_TAB_BAR_INSET } as CSSProperties
+        }
+      >
         {MOBILE_TABS.filter((root) => visited.has(root)).map((root) => {
           const shown = root === tab && view === null
           return (
@@ -117,15 +152,19 @@ function MobileShellLayout() {
             <MobilePushedScreen view={view} />
           </Layer>
         ) : null}
+        {view === null ? (
+          <MobileTabBar
+            active={tab}
+            onSelect={nav.switchTab}
+            onNew={newConversation}
+            badges={{
+              conversations: conversationsBadge,
+              assistant: assistantBadge,
+            }}
+          />
+        ) : null}
         <MobileFileViewer open={viewerOpen} />
       </div>
-      {view === null ? (
-        <MobileTabBar
-          active={tab}
-          onSelect={nav.switchTab}
-          badges={{ inbox: inboxBadge }}
-        />
-      ) : null}
     </div>
   )
 }
@@ -152,18 +191,17 @@ function Layer({
 }
 
 function MobileTabRoot({ tab }: { tab: MobileTab }) {
-  if (tab === "inbox") return <InboxScreen />
-  if (tab === "sessions") return <MobileSessionsScreen />
+  if (tab === "conversations") return <ConversationsScreen />
   if (tab === "assistant") return <MobileAssistantScreen />
   if (tab === "tasks") return <MobileTasksScreen />
-  return <MobileMeScreen />
+  return <MobileSettingsScreen />
 }
 
 function MobilePushedScreen({ view }: { view: MobileView }) {
   const nav = useMobileNavigator()
-  if (view.v === "files") return <MobileFilesScreen view={view} />
   if (view.v === "page") return <MobileWorkbenchScreen view={view} />
   if (view.v === "task-settings")
     return <MobileTaskSettingsScreen view={view} />
+  if (view.v === "bot") return <MobileAssistantChatScreen view={view} />
   return <MobileTopBar title={view.v} onBack={nav.back} />
 }

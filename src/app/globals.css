@@ -3763,22 +3763,23 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   pointer-events: none;
 }
 
-/* The conversation box folded to one line (`codeg-composer-line`, set by
-   MessageInput while it is left empty without the focus): the one line of
-   placeholder stands the buttons' 2rem high, starts where the text will, and
-   is cut short with an ellipsis rather than wrapping under the buttons. */
-.codeg-composer-line .codeg-composer-scroll {
-  padding-block: 0;
-  padding-inline: 0.25rem 0;
-  overflow: hidden;
+/* A box that folds to one line on its text alone — the assistant's, and the
+   conversation's on a phone (`codeg-composer-pill`): the text on a 1.375rem
+   line at the editor's own size (0.875rem on a wide screen, 1rem on a narrow
+   one, which stops a phone zooming in on focus), in the same padding in both
+   shapes, so opening and folding move no text — the box only grows round it.
+   The padding (set by each box) makes the line its buttons' height, so a box
+   of one line stays round at the ends. After the editor's own
+   `line-height: 1.55`, which it overrides. */
+.codeg-composer-pill .ProseMirror {
+  line-height: 1.375rem;
 }
-.codeg-composer-line .ProseMirror {
-  line-height: 2rem;
-}
-.codeg-composer-line .ProseMirror p.is-editor-empty:first-child {
+/* One line of placeholder, cut short with an ellipsis: on a single-line box
+   a wrapped one would spill under the buttons. */
+.codeg-composer-pill .ProseMirror p.is-editor-empty:first-child {
   position: relative;
 }
-.codeg-composer-line .ProseMirror p.is-editor-empty:first-child::before {
+.codeg-composer-pill .ProseMirror p.is-editor-empty:first-child::before {
   position: absolute;
   inset-inline: 0;
   float: none;
@@ -3786,6 +3787,13 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* On one line the text never scrolls, and keeps no gutter for a scrollbar it
+   will not have: the room past it is the box's 0.5rem, as everywhere. */
+.codeg-composer-pill [data-composer-shape="line"] .codeg-composer-scroll {
+  overflow: hidden;
+  scrollbar-gutter: auto;
 }
 
 /* Inline reference badges (atom node view). */
@@ -5499,28 +5507,6 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 }
 .pa-composer .codeg-composer-scroll[data-fade~="bottom"] {
   --pa-fade-bottom: transparent;
-}
-/* The input box's text: the editor's own size (0.875rem on a wide screen,
-   1rem on a narrow one, which stops a phone zooming in on focus) on a
-   1.375rem line — in the editor's 0.5rem of padding, the buttons' 1.875rem, so
-   a box of one line stays round at the ends. After the editor's own
-   `line-height: 1.55`, which it overrides. */
-.pa-composer .ProseMirror {
-  line-height: 1.375rem;
-}
-/* One line of placeholder, cut short with an ellipsis: on a single-line box
-   a wrapped one would spill under the buttons. */
-.pa-composer .ProseMirror p.is-editor-empty:first-child {
-  position: relative;
-}
-.pa-composer .ProseMirror p.is-editor-empty:first-child::before {
-  position: absolute;
-  inset-inline: 0;
-  float: none;
-  height: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ── Motion tokens (10.8) ───────────────────────────────────────────────────

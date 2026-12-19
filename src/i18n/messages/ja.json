@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "接続中...",
         "agentResponding": "{agent} が応答中...",
-        "sendMessage": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション"
+        "sendMessage": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
+        "askAnything": "何でも聞いてください"
       },
       "messageInput": {
         "askAnything": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
-        "promptSuggestion": "{suggestion}（Tab で入力）",
-        "usePromptSuggestion": "提案された返信を入力",
         "removeAttachmentAria": "{name} を削除",
         "attachFiles": "ファイルを添付",
         "addActions": "追加",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "コミット",
         "mentionGroupSkill": "スキル",
         "mentionGroupAssistant": "アシスタント",
-        "mentionManageAssistants": "アシスタントを管理…"
+        "mentionManageAssistants": "アシスタントを管理…",
+        "promptSuggestionHint": "スペースで入力"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "非表示",
         "setUpPrimary": "メインアシスタントを設定",
         "filter": "フィルター",
-        "showHidden": "非表示のアシスタントを表示（{count}）"
+        "showHidden": "非表示のアシスタントを表示（{count}）",
+        "primary": "メイン"
       },
       "choice": {
         "other": "その他",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "受信箱",
-      "sessions": "会話",
+      "conversations": "セッション",
       "assistant": "アシスタント",
       "tasks": "タスク",
-      "me": "マイページ"
+      "settings": "ナビ"
     },
     "tabBar": "メインナビゲーション",
     "back": "戻る",
@@ -15103,30 +15103,19 @@
       "switch": "切り替える",
       "dismiss": "閉じる"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "対応が必要",
         "running": "実行中",
-        "cancelled": "キャンセル済み",
-        "done": "完了"
+        "pinned": "ピン留め",
+        "unread": "新しい結果",
+        "recent": "最近"
       },
-      "empty": "今対応が必要なものはありません",
-      "loadFailed": "受信箱を読み込めませんでした",
+      "empty": "まだ会話はありません",
+      "loadFailed": "セッションを読み込めませんでした",
       "retry": "再試行",
       "untitled": "無題のセッション",
       "unread": "未読",
-      "more": "その他の操作",
-      "blocking": {
-        "permission": "権限の要求",
-        "question": "回答待ち",
-        "plan": "プランの承認待ち",
-        "other": "対応待ち"
-      },
-      "running": "実行中",
-      "cancelled": "キャンセル済み",
-      "done": "完了",
-      "morePending": "ほか {count} 件",
-      "children": "サブタスク {count} 件",
       "open": "開く",
       "markRead": "既読にする",
       "markReadFailed": "既読にできませんでした",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "このセッションを削除しますか？",
       "deleteText": "セッションとそのメッセージは削除されます。",
       "deleteFailed": "セッションを削除できませんでした",
-      "cancel": "キャンセル"
+      "cancel": "キャンセル",
+      "emptyFiltered": "このフィルターに一致する会話はありません",
+      "markAllRead": "すべて既読"
     },
     "conversation": {
       "newTitle": "新しいセッション",
@@ -15155,10 +15146,12 @@
       "deleteText": "セッションとそのメッセージは削除されます。",
       "deleteFailed": "セッションを削除できませんでした",
       "notFound": "このセッションはもう存在しません",
-      "folderNotFound": "そのフォルダーはワークスペースにありません"
+      "folderNotFound": "そのフォルダーはワークスペースにありません",
+      "terminal": "ターミナル"
     },
     "files": {
-      "title": "ファイルと変更"
+      "title": "ファイルと変更",
+      "close": "閉じる"
     },
     "me": {
       "machine": "マシン",
@@ -15174,6 +15167,35 @@
       "system": "システム",
       "switchToDesktop": "デスクトップ版の画面に切り替える",
       "switchToDesktopHint": "タブレットや、すべてのレイアウトを使いたいときに"
+    },
+    "newConversation": "新しい会話",
+    "row": {
+      "needs": {
+        "permission": "承認待ち",
+        "question": "回答待ち",
+        "plan": "計画の確認待ち",
+        "other": "対応待ち"
+      },
+      "cancelled": "キャンセル"
+    },
+    "filter": {
+      "title": "フィルター",
+      "tags": "タグ",
+      "scope": "範囲",
+      "all": "すべての会話",
+      "chatHint": "プロジェクトなし",
+      "count": "{count} 件",
+      "branchWithWorktrees": "{branch} +{count} ワークツリー",
+      "ungrouped": "未分類"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "ToDo",
+        "prs": "プルリクエスト",
+        "issues": "Issue"
+      },
+      "switchTo": "表示",
+      "closeMenu": "メニューを閉じる"
     }
   }
 }

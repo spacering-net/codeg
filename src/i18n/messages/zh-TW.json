@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "連線中...",
         "agentResponding": "{agent} 正在回應...",
-        "sendMessage": "鍵入 / 呼叫命令或技能 · @ 提及檔案、智能體等"
+        "sendMessage": "鍵入 / 呼叫命令或技能 · @ 提及檔案、智能體等",
+        "askAnything": "有問題，儘管問"
       },
       "messageInput": {
         "askAnything": "鍵入 / 呼叫命令或技能 · @ 提及檔案、智能體等",
-        "promptSuggestion": "{suggestion}（按 Tab 填入）",
-        "usePromptSuggestion": "填入推薦回覆",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加檔案",
         "addActions": "新增",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "提交",
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
-        "mentionManageAssistants": "管理助手…"
+        "mentionManageAssistants": "管理助手…",
+        "promptSuggestionHint": "空白鍵填入"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "已隱藏",
         "setUpPrimary": "初始化主助手",
         "filter": "篩選",
-        "showHidden": "顯示已隱藏的助手（{count}）"
+        "showHidden": "顯示已隱藏的助手（{count}）",
+        "primary": "主助理"
       },
       "choice": {
         "other": "其他",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "收件匣",
-      "sessions": "會話",
+      "conversations": "工作階段",
       "assistant": "助理",
       "tasks": "任務",
-      "me": "我的"
+      "settings": "導覽"
     },
     "tabBar": "主導覽",
     "back": "返回",
@@ -15103,30 +15103,19 @@
       "switch": "切換",
       "dismiss": "關閉"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "需要你處理",
         "running": "執行中",
-        "cancelled": "已取消",
-        "done": "已完成"
+        "pinned": "置頂",
+        "unread": "有新結果",
+        "recent": "最近"
       },
-      "empty": "目前沒有需要你處理的事",
-      "loadFailed": "收件匣載入失敗",
+      "empty": "這裡還沒有對話",
+      "loadFailed": "工作階段載入失敗",
       "retry": "重試",
       "untitled": "未命名工作階段",
       "unread": "未讀",
-      "more": "更多操作",
-      "blocking": {
-        "permission": "請求權限",
-        "question": "等待回答",
-        "plan": "等待核准計畫",
-        "other": "等待你處理"
-      },
-      "running": "執行中",
-      "cancelled": "已取消",
-      "done": "已完成",
-      "morePending": "還有 {count} 項",
-      "children": "{count} 個子任務",
       "open": "開啟",
       "markRead": "標為已讀",
       "markReadFailed": "標為已讀失敗",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "刪除這個工作階段？",
       "deleteText": "工作階段及其訊息將被刪除。",
       "deleteFailed": "刪除工作階段失敗",
-      "cancel": "取消"
+      "cancel": "取消",
+      "emptyFiltered": "這個篩選下沒有對話",
+      "markAllRead": "全部已讀"
     },
     "conversation": {
       "newTitle": "新工作階段",
@@ -15155,10 +15146,12 @@
       "deleteText": "工作階段及其訊息將被刪除。",
       "deleteFailed": "刪除工作階段失敗",
       "notFound": "這個工作階段已經不存在了",
-      "folderNotFound": "工作區中沒有這個資料夾"
+      "folderNotFound": "工作區中沒有這個資料夾",
+      "terminal": "終端機"
     },
     "files": {
-      "title": "檔案與變更"
+      "title": "檔案與變更",
+      "close": "關閉"
     },
     "me": {
       "machine": "機器",
@@ -15174,6 +15167,35 @@
       "system": "系統",
       "switchToDesktop": "切換到桌面版介面",
       "switchToDesktopHint": "平板或想用完整版面時"
+    },
+    "newConversation": "新對話",
+    "row": {
+      "needs": {
+        "permission": "待核准",
+        "question": "待回答",
+        "plan": "待確認計畫",
+        "other": "待處理"
+      },
+      "cancelled": "已取消"
+    },
+    "filter": {
+      "title": "篩選",
+      "tags": "標籤",
+      "scope": "範圍",
+      "all": "全部對話",
+      "chatHint": "不綁定專案",
+      "count": "{count} 個",
+      "branchWithWorktrees": "{branch} +{count} 工作樹",
+      "ungrouped": "未分組"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "待辦",
+        "prs": "Pull Request",
+        "issues": "Issues"
+      },
+      "switchTo": "顯示",
+      "closeMenu": "關閉選單"
     }
   }
 }

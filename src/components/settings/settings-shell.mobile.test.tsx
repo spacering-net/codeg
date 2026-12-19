@@ -38,7 +38,7 @@ describe("SettingsShell from the phone UI", () => {
     fireEvent.click(
       screen.getByRole("button", { name: enMessages.Mobile.back })
     )
-    expect(h.goToUi).toHaveBeenCalledWith("/mobile?tab=me")
+    expect(h.goToUi).toHaveBeenCalledWith("/mobile?tab=settings")
     expect((container.firstElementChild as HTMLElement).className).toContain(
       "h-dvh"
     )

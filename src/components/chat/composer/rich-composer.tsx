@@ -240,12 +240,12 @@ export interface RichComposerProps {
    */
   onPlainPaste?: () => boolean
   /**
-   * Text a bare Tab fills the document with while it is empty — the follow-up
-   * prompt the agent predicted, which the host shows as the placeholder. The
-   * filled text is an ordinary edit (onChange fires, nothing is sent), and the
-   * caret lands after it. Ignored once the document has content, and Tab then
-   * keeps its default meaning. Read at key time, so a new prediction needs no
-   * editor rebuild.
+   * Text a bare Space (or Tab) fills the document with while it is empty —
+   * the follow-up prompt the agent predicted, which the host shows in place
+   * of the placeholder. The filled text is an ordinary edit (onChange fires,
+   * nothing is sent), and the caret lands after it. Ignored once the document
+   * has content, and the keys then keep their default meaning. Read at key
+   * time, so a new prediction needs no editor rebuild.
    */
   promptSuggestion?: string | null
 }
@@ -395,6 +395,20 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       []
     )
 
+    /** Fills the empty document with the predicted follow-up prompt, if
+     *  there is one: whether it did (the key that asked is then spent). Read
+     *  at key time, through refs. */
+    const fillSuggestion = useCallback((): boolean => {
+      const suggestion = promptSuggestionRef.current?.trim()
+      const ed = editorInstanceRef.current
+      if (!suggestion || !ed?.isEmpty) return false
+      ed.chain()
+        .setContent(textToSeededDoc(suggestion, known()))
+        .focus("end")
+        .run()
+      return true
+    }, [known])
+
     const editor = useEditor({
       // Static export / SSR safety: never render on the server.
       immediatelyRender: false,
@@ -411,6 +425,12 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       editable: !disabled,
       autofocus: autoFocus ? "end" : false,
       editorProps: {
+        // A space typed into the empty composer from a keyboard that names no
+        // key (a phone's): the suggestion, as a bare Space above.
+        handleTextInput: (view, _from, _to, text) => {
+          if (text !== " " || view.composing) return false
+          return fillSuggestion()
+        },
         attributes: {
           // `grow`: the editable node fills the scroll area (a flex column, see
           // EditorContent below) so the blank space under a short draft is
@@ -440,27 +460,22 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           if (isExternalMenuOpenRef.current) {
             return onExternalMenuKeyDownRef.current?.(event) ?? false
           }
-          // A bare Tab in the empty composer takes the predicted follow-up
-          // prompt the placeholder shows, as AIR and Claude Code's own prompt
-          // do. It fills the document and sends nothing. Ahead of the
-          // submit/newline bindings: either one bound to Tab would act on an
-          // empty document, which sends or breaks nothing useful.
+          // A bare Space (or Tab) in the empty composer takes the predicted
+          // follow-up prompt shown in the placeholder's place, as AIR and
+          // Claude Code's own prompt do. It fills the document and sends
+          // nothing. Ahead of the submit/newline bindings: either one bound to
+          // Tab would act on an empty document, which sends or breaks nothing
+          // useful. (A phone's keyboard may name no key: its space arrives as
+          // text, `handleTextInput` below.)
           if (
-            event.key === "Tab" &&
+            (event.key === "Tab" || event.key === " ") &&
             !event.shiftKey &&
             !event.altKey &&
             !event.ctrlKey &&
-            !event.metaKey
+            !event.metaKey &&
+            fillSuggestion()
           ) {
-            const suggestion = promptSuggestionRef.current?.trim()
-            const ed = editorInstanceRef.current
-            if (suggestion && ed?.isEmpty) {
-              ed.chain()
-                .setContent(textToSeededDoc(suggestion, known()))
-                .focus("end")
-                .run()
-              return true
-            }
+            return true
           }
           // Prompt history (chat composer only): a bare Up/Down at the
           // document's first/last position steps through sent prompts; anywhere

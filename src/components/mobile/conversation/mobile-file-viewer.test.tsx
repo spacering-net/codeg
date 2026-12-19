@@ -40,7 +40,7 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 beforeEach(() => {
   h.view = { mode: "conversation", activePane: "conversation" }
   h.activateConversationPane.mockReset()
-  window.history.replaceState(null, "", "/mobile?tab=inbox&v=conv&id=5")
+  window.history.replaceState(null, "", "/mobile?tab=conversations&v=conv&id=5")
 })
 
 describe("MobileFileViewer", () => {
@@ -71,6 +71,6 @@ describe("MobileFileViewer", () => {
         )
     )
     expect(h.activateConversationPane).toHaveBeenCalled()
-    expect(window.location.search).toBe("?tab=inbox&v=conv&id=5")
+    expect(window.location.search).toBe("?tab=conversations&v=conv&id=5")
   })
 })

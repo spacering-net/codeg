@@ -3714,12 +3714,11 @@
       "chatInput": {
         "connecting": "جارٍ الاتصال...",
         "agentResponding": "{agent} يرد...",
-        "sendMessage": "اكتب / للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها"
+        "sendMessage": "اكتب / للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها",
+        "askAnything": "اسأل عن أي شيء"
       },
       "messageInput": {
         "askAnything": "اكتب / للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها",
-        "promptSuggestion": "{suggestion} (اضغط Tab للاستخدام)",
-        "usePromptSuggestion": "استخدام الرد المقترح",
         "removeAttachmentAria": "إزالة {name}",
         "attachFiles": "إرفاق ملفات",
         "addActions": "إضافة",
@@ -3789,7 +3788,8 @@
         "mentionGroupCommit": "عمليات الإيداع",
         "mentionGroupSkill": "المهارات",
         "mentionGroupAssistant": "المساعدون",
-        "mentionManageAssistants": "إدارة المساعدين…"
+        "mentionManageAssistants": "إدارة المساعدين…",
+        "promptSuggestionHint": "المسافة للاستخدام"
       },
       "messageQueue": {
         "addToQueue": "إضافة للقائمة",
@@ -12316,7 +12316,8 @@
         "hiddenMark": "مخفي",
         "setUpPrimary": "إعداد المساعد الرئيسي",
         "filter": "تصفية",
-        "showHidden": "إظهار المساعدين المخفيين ({count})"
+        "showHidden": "إظهار المساعدين المخفيين ({count})",
+        "primary": "الرئيسي"
       },
       "choice": {
         "other": "غير ذلك",
@@ -15089,11 +15090,10 @@
   },
   "Mobile": {
     "tabs": {
-      "inbox": "الوارد",
-      "sessions": "الجلسات",
+      "conversations": "الجلسات",
       "assistant": "المساعد",
       "tasks": "المهام",
-      "me": "أنا"
+      "settings": "التنقل"
     },
     "tabBar": "التنقل الرئيسي",
     "back": "رجوع",
@@ -15103,30 +15103,19 @@
       "switch": "تبديل",
       "dismiss": "إغلاق"
     },
-    "inbox": {
+    "conversations": {
       "groups": {
         "needs_you": "بحاجة إليك",
         "running": "قيد التشغيل",
-        "cancelled": "ملغاة",
-        "done": "منتهية"
+        "pinned": "المثبتة",
+        "unread": "نتائج جديدة",
+        "recent": "الأخيرة"
       },
-      "empty": "لا شيء بحاجة إليك الآن",
-      "loadFailed": "تعذّر تحميل صندوق الوارد",
+      "empty": "لا توجد محادثات بعد",
+      "loadFailed": "تعذّر تحميل الجلسات",
       "retry": "إعادة المحاولة",
       "untitled": "جلسة بلا عنوان",
       "unread": "غير مقروءة",
-      "more": "إجراءات أخرى",
-      "blocking": {
-        "permission": "طلب إذن",
-        "question": "سؤال",
-        "plan": "اعتماد الخطة",
-        "other": "بانتظارك"
-      },
-      "running": "قيد التشغيل",
-      "cancelled": "ملغاة",
-      "done": "منتهية",
-      "morePending": "+{count} أخرى",
-      "children": "{count, plural, zero {لا مهام فرعية} one {مهمة فرعية واحدة} two {مهمتان فرعيتان} few {# مهام فرعية} many {# مهمة فرعية} other {# مهمة فرعية}}",
       "open": "فتح",
       "markRead": "تعليم كمقروءة",
       "markReadFailed": "تعذّر التعليم كمقروءة",
@@ -15134,7 +15123,9 @@
       "deleteTitle": "حذف هذه الجلسة؟",
       "deleteText": "سيتم حذف الجلسة ورسائلها.",
       "deleteFailed": "تعذّر حذف الجلسة",
-      "cancel": "إلغاء"
+      "cancel": "إلغاء",
+      "emptyFiltered": "لا شيء يطابق هذا الفلتر",
+      "markAllRead": "تعليم الكل كمقروء"
     },
     "conversation": {
       "newTitle": "محادثة جديدة",
@@ -15155,10 +15146,12 @@
       "deleteText": "سيتم حذف المحادثة ورسائلها.",
       "deleteFailed": "تعذّر حذف المحادثة",
       "notFound": "هذه المحادثة لم تعد موجودة",
-      "folderNotFound": "هذا المجلد غير موجود في مساحة العمل"
+      "folderNotFound": "هذا المجلد غير موجود في مساحة العمل",
+      "terminal": "الطرفية"
     },
     "files": {
-      "title": "الملفات والتغييرات"
+      "title": "الملفات والتغييرات",
+      "close": "إغلاق"
     },
     "me": {
       "machine": "الجهاز",
@@ -15174,6 +15167,35 @@
       "system": "النظام",
       "switchToDesktop": "التبديل إلى واجهة سطح المكتب",
       "switchToDesktopHint": "للأجهزة اللوحية أو التخطيط الكامل"
+    },
+    "newConversation": "محادثة جديدة",
+    "row": {
+      "needs": {
+        "permission": "بانتظار الموافقة",
+        "question": "بانتظار الإجابة",
+        "plan": "بانتظار تأكيد الخطة",
+        "other": "بانتظارك"
+      },
+      "cancelled": "أُلغيت"
+    },
+    "filter": {
+      "title": "تصفية",
+      "tags": "الوسوم",
+      "scope": "النطاق",
+      "all": "كل المحادثات",
+      "chatHint": "بلا مشروع",
+      "count": "{count, plural, zero {لا محادثات} one {محادثة واحدة} two {محادثتان} few {# محادثات} many {# محادثة} other {# محادثة}}",
+      "branchWithWorktrees": "{branch} +{count} مسارات عمل",
+      "ungrouped": "بلا مجموعة"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "المهام",
+        "prs": "طلبات الدمج",
+        "issues": "المشكلات"
+      },
+      "switchTo": "عرض",
+      "closeMenu": "إغلاق القائمة"
     }
   }
 }

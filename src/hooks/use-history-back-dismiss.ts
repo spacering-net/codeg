@@ -32,6 +32,18 @@ function currentDepth(): number {
 }
 
 /**
+ * How many entries above the page's own are leftovers of closed layers (see
+ * below) with no layer open over them: the entries a back would consume with
+ * no visible effect. Zero while a layer is open — its entry is what a back is
+ * for — or with nothing left over. A screen-level back (a header's back
+ * button) steps over them in one go, so it never takes two taps.
+ */
+export function leftoverBackDismissEntries(): number {
+  if (heldDepths.size > 0) return 0
+  return currentDepth()
+}
+
+/**
  * Makes a state-toggled overlay (a panel swap, a drawer) consume one browser
  * back gesture instead of letting that back fall through the real navigation
  * and unload the page — the mobile-web/PWA case, where back is the habitual

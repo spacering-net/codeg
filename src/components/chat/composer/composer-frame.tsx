@@ -22,13 +22,11 @@
  */
 
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
-  type FocusEvent,
   type ReactNode,
   type RefObject,
 } from "react"
@@ -45,11 +43,60 @@ const HEIGHT_MS = 180
 export const COMPOSER_PLUS_FILL =
   "bg-foreground/[0.07] hover:bg-foreground/[0.12] aria-expanded:bg-foreground/[0.12] dark:bg-foreground/10 dark:hover:bg-foreground/15 dark:aria-expanded:bg-foreground/15"
 
+/**
+ * The two boxes' shared measure — the conversation's and the assistant's, on
+ * every screen — so they read as one: 2rem buttons, and 0.5rem everywhere
+ * round them. The frame keeps 0.5rem in from the border on every side and
+ * 0.5rem between its rows (`COMPOSER_FRAME_PAD`); along a row, every part
+ * after the first stands 0.5rem off the one before it (`COMPOSER_CELL_GAP`,
+ * the part's own margin rather than a column gap: a part with nothing in it
+ * — no extension buttons — then takes no room at all). So on one line the
+ * text starts 0.5rem past the "+", as the "+" stands 0.5rem in from the
+ * border; open, the text keeps as far off the round corner over it as the
+ * "+" keeps off the one under it (`COMPOSER_TEXT_OPEN`). The "+" is a circle
+ * concentric with its corner (the corner's 1.5rem radius, inside the border,
+ * is the "+"'s 1rem one and the 0.5rem round it), so it clears the curve by
+ * 0.5rem all along; the text's first letter is a corner of its own, which
+ * clears the curve by the same 0.5rem standing as far in from the top as
+ * from the side: 1.5 − 1/√2 ≈ 0.79rem (the curve's centre is 1.5rem in each
+ * way, and the letter's corner (1.5 − 0.5)rem from it along the diagonal).
+ * So the text keeps 0.25rem of its own at the sides over the frame's 0.5rem
+ * (its letters start right at the edge of their line), and none at the top,
+ * where its 1.375rem line already keeps about that much over its letters. An open shape names only the rows it has (`composerOpenShape`):
+ * an empty row would still take its 0.5rem. On one line the 1.375rem line
+ * (`codeg-composer-pill`, globals.css) sits in 0.625rem of padding — a touch
+ * more under it than over, where the letters' descenders hang — to stand the
+ * buttons' 2rem (`COMPOSER_TEXT_LINE`). The box's ends are half the one
+ * line's height: round (`COMPOSER_PILL_ROUND`).
+ */
+export const COMPOSER_FRAME_PAD = "gap-y-2 p-2"
+export const COMPOSER_CELL_GAP = "ms-2"
+export const COMPOSER_TEXT_LINE =
+  "[&_.codeg-composer-scroll]:px-0 [&_.codeg-composer-scroll]:pt-[0.28125rem] [&_.codeg-composer-scroll]:pb-[0.34375rem]"
+export const COMPOSER_TEXT_OPEN =
+  "[&_.codeg-composer-scroll]:px-1 [&_.codeg-composer-scroll]:py-0"
+/** 2rem buttons, 0.5rem of padding and a 1px border: half of one line. */
+export const COMPOSER_PILL_ROUND = "rounded-[calc(1.5rem+1px)]"
+
 export interface ComposerFrameShape {
   /** `grid-template-areas` */
   areas: string
   /** `grid-template-columns` */
   columns: string
+}
+
+/** An open shape of the rows given, the ones not there left out: each row
+ *  one area across every column, the last (the buttons' row) as written. */
+export function composerOpenShape(
+  columns: string,
+  rows: readonly (string | false | null | undefined)[],
+  buttons: string
+): ComposerFrameShape {
+  const span = columns.trim().split(/\s+(?![^(]*\))/).length
+  const full = rows
+    .filter((row): row is string => typeof row === "string")
+    .map((row) => `"${Array.from({ length: span }, () => row).join(" ")}"`)
+  return { areas: [...full, `"${buttons}"`].join(" "), columns }
 }
 
 interface ComposerFrameProps {
@@ -119,59 +166,150 @@ export function ComposerFrame({
   )
 }
 
-/**
- * Whether the focus is in the box `ref` names — counting a menu or popover
- * opened from it (a portal outside the box), so the box does not fold to one
- * line under a menu that is still open. Such a menu hands the focus back to
- * its trigger as it closes, and the box's own blur decides from there.
- */
-/** A trigger in the box whose menu or popover is open: ARIA's
- *  `aria-expanded`, or Radix's `data-state` (a context menu's trigger is the
- *  box itself and carries only that). */
-function hasOpenLayer(box: HTMLElement): boolean {
-  const open = '[aria-expanded="true"], [data-state="open"]'
-  return box.matches(open) || box.querySelector(open) !== null
+/** A block's height and width in layout pixels — the CSS ones, the same as
+ *  the computed line height and `clientWidth`, whatever scale a transform
+ *  (a zoomed canvas) draws it at. */
+function layoutHeight(el: Element): number {
+  return el instanceof HTMLElement
+    ? el.offsetHeight
+    : el.getBoundingClientRect().height
+}
+function layoutWidth(el: Element): number {
+  return el instanceof HTMLElement
+    ? el.offsetWidth
+    : el.getBoundingClientRect().width
 }
 
-export function useComposerFocusWithin(ref: RefObject<HTMLElement | null>): {
-  focused: boolean
-  onFocusCapture: () => void
-  onBlurCapture: (event: FocusEvent<HTMLElement>) => void
-} {
-  const [focused, setFocused] = useState(false)
-  const onFocusCapture = useCallback(() => setFocused(true), [])
-  const onBlurCapture = useCallback(
-    (event: FocusEvent<HTMLElement>) => {
-      const box = ref.current
-      const next = event.relatedTarget
-      if (!box) return
-      if (next instanceof Node && box.contains(next)) return
-      // Into a menu this box opened: still the box's.
-      if (hasOpenLayer(box)) return
-      setFocused(false)
-    },
-    [ref]
-  )
-  // A menu that closed without handing the focus back (the focus went to the
-  // page) leaves nothing to blur: let go once nothing in the box is focused or
-  // expanded any more.
+/** Whether the editor's text takes more than one line (`dom`: the editor's
+ *  `.ProseMirror`). An empty document is one line — its placeholder takes no
+ *  height — so only real lines count, blank ones included. */
+export function textWraps(dom: HTMLElement): boolean {
+  const first = dom.firstElementChild
+  if (!first) return false
+  if (dom.childElementCount > 1) return true
+  const line = parseFloat(getComputedStyle(dom).lineHeight)
+  return Number.isFinite(line) && layoutHeight(first) > line * 1.4
+}
+
+/** Whether the editor's text, now on the open box's wider line, would fit
+ *  on one line `room` layout px wide: one block holding one line, its
+ *  content no wider than that (a hard break or a second paragraph never
+ *  fits). `scale`: how many screen px a layout px is drawn at (a range only
+ *  measures on screen). */
+function fitsOneLine(dom: HTMLElement, room: number, scale: number): boolean {
+  if (dom.childElementCount !== 1) return false
+  const first = dom.firstElementChild!
+  const line = parseFloat(getComputedStyle(dom).lineHeight)
+  if (!Number.isFinite(line) || layoutHeight(first) > line * 1.4) return false
+  const range = document.createRange()
+  // An engine that cannot measure a range (a test's): it stays open.
+  if (typeof range.getBoundingClientRect !== "function") return false
+  range.selectNodeContents(first)
+  // A pixel or two to spare: what fits only just would wrap again.
+  return range.getBoundingClientRect().width / scale <= room - 2
+}
+
+/** How many screen px one of `el`'s layout px is drawn at: 1 but under a
+ *  scaling transform (a zoomed canvas). */
+function drawScale(el: HTMLElement): number {
+  const layout = el.offsetWidth
+  if (!layout) return 1
+  const drawn = el.getBoundingClientRect().width
+  return drawn > 0 ? drawn / layout : 1
+}
+
+interface WrapEditor {
+  view: { dom: HTMLElement }
+  isEmpty: boolean
+  on(event: "update", fn: () => void): unknown
+  off(event: "update", fn: () => void): unknown
+}
+
+/**
+ * Whether a box that folds to one line should be open for its text: from the
+ * moment the text needs a second line on the one line, until it fits on it
+ * again — or is gone. The one line's room is read off the frame's width less
+ * what the one line spends on its buttons (measured while the box is on it);
+ * the open box's line is wider, so the text is measured against the room it
+ * would have, not the room it has, and the box never flaps at the wrap
+ * point. Read on every edit and every change of the editor's size.
+ * `ready`: the editor has mounted (it does after the first render); not
+ * ready, the box is never open for its text. `openAnyway`: the box is open
+ * for something else (a picture, a quote), so it is not on its one line.
+ */
+export function useTextWrapped(
+  editorRef: RefObject<{ getEditor(): WrapEditor | null } | null>,
+  ready: boolean,
+  openAnyway: boolean
+): boolean {
+  const [wrapped, setWrapped] = useState(false)
+  const line = !(ready && wrapped) && !openAnyway
+  // `overhead`: how much of the frame's width is not the text's on the one
+  // line ("+", the settings, send, the padding) — so the one line's room is
+  // known while the box is open, and follows the frame's width (a phone
+  // turned sideways).
+  const state = useRef({ wrapped, line, overhead: null as number | null })
+  // Before the size observer hears of the new shape: it must read the room
+  // off the one line, never off the open box's.
+  useLayoutEffect(() => {
+    state.current.wrapped = wrapped
+    state.current.line = line
+  })
+  // Back on its one line from something else that held it open (a picture
+  // removed, a suggestion taken): measured now, before it is painted, so a
+  // text too long for the line opens it again in the same frame rather than
+  // showing on the one line for a frame first.
+  const remeasure = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => {
+    if (line) remeasure.current?.()
+  }, [line])
   useEffect(() => {
-    if (!focused) return
+    if (!ready) return
+    const editor = editorRef.current?.getEditor()
+    if (!editor) return
+    const dom = editor.view.dom
+    const frame = dom.closest<HTMLElement>("[data-composer-shape]")
     const check = () => {
-      const box = ref.current
-      if (!box) return
-      if (box.contains(document.activeElement)) return
-      if (hasOpenLayer(box)) return
-      // Focus in another layer (a menu's portal) is still this box's while its
-      // trigger is expanded; otherwise it has gone.
-      setFocused(false)
+      const now = state.current
+      if (editor.isEmpty) {
+        if (now.wrapped) setWrapped(false)
+        return
+      }
+      if (!now.wrapped) {
+        // Only on the one line: open for something else, its line is not
+        // the one the text has to fit on.
+        if (now.line && textWraps(dom)) setWrapped(true)
+        return
+      }
+      if (
+        frame &&
+        now.overhead != null &&
+        fitsOneLine(dom, frame.clientWidth - now.overhead, drawScale(frame))
+      )
+        setWrapped(false)
     }
-    document.addEventListener("pointerup", check)
-    document.addEventListener("keyup", check)
+    const measure = () => {
+      // The one line's room: its block's width (a block is as wide as the
+      // line, whatever it holds).
+      const first = dom.firstElementChild
+      if (state.current.line && frame && first) {
+        state.current.overhead = frame.clientWidth - layoutWidth(first)
+      }
+      check()
+    }
+    const ro =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure)
+    ro?.observe(dom)
+    if (frame) ro?.observe(frame)
+    editor.on("update", check)
+    remeasure.current = measure
+    measure()
     return () => {
-      document.removeEventListener("pointerup", check)
-      document.removeEventListener("keyup", check)
+      remeasure.current = null
+      ro?.disconnect()
+      editor.off("update", check)
     }
-  }, [focused, ref])
-  return { focused, onFocusCapture, onBlurCapture }
+  }, [ready, editorRef])
+  // Not ready: nothing is measured, so nothing holds it open.
+  return ready && wrapped
 }

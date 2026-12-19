@@ -29,7 +29,7 @@ function renderScreen(route: "forge" | "extension", ext: string | null) {
 }
 
 beforeEach(() => {
-  window.history.replaceState(null, "", "/mobile?tab=me")
+  window.history.replaceState(null, "", "/mobile?tab=settings")
 })
 
 describe("MobileWorkbenchScreen", () => {
@@ -48,11 +48,15 @@ describe("MobileWorkbenchScreen", () => {
 
   it("goes back from its header", () => {
     // Opened right here: back is the tab's root.
-    window.history.replaceState(null, "", "/mobile?tab=me&v=page&route=forge")
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=settings&v=page&route=forge"
+    )
     renderScreen("forge", null)
     fireEvent.click(
       screen.getByRole("button", { name: enMessages.Mobile.back })
     )
-    expect(window.location.search).toBe("?tab=me")
+    expect(window.location.search).toBe("?tab=settings")
   })
 })

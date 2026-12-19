@@ -5,8 +5,8 @@ import {
   FileCode2,
   FileImage,
   FileText,
-  FolderGit2,
   MoreHorizontal,
+  PanelRight,
   Pencil,
   Pin,
   PinOff,
@@ -41,6 +41,7 @@ import {
   updateConversationTitle,
 } from "@/lib/api"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import { cn } from "@/lib/utils"
 import { useConversationExport } from "@/components/conversations/use-conversation-export"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
@@ -48,35 +49,44 @@ import { forgetInboxItem } from "@/stores/inbox-store"
 import { useTabActions, type TabItem } from "@/stores/tab-store"
 
 import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
+import { MOBILE_ICON_BUTTON } from "../mobile-metrics"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
+import { MobileFilesDrawer } from "./mobile-files-drawer"
 
-const ICON_BUTTON =
-  "inline-flex size-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted active:bg-muted"
+/** The header's buttons: the back button's (`mobile-metrics`). */
+const ICON_BUTTON = MOBILE_ICON_BUTTON
 
 /**
- * A conversation's header on the phone: back, its title over its folder,
- * "files & changes", and "⋯" — new conversation here, rename, pin, export,
+ * A conversation's header on the phone: back, its title (where it is — the
+ * project and branch — is the input box's to show), "files & changes" (a drawer from the side, its terminal
+ * one of its tabs), and "⋯" — new conversation here, rename, pin, export,
  * delete (the desktop header's menu and the panel's export, which a phone
- * cannot right-click for; the session details are the first tab of
- * "files & changes"). A draft has only its
- * title until its first message makes it a conversation.
+ * cannot right-click for; the session details are the first tab of "files &
+ * changes"). A draft has the same buttons, its "⋯" off until its first
+ * message makes it a conversation.
  */
 export function MobileConversationTopBar({
   tab,
+  workingDir,
   onBack,
+  filesOpen,
+  onFilesOpenChange,
 }: {
   tab: TabItem
+  /** Where its terminal opens: the conversation's working directory. */
+  workingDir: string | null
   onBack: () => void
+  /** "Files & changes" is open (the host's to know: it covers the
+   *  conversation). */
+  filesOpen: boolean
+  onFilesOpenChange: (open: boolean) => void
 }) {
   const t = useTranslations("Mobile.conversation")
   const nav = useMobileNavigator()
   const id = tab.conversationId
   const summary = useAppWorkspaceStore((s) =>
     id == null ? undefined : s.conversations.find((c) => c.id === id)
-  )
-  const folderName = useAppWorkspaceStore(
-    (s) => s.allFolders.find((f) => f.id === tab.folderId)?.name ?? null
   )
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
@@ -93,6 +103,10 @@ export function MobileConversationTopBar({
   )
 
   const [sheetOpen, setSheetOpen] = useState(false)
+  // Mounted from the first time it is asked for: until then nothing here
+  // reads the panel or the terminals.
+  const [filesMounted, setFilesMounted] = useState(false)
+  if (filesOpen && !filesMounted) setFilesMounted(true)
   const [renaming, setRenaming] = useState<{
     id: number
     value: string
@@ -107,7 +121,6 @@ export function MobileConversationTopBar({
     id == null
       ? t("newTitle")
       : formatConversationTitle(rawTitle) || t("untitled")
-  const subtitle = tab.isChat ? t("chat") : folderName
   const pinned = summary?.pinned_at != null
 
   const actions: MobileAction[] =
@@ -154,18 +167,24 @@ export function MobileConversationTopBar({
                 {
                   key: "export-image",
                   label: tConv("exportImage"),
+                  group: "export",
+                  groupTitle: tConv("exportConversation"),
                   icon: FileImage,
                   onSelect: () => void exportImage(),
                 },
                 {
                   key: "export-markdown",
                   label: tConv("exportMarkdown"),
+                  group: "export",
+                  groupTitle: tConv("exportConversation"),
                   icon: FileText,
                   onSelect: () => void exportMarkdown(),
                 },
                 {
                   key: "export-html",
                   label: tConv("exportHtml"),
+                  group: "export",
+                  groupTitle: tConv("exportConversation"),
                   icon: FileCode2,
                   onSelect: () => void exportHtml(),
                 },
@@ -176,6 +195,7 @@ export function MobileConversationTopBar({
             label: t("delete"),
             icon: Trash2,
             destructive: true,
+            group: "delete",
             onSelect: () => setDeleting({ id, tabId: tab.id }),
           },
         ]
@@ -212,29 +232,29 @@ export function MobileConversationTopBar({
     <>
       <MobileTopBar
         title={title}
-        subtitle={subtitle}
         onBack={onBack}
         actions={
-          id == null ? null : (
-            <>
-              <button
-                type="button"
-                aria-label={t("files")}
-                className={ICON_BUTTON}
-                onClick={() => nav.push({ v: "files", id, t: "changes" })}
-              >
-                <FolderGit2 className="size-5" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-label={t("more")}
-                className={ICON_BUTTON}
-                onClick={() => setSheetOpen(true)}
-              >
-                <MoreHorizontal className="size-5" aria-hidden />
-              </button>
-            </>
-          )
+          // A draft has them too: its folder's files and changes, and a
+          // "⋯" that has nothing to act on until its first message.
+          <>
+            <button
+              type="button"
+              aria-label={t("files")}
+              className={ICON_BUTTON}
+              onClick={() => onFilesOpenChange(true)}
+            >
+              <PanelRight className="size-5 rtl:-scale-x-100" aria-hidden />
+            </button>
+            <button
+              type="button"
+              aria-label={t("more")}
+              disabled={id == null}
+              className={cn(ICON_BUTTON, "disabled:opacity-40")}
+              onClick={() => setSheetOpen(true)}
+            >
+              <MoreHorizontal className="size-5" aria-hidden />
+            </button>
+          </>
         }
       />
       <MobileActionSheet
@@ -243,6 +263,13 @@ export function MobileConversationTopBar({
         title={title}
         actions={actions}
       />
+      {filesMounted ? (
+        <MobileFilesDrawer
+          open={filesOpen}
+          onOpenChange={onFilesOpenChange}
+          workingDir={workingDir}
+        />
+      ) : null}
       <Dialog
         open={renaming !== null}
         onOpenChange={(open) => {

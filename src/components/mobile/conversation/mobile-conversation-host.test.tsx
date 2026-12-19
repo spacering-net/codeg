@@ -147,7 +147,7 @@ beforeEach(() => {
   __resetTabQueuedWorkForTests()
   h.target.mockReset()
   h.toastError.mockReset()
-  window.history.replaceState(null, "", "/mobile?tab=inbox")
+  window.history.replaceState(null, "", "/mobile?tab=conversations")
 })
 afterEach(() => {
   __setTabStoreLocalModeForTests(false)
@@ -178,7 +178,7 @@ const views = () =>
 describe("MobileConversationHost", () => {
   it("opens the conversation the address names, as the desktop view", () => {
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
+    go("?tab=conversations&v=conv&id=5")
     expect(views()).toEqual([["5", "true", "true"]])
     expect(screen.getByTestId("tab-view").dataset.dir).toBe("/repo")
     expect(screen.getByTestId("read-marker").dataset.conversation).toBe("5")
@@ -187,18 +187,18 @@ describe("MobileConversationHost", () => {
 
   it("keeps a conversation open, hidden and unseen, behind a tab root", () => {
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
-    go("?tab=inbox")
+    go("?tab=conversations&v=conv&id=5")
+    go("?tab=conversations")
     expect(views()).toEqual([["5", "true", "false"]])
     expect(screen.queryByTestId("read-marker")).toBeNull()
   })
 
   it(`keeps the ${MOBILE_KEPT_CONVERSATIONS} most recently shown`, async () => {
     renderHost()
-    for (const id of [5, 6, 7, 8]) go(`?tab=inbox&v=conv&id=${id}`)
+    for (const id of [5, 6, 7, 8]) go(`?tab=conversations&v=conv&id=${id}`)
     await waitFor(() => expect(openIds()).toEqual([6, 7, 8]))
     // Coming back to one still open reuses it.
-    go("?tab=inbox&v=conv&id=6")
+    go("?tab=conversations&v=conv&id=6")
     expect(useTabStore.getState().tabs).toHaveLength(3)
   })
 
@@ -210,7 +210,7 @@ describe("MobileConversationHost", () => {
       title: "A sub-session",
     })
     renderHost()
-    go("?tab=inbox&v=conv&id=42")
+    go("?tab=conversations&v=conv&id=42")
     await waitFor(() => expect(views()).toEqual([["42", "true", "true"]]))
     expect(h.target).toHaveBeenCalledWith(42)
   })
@@ -218,14 +218,14 @@ describe("MobileConversationHost", () => {
   it("goes back when the conversation is gone", async () => {
     h.target.mockRejectedValue(new Error("no conversation #42"))
     renderHost()
-    go("?tab=inbox&v=conv&id=42")
+    go("?tab=conversations&v=conv&id=42")
     await waitFor(() => expect(h.toastError).toHaveBeenCalled())
-    expect(window.location.search).toBe("?tab=inbox")
+    expect(window.location.search).toBe("?tab=conversations")
   })
 
   it("turns a draft into its conversation's address once it is sent", () => {
     renderHost()
-    go("?tab=sessions&v=new&folderId=1")
+    go("?tab=conversations&v=new&folderId=1")
     const draft = useTabStore
       .getState()
       .tabs.find((tab) => tab.conversationId === null)
@@ -236,15 +236,15 @@ describe("MobileConversationHost", () => {
         .getState()
         .bindConversationTab(draft!.id, 9, "codex", "Sent", undefined, 1)
     )
-    expect(window.location.search).toBe("?tab=sessions&v=conv&id=9")
+    expect(window.location.search).toBe("?tab=conversations&v=conv&id=9")
     expect(useTabStore.getState().tabs).toHaveLength(1)
   })
 
   it("does not close one with a turn running until it ends", async () => {
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
+    go("?tab=conversations&v=conv&id=5")
     act(() => h.setConnection(tabIdOf(5), { status: "prompting" }))
-    for (const id of [6, 7, 8]) go(`?tab=inbox&v=conv&id=${id}`)
+    for (const id of [6, 7, 8]) go(`?tab=conversations&v=conv&id=${id}`)
     await flush()
     expect(openIds()).toEqual([5, 6, 7, 8])
     act(() => h.setConnection(tabIdOf(5), { status: "connected" }))
@@ -253,9 +253,9 @@ describe("MobileConversationHost", () => {
 
   it("does not close one with messages queued until they are sent", async () => {
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
+    go("?tab=conversations&v=conv&id=5")
     act(() => reportTabQueuedWork(tabIdOf(5), 2))
-    for (const id of [6, 7, 8]) go(`?tab=inbox&v=conv&id=${id}`)
+    for (const id of [6, 7, 8]) go(`?tab=conversations&v=conv&id=${id}`)
     await flush()
     expect(openIds()).toEqual([5, 6, 7, 8])
     act(() => reportTabQueuedWork(tabIdOf(5), 0))
@@ -264,20 +264,32 @@ describe("MobileConversationHost", () => {
 
   it("never closes a draft", async () => {
     renderHost()
-    go("?tab=sessions&v=new&folderId=1")
-    for (const id of [5, 6, 7, 8]) go(`?tab=inbox&v=conv&id=${id}`)
+    go("?tab=conversations&v=new&folderId=1")
+    for (const id of [5, 6, 7, 8]) go(`?tab=conversations&v=conv&id=${id}`)
     await flush()
     const tabs = useTabStore.getState().tabs
     expect(tabs.some((tab) => tab.conversationId === null)).toBe(true)
     expect(tabs.filter((tab) => tab.conversationId !== null)).toHaveLength(3)
   })
 
+  it("gives a draft the files button, and its ⋯ only once it is sent", async () => {
+    renderHost()
+    go("?tab=conversations&v=new&folderId=1")
+    await flush()
+    const C = enMessages.Mobile.conversation
+    expect(screen.getByRole("button", { name: C.files })).toBeEnabled()
+    expect(screen.getByRole("button", { name: C.more })).toBeDisabled()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    expect(screen.getByRole("button", { name: C.more })).toBeEnabled()
+  })
+
   it("shows nothing of the last one while the next is being found", async () => {
     let resolve!: (value: unknown) => void
     h.target.mockReturnValue(new Promise((r) => (resolve = r)))
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
-    go("?tab=inbox&v=conv&id=42")
+    go("?tab=conversations&v=conv&id=5")
+    go("?tab=conversations&v=conv&id=42")
     expect(views()).toEqual([["5", "true", "false"]])
     expect(screen.queryByTestId("read-marker")).toBeNull()
     expect(screen.queryByRole("heading", { name: "Conversation 5" })).toBeNull()
@@ -295,7 +307,7 @@ describe("MobileConversationHost", () => {
   it("waits for the folders before opening a draft in one", () => {
     useAppWorkspaceStore.setState({ foldersHydrated: false, allFolders: [] })
     renderHost()
-    go("?tab=sessions&v=new&folderId=1")
+    go("?tab=conversations&v=new&folderId=1")
     expect(useTabStore.getState().tabs).toHaveLength(0)
     expect(h.toastError).not.toHaveBeenCalled()
     act(() =>
@@ -309,13 +321,13 @@ describe("MobileConversationHost", () => {
 
   it("opens a draft only once another's first send is settled", async () => {
     renderHost()
-    go("?tab=sessions&v=new&folderId=1")
+    go("?tab=conversations&v=new&folderId=1")
     const first = useTabStore.getState().tabs[0]!.id
     act(() =>
       h.setConnection(first, { status: "connecting", selectorsLocked: true })
     )
-    go("?tab=inbox")
-    go("?tab=sessions&v=new&folderId=1")
+    go("?tab=conversations")
+    go("?tab=conversations&v=new&folderId=1")
     await flush()
     expect(useTabStore.getState().tabs).toHaveLength(1)
     // Not the sending one in its place: its composer is not this visit's.
@@ -328,21 +340,21 @@ describe("MobileConversationHost", () => {
       h.setConnection(first, { status: "prompting" })
     })
     await waitFor(() => expect(useTabStore.getState().tabs).toHaveLength(2))
-    expect(window.location.search).toBe("?tab=sessions&v=new&folderId=1")
+    expect(window.location.search).toBe("?tab=conversations&v=new&folderId=1")
     expect(views()).toContainEqual(["draft", "true", "true"])
   })
 
   it("leaves the address alone for a draft sent after its screen is left", () => {
     renderHost()
-    go("?tab=sessions&v=new&folderId=1")
+    go("?tab=conversations&v=new&folderId=1")
     const draft = useTabStore.getState().tabs[0]!.id
-    go("?tab=sessions")
+    go("?tab=conversations")
     act(() =>
       useTabStore
         .getState()
         .bindConversationTab(draft, 9, "codex", "Sent", undefined, 1)
     )
-    expect(window.location.search).toBe("?tab=sessions")
+    expect(window.location.search).toBe("?tab=conversations")
   })
 
   it("keeps showing its draft when the composer moves it to another folder", async () => {
@@ -353,7 +365,7 @@ describe("MobileConversationHost", () => {
       ] as never,
     })
     renderHost()
-    go("?tab=sessions&v=new&folderId=1")
+    go("?tab=conversations&v=new&folderId=1")
     const draft = useTabStore.getState().tabs[0]!.id
     act(() => {
       useTabStore
@@ -372,22 +384,22 @@ describe("MobileConversationHost", () => {
 
   it("follows a conversation replaced by a new session to that draft", () => {
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
+    go("?tab=conversations&v=conv&id=5")
     act(() => {
       // The load-error banner's "new session".
       const st = useTabStore.getState()
       st.openNewConversationTab(1, "/repo", { inheritFromActive: true })
       st.closeTab(tabIdOf(5))
     })
-    expect(window.location.search).toBe("?tab=inbox&v=new&folderId=1")
+    expect(window.location.search).toBe("?tab=conversations&v=new&folderId=1")
     expect(useTabStore.getState().tabs).toHaveLength(1)
     expect(views()).toEqual([["draft", "true", "true"]])
   })
 
   it("goes back when a conversation on screen is closed with no draft to show", () => {
     renderHost()
-    go("?tab=inbox&v=conv&id=5")
-    go("?tab=inbox&v=conv&id=6")
+    go("?tab=conversations&v=conv&id=5")
+    go("?tab=conversations&v=conv&id=6")
     act(() => {
       useTabStore.getState().closeTab(tabIdOf(6), { recordForReopen: false })
     })

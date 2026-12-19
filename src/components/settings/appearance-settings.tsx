@@ -57,6 +57,7 @@ import {
 } from "@/lib/theme-presets"
 import { PetManagerSection } from "./pet-manager-section"
 import { FontSettingsSection } from "./font-settings-section"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { WorkspaceBackgroundSection } from "./workspace-background-section"
 import { CustomStyleSection } from "./custom-style-section"
 import { ChatHtmlSettingsSection } from "./chat-html-settings"
@@ -263,6 +264,7 @@ export function AppearanceSettings() {
   const { zoomLevel, setZoomLevel } = useZoomLevel()
   const { showWelcomeQuickActions, setShowWelcomeQuickActions } =
     useWelcomeQuickActions()
+  const mobileUi = useMobileUi()
   const { chatAnimations, setChatAnimations } = useChatAnimationsSetting()
   const { chatContentWidth, setChatContentWidth } = useChatContentWidth()
   const [screenWidth] = useState(readScreenWidth)
@@ -457,28 +459,31 @@ export function AppearanceSettings() {
         <WorkspaceBackgroundSection />
 
         {/* ===== New conversation — mode selection area ===== */}
-        <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <LayoutGrid className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">
-              {t("welcomePanel.sectionTitle")}
-            </h2>
-          </div>
+        {/* Not on the phone, whose new conversation has none. */}
+        {mobileUi ? null : (
+          <section className="rounded-xl border bg-card p-4 space-y-4">
+            <div className="flex items-center gap-2">
+              <LayoutGrid className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold">
+                {t("welcomePanel.sectionTitle")}
+              </h2>
+            </div>
 
-          <p className="text-xs text-muted-foreground leading-5">
-            {t("welcomePanel.sectionDescription")}
-          </p>
+            <p className="text-xs text-muted-foreground leading-5">
+              {t("welcomePanel.sectionDescription")}
+            </p>
 
-          <label className="flex items-center gap-2">
-            <Switch
-              checked={showWelcomeQuickActions}
-              onCheckedChange={setShowWelcomeQuickActions}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t("welcomePanel.showQuickActions")}
-            </span>
-          </label>
-        </section>
+            <label className="flex items-center gap-2">
+              <Switch
+                checked={showWelcomeQuickActions}
+                onCheckedChange={setShowWelcomeQuickActions}
+              />
+              <span className="text-xs text-muted-foreground">
+                {t("welcomePanel.showQuickActions")}
+              </span>
+            </label>
+          </section>
+        )}
 
         {/* ===== Chat animations ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">

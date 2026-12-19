@@ -193,7 +193,7 @@ describe("openConversationFromShell", () => {
   })
 
   it("opens the conversation as a tab on the phone UI too", async () => {
-    window.history.replaceState({}, "", "/mobile?tab=inbox")
+    window.history.replaceState({}, "", "/mobile?tab=conversations")
     workspaceReady()
 
     await openConversationFromShell(42)
