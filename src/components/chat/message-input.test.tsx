@@ -3474,6 +3474,28 @@ describe("MessageInput predicted follow-up prompt", () => {
     await waitFor(() => expect(shownHint(container)).toBeNull())
   })
 
+  it("describes the editor with the suggestion and its key while it is shown", async () => {
+    const { container } = await mounted({ promptSuggestion: "Run the tests" })
+    const textbox = () =>
+      container.querySelector<HTMLElement>('[role="textbox"]')!
+    // The drawn hint is aria-hidden; the description is what is spoken.
+    await waitFor(() =>
+      expect(textbox().getAttribute("aria-describedby")).toBeTruthy()
+    )
+    const description = document.getElementById(
+      textbox().getAttribute("aria-describedby")!
+    )!
+    expect(description).toHaveClass("sr-only")
+    expect(description).toHaveTextContent(`Run the tests ${HINT}`)
+
+    // Taken: no suggestion, no description.
+    press(" ")
+    await waitFor(() => expect(shownHint(container)).toBeNull())
+    await waitFor(() =>
+      expect(textbox()).not.toHaveAttribute("aria-describedby")
+    )
+  })
+
   it("opens the box for a suggestion of more than one line, until it is gone", async () => {
     const shape = (container: HTMLElement) =>
       container

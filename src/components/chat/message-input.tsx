@@ -2244,6 +2244,10 @@ export function MessageInput({
   // wrapping over as many lines as it takes — until it is taken, typed over
   // or withdrawn.
   const suggestionShown = offeredSuggestion !== null && composerEmpty
+  // `SuggestionHint` is drawn only (aria-hidden, and the placeholder it
+  // replaces is empty): what a screen reader hears of it is this id's text,
+  // the editor's description while it is shown.
+  const suggestionDescriptionId = useId()
   const [wideSuggestion, setWideSuggestion] = useState<string | null>(null)
   // Gone (taken, typed over, withdrawn): forgotten, so one shown again is
   // measured again.
@@ -2640,18 +2644,30 @@ export function MessageInput({
                   style={{ gridArea: "editor" }}
                 >
                   {suggestionShown && offeredSuggestion ? (
-                    <SuggestionHint
-                      suggestion={offeredSuggestion}
-                      hint={t("promptSuggestionHint")}
-                      open={open}
-                      onOverflow={onSuggestionOverflow}
-                      onRefit={onSuggestionRefit}
-                    />
+                    <>
+                      <SuggestionHint
+                        suggestion={offeredSuggestion}
+                        hint={t("promptSuggestionHint")}
+                        open={open}
+                        onOverflow={onSuggestionOverflow}
+                        onRefit={onSuggestionRefit}
+                      />
+                      {/* Out of flow (`sr-only`), so the cell is sized as
+                          before. */}
+                      <span id={suggestionDescriptionId} className="sr-only">
+                        {offeredSuggestion} {t("promptSuggestionHint")}
+                      </span>
+                    </>
                   ) : null}
                   <RichComposer
                     ref={editorRef}
                     placeholder={shownPlaceholder}
                     ariaLabel={resolvedPlaceholder}
+                    ariaDescribedBy={
+                      suggestionShown && offeredSuggestion
+                        ? suggestionDescriptionId
+                        : undefined
+                    }
                     promptSuggestion={offeredSuggestion}
                     autoFocus={autoFocus}
                     referenceSearch={referenceSearch}

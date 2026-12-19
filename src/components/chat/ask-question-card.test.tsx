@@ -638,6 +638,27 @@ describe("AskQuestionCard collapse", () => {
     )
   })
 
+  it("points the toggle at the part it folds, not at the header", () => {
+    renderCard(single)
+    const toggle = screen.getByRole("button", { name: "Collapse" })
+    const body = document.getElementById(toggle.getAttribute("aria-controls")!)!
+    // The options and the footer, never the toggle's own row.
+    expect(body).toContainElement(
+      screen.getByRole("radio", { name: /Rewrite/ })
+    )
+    expect(body).toContainElement(
+      screen.getByRole("button", { name: "Submit" })
+    )
+    expect(body).not.toContainElement(toggle)
+    expect(body).not.toHaveAttribute("hidden")
+    fireEvent.click(toggle)
+    expect(body).toHaveAttribute("hidden")
+    expect(screen.getByRole("button", { name: "Expand" })).toHaveAttribute(
+      "aria-controls",
+      body.id
+    )
+  })
+
   it("offers no collapse control in the read-only view", () => {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>

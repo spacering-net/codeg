@@ -16,7 +16,13 @@ import type {
 } from "@/contexts/acp-connections-context"
 import type { PendingPlanApprovalState } from "@/lib/types"
 
-import { useBlockingCardCollapse } from "./blocking-card-collapse"
+import { PermissionAnswerRefusedError } from "@/lib/extensions/acp-compat"
+
+import {
+  firstNonEmptyLine,
+  useBlockingCardCollapse,
+  useBlockingCardResponse,
+} from "./blocking-card-collapse"
 import { PermissionDialog } from "./permission-dialog"
 import { PlanApprovalCard } from "./plan-approval-card"
 import { QuestionDialog } from "./question-dialog"
@@ -73,6 +79,40 @@ describe("useBlockingCardCollapse", () => {
     expect(result.current.collapsed).toBe(false)
     rerender({ locked: false })
     expect(result.current.collapsed).toBe(false)
+  })
+})
+
+describe("useBlockingCardResponse", () => {
+  it("keeps an outcome for its own request, idle again for the next", () => {
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string | null }) => useBlockingCardResponse(id),
+      { initialProps: { id: "a" as string | null } }
+    )
+    expect(result.current.state).toBe("idle")
+    act(() => result.current.record("a", "sending"))
+    expect(result.current.state).toBe("sending")
+    act(() => result.current.record("a", "failed"))
+    expect(result.current.state).toBe("failed")
+    // Another request on the card: idle at once, on the first render.
+    rerender({ id: "b" })
+    expect(result.current.state).toBe("idle")
+    // A late settlement for the request that left is dropped.
+    act(() => result.current.record("a", "failed"))
+    expect(result.current.state).toBe("idle")
+  })
+})
+
+describe("firstNonEmptyLine", () => {
+  it("skips blank lines and trims", () => {
+    expect(firstNonEmptyLine("\n   \n  Which file?  \nmore")).toBe(
+      "Which file?"
+    )
+    expect(firstNonEmptyLine(" \n\t")).toBe("")
+  })
+
+  it("reads each line through the cleaner first", () => {
+    const strip = (line: string) => line.replace(/^[#>*\-\s]+/, "")
+    expect(firstNonEmptyLine("## \n# Plan\n- step", strip)).toBe("Plan")
   })
 })
 
@@ -147,6 +187,28 @@ describe("PermissionDialog expand / collapse", () => {
       MSG.permissionDialog.respondFailed
     )
     expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: COLLAPSE })).toBeEnabled()
+  })
+
+  it("shows no inline error for a refused answer — the host toasts it — and offers the options again", async () => {
+    const send = deferred()
+    render(
+      withIntl(
+        <PermissionDialog
+          permission={permission("r1")}
+          onRespond={() => send.promise}
+        />
+      )
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }))
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDisabled()
+    await act(async () =>
+      send.reject(new PermissionAnswerRefusedError("still deciding"))
+    )
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled()
+    )
+    expect(screen.queryByRole("alert")).toBeNull()
     expect(screen.getByRole("button", { name: COLLAPSE })).toBeEnabled()
   })
 

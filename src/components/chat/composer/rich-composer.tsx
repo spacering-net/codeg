@@ -110,6 +110,12 @@ export interface RichComposerProps {
   disabled?: boolean
   /** Accessible label for the editing surface. */
   ariaLabel?: string
+  /**
+   * Id of an element describing the editing surface — the host's spoken copy
+   * of what it draws over the editor (the predicted follow-up prompt and the
+   * key that takes it), which is otherwise visual only.
+   */
+  ariaDescribedBy?: string
   /** Outer wrapper className (host controls border/ring/max-height). */
   className?: string
   /** Inline style for the outer wrapper (e.g. max-height). */
@@ -264,6 +270,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       autoFocus,
       disabled,
       ariaLabel,
+      ariaDescribedBy,
       className,
       style,
       onChange,
@@ -441,6 +448,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           role: "textbox",
           "aria-multiline": "true",
           ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
+          ...(ariaDescribedBy ? { "aria-describedby": ariaDescribedBy } : {}),
         },
         handleKeyDown: (view, event) => {
           // Mid-IME-composition every key belongs to the input method, so hand

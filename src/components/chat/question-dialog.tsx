@@ -6,8 +6,10 @@ import { MessageCircleQuestion, SendHorizonal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   BlockingCardCollapseButton,
+  firstNonEmptyLine,
   isPromiseLike,
   useBlockingCardCollapse,
+  useBlockingCardResponse,
 } from "@/components/chat/blocking-card-collapse"
 import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
@@ -37,20 +39,14 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
   const questionId = question?.tool_call_id ?? null
   // The answer on its way, and how the last one went — both for the question
   // they were sent for only (see the settlement in `handleSubmit`).
-  const [submit, setSubmit] = useState<{
-    questionId: string | null
-    state: "idle" | "sending" | "failed"
-  }>({ questionId, state: "idle" })
+  const { state: submitState, record: recordSubmit } =
+    useBlockingCardResponse(questionId)
   if (questionId !== prevQuestionIdRef.current) {
     prevQuestionIdRef.current = questionId
     if (questionId && answer !== "") {
       setAnswer("")
     }
   }
-  if (submit.questionId !== questionId) {
-    setSubmit({ questionId, state: "idle" })
-  }
-  const submitState = submit.questionId === questionId ? submit.state : "idle"
   const sending = submitState === "sending"
   const collapse = useBlockingCardCollapse(questionId, { locked: sending })
 
@@ -75,21 +71,21 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
       setAnswer("")
       return
     }
-    setSubmit({ questionId: id, state: "sending" })
+    recordSubmit(id, "sending")
     // A settlement for a question no longer on the card is dropped: the new
     // one's answer, lock and error are its own.
     result.then(
       () => {
         if (currentIdRef.current !== id) return
         setAnswer("")
-        setSubmit({ questionId: id, state: "idle" })
+        recordSubmit(id, "idle")
       },
       () => {
         if (currentIdRef.current !== id) return
-        setSubmit({ questionId: id, state: "failed" })
+        recordSubmit(id, "failed")
       }
     )
-  }, [answer, onAnswer, questionId, sending])
+  }, [answer, onAnswer, questionId, sending, recordSubmit])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -105,11 +101,7 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
 
   if (!question) return null
 
-  const firstLine =
-    question.question
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line.length > 0) ?? ""
+  const firstLine = firstNonEmptyLine(question.question)
 
   return (
     <div

@@ -111,6 +111,60 @@ export function BlockingCardCollapseButton({
   )
 }
 
+/** How answering a card's request went: not yet, on its way, refused. */
+export type BlockingCardResponseState = "idle" | "sending" | "failed"
+
+export interface BlockingCardResponse {
+  /** For the request on the card now; `"idle"` for one not answered yet. */
+  state: BlockingCardResponseState
+  /**
+   * Record how answering `requestId` went. A settlement that comes back once
+   * another request is on the card is dropped — a stale rejection must not
+   * mark the new one failed, nor a stale success release its lock.
+   */
+  record: (requestId: string | null, state: BlockingCardResponseState) => void
+}
+
+/**
+ * The outcome of answering, kept for the request it was sent for only: like
+ * the collapse above, it goes back to `"idle"` when the request id changes,
+ * reset during render so no frame shows the new request sending or failed.
+ */
+export function useBlockingCardResponse(
+  requestId: string | null
+): BlockingCardResponse {
+  const [response, setResponse] = useState<{
+    requestId: string | null
+    state: BlockingCardResponseState
+  }>({ requestId, state: "idle" })
+  const current = response.requestId === requestId
+  if (!current) setResponse({ requestId, state: "idle" })
+  const record = useCallback(
+    (id: string | null, state: BlockingCardResponseState) =>
+      setResponse((prev) =>
+        prev.requestId === id ? { requestId: id, state } : prev
+      ),
+    []
+  )
+  return { state: current ? response.state : "idle", record }
+}
+
+/**
+ * The first line of `text` with anything left once `clean` has had its say
+ * (and trimmed) — what a folded card's header shows of the request. `""`
+ * when there is none.
+ */
+export function firstNonEmptyLine(
+  text: string,
+  clean: (line: string) => string = (line) => line
+): string {
+  for (const line of text.split("\n")) {
+    const cleaned = clean(line).trim()
+    if (cleaned.length > 0) return cleaned
+  }
+  return ""
+}
+
 /** Whether a host's callback handed back a promise to wait on. A host that
  *  returns nothing keeps the card's behaviour from before: no in-flight
  *  state, no inline error. */

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import {
   BlockingCardCollapseButton,
+  firstNonEmptyLine,
   useBlockingCardCollapse,
 } from "@/components/chat/blocking-card-collapse"
 import { cn } from "@/lib/utils"
@@ -51,12 +52,11 @@ export function PlanApprovalCard({
   const inFlight = useRef(false)
 
   const plan = approval.plan_markdown.trim()
-  // Folded, the header says which plan: its first line with any text.
-  const planLead =
-    plan
-      .split("\n")
-      .map((line) => line.replace(/^[#>*\-\s]+/, "").trim())
-      .find((line) => line.length > 0) ?? ""
+  // Folded, the header says which plan: its first line with any text, past
+  // the Markdown markers a line opens with.
+  const planLead = firstNonEmptyLine(plan, (line) =>
+    line.replace(/^[#>*\-\s]+/, "")
+  )
   const collapse = useBlockingCardCollapse(approval.approval_id, {
     locked: submitting,
   })

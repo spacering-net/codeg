@@ -491,7 +491,6 @@ export function AskQuestionCard({
       )}
 
       <div
-        id={collapse.bodyId}
         className={cn("flex min-h-0 flex-col gap-3 p-3", collapsed && "p-2")}
       >
         {/* Header. Collapsed, this row IS the card, so it centers on the single
@@ -530,103 +529,112 @@ export function AskQuestionCard({
           )}
         </div>
 
-        {!collapsed &&
-          (isMulti ? (
-            <Tabs
-              value={activeId}
-              onValueChange={setActiveId}
-              className="flex min-h-0 flex-col gap-2"
-            >
-              <TabsList className="w-full shrink-0">
-                {questions.map((q, i) => {
-                  const done = isAnswered(state[q.id])
-                  return (
-                    <TabsTrigger
-                      key={q.id}
-                      value={q.id}
-                      disabled={submitting}
-                      data-answered={done ? "true" : "false"}
-                      className="min-w-0 gap-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm data-[answered=true]:text-primary"
-                    >
-                      {done ? (
-                        <Check className="size-3.5 shrink-0 text-primary" />
-                      ) : (
-                        <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-current text-3xs leading-none">
-                          {i + 1}
-                        </span>
-                      )}
-                      <span className="truncate">{q.header}</span>
-                    </TabsTrigger>
-                  )
-                })}
-              </TabsList>
-              {questions.map((q) => (
-                <TabsContent
-                  key={q.id}
-                  value={q.id}
-                  style={{ height: bodyHeight }}
-                  className="mt-0 flex-none space-y-2.5 overflow-y-auto pr-1"
-                >
-                  {questionHeading(q)}
-                  {renderOptions(q)}
-                </TabsContent>
-              ))}
-            </Tabs>
-          ) : (
-            <div className="min-h-0 space-y-2.5 overflow-y-auto pr-1">
-              {questions.map((q) => (
-                <div key={q.id} className="space-y-2.5">
-                  {questionHeading(q)}
-                  {renderOptions(q)}
-                </div>
-              ))}
-            </div>
-          ))}
-
-        {/* Footer — dropped in the read-only/answered view and while collapsed */}
-        {!readOnly && !collapsed && (
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={skip}
-              disabled={submitting}
-            >
-              {t("skip")}
-            </Button>
-            <div className="ml-auto flex items-center gap-2">
-              {error && (
-                <span role="alert" className="text-xs text-destructive">
-                  {t("submitError")}
-                </span>
-              )}
-              {isMulti && nextId && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setActiveId(nextId)}
-                  disabled={submitting}
-                >
-                  {t("next")}
-                  <ChevronRight className="ml-1 size-3.5" />
-                </Button>
-              )}
-              <Button
-                size="sm"
-                disabled={!complete || submitting}
-                onClick={submit}
+        {/* What the collapse button folds — the body and the footer — and
+            what its `aria-controls` names. Folded, it is left empty and
+            hidden: the questions and the footer unmount, the header stays. */}
+        <div
+          id={collapse.bodyId}
+          hidden={collapsed}
+          className="flex min-h-0 flex-col gap-3"
+        >
+          {!collapsed &&
+            (isMulti ? (
+              <Tabs
+                value={activeId}
+                onValueChange={setActiveId}
+                className="flex min-h-0 flex-col gap-2"
               >
-                {submitting && (
-                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                )}
-                {t("submit")}
-                {isMulti && (
-                  <span className="ml-1 tabular-nums">{`(${answeredCount})`}</span>
-                )}
+                <TabsList className="w-full shrink-0">
+                  {questions.map((q, i) => {
+                    const done = isAnswered(state[q.id])
+                    return (
+                      <TabsTrigger
+                        key={q.id}
+                        value={q.id}
+                        disabled={submitting}
+                        data-answered={done ? "true" : "false"}
+                        className="min-w-0 gap-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm data-[answered=true]:text-primary"
+                      >
+                        {done ? (
+                          <Check className="size-3.5 shrink-0 text-primary" />
+                        ) : (
+                          <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-current text-3xs leading-none">
+                            {i + 1}
+                          </span>
+                        )}
+                        <span className="truncate">{q.header}</span>
+                      </TabsTrigger>
+                    )
+                  })}
+                </TabsList>
+                {questions.map((q) => (
+                  <TabsContent
+                    key={q.id}
+                    value={q.id}
+                    style={{ height: bodyHeight }}
+                    className="mt-0 flex-none space-y-2.5 overflow-y-auto pr-1"
+                  >
+                    {questionHeading(q)}
+                    {renderOptions(q)}
+                  </TabsContent>
+                ))}
+              </Tabs>
+            ) : (
+              <div className="min-h-0 space-y-2.5 overflow-y-auto pr-1">
+                {questions.map((q) => (
+                  <div key={q.id} className="space-y-2.5">
+                    {questionHeading(q)}
+                    {renderOptions(q)}
+                  </div>
+                ))}
+              </div>
+            ))}
+
+          {/* Footer — dropped in the read-only/answered view and while collapsed */}
+          {!readOnly && !collapsed && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={skip}
+                disabled={submitting}
+              >
+                {t("skip")}
               </Button>
+              <div className="ml-auto flex items-center gap-2">
+                {error && (
+                  <span role="alert" className="text-xs text-destructive">
+                    {t("submitError")}
+                  </span>
+                )}
+                {isMulti && nextId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setActiveId(nextId)}
+                    disabled={submitting}
+                  >
+                    {t("next")}
+                    <ChevronRight className="ml-1 size-3.5" />
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  disabled={!complete || submitting}
+                  onClick={submit}
+                >
+                  {submitting && (
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                  )}
+                  {t("submit")}
+                  {isMulti && (
+                    <span className="ml-1 tabular-nums">{`(${answeredCount})`}</span>
+                  )}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   )

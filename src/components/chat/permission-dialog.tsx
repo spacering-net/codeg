@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import {
   ShieldAlert,
@@ -23,7 +23,9 @@ import {
   BlockingCardCollapseButton,
   isPromiseLike,
   useBlockingCardCollapse,
+  useBlockingCardResponse,
 } from "@/components/chat/blocking-card-collapse"
+import { PermissionAnswerRefusedError } from "@/lib/extensions/acp-compat"
 import {
   parsePermissionOptionChanges,
   parsePermissionToolCall,
@@ -39,8 +41,10 @@ interface PermissionDialogProps {
   /**
    * Answer the request. A host that returns a promise gets the in-flight
    * state: the card stays open and its options wait until the promise
-   * settles, and a rejection shows inline with the options usable again. A
-   * host that returns nothing keeps the card as it was: fire and forget.
+   * settles, and a rejection shows inline with the options usable again —
+   * save a `PermissionAnswerRefusedError`, which the host has already told
+   * the person about: the options come back, with no inline error. A host
+   * that returns nothing keeps the card as it was: fire and forget.
    */
   onRespond: (requestId: string, optionId: string) => void | Promise<void>
   /**
@@ -104,19 +108,10 @@ export function PermissionDialog({
     return out
   }, [permission?.options])
 
-  // The outcome of answering, for the request it was sent for only: a
-  // settlement that comes back once another request is on the card is
-  // dropped (a stale rejection must not mark the new one failed).
+  // The outcome of answering, for the request it was sent for only.
   const requestId = permission?.request_id ?? null
-  const [response, setResponse] = useState<{
-    requestId: string | null
-    state: "idle" | "sending" | "failed"
-  }>({ requestId, state: "idle" })
-  const responseState =
-    response.requestId === requestId ? response.state : "idle"
-  if (response.requestId !== requestId) {
-    setResponse({ requestId, state: "idle" })
-  }
+  const response = useBlockingCardResponse(requestId)
+  const responseState = response.state
   const sending = responseState === "sending"
   const collapse = useBlockingCardCollapse(requestId, { locked: sending })
   if (!permission) return null
@@ -126,11 +121,15 @@ export function PermissionDialog({
     const id = permission.request_id
     const result = onRespond(id, optionId)
     if (!isPromiseLike(result)) return
-    setResponse({ requestId: id, state: "sending" })
-    // Settled: nothing to do — the resolved request leaves the card.
-    result.then(undefined, () =>
-      setResponse((prev) =>
-        prev.requestId === id ? { requestId: id, state: "failed" } : prev
+    response.record(id, "sending")
+    // Settled: nothing to do — the resolved request leaves the card. A refusal
+    // (an extension still deciding) was already explained in a toast by the
+    // host, and the request is still open: the options come back without a
+    // second, vaguer error under them.
+    result.then(undefined, (e: unknown) =>
+      response.record(
+        id,
+        e instanceof PermissionAnswerRefusedError ? "idle" : "failed"
       )
     )
   }
