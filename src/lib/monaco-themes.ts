@@ -764,14 +764,26 @@ const WSBG_CANVAS_ALPHA = 0
 // a hidden probe resolves the mix to a concrete colour, then the canvas
 // conversion turns it into hex. It follows the theme and the custom palette,
 // which live on <html>'s class / style / data-theme, so that's what is
-// watched. Cached per <html> state, as getSnapshot runs on every render.
+// watched. <html>'s style also carries values that have nothing to do with
+// the colour (`--chat-content-width`, rewritten on every move of the chat
+// width handle), so the cache is keyed on what does decide it — the root's
+// own `--island-surface` and the two tokens it mixes — and the probe only
+// runs when those change. getSnapshot runs on every render and every <html>
+// mutation, so the key read stays cheap: three custom properties.
 let islandSurfaceCache: { key: string; hex: string | null } | null = null
-function readIslandSurfaceHex(): string | null {
+function islandSurfaceKey(root: HTMLElement): string {
+  const style = getComputedStyle(root)
+  return [
+    root.className,
+    root.getAttribute("data-theme") ?? "",
+    style.getPropertyValue("--island-surface").trim(),
+    style.getPropertyValue("--background").trim(),
+    style.getPropertyValue("--foreground").trim(),
+  ].join("|")
+}
+export function readIslandSurfaceHex(): string | null {
   if (typeof document === "undefined" || !document.body) return null
-  const root = document.documentElement
-  const key = `${root.className}|${root.getAttribute("style") ?? ""}|${
-    root.getAttribute("data-theme") ?? ""
-  }`
+  const key = islandSurfaceKey(document.documentElement)
   if (islandSurfaceCache?.key === key) return islandSurfaceCache.hex
   const probe = document.createElement("span")
   probe.style.display = "none"

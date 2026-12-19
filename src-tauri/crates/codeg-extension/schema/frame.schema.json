@@ -568,7 +568,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Codeg's CSS custom properties and their current values, e.g.\n`{\"--background\": \"oklch(1 0 0)\"}`. Includes `--font-sans` (the\ninterface font) and, only while Codeg shows a workspace background,\n`--ws-surface-alpha` (the panels' opacity, 0.3–1)."
+          "description": "Codeg's CSS custom properties and their current values, e.g.\n`{\"--background\": \"oklch(1 0 0)\"}`. Includes `--font-sans` (the\ninterface font) and, only while Codeg shows a workspace background,\n`--ws-surface-alpha` (the panels' opacity, 0–1)."
         },
         "zoom": {
           "type": [

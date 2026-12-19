@@ -1607,7 +1607,9 @@
 }
 
 /* ===== 结构性 chrome 分隔线加强色 --ws-chrome-border =====
-   岛标题行与会话·文件 header 底边 / 移动端标题栏·aux 标签条底边——
+   挂 .ws-chrome-border 的 chrome 细分隔线：文件夹标题栏·窄屏路由条·aux 标签条底边、状态栏顶边、
+   自动化页的外框与分节线等。岛里的标题行（IslandHeader 的 border-border/50）不在此列：
+   开图时岛把 --border 换成 --ws-island-line（见下方 Islands 一节），跟着岛里的其它分割线走。
    这些持久的 chrome 细分隔线原本用主题 --border（浅色主题=0.922 灰，在浅色磨砂面上几乎看不见；深色
    主题=白/10%）。开启背景图后（默认遮罩 0.82 把画面veil向 --background），它们常被冲淡看不清（用户
    反馈「边框很多时候不清楚」）。这里给它们一个 foreground 染色的加强 hairline：浅色主题转深、深色主题
@@ -1728,6 +1730,11 @@
    （workspace/layout.tsx）。
    - 图的模糊是衬底上的 filter，边缘会虚成半透明，所以衬底四周各放出两倍模糊半径，由岛的
      overflow-hidden（连圆角）裁掉；挂 island-bg 的元素都是 overflow-hidden + relative。
+     模糊为 0 时（根上没有 data-ws-blur="on"，AppearanceProvider 按设置写）不挂 filter、
+     不放外圈：blur(0px) 也照样单独起一层，拖缝、滑面板时每帧重新栅格化。
+   - iOS / iPadOS 的 WebKit 不认 background-attachment: fixed（按 scroll 算），每座岛会把图
+     按自己的盒子缩放，和根上那张对不齐。根上标了 data-fixed-bg="off" 时岛不重画图，衬底
+     只铺岛的面纱，透出身后的面板层（底色 × 面板不透明度 + 磨砂）。
    - 衬底 z-index -1，垫在岛的内容下面，不另起层叠上下文，所以溢出岛的 fixed 浮层照旧压在
      相邻的岛上面；filter 挂在衬底上而不是岛上，岛里就地 fixed 定位的东西（终端链接菜单的
      锚点、Monaco diff 编辑器强制打开的 fixedOverflowWidgets 悬浮窗）不会改认它当包含块。 */
@@ -1749,7 +1756,7 @@
   :is(.island-bg, [data-island] .island-backdrop)::before {
   content: "";
   position: absolute;
-  inset: calc(var(--ws-image-blur, 0px) * -2);
+  inset: 0;
   z-index: -1;
   pointer-events: none;
   /* The root's own colour under the image (shows where a contained/centred
@@ -1763,18 +1770,34 @@
   background-size: auto, var(--ws-image-size, cover);
   background-repeat: no-repeat, var(--ws-image-repeat, no-repeat);
   background-attachment: fixed;
+}
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  :is(.island-bg, [data-island] .island-backdrop)::before {
+  inset: calc(var(--ws-image-blur, 0px) * -2);
   filter: blur(var(--ws-image-blur, 0px));
+}
+[data-workspace-bg="on"][data-fixed-bg="off"]
+  :is(.island-bg, [data-island] .island-backdrop)::before {
+  background-color: var(--ws-veil, var(--background));
+  background-image: none;
 }
 /* 岛里吸顶的标题（会话详情的分组标题）：同样按窗口坐标重画岛的图和面纱，停在原位时和岛
    一模一样，吸顶时盖住滚到它底下的行。只磨砂的话，停在原位也是横在清晰图上的一条糊带。
    它不裁剪溢出（裁掉会切掉按钮的焦点环），所以模糊放出去的那圈由遮罩收回到标题本身——
-   遮罩在滤镜之后生效。 */
+   遮罩在滤镜之后生效。不重画图的引擎（data-fixed-bg="off"）上衬底只有面纱，盖不住滚到
+   底下的行，标题退回磨砂。 */
 [data-workspace-bg="on"] [data-island] .island-backdrop {
   background-color: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-[data-workspace-bg="on"] [data-island] .island-backdrop::before {
+[data-workspace-bg="on"][data-fixed-bg="off"] [data-island] .island-backdrop {
+  -webkit-backdrop-filter: blur(var(--ws-surface-blur));
+  backdrop-filter: blur(var(--ws-surface-blur));
+}
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  [data-island]
+  .island-backdrop::before {
   -webkit-mask-image: linear-gradient(#000, #000);
   mask-image: linear-gradient(#000, #000);
   -webkit-mask-size: calc(100% - var(--ws-image-blur, 0px) * 4)
@@ -1848,16 +1871,22 @@
   background-color: transparent;
 }
 /* The sidebar's assistant set-up card: at rest, the same translucent tint as
-   the cards in a conversation instead of opaque white over the image. Its
-   selected state takes the selected rows' tint (`bg-accent` is opaque). */
-[data-workspace-bg="on"]
-  .sidebar-island
-  [data-pa-roster-setup]:not(:hover, .bg-accent) {
-  background-color: color-mix(
+   the cards in a conversation (`.ws-msg-card`) instead of opaque white over
+   the image. Its selected state takes the selected rows' tint (`bg-accent` is
+   opaque). The tint is mixed on the root, from the theme's --muted: inside
+   the sidebar island --muted is itself a faint foreground wash (below), and
+   mixing that again would leave the card at half of it. */
+[data-workspace-bg="on"] {
+  --ws-msg-tint: color-mix(
     in oklch,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
+}
+[data-workspace-bg="on"]
+  .sidebar-island
+  [data-pa-roster-setup]:not(:hover, .bg-accent) {
+  background-color: var(--ws-msg-tint);
 }
 [data-workspace-bg="on"] .sidebar-island [data-pa-roster-setup].bg-accent {
   background-color: color-mix(in srgb, var(--primary) 15%, transparent);
@@ -1917,18 +1946,22 @@
     #000 var(--sticky-cover, 0px)
   );
 }
+/* 旧 WebKitGTK 无 color-mix 时降级为不透明（背景图仅在透明内容区透出，不崩）。 */
 @supports not (background: color-mix(in oklch, white, transparent)) {
+  /* 侧栏岛：悬停、选中行退回主题的 --accent。开图时选中行那句 color-mix 作废后是透明，
+     所以开图的选中行也要在这里点名（特异性要压过它）。 */
   [data-workspace-bg="on"] .sidebar-island {
     --sidebar-accent: var(--accent);
     --muted: var(--accent);
   }
   .sidebar-island
+    :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]),
+  [data-workspace-bg="on"]
+    .sidebar-island
     :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]) {
     background-color: var(--accent);
   }
-}
-
-@supports not (background: color-mix(in oklch, white, transparent)) {
+  /* 岛：缝的握把退回纯色，岛色就是 --background，开图时岛不透明。 */
   :root,
   .dark,
   [data-workspace-bg="on"] {
@@ -1939,10 +1972,6 @@
   [data-workspace-bg="on"] .island-bg {
     background-color: var(--background);
   }
-}
-
-/* 旧 WebKitGTK 无 color-mix 时降级为不透明（背景图仅在透明内容区透出，不崩）。 */
-@supports not (background: color-mix(in oklch, white, transparent)) {
   /* 老引擎关掉面板 chrome 的背景模糊（背景色 color-mix 已作废回落到不透明 bg-*）。消息内表面
      现已不磨砂（只半透明染色 + 纯色 var(--border) 描边），无 backdrop-filter 可关，故不在此列。 */
   [data-workspace-bg="on"] .ws-surface,
@@ -4165,7 +4194,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    corners. (A hovered tab's inset pill stops short of the bottom, so feet
    under it would float.) The radial-gradient mask carves the concave quarter
    (no color seam). The seat spans the tab flush (`left/right: 0`) and each
-   flare reaches `--tab-foot` outward, inside the strip's left inset
+   flare reaches `--tab-foot` outward, inside the strip's start inset
    (`.browser-tab-strip`), so `overflow-hidden` never clips the first tab's
    flare. The active tab is elevated (`z-10` on the item), so a hovered
    neighbour's flare can never paint over the active tab's corner.
@@ -4236,12 +4265,14 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   );
 }
 
-/* The embedded tab strips' left inset: the first tab — and the foot it flares
-   when active — starts where the island's top edge below has come out of its
-   rounded corner, so the foot lands on the straight edge instead of hanging
-   over the curve. Both follow the radius set under Appearance. */
+/* The embedded tab strips' start inset: the first tab — and the foot it
+   flares when active — starts where the island's top edge below has come out
+   of its rounded corner, so the foot lands on the straight edge instead of
+   hanging over the curve. Both follow the radius set under Appearance. The
+   inset is logical: in a right-to-left layout the first tab sits at the
+   right, by the island's top-right corner. */
 .browser-tab-strip {
-  padding-left: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
+  padding-inline-start: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
 }
 
 /* Under a workspace background image the island and the active tab redraw
@@ -4273,7 +4304,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 }
 [data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::before,
 [data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::after {
-  --tab-foot-bleed: calc(var(--ws-image-blur, 0px) * 2);
+  --tab-foot-bleed: 0px;
   bottom: calc(var(--tab-foot-bleed) * -1);
   width: calc(var(--tab-foot) + var(--tab-foot-bleed) * 2);
   height: calc(var(--tab-foot) + var(--tab-foot-bleed) * 2);
@@ -4284,13 +4315,34 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   background-size: auto, var(--ws-image-size, cover);
   background-repeat: no-repeat, var(--ws-image-repeat, no-repeat);
   background-attachment: fixed;
-  filter: blur(var(--ws-image-blur, 0px));
   -webkit-mask-size: var(--tab-foot) var(--tab-foot);
   mask-size: var(--tab-foot) var(--tab-foot);
   -webkit-mask-position: var(--tab-foot-bleed) var(--tab-foot-bleed);
   mask-position: var(--tab-foot-bleed) var(--tab-foot-bleed);
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
+}
+/* Blur and the no-fixed-background engines as on the islands
+   (`.island-bg::before`): only a real blur grows the box and takes the
+   filter; where the image can't be pinned to the window the feet paint the
+   island's veil alone, as the island beside them does. */
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  .browser-tab-strip
+  .browser-tab-seat::before,
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  .browser-tab-strip
+  .browser-tab-seat::after {
+  --tab-foot-bleed: calc(var(--ws-image-blur, 0px) * 2);
+  filter: blur(var(--ws-image-blur, 0px));
+}
+[data-workspace-bg="on"][data-fixed-bg="off"]
+  .browser-tab-strip
+  .browser-tab-seat::before,
+[data-workspace-bg="on"][data-fixed-bg="off"]
+  .browser-tab-strip
+  .browser-tab-seat::after {
+  background-color: var(--ws-veil, var(--island-surface));
+  background-image: none;
 }
 [data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::before {
   left: calc(var(--tab-foot-bleed) * -1);

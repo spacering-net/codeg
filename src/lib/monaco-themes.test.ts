@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   configureLanguageValidation,
@@ -8,6 +8,7 @@ import {
   EDITOR_LINE_HIGHLIGHT,
   monacoThemeName,
   MONACO_UNICODE_HIGHLIGHT_OPTIONS,
+  readIslandSurfaceHex,
 } from "./monaco-themes"
 import { THEME_COLORS } from "./theme-presets"
 
@@ -222,5 +223,61 @@ describe("EDITOR_CANVAS_BG", () => {
   it("encodes color and mode in the theme name", () => {
     expect(monacoThemeName("neutral", false)).toBe("codeg-light-neutral")
     expect(monacoThemeName("blue", true)).toBe("codeg-dark-blue")
+  })
+})
+
+// The editors in a dark island paint the island colour, read through a probe
+// element. <html>'s style also carries values unrelated to the colour — the
+// chat width handle rewrites `--chat-content-width` on every pointer move —
+// so the probe must only run when the colour's own inputs change.
+describe("readIslandSurfaceHex", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    document.documentElement.removeAttribute("style")
+  })
+
+  function mockStyles(
+    tokens: Record<string, string>,
+    probeColor: () => string
+  ) {
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (el: Element) =>
+        ({
+          getPropertyValue: (name: string) =>
+            el === document.documentElement ? (tokens[name] ?? "") : "",
+          color: el === document.documentElement ? "" : probeColor(),
+        }) as unknown as CSSStyleDeclaration
+    )
+  }
+
+  it("probes again only when the island colour's inputs change", () => {
+    const tokens: Record<string, string> = {
+      "--island-surface": "color-mix(in oklch, #101010 90%, #fafafa)",
+      "--background": "#101010",
+      "--foreground": "#fafafa",
+    }
+    let probeColor = "#242424"
+    mockStyles(tokens, () => probeColor)
+    const append = vi.spyOn(document.body, "appendChild")
+    const probes = () =>
+      append.mock.calls.filter(([node]) => node instanceof HTMLSpanElement)
+        .length
+
+    expect(readIslandSurfaceHex()).toBe("#242424")
+    expect(probes()).toBe(1)
+
+    // A chat-width drag: only an unrelated variable on <html> changes.
+    for (const width of ["40rem", "41rem", "42rem"]) {
+      document.documentElement.style.setProperty("--chat-content-width", width)
+      expect(readIslandSurfaceHex()).toBe("#242424")
+    }
+    expect(probes()).toBe(1)
+
+    // A custom palette changes the background the island mixes from.
+    tokens["--background"] = "#202020"
+    tokens["--island-surface"] = "color-mix(in oklch, #202020 90%, #fafafa)"
+    probeColor = "#333333"
+    expect(readIslandSurfaceHex()).toBe("#333333")
+    expect(probes()).toBe(2)
   })
 })

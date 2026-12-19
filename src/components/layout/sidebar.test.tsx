@@ -839,6 +839,9 @@ describe("Sidebar — List tools placement", () => {
     expect(tools.className).toContain("opacity-0")
     expect(tools.className).toContain("group-hover/sidebar:opacity-100")
     expect(tools.className).toContain("focus-within:opacity-100")
+    // A device with no hover (a tablet in the wide layout) could never
+    // reveal them, so there they stay shown.
+    expect(tools.className).toContain("[@media(hover:none)]:opacity-100")
     expect(container.querySelector("aside")!.className).toContain(
       "group/sidebar"
     )

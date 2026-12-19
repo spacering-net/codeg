@@ -63,6 +63,7 @@ import {
   STORAGE_KEY_CUSTOM_CSS,
   STORAGE_KEY_CUSTOM_CSS_ENABLED,
   STORAGE_KEY_CUSTOM_STYLE_SUSPENDED,
+  engineIgnoresFixedBackground,
 } from "@/lib/appearance-script"
 import {
   applyCustomCss,
@@ -179,13 +180,13 @@ type AppearanceContextValue = {
   /** Workspace 背景图片总开关。关闭时不加载图片、不触发任何表面半透明。 */
   workspaceBgEnabled: boolean
   setWorkspaceBgEnabled: (on: boolean) => void
-  /** 暗化遮罩不透明度（朝 --background 的面纱，明暗自适配），0–0.9。 */
+  /** 面纱不透明度（朝所盖表面的底色：岛色 / 底色 / 窄屏的 --background），0–0.99。 */
   workspaceBgMaskOpacity: number
   setWorkspaceBgMaskOpacity: (v: number) => void
   /** 背景图片模糊半径（px），0–24。 */
   workspaceBgImageBlur: number
   setWorkspaceBgImageBlur: (v: number) => void
-  /** 结构性面板（侧栏/面板/标签条）不透明度，驱动 --ws-surface-alpha，0.3–1。 */
+  /** 结构性面板（侧栏/面板/标签条）不透明度，驱动 --ws-surface-alpha，0–1。 */
   workspaceBgPanelOpacity: number
   setWorkspaceBgPanelOpacity: (v: number) => void
   /** 背景图片填充模式（cover/contain/center/tile）。 */
@@ -898,6 +899,26 @@ export function AppearanceProvider({
       )
     }
   }, [workspaceBgEnabled, workspaceBgPanelOpacity])
+
+  // The islands redraw the background image under themselves (globals.css
+  // `.island-bg::before`). Only a real blur takes the filter and the overhang
+  // it needs: a `blur(0px)` filter still costs a layer re-rasterised on
+  // every frame of a gap drag or a panel slide.
+  useEffect(() => {
+    document.documentElement.setAttribute(
+      "data-ws-blur",
+      workspaceBgImageBlur > 0 ? "on" : "off"
+    )
+  }, [workspaceBgImageBlur])
+
+  // Engines that ignore `background-attachment: fixed` (iOS / iPadOS) can't
+  // line an island's redraw up with the image under the window, so there the
+  // islands paint only their veil over the panel. Fixed for the page's life.
+  useEffect(() => {
+    if (engineIgnoresFixedBackground()) {
+      document.documentElement.setAttribute("data-fixed-bg", "off")
+    }
+  }, [])
 
   // 背景图片异步从磁盘加载：仅在启用时拉取，未启用零开销。图片较大，晚到几十~
   // 几百 ms 只是装饰层淡入（底色是 --background），可接受。写/换/删与跨窗口同步复用

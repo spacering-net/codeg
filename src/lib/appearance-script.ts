@@ -7,6 +7,25 @@ import {
   TOKEN_VALUE_PATTERN_SOURCE,
 } from "./custom-style"
 import { THEME_COLOR_DARK, THEME_COLOR_LIGHT } from "./theme-color"
+import { detectEnvironment } from "./transport/detect"
+
+/**
+ * Whether this browser engine ignores `background-attachment: fixed` — iOS
+ * and iPadOS WebKit treat it as `scroll`, so an island redrawing the
+ * workspace image "in window coordinates" would scale it to its own box
+ * instead. iPadOS reports itself as a Mac, one with a touch screen. The
+ * desktop app (Tauri on macOS, no touch points) is never one of them.
+ * AppearanceProvider marks `<html data-fixed-bg="off">` from this.
+ */
+export function engineIgnoresFixedBackground(): boolean {
+  if (typeof navigator === "undefined") return false
+  if (detectEnvironment() === "tauri") return false
+  const ua = navigator.userAgent
+  return (
+    /\b(iPhone|iPad|iPod)\b/.test(ua) ||
+    (/\bMacintosh\b/.test(ua) && navigator.maxTouchPoints > 1)
+  )
+}
 
 /**
  * Storage keys for appearance preferences.
@@ -49,7 +68,9 @@ export const STORAGE_KEY_TERMINAL_LIGATURES = "codeg-terminal-ligatures"
 
 // Workspace 背景图片。图片本身存磁盘（~/.codeg/backgrounds/），localStorage 只存
 // 展示配置。仅 enabled 与 panel-opacity 需要预水合（它们作用于首帧就存在的结构性
-// 表面）；mask/blur/fill 水合后才有意义（图片异步到达），不进 inline 脚本。
+// 表面）；mask/blur/fill 水合后才有意义（图片异步到达），不进 inline 脚本。同理，岛重画
+// 背景图要看的两个根属性 data-ws-blur（模糊>0）与 data-fixed-bg（引擎不认 fixed 背景）
+// 也只由 AppearanceProvider 写：它们只影响图，而图要等 Provider 挂载后从磁盘读回才有。
 export const STORAGE_KEY_WORKSPACE_BG_ENABLED = "codeg-workspace-bg-enabled"
 export const STORAGE_KEY_WORKSPACE_BG_MASK = "codeg-workspace-bg-mask"
 export const STORAGE_KEY_WORKSPACE_BG_BLUR = "codeg-workspace-bg-blur"

@@ -582,12 +582,13 @@ export function Sidebar() {
             reserve on desktop. On desktop they show while the pointer is over
             the sidebar (or a tool has focus, or its menu is open), so the
             header beside the window-chrome buttons stays quiet; the drawer is
-            touch-first and keeps them shown. */}
+            touch-first and keeps them shown, and so does a wide layout on a
+            device with no hover (a tablet), which could never reveal them. */}
         <div
           className={cn(
             !isMobile &&
               !viewOptionsOpen &&
-              "opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 focus-within:opacity-100"
+              "opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
           )}
           data-sidebar-list-tools=""
         >
