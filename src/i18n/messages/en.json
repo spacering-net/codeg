@@ -179,11 +179,6 @@
       "terminalLigaturesHint": "Terminal ligatures apply only to bundled coding fonts.",
       "preview": "Preview"
     },
-    "welcomePanel": {
-      "sectionTitle": "Mode selection area",
-      "sectionDescription": "The Code Development / Office Work shortcut cards shown above the composer on the new conversation page.",
-      "showQuickActions": "Show on the new conversation page"
-    },
     "islandGap": {
       "sectionTitle": "Island spacing",
       "sectionDescription": "The spacing between the workspace's panels, such as conversations, files and the terminal.",
@@ -3854,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel Workbook",
-          "excelDesc": "Data tables, formulas & charts",
           "word": "Word Document",
-          "wordDesc": "Reports, letters & memos",
           "ppt": "Presentation",
-          "pptDesc": "Slides with professional design",
           "pitchDeck": "Pitch Deck",
-          "pitchDeckDesc": "Fundraising deck with key metrics",
           "morph": "Morph Animation",
-          "morphDesc": "Cinematic slide transitions",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D models with camera moves",
           "academic": "Academic Paper",
-          "academicDesc": "Research with citations & structure",
           "financial": "Financial Model",
-          "financialDesc": "Statements, DCF & projections",
           "dashboard": "Data Dashboard",
-          "dashboardDesc": "KPIs & analytics from your data",
           "prompts": {
             "excel": "Create an Excel workbook with the following requirements:\n\n[describe your data, tables, formulas, and charts here]",
             "word": "Create a Word document with the following requirements:\n\n[describe your document content, structure, and formatting here]",
@@ -3880,54 +3866,14 @@
             "morph3d": "Create a 3D Morph presentation with GLB models and camera moves:\n\n[describe your topic and 3D visual concept here]",
             "academic": "Write an academic paper in Word with the following requirements:\n\n[describe your research topic, methodology, and key findings here]",
             "financial": "Create a financial model in Excel with the following requirements:\n\n[describe your financial statements, projections, and analysis here]",
-            "dashboard": "Create a data dashboard in Excel with the following requirements:\n\n[describe your data source, KPIs, and charts here]",
-            "scientific-brainstorming": "Help me brainstorm research directions — explore interdisciplinary connections, challenge assumptions, and surface promising gaps. The area I'm exploring: ",
-            "hypothesis-generation": "Help me turn these observations into testable hypotheses — with clear predictions, plausible mechanisms, and experiments to test them. My observations: ",
-            "experimental-design": "Help me design a rigorous experiment before I collect data — the design, randomization, controls, and how to avoid confounding. What I want to study: ",
-            "statistical-power": "Help me determine the sample size I need — walk me through a power analysis (effect size, alpha, power) for my design. Details: ",
-            "statistical-analysis": "Help me analyze this data properly — choose the right test, check assumptions, report effect sizes, and write it up. My data and question: ",
-            "exploratory-data-analysis": "Do an exploratory analysis of my data file — summarize its structure, quality, and notable patterns, then suggest next steps. The file is: ",
-            "scientific-visualization": "Help me make a publication-quality figure — clear layout, honest error bars, a colorblind-safe palette, and journal formatting. What I want to show: ",
-            "scientific-critical-thinking": "Help me critically appraise this study or claim — assess the evidence quality, spot biases and confounders, and weigh the conclusions. Here it is: ",
-            "paper-lookup": "Help me find relevant papers and open-access full text across scholarly databases, with citations I can reuse. I'm looking for: "
-          },
-          "paper-lookup": "Paper Lookup",
-          "paper-lookupDesc": "Search 18 scholarly APIs (PubMed, arXiv, OpenAlex, Crossref…) for papers, citations, and open-access full text.",
-          "scientific-critical-thinking": "Critical Thinking",
-          "scientific-critical-thinkingDesc": "Appraise scientific claims and evidence quality — spot biases and confounders, apply GRADE and risk-of-bias frameworks.",
-          "scientific-visualization": "Scientific Visualization",
-          "scientific-visualizationDesc": "Truthful, accessible publication figures — multi-panel layouts, uncertainty displays, color/contrast audits, and journal export planning.",
-          "exploratory-data-analysis": "Exploratory Data Analysis",
-          "exploratory-data-analysisDesc": "Bounded, local profiling of supported scientific data files — structure, missingness and outlier audits, and an EDA report.",
-          "statistical-analysis": "Statistical Analysis",
-          "statistical-analysisDesc": "Guided statistical analysis — test selection, assumption checks, effect sizes, and APA-style reporting.",
-          "statistical-power": "Statistical Power",
-          "statistical-powerDesc": "Sample-size and power analysis — how many subjects you need, minimum detectable effects, and power curves.",
-          "experimental-design": "Experimental Design",
-          "experimental-designDesc": "Design rigorous studies before collecting data — randomization, blocking, controls, and factorial/DOE layouts.",
-          "hypothesis-generation": "Hypothesis Generation",
-          "hypothesis-generationDesc": "Turn observations into testable hypotheses with predictions, mechanisms, and experiments to test them.",
-          "scientific-brainstorming": "Scientific Brainstorming",
-          "scientific-brainstormingDesc": "Open-ended research ideation — explore interdisciplinary links, challenge assumptions, and surface research gaps.",
-          "tabs": {
-            "office": "Office Work",
-            "coding": "Code Development",
-            "research": "Scientific Research"
-          },
-          "coding": {
-            "brainstormingDesc": "Explore intent & requirements before building",
-            "debuggingDesc": "Find the root cause before proposing fixes",
-            "writingSkillsDesc": "Create, edit & verify reusable skills"
+            "dashboard": "Create a data dashboard in Excel with the following requirements:\n\n[describe your data source, KPIs, and charts here]"
           },
           "notEnabled": {
             "title": "“{skill}” isn’t enabled for {agent} yet",
             "description": "Enable it in Harness Engineering › Skill Packs to use it here.",
             "action": "Enable",
-            "hint": "Skill not enabled",
             "showPlugin": "Show plugin"
-          },
-          "scrollPrev": "Show previous skills",
-          "scrollNext": "Show more skills"
+          }
         }
       },
       "agentSelector": {

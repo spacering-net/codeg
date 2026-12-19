@@ -179,11 +179,6 @@
       "terminalLigaturesHint": "Las ligaduras del terminal solo se aplican a las fuentes de programación incluidas.",
       "preview": "Vista previa"
     },
-    "welcomePanel": {
-      "sectionTitle": "Área de selección de modo",
-      "sectionDescription": "Las tarjetas de acceso rápido «Desarrollo de código / Ofimática» que se muestran sobre el editor en la página de nueva conversación.",
-      "showQuickActions": "Mostrar en la página de nueva conversación"
-    },
     "islandGap": {
       "sectionTitle": "Espaciado entre islas",
       "sectionDescription": "El espacio entre los paneles del espacio de trabajo, como las conversaciones, los archivos y el terminal.",
@@ -3854,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Libro de Excel",
-          "excelDesc": "Tablas, fórmulas y gráficos",
           "word": "Documento de Word",
-          "wordDesc": "Informes, cartas y notas",
           "ppt": "Presentación",
-          "pptDesc": "Diapositivas con diseño profesional",
           "pitchDeck": "Pitch Deck",
-          "pitchDeckDesc": "Presentación de inversión con métricas",
           "morph": "Animación Morph",
-          "morphDesc": "Transiciones de diapositiva cinematográficas",
           "morph3d": "Morph 3D",
-          "morph3dDesc": "Modelos 3D con movimientos de cámara",
           "academic": "Artículo académico",
-          "academicDesc": "Investigación con citas y estructura",
           "financial": "Modelo financiero",
-          "financialDesc": "Estados, DCF y proyecciones",
           "dashboard": "Panel de datos",
-          "dashboardDesc": "KPIs y análisis a partir de tus datos",
           "prompts": {
             "excel": "Crea un libro de Excel con los siguientes requisitos:\n\n[describe aquí tus datos, tablas, fórmulas y gráficos]",
             "word": "Crea un documento de Word con los siguientes requisitos:\n\n[describe aquí el contenido, la estructura y el formato del documento]",
@@ -3880,54 +3866,14 @@
             "morph3d": "Crea una presentación Morph 3D con modelos GLB y movimientos de cámara:\n\n[describe aquí tu tema y concepto visual en 3D]",
             "academic": "Escribe un artículo académico en Word con los siguientes requisitos:\n\n[describe aquí tu tema de investigación, metodología y hallazgos clave]",
             "financial": "Crea un modelo financiero en Excel con los siguientes requisitos:\n\n[describe aquí tus estados financieros, proyecciones y análisis]",
-            "dashboard": "Crea un panel de datos en Excel con los siguientes requisitos:\n\n[describe aquí tu fuente de datos, KPIs y gráficos]",
-            "scientific-brainstorming": "Ayúdame a generar ideas de investigación: explora conexiones interdisciplinares, cuestiona supuestos y detecta vacíos prometedores. El área que exploro: ",
-            "hypothesis-generation": "Ayúdame a convertir estas observaciones en hipótesis comprobables, con predicciones claras, mecanismos plausibles y experimentos para probarlas. Mis observaciones: ",
-            "experimental-design": "Ayúdame a diseñar un experimento riguroso antes de recolectar datos: el diseño, la aleatorización, los controles y cómo evitar la confusión. Lo que quiero estudiar: ",
-            "statistical-power": "Ayúdame a determinar el tamaño muestral que necesito: guíame en un análisis de potencia (tamaño del efecto, alfa, potencia) para mi diseño. Detalles: ",
-            "statistical-analysis": "Ayúdame a analizar estos datos correctamente: elige la prueba adecuada, verifica los supuestos, informa los tamaños de efecto y redáctalo. Mis datos y pregunta: ",
-            "exploratory-data-analysis": "Haz un análisis exploratorio de mi archivo de datos: resume su estructura, calidad y patrones destacados, y sugiere próximos pasos. El archivo es: ",
-            "scientific-visualization": "Ayúdame a crear una figura de calidad de publicación: diseño claro, barras de error honestas, una paleta apta para daltónicos y formato de revista. Lo que quiero mostrar: ",
-            "scientific-critical-thinking": "Ayúdame a evaluar críticamente este estudio o afirmación: valora la calidad de la evidencia, detecta sesgos y confusores, y pondera las conclusiones. Aquí está: ",
-            "paper-lookup": "Ayúdame a encontrar artículos relevantes y texto completo de acceso abierto en bases de datos académicas, con citas que pueda reutilizar. Busco: "
-          },
-          "paper-lookup": "Búsqueda de artículos",
-          "paper-lookupDesc": "Busca en 18 API académicas (PubMed, arXiv, OpenAlex, Crossref…) artículos, citas y texto completo de acceso abierto.",
-          "scientific-critical-thinking": "Pensamiento crítico",
-          "scientific-critical-thinkingDesc": "Evalúa afirmaciones científicas y calidad de la evidencia: detecta sesgos y confusores, aplica GRADE y riesgo de sesgo.",
-          "scientific-visualization": "Visualización científica",
-          "scientific-visualizationDesc": "Figuras de publicación veraces y accesibles: diseños multipanel, representación de la incertidumbre, auditoría de color y contraste, y planificación de exportación para revistas.",
-          "exploratory-data-analysis": "Análisis exploratorio de datos",
-          "exploratory-data-analysisDesc": "Exploración local y acotada de archivos de datos científicos compatibles: estructura, auditoría de valores faltantes y atípicos, e informe EDA.",
-          "statistical-analysis": "Análisis estadístico",
-          "statistical-analysisDesc": "Análisis estadístico guiado: selección de pruebas, verificación de supuestos, tamaños de efecto e informe estilo APA.",
-          "statistical-power": "Potencia estadística",
-          "statistical-powerDesc": "Análisis de tamaño muestral y potencia: cuántos sujetos necesitas, efectos mínimos detectables y curvas de potencia.",
-          "experimental-design": "Diseño experimental",
-          "experimental-designDesc": "Diseña estudios rigurosos antes de recolectar datos: aleatorización, bloqueo, controles y diseños factoriales/DOE.",
-          "hypothesis-generation": "Generación de hipótesis",
-          "hypothesis-generationDesc": "Convierte observaciones en hipótesis comprobables con predicciones, mecanismos y experimentos para probarlas.",
-          "scientific-brainstorming": "Lluvia de ideas científica",
-          "scientific-brainstormingDesc": "Ideación abierta de investigación: explora conexiones interdisciplinares, cuestiona supuestos y detecta vacíos.",
-          "tabs": {
-            "office": "Ofimática",
-            "coding": "Desarrollo de código",
-            "research": "Investigación"
-          },
-          "coding": {
-            "brainstormingDesc": "Explora intención y requisitos antes de construir",
-            "debuggingDesc": "Encuentra la causa raíz antes de proponer arreglos",
-            "writingSkillsDesc": "Crea, edita y verifica habilidades reutilizables"
+            "dashboard": "Crea un panel de datos en Excel con los siguientes requisitos:\n\n[describe aquí tu fuente de datos, KPIs y gráficos]"
           },
           "notEnabled": {
             "title": "La habilidad «{skill}» aún no está activada para {agent}",
             "description": "Actívala en Ingeniería de harness › Paquetes de habilidades para usarla aquí.",
             "action": "Activar",
-            "hint": "Habilidad no activada",
             "showPlugin": "Mostrar plugin"
-          },
-          "scrollPrev": "Mostrar habilidades anteriores",
-          "scrollNext": "Mostrar más habilidades"
+          }
         }
       },
       "agentSelector": {

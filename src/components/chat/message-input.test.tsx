@@ -753,7 +753,7 @@ describe("MessageInput attach-to-chat insertion position", () => {
 })
 
 // `injectContent` is the composer's inbox for content pushed in from outside:
-// welcome quick actions (replace) and quoted transcript selections (append).
+// whole-text replacements and quoted transcript selections (append).
 describe("MessageInput injectContent", () => {
   afterEach(() => {
     cleanup()

@@ -179,11 +179,6 @@
       "terminalLigaturesHint": "Terminal-Ligaturen gelten nur für mitgelieferte Programmierschriftarten.",
       "preview": "Vorschau"
     },
-    "welcomePanel": {
-      "sectionTitle": "Modusauswahlbereich",
-      "sectionDescription": "Die Shortcut-Karten „Code-Entwicklung / Büroarbeit“ über dem Eingabefeld auf der Seite für eine neue Konversation.",
-      "showQuickActions": "Auf der Seite für neue Konversationen anzeigen"
-    },
     "islandGap": {
       "sectionTitle": "Inselabstand",
       "sectionDescription": "Der Abstand zwischen den Bereichen des Arbeitsbereichs, etwa Unterhaltungen, Dateien und Terminal.",
@@ -3854,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel-Arbeitsmappe",
-          "excelDesc": "Datentabellen, Formeln & Diagramme",
           "word": "Word-Dokument",
-          "wordDesc": "Berichte, Briefe & Memos",
           "ppt": "Präsentation",
-          "pptDesc": "Folien mit professionellem Design",
           "pitchDeck": "Pitch Deck",
-          "pitchDeckDesc": "Investoren-Deck mit Kennzahlen",
           "morph": "Morph-Animation",
-          "morphDesc": "Filmreife Folienübergänge",
           "morph3d": "3D-Morph",
-          "morph3dDesc": "3D-Modelle mit Kamerafahrten",
           "academic": "Wissenschaftliche Arbeit",
-          "academicDesc": "Forschung mit Zitaten & Struktur",
           "financial": "Finanzmodell",
-          "financialDesc": "Abschlüsse, DCF & Prognosen",
           "dashboard": "Daten-Dashboard",
-          "dashboardDesc": "KPIs & Analysen aus deinen Daten",
           "prompts": {
             "excel": "Erstelle eine Excel-Arbeitsmappe mit den folgenden Anforderungen:\n\n[beschreibe hier deine Daten, Tabellen, Formeln und Diagramme]",
             "word": "Erstelle ein Word-Dokument mit den folgenden Anforderungen:\n\n[beschreibe hier Inhalt, Struktur und Formatierung des Dokuments]",
@@ -3880,54 +3866,14 @@
             "morph3d": "Erstelle eine 3D-Morph-Präsentation mit GLB-Modellen und Kamerafahrten:\n\n[beschreibe hier dein Thema und das visuelle 3D-Konzept]",
             "academic": "Schreibe eine wissenschaftliche Arbeit in Word mit den folgenden Anforderungen:\n\n[beschreibe hier dein Forschungsthema, die Methodik und die wichtigsten Ergebnisse]",
             "financial": "Erstelle ein Finanzmodell in Excel mit den folgenden Anforderungen:\n\n[beschreibe hier deine Finanzabschlüsse, Prognosen und Analysen]",
-            "dashboard": "Erstelle ein Daten-Dashboard in Excel mit den folgenden Anforderungen:\n\n[beschreibe hier deine Datenquelle, KPIs und Diagramme]",
-            "scientific-brainstorming": "Hilf mir beim Brainstorming von Forschungsrichtungen — erkunde interdisziplinäre Verbindungen, hinterfrage Annahmen und finde vielversprechende Lücken. Mein Themenbereich: ",
-            "hypothesis-generation": "Hilf mir, diese Beobachtungen in prüfbare Hypothesen zu überführen — mit klaren Vorhersagen, plausiblen Mechanismen und Experimenten. Meine Beobachtungen: ",
-            "experimental-design": "Hilf mir, vor der Datenerhebung ein rigoroses Experiment zu planen — Design, Randomisierung, Kontrollen und wie man Confounding vermeidet. Was ich untersuchen möchte: ",
-            "statistical-power": "Hilf mir, die benötigte Stichprobengröße zu bestimmen — führe mich durch eine Poweranalyse (Effektstärke, Alpha, Power) für mein Design. Details: ",
-            "statistical-analysis": "Hilf mir, diese Daten korrekt zu analysieren — den richtigen Test wählen, Annahmen prüfen, Effektstärken berichten und alles aufschreiben. Meine Daten und Frage: ",
-            "exploratory-data-analysis": "Führe eine explorative Analyse meiner Datendatei durch — fasse Struktur, Qualität und auffällige Muster zusammen und schlage nächste Schritte vor. Die Datei ist: ",
-            "scientific-visualization": "Hilf mir, eine publikationsreife Abbildung zu erstellen — klares Layout, ehrliche Fehlerbalken, eine farbenblindensichere Palette und Journal-Formatierung. Was ich zeigen möchte: ",
-            "scientific-critical-thinking": "Hilf mir, diese Studie oder Behauptung kritisch zu bewerten — beurteile die Evidenzqualität, erkenne Verzerrungen und Confounder und wäge die Schlussfolgerungen ab. Hier ist sie: ",
-            "paper-lookup": "Hilf mir, relevante Artikel und Open-Access-Volltexte in wissenschaftlichen Datenbanken zu finden, mit wiederverwendbaren Zitaten. Ich suche: "
-          },
-          "paper-lookup": "Publikationssuche",
-          "paper-lookupDesc": "18 wissenschaftliche APIs (PubMed, arXiv, OpenAlex, Crossref…) nach Artikeln, Zitationen und Open-Access-Volltext durchsuchen.",
-          "scientific-critical-thinking": "Kritisches Denken",
-          "scientific-critical-thinkingDesc": "Wissenschaftliche Aussagen und Evidenzqualität beurteilen — Verzerrungen und Confounder erkennen, GRADE anwenden.",
-          "scientific-visualization": "Wissenschaftliche Visualisierung",
-          "scientific-visualizationDesc": "Wahrheitsgetreue, barrierearme Publikationsabbildungen — Mehrfeld-Layouts, Unsicherheitsdarstellung, Farb- und Kontrastprüfung sowie Exportplanung für Journale.",
-          "exploratory-data-analysis": "Explorative Datenanalyse",
-          "exploratory-data-analysisDesc": "Begrenzte, lokale Exploration unterstützter wissenschaftlicher Datendateien — Struktur, Prüfung fehlender Werte und Ausreißer sowie ein EDA-Bericht.",
-          "statistical-analysis": "Statistische Analyse",
-          "statistical-analysisDesc": "Geführte statistische Analyse — Testauswahl, Annahmenprüfung, Effektstärken und Bericht im APA-Stil.",
-          "statistical-power": "Teststärke",
-          "statistical-powerDesc": "Stichprobengröße und Teststärke — benötigte Fallzahl, minimal nachweisbare Effekte und Powerkurven.",
-          "experimental-design": "Versuchsplanung",
-          "experimental-designDesc": "Rigorose Studien vor der Datenerhebung planen — Randomisierung, Blockbildung, Kontrollen und faktorielle/DOE-Designs.",
-          "hypothesis-generation": "Hypothesengenerierung",
-          "hypothesis-generationDesc": "Beobachtungen in prüfbare Hypothesen mit Vorhersagen, Mechanismen und Experimenten überführen.",
-          "scientific-brainstorming": "Wissenschaftliches Brainstorming",
-          "scientific-brainstormingDesc": "Offene Forschungsideen — interdisziplinäre Verbindungen erkunden, Annahmen hinterfragen, Forschungslücken finden.",
-          "tabs": {
-            "office": "Büroarbeit",
-            "coding": "Code-Entwicklung",
-            "research": "Forschung"
-          },
-          "coding": {
-            "brainstormingDesc": "Absicht & Anforderungen vor dem Bauen klären",
-            "debuggingDesc": "Erst die Ursache finden, dann Fixes vorschlagen",
-            "writingSkillsDesc": "Wiederverwendbare Skills erstellen, bearbeiten & prüfen"
+            "dashboard": "Erstelle ein Daten-Dashboard in Excel mit den folgenden Anforderungen:\n\n[beschreibe hier deine Datenquelle, KPIs und Diagramme]"
           },
           "notEnabled": {
             "title": "Skill „{skill}“ ist für {agent} noch nicht aktiviert",
             "description": "Aktiviere ihn unter Harness Engineering › Skill-Pakete, um ihn hier zu nutzen.",
             "action": "Aktivieren",
-            "hint": "Skill nicht aktiviert",
             "showPlugin": "Plugin zeigen"
-          },
-          "scrollPrev": "Vorherige Skills anzeigen",
-          "scrollNext": "Weitere Skills anzeigen"
+          }
         }
       },
       "agentSelector": {

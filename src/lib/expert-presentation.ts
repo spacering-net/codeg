@@ -21,7 +21,7 @@ import {
 /**
  * Lucide icons referenced by built-in expert metadata (`ExpertMetadata.icon`
  * is a bare icon name string). Shared by the experts settings page and the
- * welcome-page quick actions so both resolve the same glyphs.
+ * composer "+" menu so both resolve the same glyphs.
  */
 export const EXPERT_ICON_MAP: Record<string, LucideIcon> = {
   Lightbulb,

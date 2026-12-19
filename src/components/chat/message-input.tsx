@@ -122,7 +122,6 @@ import {
   stripEmbeddedReferences,
 } from "@/components/chat/composer/reference-uri"
 import {
-  applyExpertReference,
   blankLineAfter,
   isComposerEmpty,
   restampExpertNames,
@@ -181,22 +180,16 @@ import { useComposerAttachments } from "@/components/chat/composer/use-composer-
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 
 /**
- * Payload pushed into the composer from outside (e.g. a welcome-page quick
- * action, or a quoted transcript selection). `skill`, when present, is prepended
- * as the leading invocation badge (serializes to `${prefix}${id}` as the first
- * token).
+ * Payload pushed into the composer from outside (e.g. a quoted transcript
+ * selection, or the selection bubble's "ask about this" text).
  */
 export type ComposerInjectContent =
   | {
       text: string
-      /** `expertId`: an expert's own id, where `id` is the name the agent
-       *  sees it under (re-stamped when the agent changes). */
-      skill?: { id: string; label: string; expertId?: string }
       /**
        * How `text` lands in the composer.
        *
-       * - `"replace"` (default) swaps the whole document — the welcome
-       *   quick-action behaviour, where the card's prompt IS the message.
+       * - `"replace"` (default) swaps the whole document.
        * - `"append"` keeps whatever the user has already drafted and adds
        *   `text` as a trailing block, caret after it. Used for quoting a
        *   message selection, which is only ever the *start* of what the user
@@ -938,9 +931,10 @@ export function MessageInput({
   useEffect(() => {
     if (!injectContent || !composerReady) return
     const payload = injectContent
-    // Defer the editor mutation to the next frame. Inserting the skill badge
-    // creates a React NodeView, which @tiptap/react renders with a synchronous
-    // flushSync(); doing that here in the effect body runs flushSync during
+    // Defer the editor mutation to the next frame. Hydrating a handed-back
+    // message's badges creates React NodeViews, which @tiptap/react renders
+    // with a synchronous flushSync(); doing that here in the effect body runs
+    // flushSync during
     // React's commit phase and trips the "flushSync was called from inside a
     // lifecycle method" warning. Scheduling it out of the commit phase is the
     // same rAF pattern the hydration effects above use. onInjectConsumed fires
@@ -977,26 +971,6 @@ export function MessageInput({
           )
         } else {
           handle.setText(payload.text)
-          // Prepend the skill as the leading invocation badge, so the sent
-          // message opens with `${prefix}${id}`.
-          if (payload.skill) {
-            const editor = handle.getEditor()
-            if (editor) {
-              applyExpertReference(editor, {
-                refType: "skill",
-                id: payload.skill.id,
-                label: payload.skill.label,
-                uri: null,
-                meta: {
-                  invocationPrefix: skillPrefix,
-                  scope: "expert",
-                  ...(payload.skill.expertId
-                    ? { expertId: payload.skill.expertId }
-                    : {}),
-                },
-              })
-            }
-          }
           handle.focus()
         }
         setComposerEmpty(false)
@@ -1004,13 +978,7 @@ export function MessageInput({
       onInjectConsumed?.()
     })
     return () => cancelAnimationFrame(raf)
-  }, [
-    injectContent,
-    composerReady,
-    skillPrefix,
-    onInjectConsumed,
-    hydrateFromBlocks,
-  ])
+  }, [injectContent, composerReady, onInjectConsumed, hydrateFromBlocks])
 
   // Drafts extensions ask for (`requestComposerDraft`, plan deltas D51): only
   // filled in, never sent. An empty composer takes the text as its draft; one

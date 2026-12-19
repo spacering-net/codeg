@@ -47,7 +47,6 @@ pub const APPEARANCE_STORAGE_KEYS: &[&str] = &[
     "theme",
     "codeg-theme-color",
     "codeg-zoom-level",
-    "codeg-welcome-quick-actions",
     "codeg-chat-animations",
     "codeg-chat-content-width",
     "codeg-island-gap",

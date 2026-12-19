@@ -77,7 +77,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
   it("snaps the hidden keep-alive tab so `transition-all` descendants don't ghost", () => {
     // Inactive tabs stay mounted and hide with `visibility: hidden` (`invisible`).
     // In Tailwind v4 `transition-all` transitions `visibility` too, so welcome
-    // controls (agent pills, quick-action tabs, composer buttons) would linger
+    // controls (agent pills, composer buttons) would linger
     // 150–300ms as ghosts over the newly-active conversation. The wrapper must
     // carry `conversation-tab-hidden` next to `invisible`, and globals.css must
     // drop transitions for that subtree so visibility snaps. Both halves are

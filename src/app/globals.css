@@ -1405,7 +1405,7 @@
 }
 
 /* 折叠态内容底部渐隐（会话用户消息、提交 tab 的提交信息…）：遮罩内容本身而非叠加层，跟
-   .qa-rail-viewport / .browser-tab-label 同技术，天然适配纯色 bg-secondary 或开工作区
+   .browser-tab-label 同技术，天然适配纯色 bg-secondary 或开工作区
    背景图后的半透明 ws-msg-secondary。不属于下面的 ws- 门控家族，始终生效。 */
 .collapsed-content-fade {
   -webkit-mask-image: linear-gradient(
@@ -3119,73 +3119,6 @@
   transition: none !important;
 }
 
-/* Welcome-page quick actions: the skill rail (see quick-actions.tsx). A plain
-   horizontal scroller — paging is done by the two arrow buttons calling
-   `scrollBy`, so nothing here animates. The native scrollbar is hidden: the row
-   is 2rem tall and the arrows (plus the edge fade below) already advertise that
-   there is more to the side.
-
-   Each edge fade is gated on its own `data-fade-*` attribute, which the
-   component sets only while there is content to scroll that way — so a rail
-   whose bars all fit renders with hard, unfaded ends instead of pointlessly
-   dimming the first and last bar. The zero-width default collapses the gradient
-   stop pair onto itself, which is a no-op mask. Background-agnostic (it masks
-   the content itself, not an overlay). */
-.qa-rail-viewport {
-  --qa-fade-start: 0rem;
-  --qa-fade-end: 0rem;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-}
-
-.qa-rail-viewport::-webkit-scrollbar {
-  display: none;
-}
-
-/* `--qa-fade-start/-end` are LOGICAL (the component knows which end of the
-   content it is at, not which side of the screen that is), but a gradient's
-   `to right` is physical — so under RTL the two fades would land on the wrong
-   edges. Flipping the gradient to `to left` puts the start stop back on the
-   physical right, which is where the content starts in Arabic. */
-[dir="rtl"] .qa-rail-viewport {
-  -webkit-mask-image: linear-gradient(
-    to left,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to left,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-}
-
-.qa-rail-viewport[data-fade-start] {
-  --qa-fade-start: 1.5rem;
-}
-
-.qa-rail-viewport[data-fade-end] {
-  --qa-fade-end: 1.5rem;
-}
-
 /* Workspace panel show/hide slide. Toggling the left sidebar, right aux panel,
    or bottom terminal snaps that panel's px `flex-basis` (0 ↔ N —
    FolderWorkspaceShell pins those three panels in px over the
@@ -3244,7 +3177,7 @@
    to `transition-property: all`, which includes `visibility`; a visible→hidden
    `visibility` transition keeps the element painted for its whole duration. As
    `visibility` inherits, every descendant carrying `transition-all` (AgentSelector
-   pills, QuickActions tabs, composer buttons) would otherwise linger 150–300ms as
+   pills, composer buttons) would otherwise linger 150–300ms as
    pointer-events-none ghosts over the newly-active conversation. Nothing in a
    hidden tab is visible, so drop all transitions in the subtree and let
    visibility snap immediately. */

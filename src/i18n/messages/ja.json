@@ -179,11 +179,6 @@
       "terminalLigaturesHint": "ターミナルの合字は内蔵のコーディングフォントにのみ適用されます。",
       "preview": "プレビュー"
     },
-    "welcomePanel": {
-      "sectionTitle": "モード選択エリア",
-      "sectionDescription": "新しい会話ページで入力欄の上に表示される「コード開発 / 日常業務」のショートカットカードです。",
-      "showQuickActions": "新しい会話ページに表示する"
-    },
     "islandGap": {
       "sectionTitle": "アイランドの間隔",
       "sectionDescription": "ワークスペース内の会話・ファイル・ターミナルなどのパネル同士の間隔です。",
@@ -3854,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel ブック",
-          "excelDesc": "データ表・数式・グラフ",
           "word": "Word 文書",
-          "wordDesc": "報告書・手紙・メモ",
           "ppt": "プレゼン資料",
-          "pptDesc": "プロ仕様のスライド",
           "pitchDeck": "ピッチデック",
-          "pitchDeckDesc": "主要指標付きの資金調達資料",
           "morph": "Morph アニメ",
-          "morphDesc": "映画的なスライド遷移",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D モデルとカメラワーク",
           "academic": "学術論文",
-          "academicDesc": "引用と構成のある研究論文",
           "financial": "財務モデル",
-          "financialDesc": "財務諸表・DCF・予測",
           "dashboard": "データダッシュボード",
-          "dashboardDesc": "データから KPI と分析を生成",
           "prompts": {
             "excel": "次の要件で Excel ブックを作成してください：\n\n[データ・表・数式・グラフをここに記述]",
             "word": "次の要件で Word 文書を作成してください：\n\n[文書の内容・構成・書式をここに記述]",
@@ -3880,54 +3866,14 @@
             "morph3d": "GLB モデルとカメラワーク付きの 3D Morph プレゼンを作成してください：\n\n[テーマと 3D ビジュアルの構想をここに記述]",
             "academic": "次の要件で Word の学術論文を執筆してください：\n\n[研究テーマ・手法・主要な発見をここに記述]",
             "financial": "次の要件で Excel の財務モデルを作成してください：\n\n[財務諸表・予測・分析をここに記述]",
-            "dashboard": "次の要件で Excel のデータダッシュボードを作成してください：\n\n[データソース・KPI・グラフをここに記述]",
-            "scientific-brainstorming": "研究の方向性をブレインストーミングしてください。分野横断のつながりを探り、前提を問い直し、有望な空白を見つけます。検討している領域：",
-            "hypothesis-generation": "これらの観察を検証可能な仮説に変換してください。明確な予測、妥当なメカニズム、検証実験を示します。私の観察：",
-            "experimental-design": "データ収集前に厳密な実験を設計してください。デザイン、無作為化、対照、交絡の回避方法を含めます。研究したいこと：",
-            "statistical-power": "必要なサンプルサイズを求めてください。私のデザインについて検出力分析（効果量・有意水準・検出力）を進めます。詳細：",
-            "statistical-analysis": "このデータを適切に分析してください。適切な検定の選択、前提の確認、効果量の報告、結果の記述を行います。データと問い：",
-            "exploratory-data-analysis": "私のデータファイルを探索的に分析してください。構造・品質・注目すべきパターンを要約し、次のステップを提案します。ファイル：",
-            "scientific-visualization": "出版品質の図を作成してください。明確なレイアウト、誠実なエラーバー、色覚に配慮した配色、ジャーナル書式を用います。示したい内容：",
-            "scientific-critical-thinking": "この研究や主張を批判的に評価してください。エビデンスの質を評価し、バイアスや交絡を見抜き、結論を吟味します。対象：",
-            "paper-lookup": "学術データベースから関連論文とオープンアクセス全文を探し、再利用できる引用も示してください。探しているもの："
-          },
-          "paper-lookup": "論文検索",
-          "paper-lookupDesc": "18 の学術 API（PubMed、arXiv、OpenAlex、Crossref…）で論文・引用・オープンアクセス全文を検索。",
-          "scientific-critical-thinking": "批判的思考",
-          "scientific-critical-thinkingDesc": "科学的主張とエビデンスの質を評価。バイアスや交絡を見抜き、GRADE やバイアスリスク枠組みを適用。",
-          "scientific-visualization": "科学的可視化",
-          "scientific-visualizationDesc": "正確でアクセシブルな出版品質の図。マルチパネル配置、不確実性の表示、配色・コントラスト監査、ジャーナル向け書き出し計画。",
-          "exploratory-data-analysis": "探索的データ解析",
-          "exploratory-data-analysisDesc": "対応する科学データファイルをローカルで範囲を限定して探索。構造の把握、欠損・外れ値の監査、EDA レポートを生成。",
-          "statistical-analysis": "統計解析",
-          "statistical-analysisDesc": "ガイド付き統計解析。検定の選択、前提確認、効果量、APA 形式の報告に対応。",
-          "statistical-power": "統計的検出力",
-          "statistical-powerDesc": "サンプルサイズと検出力の分析。必要な被験者数、最小検出可能効果、検出力曲線を算出。",
-          "experimental-design": "実験計画",
-          "experimental-designDesc": "データ収集前に厳密な研究を設計。無作為化・ブロック化・対照・要因/DOE 配置に対応。",
-          "hypothesis-generation": "仮説生成",
-          "hypothesis-generationDesc": "観察を検証可能な仮説に変換し、予測・メカニズム・検証実験を提示します。",
-          "scientific-brainstorming": "科学的ブレインストーミング",
-          "scientific-brainstormingDesc": "自由な研究アイデア出し。分野横断のつながりを探り、前提を問い直し、研究の空白を見つけます。",
-          "tabs": {
-            "office": "日常業務",
-            "coding": "コード開発",
-            "research": "科学研究"
-          },
-          "coding": {
-            "brainstormingDesc": "着手前に意図と要件を整理",
-            "debuggingDesc": "修正の前に根本原因を特定",
-            "writingSkillsDesc": "再利用可能なスキルを作成・編集・検証"
+            "dashboard": "次の要件で Excel のデータダッシュボードを作成してください：\n\n[データソース・KPI・グラフをここに記述]"
           },
           "notEnabled": {
             "title": "「{skill}」スキルは {agent} でまだ有効になっていません",
             "description": "ハーネスエンジニアリング › スキルパック で有効にすると、ここで使用できます。",
             "action": "有効にする",
-            "hint": "スキルが無効です",
             "showPlugin": "プラグインを表示"
-          },
-          "scrollPrev": "前のスキルを表示",
-          "scrollNext": "次のスキルを表示"
+          }
         }
       },
       "agentSelector": {

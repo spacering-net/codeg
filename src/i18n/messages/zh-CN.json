@@ -179,11 +179,6 @@
       "terminalLigaturesHint": "终端连字仅对内置编程字体生效。",
       "preview": "预览"
     },
-    "welcomePanel": {
-      "sectionTitle": "模式选择区域",
-      "sectionDescription": "新会话页面输入框上方显示的「代码开发 / 日常办公」快捷卡片区域。",
-      "showQuickActions": "在新会话页面显示"
-    },
     "islandGap": {
       "sectionTitle": "岛屿间距",
       "sectionDescription": "工作区里会话、文件、终端等面板之间的间距。",
@@ -3854,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel 工作簿",
-          "excelDesc": "数据表、公式和图表",
           "word": "Word 文档",
-          "wordDesc": "报告、信函和备忘录",
           "ppt": "演示文稿",
-          "pptDesc": "专业设计的幻灯片",
           "pitchDeck": "融资路演",
-          "pitchDeckDesc": "含关键指标的路演 PPT",
           "morph": "Morph 动画",
-          "morphDesc": "电影级幻灯片转场",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D 模型与镜头运动",
           "academic": "学术论文",
-          "academicDesc": "含引用与结构的研究论文",
           "financial": "财务模型",
-          "financialDesc": "报表、DCF 与预测",
           "dashboard": "数据仪表盘",
-          "dashboardDesc": "从数据生成 KPI 与分析",
           "prompts": {
             "excel": "创建一个 Excel 工作簿，要求如下：\n\n[在此描述你的数据、表格、公式和图表]",
             "word": "创建一个 Word 文档，要求如下：\n\n[在此描述文档内容、结构和排版]",
@@ -3880,54 +3866,14 @@
             "morph3d": "创建一个带 GLB 模型和镜头运动的 3D Morph 演示文稿：\n\n[在此描述主题和 3D 视觉构想]",
             "academic": "用 Word 写一篇学术论文，要求如下：\n\n[在此描述研究主题、方法和主要发现]",
             "financial": "用 Excel 创建一个财务模型，要求如下：\n\n[在此描述财务报表、预测和分析]",
-            "dashboard": "用 Excel 创建一个数据仪表盘，要求如下：\n\n[在此描述数据来源、KPI 和图表]",
-            "scientific-brainstorming": "帮我进行科研头脑风暴：探索跨学科联系、挑战假设、发现有潜力的研究空白。我正在探索的方向：",
-            "hypothesis-generation": "帮我把这些观察转化为可检验的假设：给出明确预测、合理机制，并设计验证实验。我的观察：",
-            "experimental-design": "在采集数据前帮我设计严谨的实验：设计方案、随机化、对照，以及如何避免混杂。我想研究的问题：",
-            "statistical-power": "帮我确定所需样本量：为我的设计做功效分析（效应量、显著性水平、功效）。具体信息：",
-            "statistical-analysis": "帮我正确分析这份数据：选择合适的检验、检查假设、报告效应量并撰写结论。我的数据与问题：",
-            "exploratory-data-analysis": "对我的数据文件做探索性分析：概述其结构、质量与值得注意的模式，并建议后续步骤。文件是：",
-            "scientific-visualization": "帮我制作出版级图表：清晰布局、真实误差棒、色盲友好配色，以及期刊格式。我想展示的内容：",
-            "scientific-critical-thinking": "帮我批判性评估这项研究或主张：评估证据质量、识别偏倚与混杂，并权衡结论。内容如下：",
-            "paper-lookup": "帮我在学术数据库中查找相关论文与开放获取全文，并提供可复用的引用。我要找的是："
-          },
-          "paper-lookup": "论文检索",
-          "paper-lookupDesc": "检索 18 个学术 API（PubMed、arXiv、OpenAlex、Crossref…）查找论文、引用与开放获取全文。",
-          "scientific-critical-thinking": "批判性思维",
-          "scientific-critical-thinkingDesc": "评估科学主张与证据质量：识别偏倚与混杂，运用 GRADE 与偏倚风险框架。",
-          "scientific-visualization": "科学可视化",
-          "scientific-visualizationDesc": "真实、无障碍的出版级图表：多面板布局、不确定性呈现、配色与对比度审查及期刊导出规划。",
-          "exploratory-data-analysis": "探索性数据分析",
-          "exploratory-data-analysisDesc": "对受支持的科学数据文件做本地、有边界的探索：结构概览、缺失与离群审计，并输出 EDA 报告。",
-          "statistical-analysis": "统计分析",
-          "statistical-analysisDesc": "引导式统计分析：检验选择、假设检查、效应量与 APA 格式报告。",
-          "statistical-power": "统计功效",
-          "statistical-powerDesc": "样本量与统计功效分析：所需样本数、最小可检测效应与功效曲线。",
-          "experimental-design": "实验设计",
-          "experimental-designDesc": "在采集数据前设计严谨研究：随机化、区组、对照与析因/DOE 布局。",
-          "hypothesis-generation": "假设生成",
-          "hypothesis-generationDesc": "将观察转化为可检验的假设，给出预测、机制并设计验证实验。",
-          "scientific-brainstorming": "科学头脑风暴",
-          "scientific-brainstormingDesc": "开放式科研构思：探索跨学科联系、挑战假设、发现研究空白。",
-          "tabs": {
-            "office": "日常办公",
-            "coding": "代码开发",
-            "research": "科学研究"
-          },
-          "coding": {
-            "brainstormingDesc": "动手前先梳理意图与需求",
-            "debuggingDesc": "先定位根因再提出修复",
-            "writingSkillsDesc": "创建、编辑并验证可复用技能"
+            "dashboard": "用 Excel 创建一个数据仪表盘，要求如下：\n\n[在此描述数据来源、KPI 和图表]"
           },
           "notEnabled": {
             "title": "「{skill}」技能尚未对 {agent} 启用",
             "description": "前往驾驭工程 › 技能包 启用后即可在此使用。",
             "action": "去启用",
-            "hint": "技能未启用",
             "showPlugin": "查看插件"
-          },
-          "scrollPrev": "显示上一组技能",
-          "scrollNext": "显示下一组技能"
+          }
         }
       },
       "agentSelector": {

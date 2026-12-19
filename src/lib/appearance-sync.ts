@@ -34,7 +34,6 @@ export const SYNCED_APPEARANCE_KEYS = [
   "theme",
   "codeg-theme-color",
   "codeg-zoom-level",
-  "codeg-welcome-quick-actions",
   "codeg-chat-animations",
   "codeg-chat-content-width",
   "codeg-island-gap",

@@ -457,7 +457,7 @@ describe("useEnabledSkillIds — following skills://changed", () => {
           })
       )
 
-    // A composer and the quick actions, mounted in the same commit.
+    // Two composers, mounted in the same commit.
     const both = renderHook(() => ({
       composer: hook.useEnabledSkillIds("claude_code"),
       quick: hook.useEnabledSkillIds("claude_code"),

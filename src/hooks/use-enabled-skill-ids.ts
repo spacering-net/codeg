@@ -42,9 +42,9 @@ type Providers = Snapshot["providers"]
 
 const NO_PROVIDERS: ReadonlyMap<string, PluginProvider> = new Map()
 
-// Module-level cache shared across every consumer (each composer, the welcome
-// page's quick actions). Agent-agnostic — one entry per agent — so switching
-// the selected agent only re-filters in memory, with no refetch.
+// Module-level cache shared across every consumer (each composer).
+// Agent-agnostic — one entry per agent — so switching the selected agent only
+// re-filters in memory, with no refetch.
 let cached: Snapshot | null = null
 let inflight: Promise<Snapshot | null> | null = null
 // Bumped on every invalidation. A load whose generation is stale by the time

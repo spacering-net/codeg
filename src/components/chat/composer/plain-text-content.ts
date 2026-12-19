@@ -116,7 +116,7 @@ export function textToSeededInlineContent(
  * A whole document (one paragraph) holding {@link textToSeededInlineContent}.
  * Used to replace the composer content from a plain-text string: `defaultText`,
  * a legacy v1 Markdown draft, a queued message's display text, an injected
- * quick-action/expert template, a saved automation's prompt.
+ * expert template, a saved automation's prompt.
  */
 export function textToSeededDoc(
   text: string,

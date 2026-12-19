@@ -78,7 +78,6 @@ import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
-import { QuickActions } from "@/components/chat/quick-actions"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
@@ -553,9 +552,9 @@ export const ConversationTabView = memo(function ConversationTabView({
   )
   const [hasSentMessage, setHasSentMessage] = useState(false)
   // One inbox for everything pushed into this tab's composer from outside it:
-  // welcome-page quick actions (replace) and quoted transcript selections
-  // (append). Exactly one composer is mounted at a time — the welcome one or the
-  // docked one — so a single slot can serve both.
+  // quoted transcript selections (append) and handed-back sends. Exactly one
+  // composer is mounted at a time — the welcome one or the docked one — so a
+  // single slot can serve both.
   const [composerInject, setComposerInject] =
     useState<ComposerInjectContent | null>(null)
   // An edited message is between its rewind and its send (see
@@ -2503,10 +2502,6 @@ export const ConversationTabView = memo(function ConversationTabView({
   const showDraftHeader = !hasPersistedConversation && !hasSentMessage
   const isWelcomeMode = showDraftHeader
 
-  const handleQuickAction = useCallback((payload: ComposerInjectContent) => {
-    setComposerInject(payload)
-  }, [])
-
   const handleComposerInjectConsumed = useCallback(() => {
     handBackRef.current = []
     setComposerInject(null)
@@ -3294,14 +3289,6 @@ export const ConversationTabView = memo(function ConversationTabView({
             <div className="flex-1" />
             <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 px-4 py-4">
               <WelcomeHero />
-              {/* The phone's new conversation is the heading, the agent and
-                  the box: no mode cards or skills. */}
-              {mobileUi ? null : (
-                <QuickActions
-                  onSelect={handleQuickAction}
-                  agentType={selectedAgent}
-                />
-              )}
               <div className="flex justify-center">
                 <AgentSelector
                   // The selector spans the row it is given (it has to measure

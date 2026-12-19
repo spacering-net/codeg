@@ -179,11 +179,6 @@
       "terminalLigaturesHint": "Les ligatures du terminal ne s’appliquent qu’aux polices de programmation intégrées.",
       "preview": "Aperçu"
     },
-    "welcomePanel": {
-      "sectionTitle": "Zone de sélection du mode",
-      "sectionDescription": "Les cartes de raccourci « Développement / Bureautique » affichées au-dessus du champ de saisie sur la page de nouvelle conversation.",
-      "showQuickActions": "Afficher sur la page de nouvelle conversation"
-    },
     "islandGap": {
       "sectionTitle": "Espacement des îlots",
       "sectionDescription": "L'espace entre les panneaux de l'espace de travail, comme les conversations, les fichiers et le terminal.",
@@ -3854,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Classeur Excel",
-          "excelDesc": "Tableaux, formules et graphiques",
           "word": "Document Word",
-          "wordDesc": "Rapports, lettres et notes",
           "ppt": "Présentation",
-          "pptDesc": "Diapositives au design professionnel",
           "pitchDeck": "Pitch Deck",
-          "pitchDeckDesc": "Présentation de levée avec indicateurs",
           "morph": "Animation Morph",
-          "morphDesc": "Transitions de diapositive cinématographiques",
           "morph3d": "Morph 3D",
-          "morph3dDesc": "Modèles 3D avec mouvements de caméra",
           "academic": "Article académique",
-          "academicDesc": "Recherche avec citations et structure",
           "financial": "Modèle financier",
-          "financialDesc": "États, DCF et projections",
           "dashboard": "Tableau de bord",
-          "dashboardDesc": "KPI et analyses à partir de vos données",
           "prompts": {
             "excel": "Crée un classeur Excel avec les exigences suivantes :\n\n[décris ici tes données, tableaux, formules et graphiques]",
             "word": "Crée un document Word avec les exigences suivantes :\n\n[décris ici le contenu, la structure et la mise en forme du document]",
@@ -3880,54 +3866,14 @@
             "morph3d": "Crée une présentation Morph 3D avec des modèles GLB et des mouvements de caméra :\n\n[décris ici ton sujet et le concept visuel en 3D]",
             "academic": "Rédige un article académique dans Word avec les exigences suivantes :\n\n[décris ici ton sujet de recherche, la méthodologie et les principaux résultats]",
             "financial": "Crée un modèle financier dans Excel avec les exigences suivantes :\n\n[décris ici tes états financiers, projections et analyses]",
-            "dashboard": "Crée un tableau de bord de données dans Excel avec les exigences suivantes :\n\n[décris ici ta source de données, les KPI et les graphiques]",
-            "scientific-brainstorming": "Aide-moi à imaginer des pistes de recherche : explore les liens interdisciplinaires, questionne les hypothèses et repère les lacunes prometteuses. Le domaine que j'explore : ",
-            "hypothesis-generation": "Aide-moi à transformer ces observations en hypothèses testables, avec des prédictions claires, des mécanismes plausibles et des expériences. Mes observations : ",
-            "experimental-design": "Aide-moi à concevoir une expérience rigoureuse avant de collecter des données : le plan, la randomisation, les contrôles et comment éviter les facteurs de confusion. Ce que je veux étudier : ",
-            "statistical-power": "Aide-moi à déterminer la taille d'échantillon nécessaire : guide-moi dans une analyse de puissance (taille d'effet, alpha, puissance) pour mon plan. Détails : ",
-            "statistical-analysis": "Aide-moi à analyser ces données correctement : choisir le bon test, vérifier les hypothèses, rapporter les tailles d'effet et rédiger. Mes données et ma question : ",
-            "exploratory-data-analysis": "Fais une analyse exploratoire de mon fichier de données : résume sa structure, sa qualité et les motifs notables, puis propose les prochaines étapes. Le fichier est : ",
-            "scientific-visualization": "Aide-moi à créer une figure de qualité publication : mise en page claire, barres d'erreur honnêtes, palette adaptée au daltonisme et mise en forme de revue. Ce que je veux montrer : ",
-            "scientific-critical-thinking": "Aide-moi à évaluer de façon critique cette étude ou affirmation : apprécie la qualité des preuves, repère les biais et facteurs de confusion, et pèse les conclusions. La voici : ",
-            "paper-lookup": "Aide-moi à trouver des articles pertinents et du texte intégral en libre accès dans les bases de données savantes, avec des citations réutilisables. Je cherche : "
-          },
-          "paper-lookup": "Recherche d'articles",
-          "paper-lookupDesc": "Rechercher dans 18 API savantes (PubMed, arXiv, OpenAlex, Crossref…) articles, citations et texte intégral en libre accès.",
-          "scientific-critical-thinking": "Pensée critique",
-          "scientific-critical-thinkingDesc": "Évaluer les affirmations scientifiques et la qualité des preuves : repérer biais et facteurs de confusion, appliquer GRADE.",
-          "scientific-visualization": "Visualisation scientifique",
-          "scientific-visualizationDesc": "Figures de publication fidèles et accessibles : dispositions multipanneaux, représentation de l'incertitude, audit couleur et contraste, et planification de l'export pour les revues.",
-          "exploratory-data-analysis": "Analyse exploratoire des données",
-          "exploratory-data-analysisDesc": "Exploration locale et bornée des fichiers de données scientifiques pris en charge : structure, audit des valeurs manquantes et aberrantes, et rapport EDA.",
-          "statistical-analysis": "Analyse statistique",
-          "statistical-analysisDesc": "Analyse statistique guidée : choix du test, vérification des hypothèses, tailles d'effet et rapport au format APA.",
-          "statistical-power": "Puissance statistique",
-          "statistical-powerDesc": "Analyse de la taille d'échantillon et de la puissance : effectifs nécessaires, effets minimaux détectables, courbes de puissance.",
-          "experimental-design": "Plan d'expérience",
-          "experimental-designDesc": "Concevoir des études rigoureuses avant la collecte : randomisation, blocs, contrôles et plans factoriels/DOE.",
-          "hypothesis-generation": "Génération d'hypothèses",
-          "hypothesis-generationDesc": "Transformer des observations en hypothèses testables avec prédictions, mécanismes et expériences de test.",
-          "scientific-brainstorming": "Brainstorming scientifique",
-          "scientific-brainstormingDesc": "Idéation de recherche ouverte : explorer les liens interdisciplinaires, questionner les hypothèses, repérer les lacunes.",
-          "tabs": {
-            "office": "Bureautique",
-            "coding": "Développement",
-            "research": "Recherche"
-          },
-          "coding": {
-            "brainstormingDesc": "Explorer intention et besoins avant de coder",
-            "debuggingDesc": "Trouver la cause racine avant de corriger",
-            "writingSkillsDesc": "Créer, modifier et vérifier des skills réutilisables"
+            "dashboard": "Crée un tableau de bord de données dans Excel avec les exigences suivantes :\n\n[décris ici ta source de données, les KPI et les graphiques]"
           },
           "notEnabled": {
             "title": "La compétence « {skill} » n’est pas encore activée pour {agent}",
             "description": "Activez-la dans Ingénierie du harness › Packs de compétences pour l’utiliser ici.",
             "action": "Activer",
-            "hint": "Compétence non activée",
             "showPlugin": "Afficher le plugin"
-          },
-          "scrollPrev": "Afficher les compétences précédentes",
-          "scrollNext": "Afficher plus de compétences"
+          }
         }
       },
       "agentSelector": {

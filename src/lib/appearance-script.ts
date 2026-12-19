@@ -15,10 +15,6 @@ import { THEME_COLOR_DARK, THEME_COLOR_LIGHT } from "./theme-color"
 export const STORAGE_KEY_THEME_COLOR = "codeg-theme-color"
 export const STORAGE_KEY_ZOOM_LEVEL = "codeg-zoom-level"
 
-// 新会话欢迎页「模式选择区域」（代码开发 / 日常办公 快捷卡片）是否显示。
-// 缺省即回退为开启（保持历史行为）；仅在欢迎态客户端渲染，无需预水合。
-export const STORAGE_KEY_WELCOME_QUICK_ACTIONS = "codeg-welcome-quick-actions"
-
 // 聊天区域动画（新消息滚动、折叠展开、工具调用、工作状态等）总开关。
 // 缺省即开启；"0" 时给 <html> 打 data-chat-animations="off"，由 globals.css 在
 // .chat-motion-scope 内禁用动画。需预水合，避免会话首屏先播一遍动画。
