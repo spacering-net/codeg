@@ -1431,6 +1431,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
     const view = viewOf(b.live, now, b.roster?.unread_mark)
     const line = shownLineOf(b, view)
     const name = botName(b)
+    const isCurrent = active && b.id === currentId
     return (
       <div
         data-pa-roster-hero
@@ -1448,8 +1449,15 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
             data-pa-roster-primary
             data-pa-roster-look={view.look}
             data-pa-face-host
+            aria-current={isCurrent ? "page" : undefined}
             onClick={() => go(b)}
-            className="relative rounded-full select-none [-webkit-touch-callout:none]"
+            className={cn(
+              "relative rounded-full select-none [-webkit-touch-callout:none]",
+              // Its conversation beside the list (the touch UI on a wide
+              // screen): ringed, as a row is tinted.
+              isCurrent &&
+                "ring-2 ring-primary ring-offset-4 ring-offset-background"
+            )}
           >
             {face(b, 104)}
           </button>

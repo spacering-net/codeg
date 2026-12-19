@@ -15196,6 +15196,16 @@
       },
       "switchTo": "عرض",
       "closeMenu": "إغلاق القائمة"
+    },
+    "split": {
+      "showList": "إظهار القائمة",
+      "hideList": "إخفاء القائمة",
+      "emptyConversations": "اختر محادثة",
+      "emptyConversationsHint": "اختر واحدة من القائمة أو ابدأ محادثة جديدة.",
+      "emptyAssistant": "اختر مساعدًا",
+      "emptyAssistantHint": "اختر مساعدًا من القائمة للتحدث معه.",
+      "emptySettings": "اختر صفحة",
+      "emptySettingsHint": "اختر صفحة من القائمة لفتحها هنا."
     }
   }
 }

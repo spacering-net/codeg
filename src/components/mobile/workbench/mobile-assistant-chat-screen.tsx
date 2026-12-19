@@ -23,9 +23,9 @@ import {
  * drawer, its settings' navigation a select) — under ← back, its title
  * capsule (the roster, to switch without going back) and its buttons.
  *
- * The address says which assistant; arriving on one (a reload, a link)
- * shows it. Switching in the capsule keeps this screen — the address
- * follows.
+ * The address says which assistant; arriving on one (a reload, a link, a
+ * row in the list beside it) shows it. Switching in the capsule keeps this
+ * screen — the address follows.
  */
 export function MobileAssistantChatScreen({
   view,
@@ -35,13 +35,14 @@ export function MobileAssistantChatScreen({
   const nav = useMobileNavigator()
   const viewBot = usePersonalAgentUi((s) => s.viewBot)
 
-  // The address's assistant, on arriving.
+  // The address's assistant: on arriving, and whenever the address names
+  // another — a row picked in the list beside this screen, or back and
+  // forward. The store follows the address here, the address the store
+  // below; each writes only what differs, so neither echoes the other.
   useEffect(() => {
     const ui = usePersonalAgentUi.getState()
     if (ui.viewBot !== view.id) ui.setViewBot(view.id)
-    // Once, on arriving: later the capsule leads and the address follows.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [view.id])
 
   // The capsule switched assistants: the address says so. Not on arriving,
   // when the store still holds the one shown before.

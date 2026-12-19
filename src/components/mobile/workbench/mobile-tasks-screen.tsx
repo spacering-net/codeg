@@ -18,6 +18,7 @@ import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useTasksView } from "@/contexts/tasks-view-context"
 import { cn } from "@/lib/utils"
 
+import { useMobileLayout } from "../mobile-layout"
 import { useMobileNavigator } from "../mobile-navigator"
 import {
   MOBILE_TASKS_MODES,
@@ -67,10 +68,12 @@ export function MobileTasksScreen() {
   }, [])
   // A board's columns are wider than a phone: the list, while the page is on
   // a phone's screen. The pick is the desktop's too (it is stored), so not
-  // made by a page kept mounted out of sight.
+  // made by a page kept mounted out of sight — nor on a tablet, where the
+  // page has the width and the person's own pick stands.
+  const compact = useMobileLayout() === "compact"
   useEffect(() => {
-    if (!hidden) setViewMode("list")
-  }, [hidden, setViewMode])
+    if (compact && !hidden) setViewMode("list")
+  }, [compact, hidden, setViewMode])
   // Hidden behind another tab or a screen: the menu goes.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect

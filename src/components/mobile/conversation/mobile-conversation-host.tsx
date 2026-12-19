@@ -22,6 +22,7 @@ import {
 } from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore, type TabItem } from "@/stores/tab-store"
 
+import { MOBILE_TOGGLE_FILES_EVENT } from "../mobile-layout"
 import type { MobileView } from "../mobile-location"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
@@ -368,6 +369,15 @@ export function MobileConversationHost({
   const filesOpen =
     files !== null && onConversation && files.tabId === shownTab?.id
   if (files !== null && !filesOpen) setFiles(null)
+  // The aux-panel shortcut (a tablet's keyboard): the drawer, open or shut.
+  const shownTabId = onConversation ? (shownTab?.id ?? null) : null
+  useEffect(() => {
+    if (shownTabId === null) return
+    const toggle = () =>
+      setFiles((open) => (open ? null : { tabId: shownTabId }))
+    window.addEventListener(MOBILE_TOGGLE_FILES_EVENT, toggle)
+    return () => window.removeEventListener(MOBILE_TOGGLE_FILES_EVENT, toggle)
+  }, [shownTabId])
 
   return (
     <div className="flex h-full min-h-0 flex-col">

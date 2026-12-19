@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl"
 import { WorkbenchTitleBackHidden } from "@/components/workbench/workbench-page-title"
 import { cn } from "@/lib/utils"
 
+import { MobileListToggle, useMobileDetailPane } from "../mobile-detail-pane"
 import {
   MOBILE_HEADER_ROW,
   MOBILE_ICON_BUTTON,
@@ -37,6 +38,8 @@ export function MobileWorkbenchBar({
   onBack?: () => void
 }) {
   const t = useTranslations("Mobile")
+  // Beside its list: the list's switch where ← is.
+  const pane = useMobileDetailPane()
   return (
     <header
       className={cn(
@@ -44,7 +47,9 @@ export function MobileWorkbenchBar({
         MOBILE_HEADER_ROW
       )}
     >
-      {onBack ? (
+      {pane && onBack ? (
+        <MobileListToggle pane={pane} />
+      ) : onBack ? (
         <button
           type="button"
           onClick={onBack}

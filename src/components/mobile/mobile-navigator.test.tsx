@@ -3,11 +3,26 @@ import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it } from "vitest"
 
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 
+import { MobileLayoutProvider, type MobileLayout } from "./mobile-layout"
 import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
 
 function wrapper({ children }: { children: ReactNode }) {
   return <MobileNavigatorProvider>{children}</MobileNavigatorProvider>
+}
+
+function laidOut(layout: MobileLayout) {
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <MobileLayoutProvider layout={layout}>
+        <MobileNavigatorProvider>{children}</MobileNavigatorProvider>
+      </MobileLayoutProvider>
+    )
+  }
 }
 
 const address = () => `${window.location.pathname}${window.location.search}`
@@ -25,6 +40,7 @@ async function back(nav: { back: () => void }) {
 }
 
 beforeEach(() => {
+  resetAppWorkspaceStore()
   window.history.replaceState(null, "", "/mobile?tab=conversations")
 })
 
@@ -105,6 +121,77 @@ describe("useMobileNavigator", () => {
     act(() => result.current.replace({ v: "conv", id: 9 }))
     expect(address()).toBe("/mobile?tab=conversations&v=conv&id=9")
     await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations")
+  })
+
+  it("pushes no entry for the place already shown", () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    const length = window.history.length
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    expect(window.history.length).toBe(length)
+  })
+})
+
+describe("useMobileNavigator, side by side", () => {
+  it("brings back what a tab showed last when switched back to", () => {
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("split"),
+    })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    act(() => result.current.switchTab("settings"))
+    expect(address()).toBe("/mobile?tab=settings")
+    act(() => result.current.push({ v: "page", route: "forge", ext: null }))
+    act(() => result.current.switchTab("conversations"))
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+    act(() => result.current.switchTab("settings"))
+    expect(address()).toBe("/mobile?tab=settings&v=page&route=forge")
+  })
+
+  it("leaves the tab shown as it is — the screen's own, whatever the address's", () => {
+    window.history.replaceState(null, "", "/mobile?tab=tasks&v=conv&id=7")
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.switchTab("conversations"))
+    expect(address()).toBe("/mobile?tab=tasks&v=conv&id=7")
+  })
+
+  it("does not bring back a draft, the task settings or a deleted conversation", () => {
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("split"),
+    })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    act(() => result.current.push({ v: "new", folderId: 3, chat: false }))
+    act(() => result.current.switchTab("assistant"))
+    // The conversation before the draft is what the tab had last.
+    act(() => result.current.switchTab("conversations"))
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+    act(() => result.current.switchTab("tasks"))
+    act(() => result.current.push({ v: "task-settings", folderId: "global" }))
+    act(() => useAppWorkspaceStore.getState().applyConversationRemove(7))
+    act(() => result.current.switchTab("conversations"))
+    expect(address()).toBe("/mobile?tab=conversations")
+  })
+
+  it("goes to the tasks' page from their settings", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=tasks&v=task-settings&folderId=global"
+    )
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("split"),
+    })
+    act(() => result.current.switchTab("tasks"))
+    expect(address()).toBe("/mobile?tab=tasks")
+  })
+
+  it("keeps a phone's tabs bare", () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    act(() => result.current.switchTab("settings"))
+    act(() => result.current.switchTab("conversations"))
     expect(address()).toBe("/mobile?tab=conversations")
   })
 })

@@ -246,10 +246,13 @@ export function MobileConversationRow({
   row,
   onOpen,
   onMenu,
+  selected = false,
 }: {
   row: ConversationRowData
   onOpen: (row: ConversationRowData) => void
   onMenu?: (row: ConversationRowData) => void
+  /** Its conversation is open beside the list (a wide screen). */
+  selected?: boolean
 }) {
   const t = useTranslations("Mobile")
   const folder = useAppWorkspaceStore((s) =>
@@ -300,6 +303,7 @@ export function MobileConversationRow({
     <li className="group">
       <button
         type="button"
+        aria-current={selected ? "page" : undefined}
         {...longPress}
         onContextMenu={(event) => {
           if (!onMenu) return
@@ -321,7 +325,10 @@ export function MobileConversationRow({
         // The tab's gutter (`mobile-metrics`, as its title and headings) on
         // both sides: the avatar under the title's first letter, the time
         // and the pill on the headings' end.
-        className="relative flex w-full items-center gap-3 px-4 py-2.5 text-start select-none [-webkit-touch-callout:none] active:bg-muted/70"
+        className={cn(
+          "relative flex w-full items-center gap-3 px-4 py-2.5 text-start select-none [-webkit-touch-callout:none] active:bg-muted/70",
+          selected ? "bg-muted" : "hover:bg-muted/50"
+        )}
       >
         <span className="relative flex size-9 shrink-0 items-center justify-center rounded-[0.625rem] bg-muted">
           <AgentIcon agentType={row.agentType} className="size-5" />

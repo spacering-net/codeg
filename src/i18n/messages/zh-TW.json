@@ -15196,6 +15196,16 @@
       },
       "switchTo": "顯示",
       "closeMenu": "關閉選單"
+    },
+    "split": {
+      "showList": "顯示列表",
+      "hideList": "隱藏列表",
+      "emptyConversations": "選擇一個對話",
+      "emptyConversationsHint": "從列表中選一個，或是新增對話。",
+      "emptyAssistant": "選擇一個助理",
+      "emptyAssistantHint": "從列表中選一個助理開始對話。",
+      "emptySettings": "選擇一個頁面",
+      "emptySettingsHint": "從列表中選一個頁面，在這裡開啟。"
     }
   }
 }

@@ -61,7 +61,8 @@ export function MobileAssistantScreen() {
           variant="page"
           readOnly={readOnly}
           dialogs={dialogs.api}
-          active={false}
+          // Its conversation beside the list (a wide screen): marked in it.
+          active={nav.location.view?.v === "bot"}
           onPick={onPick}
         />
       </div>

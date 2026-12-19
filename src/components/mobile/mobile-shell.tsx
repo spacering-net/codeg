@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -12,6 +13,8 @@ import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useAssistantsBadge } from "@/components/personal-agent/use-assistants-badge"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
+import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { DESKTOP_UI_PATH } from "@/lib/mobile-ui"
 import { isDesktop } from "@/lib/platform"
 import { claimSrnResultFromAddress } from "@/lib/srn-account/web-result"
@@ -26,10 +29,25 @@ import {
 import { ConversationsScreen } from "./conversations/conversations-screen"
 import { InboxSync } from "./conversations/inbox-sync"
 import { MobileDeepLink } from "./mobile-deep-link"
+import { MobileDetailPaneProvider } from "./mobile-detail-pane"
+import { MobileEmptyDetail } from "./mobile-empty-detail"
+import {
+  MOBILE_TOGGLE_FILES_EVENT,
+  MobileLayoutProvider,
+  effectiveTabOf,
+  useMobileLayout,
+  useMobileLayoutQuery,
+} from "./mobile-layout"
 import { MobileRouteBridge } from "./mobile-route-bridge"
-import { MOBILE_TABS, type MobileTab, type MobileView } from "./mobile-location"
+import {
+  MOBILE_TABS,
+  mobileHref,
+  type MobileTab,
+  type MobileView,
+} from "./mobile-location"
 import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
+import { MobileTabRail } from "./mobile-tab-rail"
 import { MobileTopBar } from "./mobile-top-bar"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
@@ -44,11 +62,19 @@ import { MobileWorkbenchScreen } from "./workbench/mobile-workbench-screen"
  * The tab bar floats over the roots' lists (`--mobile-tabbar-inset` is the
  * room a list leaves under its last row); a pushed screen has none.
  *
+ * On a wider screen (`useMobileLayout`) the same screens sit side by side:
+ * the tab's list, and beside it the screen it opened — the conversation, the
+ * assistant, the page — with the bar at the list's foot, or the tabs on a
+ * rail along the start edge. The tasks have no list: their page takes the
+ * width, its settings over it.
+ *
  * A tab root is mounted the first time it is shown and then kept, hidden —
  * its list's scroll position and anything it loaded survive a trip to
  * another tab. Each layer sits in an `OverlayHostHiddenProvider`, so what a
  * hidden one portals stops painting and a conversation behind another screen
- * is not "seen" (`ConversationReadMarker`).
+ * is not "seen" (`ConversationReadMarker`). The layers stay where they are
+ * in the tree in every layout — a turn of the device moves them, never
+ * mounts them again (a conversation stays connected).
  */
 export function MobileShell() {
   useEffect(() => {
@@ -63,20 +89,48 @@ export function MobileShell() {
     // before the navigator's first `replace` rewrites the address without it.
     claimSrnResultFromAddress()
   }, [])
+  const layout = useMobileLayoutQuery()
   return (
-    <MobileNavigatorProvider>
-      <MobileShellLayout />
-      <MobileDeepLink />
-      <MobileRouteBridge />
-      <InboxSync />
-    </MobileNavigatorProvider>
+    <MobileLayoutProvider layout={layout}>
+      <MobileNavigatorProvider>
+        <MobileShellLayout />
+        <MobileDeepLink />
+        <MobileRouteBridge />
+        <InboxSync />
+      </MobileNavigatorProvider>
+    </MobileLayoutProvider>
   )
+}
+
+/** The list beside a screen put away, remembered on this device. */
+const LIST_HIDDEN_KEY = "codeg:mobile-list-hidden"
+
+function loadListHidden(): boolean {
+  try {
+    return window.localStorage.getItem(LIST_HIDDEN_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+function saveListHidden(hidden: boolean): void {
+  try {
+    if (hidden) window.localStorage.setItem(LIST_HIDDEN_KEY, "1")
+    else window.localStorage.removeItem(LIST_HIDDEN_KEY)
+  } catch {
+    // Not remembered: the list is back on the next visit.
+  }
 }
 
 function MobileShellLayout() {
   useKeyboardInset()
+  const layout = useMobileLayout()
+  const compact = layout === "compact"
   const nav = useMobileNavigator()
-  const { tab, view } = nav.location
+  const { view } = nav.location
+  // The tab whose list is shown: the address's on a phone; side by side,
+  // the one the screen beside it belongs to.
+  const shownTab = effectiveTabOf(nav.location, layout)
   const conversationsBadge = useInboxStore((s) => s.summary?.counts.badge ?? 0)
   const { needsOwner, snapshot } = usePrimaryAgent()
   const assistants = useAssistantsBadge(
@@ -86,18 +140,47 @@ function MobileShellLayout() {
   )
   const assistantBadge =
     assistants.unreadBots > 0 ? assistants.unreadBots : assistants.needsOwner
+  const badges = {
+    conversations: conversationsBadge,
+    assistant: assistantBadge,
+  }
   // The roots shown so far, kept mounted from then on. Adjusted during
   // render (not in an effect) so a tab is never painted empty first.
   const [visited, setVisited] = useState<ReadonlySet<MobileTab>>(
-    () => new Set([tab])
+    () => new Set([shownTab])
   )
-  if (!visited.has(tab)) setVisited(new Set(visited).add(tab))
+  if (!visited.has(shownTab)) setVisited(new Set(visited).add(shownTab))
   const onConversation = view?.v === "conv" || view?.v === "new"
   // A file opened from the screen on top covers it — a conversation under
   // it is not "seen" (its read marker) while it does.
-  const viewerOpen = useMobileFileViewerOpen(view !== null)
+  const viewerOpen = useMobileFileViewerOpen(
+    view !== null,
+    mobileHref(nav.location)
+  )
   const [hostMounted, setHostMounted] = useState(() => onConversation)
   if (!hostMounted && onConversation) setHostMounted(true)
+
+  // Side by side, a screen beside its tab's list (not the tasks, whose page
+  // has none): the list can be put away, while there is a screen to take
+  // its room — with nothing picked, the list is the only way in.
+  const besideList = !compact && shownTab !== "tasks"
+  const [listHiddenPref, setListHiddenPref] = useState(false)
+  useEffect(() => {
+    // After mount: the static page has no storage to read.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setListHiddenPref(loadListHidden())
+  }, [])
+  const listHidden = besideList && view !== null && listHiddenPref
+  const toggleList = useCallback(() => {
+    const next = !listHidden
+    setListHiddenPref(next)
+    saveListHidden(next)
+  }, [listHidden])
+  const pane = useMemo(
+    () => (besideList ? { listHidden, toggleList } : null),
+    [besideList, listHidden, toggleList]
+  )
+
   // "New conversation": a draft above the tab shown — the tab stays
   // selected under it, and back returns to it.
   const { activeFolder } = useActiveFolder()
@@ -114,56 +197,127 @@ function MobileShellLayout() {
     [push, activeFolderId]
   )
 
+  // The workspace's shortcuts that mean something here (a tablet's
+  // keyboard): a new conversation, the list, a conversation's files. After
+  // whatever handled the key already (a terminal's own).
+  const { shortcuts } = useShortcutSettings()
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      if (matchShortcutEvent(e, shortcuts.new_conversation)) {
+        e.preventDefault()
+        newConversation()
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.toggle_sidebar)) {
+        if (!besideList || view === null) return
+        e.preventDefault()
+        toggleList()
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.toggle_aux_panel)) {
+        if (!onConversation) return
+        e.preventDefault()
+        window.dispatchEvent(new Event(MOBILE_TOGGLE_FILES_EVENT))
+      }
+    }
+    document.addEventListener("keydown", onKeyDown)
+    return () => document.removeEventListener("keydown", onKeyDown)
+  }, [shortcuts, newConversation, besideList, view, toggleList, onConversation])
+
+  // What is on screen: on a phone, the tab root or the screen over it;
+  // side by side, the list (unless put away, or the tasks' settings take
+  // the width) and the screen beside it (none beside the tasks' page).
+  const tasksOver = !compact && shownTab === "tasks" && view !== null
+  const rootsShown = compact ? view === null : !listHidden && !tasksOver
+  const detailShown = compact
+    ? view !== null
+    : shownTab !== "tasks" || view !== null
+  const tasksWide = !compact && shownTab === "tasks"
+
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
-      <div
-        className="relative min-h-0 flex-1"
-        style={
-          { "--mobile-tabbar-inset": MOBILE_TAB_BAR_INSET } as CSSProperties
-        }
-      >
-        {MOBILE_TABS.filter((root) => visited.has(root)).map((root) => {
-          const shown = root === tab && view === null
-          return (
-            <Layer key={root} shown={shown}>
-              <MobileTabRoot tab={root} />
-            </Layer>
-          )
-        })}
-        {/* The conversations, kept open below whatever is on top (see
-            `MobileConversationHost`); on screen for a conversation or a
-            draft. Mounted once one has been asked for. */}
-        {hostMounted ? (
-          <Layer
-            shown={onConversation}
-            className="pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]"
-          >
-            <MobileConversationHost
-              view={view}
-              shown={onConversation && !viewerOpen}
-            />
-          </Layer>
-        ) : null}
-        {view && !onConversation ? (
-          <Layer
-            shown
-            className="pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]"
-          >
-            <MobilePushedScreen view={view} />
-          </Layer>
-        ) : null}
-        {view === null ? (
-          <MobileTabBar
-            active={tab}
+      <div className="relative flex min-h-0 flex-1">
+        {layout === "wide" ? (
+          <MobileTabRail
+            active={shownTab}
             onSelect={nav.switchTab}
             onNew={newConversation}
-            badges={{
-              conversations: conversationsBadge,
-              assistant: assistantBadge,
-            }}
+            badges={badges}
           />
         ) : null}
-        <MobileFileViewer open={viewerOpen} />
+        <div
+          className={cn(
+            compact
+              ? "absolute inset-0"
+              : cn(
+                  "relative min-w-0",
+                  tasksWide
+                    ? "flex-1"
+                    : "w-80 shrink-0 border-e border-border/60 lg:w-[22.5rem]"
+                ),
+            !compact && !rootsShown && "hidden"
+          )}
+          style={
+            layout === "wide"
+              ? undefined
+              : ({
+                  "--mobile-tabbar-inset": MOBILE_TAB_BAR_INSET,
+                } as CSSProperties)
+          }
+        >
+          {MOBILE_TABS.filter((root) => visited.has(root)).map((root) => (
+            <Layer key={root} shown={rootsShown && root === shownTab}>
+              <MobileTabRoot tab={root} />
+            </Layer>
+          ))}
+          {layout !== "wide" && rootsShown ? (
+            <MobileTabBar
+              active={shownTab}
+              onSelect={nav.switchTab}
+              onNew={newConversation}
+              badges={badges}
+              centered={tasksWide}
+              iconsOnly={!compact && !tasksWide}
+            />
+          ) : null}
+        </div>
+        <div
+          className={cn(
+            compact ? "absolute inset-0" : "relative min-w-0 flex-1",
+            !detailShown && "hidden"
+          )}
+        >
+          <MobileDetailPaneProvider value={pane}>
+            {/* The conversations, kept open below whatever is on top (see
+                `MobileConversationHost`); on screen for a conversation or a
+                draft. Mounted once one has been asked for. */}
+            {hostMounted ? (
+              <Layer
+                shown={onConversation}
+                className="pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]"
+              >
+                <MobileConversationHost
+                  view={view}
+                  shown={onConversation && !viewerOpen}
+                />
+              </Layer>
+            ) : null}
+            {view && !onConversation ? (
+              <Layer
+                shown
+                className="pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]"
+              >
+                <MobilePushedScreen view={view} />
+              </Layer>
+            ) : null}
+          </MobileDetailPaneProvider>
+          {!compact && view === null && shownTab !== "tasks" ? (
+            <MobileEmptyDetail tab={shownTab} />
+          ) : null}
+          {/* Its own ← (back through history), beside a list too. */}
+          <MobileFileViewer open={viewerOpen} />
+        </div>
       </div>
     </div>
   )

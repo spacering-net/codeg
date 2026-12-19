@@ -15196,6 +15196,16 @@
       },
       "switchTo": "表示",
       "closeMenu": "メニューを閉じる"
+    },
+    "split": {
+      "showList": "リストを表示",
+      "hideList": "リストを隠す",
+      "emptyConversations": "会話を選択",
+      "emptyConversationsHint": "リストから選ぶか、新しい会話を始めてください。",
+      "emptyAssistant": "アシスタントを選択",
+      "emptyAssistantHint": "リストから選んで話しかけてください。",
+      "emptySettings": "ページを選択",
+      "emptySettingsHint": "リストからページを選ぶと、ここに開きます。"
     }
   }
 }

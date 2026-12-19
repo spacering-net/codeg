@@ -4,18 +4,23 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react"
 
 import { leftoverBackDismissEntries } from "@/hooks/use-history-back-dismiss"
+import { isConversationDeleted } from "@/stores/app-workspace-store"
 
+import { effectiveTabOf, ownerTabOf, useMobileLayout } from "./mobile-layout"
 import {
   explicitEntrySearch,
   mobileHref,
   parseMobileLocation,
+  sameMobileLocation,
   type MobileLocation,
   type MobileTab,
   type MobileView,
@@ -83,8 +88,17 @@ export interface MobileNavigator {
   replace: (view: MobileView | null) => void
   /** One screen back — to the tab root when there is no entry of ours. */
   back: () => void
-  /** Show a tab's root. Tabs do not stack: a switch replaces the entry. */
+  /** Show a tab's root — side by side, with what it showed last beside it.
+   *  Tabs do not stack: a switch replaces the entry. */
   switchTab: (tab: MobileTab) => void
+}
+
+/** What a tab shows beside its list again when it is switched back to: a
+ *  conversation, an assistant, a page. Not a draft or the task settings,
+ *  whose addresses may no longer hold (a draft since sent, say) — the
+ *  browser's history still has them. */
+function restorable(view: MobileView): boolean {
+  return view.v === "conv" || view.v === "bot" || view.v === "page"
 }
 
 const MobileNavigatorContext = createContext<MobileNavigator | null>(null)
@@ -108,8 +122,21 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
     window.dispatchEvent(new Event(NAV_EVENT))
   }, [])
 
+  const layout = useMobileLayout()
+  // Side by side: what each tab showed last.
+  const lastViews = useRef(new Map<MobileTab, MobileView>())
+  useEffect(() => {
+    const view = location.view
+    if (view !== null && restorable(view))
+      lastViews.current.set(ownerTabOf(view), view)
+  }, [location])
+
   const push = useCallback((view: MobileView) => {
-    go({ tab: currentLocation().tab, view }, "push")
+    const now = currentLocation()
+    const next = { tab: now.tab, view }
+    // The row of what is shown, tapped again: no entry that shows the same.
+    if (sameMobileLocation(next, now)) return
+    go(next, "push")
   }, [])
   const replace = useCallback((view: MobileView | null) => {
     go({ tab: currentLocation().tab, view }, "replace")
@@ -124,11 +151,30 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
     }
     go({ tab: currentLocation().tab, view: null }, "replace")
   }, [])
-  const switchTab = useCallback((tab: MobileTab) => {
-    const now = currentLocation()
-    if (now.tab === tab && now.view === null) return
-    go({ tab, view: null }, "replace")
-  }, [])
+  const switchTab = useCallback(
+    (tab: MobileTab) => {
+      const now = currentLocation()
+      if (layout === "compact") {
+        if (now.tab === tab && now.view === null) return
+        go({ tab, view: null }, "replace")
+        return
+      }
+      // The tasks asked for (their tab, or a task opened from elsewhere):
+      // their page, not the settings over it.
+      if (tab === "tasks") {
+        if (now.tab === "tasks" && now.view === null) return
+        go({ tab, view: null }, "replace")
+        return
+      }
+      // The tab shown already, its list and what is beside it: stays.
+      if (effectiveTabOf(now, layout) === tab) return
+      const last = lastViews.current.get(tab) ?? null
+      const view =
+        last?.v === "conv" && isConversationDeleted(last.id) ? null : last
+      go({ tab, view }, "replace")
+    },
+    [layout]
+  )
 
   const value = useMemo(
     () => ({ location, push, replace, back, switchTab }),

@@ -30,6 +30,7 @@ import {
 } from "@/stores/inbox-store"
 
 import { MOBILE_GUTTER, MOBILE_ICON } from "../mobile-metrics"
+import { useMobileLayout } from "../mobile-layout"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
 import {
@@ -192,6 +193,10 @@ export function ConversationsScreen() {
     (row: ConversationRowData) => nav.push({ v: "conv", id: row.id }),
     [nav]
   )
+  // The conversation open beside the list (a wide screen), marked in it.
+  const compact = useMobileLayout() === "compact"
+  const view = nav.location.view
+  const selectedId = !compact && view?.v === "conv" ? view.id : null
   const rows = (list: readonly ConversationRowData[]) => (
     <ul>
       {list.map((row) => (
@@ -200,6 +205,7 @@ export function ConversationsScreen() {
           row={row}
           onOpen={open}
           onMenu={setMenuRow}
+          selected={row.id === selectedId}
         />
       ))}
     </ul>

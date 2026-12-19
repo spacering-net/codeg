@@ -27,8 +27,14 @@ import enMessages from "@/i18n/messages/en.json"
 import { MobileFileViewer, useMobileFileViewerOpen } from "./mobile-file-viewer"
 
 /** As the shell uses them. */
-function Viewer({ enabled }: { enabled: boolean }) {
-  return <MobileFileViewer open={useMobileFileViewerOpen(enabled)} />
+function Viewer({
+  enabled,
+  place = "/mobile?tab=conversations&v=conv&id=5",
+}: {
+  enabled: boolean
+  place?: string
+}) {
+  return <MobileFileViewer open={useMobileFileViewerOpen(enabled, place)} />
 }
 
 const wrapper = ({ children }: { children: ReactNode }) => (
@@ -72,5 +78,13 @@ describe("MobileFileViewer", () => {
     )
     expect(h.activateConversationPane).toHaveBeenCalled()
     expect(window.location.search).toBe("?tab=conversations&v=conv&id=5")
+  })
+
+  it("goes when another place is shown with it up", () => {
+    h.view = { mode: "fusion", activePane: "files" }
+    const { rerender } = render(<Viewer enabled />, { wrapper })
+    expect(h.activateConversationPane).not.toHaveBeenCalled()
+    rerender(<Viewer enabled place="/mobile?tab=assistant&v=bot" />)
+    expect(h.activateConversationPane).toHaveBeenCalledTimes(1)
   })
 })

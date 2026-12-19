@@ -2,16 +2,26 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const h = vi.hoisted(() => ({ toastError: vi.fn(), viewerOpen: false }))
+const h = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  viewerOpen: false,
+  hostMounts: 0,
+}))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 // The conversations list's own tests cover its sync; here it would only reach a backend.
 vi.mock("./conversations/inbox-sync", () => ({ InboxSync: () => null }))
 // The screens' own tests cover them; here only where the shell puts them.
-vi.mock("./conversation/mobile-conversation-host", () => ({
-  MobileConversationHost: ({ shown }: { shown: boolean }) => (
-    <div data-testid="conversation-host" data-shown={String(shown)} />
-  ),
-}))
+vi.mock("./conversation/mobile-conversation-host", async () => {
+  const { useEffect } = await import("react")
+  return {
+    MobileConversationHost: ({ shown }: { shown: boolean }) => {
+      useEffect(() => {
+        h.hostMounts += 1
+      }, [])
+      return <div data-testid="conversation-host" data-shown={String(shown)} />
+    },
+  }
+})
 vi.mock("./conversation/mobile-file-viewer", () => ({
   MobileFileViewer: () => null,
   useMobileFileViewerOpen: (enabled: boolean) => enabled && h.viewerOpen,
@@ -34,9 +44,15 @@ vi.mock("./settings/mobile-settings-screen", () => ({
 vi.mock("./workbench/mobile-tasks-screen", () => ({
   MobileTasksScreen: () => <h1>tasks-screen</h1>,
 }))
-vi.mock("./workbench/mobile-workbench-screen", () => ({
-  MobileWorkbenchScreen: () => <h1>workbench-screen</h1>,
-}))
+vi.mock("./workbench/mobile-workbench-screen", async () => {
+  // Its header, whose ← the list's switch takes the place of beside a list.
+  const { MobileTopBar } = await import("./mobile-top-bar")
+  return {
+    MobileWorkbenchScreen: () => (
+      <MobileTopBar title="workbench-screen" onBack={() => {}} />
+    ),
+  }
+})
 
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -71,9 +87,39 @@ function hydrate(conversationIds: number[]) {
   })
 }
 
+/** A viewport of `width` for the layout's media queries, which a resize
+ *  tells. */
+const viewport = (() => {
+  let width = 390
+  const listeners = new Set<() => void>()
+  const original = window.matchMedia
+  return {
+    set(next: number) {
+      width = next
+      window.matchMedia = ((query: string) => {
+        const min = /min-width: (\d+)px/.exec(query)
+        return {
+          matches: min ? width >= Number(min[1]) : false,
+          media: query,
+          addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+          removeEventListener: (_: string, cb: () => void) =>
+            listeners.delete(cb),
+        }
+      }) as unknown as typeof window.matchMedia
+      act(() => listeners.forEach((cb) => cb()))
+    },
+    reset() {
+      listeners.clear()
+      window.matchMedia = original
+    },
+  }
+})()
+
 beforeEach(() => {
   h.toastError.mockReset()
   h.viewerOpen = false
+  h.hostMounts = 0
+  localStorage.removeItem("codeg:mobile-list-hidden")
   resetAppWorkspaceStore()
   useAppWorkspaceStore.setState({
     foldersHydrated: false,
@@ -83,6 +129,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   document.documentElement.style.removeProperty("--kb-inset")
+  viewport.reset()
 })
 
 describe("MobileShell", () => {
@@ -180,5 +227,89 @@ describe("MobileShell", () => {
     expect(document.documentElement.style.getPropertyValue("--kb-inset")).toBe(
       "0px"
     )
+  })
+})
+
+describe("MobileShell, side by side", () => {
+  const listHeading = () =>
+    screen.getByRole("heading", { name: M.tabs.conversations, hidden: true })
+
+  it("shows the list with nothing beside it until a row is picked", () => {
+    viewport.set(820)
+    renderShell()
+    expect(listHeading()).toBeVisible()
+    expect(screen.getByText(M.split.emptyConversations)).toBeVisible()
+    // The bar at the list's foot.
+    expect(screen.getByRole("navigation", { name: M.tabBar })).toBeTruthy()
+  })
+
+  it("shows a screen beside the list of the tab it belongs to", () => {
+    viewport.set(820)
+    window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=42")
+    renderShell()
+    expect(listHeading()).toBeVisible()
+    expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
+    expect(
+      screen.getByRole("button", {
+        name: M.tabs.conversations,
+        current: "page",
+      })
+    ).toBeTruthy()
+  })
+
+  it("puts the list away beside a screen, and only there", () => {
+    viewport.set(820)
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=assistant&v=page&route=forge"
+    )
+    renderShell()
+    expect(screen.getByRole("heading", { name: "Navigation" })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: M.split.hideList }))
+    expect(
+      screen.getByRole("heading", { name: "Navigation", hidden: true })
+    ).not.toBeVisible()
+    expect(localStorage.getItem("codeg:mobile-list-hidden")).toBe("1")
+    // Nothing beside it: the list is the way in.
+    act(() => {
+      window.history.replaceState(null, "", "/mobile?tab=settings")
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    expect(screen.getByRole("heading", { name: "Navigation" })).toBeVisible()
+  })
+
+  it("gives the tasks the width, their settings over it with ←", () => {
+    viewport.set(820)
+    window.history.replaceState(null, "", "/mobile?tab=tasks")
+    renderShell()
+    expect(screen.getByRole("heading", { name: "tasks-screen" })).toBeVisible()
+    expect(screen.queryByText(M.split.emptyConversations)).toBeNull()
+  })
+
+  it("puts the tabs on a rail on a wide screen", () => {
+    viewport.set(1180)
+    renderShell()
+    const navs = screen.getAllByRole("navigation", { name: M.tabBar })
+    expect(navs).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: M.tabs.settings }))
+    expect(address()).toBe("/mobile?tab=settings")
+    expect(screen.getByText(M.split.emptySettings)).toBeVisible()
+  })
+
+  it("keeps the conversation mounted as the width crosses the breaks", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=conversations&v=conv&id=42"
+    )
+    viewport.set(390)
+    renderShell()
+    expect(h.hostMounts).toBe(1)
+    viewport.set(820)
+    viewport.set(1180)
+    viewport.set(390)
+    expect(h.hostMounts).toBe(1)
+    expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
   })
 })

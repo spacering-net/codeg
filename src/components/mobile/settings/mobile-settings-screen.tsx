@@ -53,7 +53,8 @@ import { DESKTOP_UI_PATH, goToUi, writeUiModePref } from "@/lib/mobile-ui"
 import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { cn } from "@/lib/utils"
 
-import type { MobilePageRoute } from "../mobile-location"
+import { useMobileLayout } from "../mobile-layout"
+import type { MobilePageRoute, MobileView } from "../mobile-location"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTabHeader } from "../mobile-tab-header"
 
@@ -98,6 +99,7 @@ function Row({
   trailing,
   onClick,
   disabled = false,
+  selected = false,
 }: {
   icon?: ComponentType<{ className?: string }>
   iconNode?: ReactNode
@@ -106,6 +108,8 @@ function Row({
   trailing?: ReactNode
   onClick?: () => void
   disabled?: boolean
+  /** Its page is open beside the list (a wide screen). */
+  selected?: boolean
 }) {
   const body = (
     <>
@@ -137,13 +141,24 @@ function Row({
     <button
       type="button"
       onClick={onClick}
-      className={cn(className, "hover:bg-muted/60 active:bg-muted/60")}
+      aria-current={selected ? "page" : undefined}
+      className={cn(
+        className,
+        selected ? "bg-muted" : "hover:bg-muted/60 active:bg-muted/60"
+      )}
     >
       {body}
     </button>
   ) : (
     <div className={className}>{body}</div>
   )
+}
+
+/** The page open beside the list (a wide screen), to mark its row. */
+function useShownPage(): Extract<MobileView, { v: "page" }> | null {
+  const compact = useMobileLayout() === "compact"
+  const view = useMobileNavigator().location.view
+  return !compact && view?.v === "page" ? view : null
 }
 
 function Tag({ children }: { children: ReactNode }) {
@@ -168,6 +183,7 @@ function ExtensionSection({
 }) {
   const t = useTranslations("Mobile.me")
   const open = useOpenExtensionPage()
+  const shownPage = useShownPage()
   return (
     <Section title={t("extensions")}>
       {rows.map((row) => (
@@ -192,6 +208,9 @@ function ExtensionSection({
             ) : null
           }
           onClick={() => open(row.key)}
+          selected={
+            shownPage?.route === "extension" && shownPage.ext === row.key
+          }
         />
       ))}
     </Section>
@@ -241,6 +260,11 @@ export function MobileSettingsScreen() {
 
   const page = (route: MobilePageRoute) => () =>
     nav.push({ v: "page", route, ext: null })
+  const shownPage = useShownPage()
+  const pageRow = (route: MobilePageRoute) => ({
+    onClick: page(route),
+    selected: shownPage?.route === route,
+  })
 
   return (
     <>
@@ -272,7 +296,7 @@ export function MobileSettingsScreen() {
           <Row
             icon={LayoutTemplate}
             label={tSidebar("forge")}
-            onClick={page("forge")}
+            {...pageRow("forge")}
           />
           <Row
             icon={Zap}
@@ -284,12 +308,12 @@ export function MobileSettingsScreen() {
                 </span>
               ) : null
             }
-            onClick={page("automations")}
+            {...pageRow("automations")}
           />
           <Row
             icon={MapIcon}
             label={tSidebar("canvas")}
-            onClick={page("canvas")}
+            {...pageRow("canvas")}
           />
           <Row
             icon={DraftingCompass}
@@ -300,17 +324,17 @@ export function MobileSettingsScreen() {
                 <HarnessUpdatesBadge count={harnessUpdates} />
               ) : null
             }
-            onClick={page("harness")}
+            {...pageRow("harness")}
           />
           <Row
             icon={ChartNoAxesColumn}
             label={tTokens("title")}
-            onClick={page("tokenUsage")}
+            {...pageRow("tokenUsage")}
           />
           <Row
             icon={Gauge}
             label={tLimits("tabLimits")}
-            onClick={page("usageLimits")}
+            {...pageRow("usageLimits")}
           />
         </Section>
 

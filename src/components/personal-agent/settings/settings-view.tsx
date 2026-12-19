@@ -35,13 +35,13 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import {
   usePersonalAgentUi,
   type SettingsPage,
 } from "@/stores/personal-agent-ui-store"
 
+import { usePersonalAgentNarrow } from "../narrow-context"
 import { AboutPage } from "./about-page"
 import { AutomationPage, CommunicationPage, ProactivePage } from "./pref-pages"
 import { ProjectsPage } from "./projects-page"
@@ -65,7 +65,9 @@ const PAGE_ICONS: Record<SettingsPage, LucideIcon> = {
 
 export function SettingsView() {
   const t = useTranslations("PersonalAgent.settings")
-  const isMobile = useIsMobile()
+  // The page's narrow layout (a phone, or a tablet's touch UI with the list
+  // beside it): the navigation a select over the body.
+  const isMobile = usePersonalAgentNarrow()
   const settings = usePersonalAgentUi((s) => s.settings)
   const openSettings = usePersonalAgentUi((s) => s.openSettings)
   const showConversation = usePersonalAgentUi((s) => s.showConversation)

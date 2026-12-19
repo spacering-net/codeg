@@ -15196,6 +15196,16 @@
       },
       "switchTo": "보기",
       "closeMenu": "메뉴 닫기"
+    },
+    "split": {
+      "showList": "목록 표시",
+      "hideList": "목록 숨기기",
+      "emptyConversations": "대화 선택",
+      "emptyConversationsHint": "목록에서 고르거나 새 대화를 시작하세요.",
+      "emptyAssistant": "어시스턴트 선택",
+      "emptyAssistantHint": "목록에서 골라 대화를 시작하세요.",
+      "emptySettings": "페이지 선택",
+      "emptySettingsHint": "목록에서 페이지를 고르면 여기에 열립니다."
     }
   }
 }

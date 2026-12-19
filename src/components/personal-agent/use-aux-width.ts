@@ -115,5 +115,6 @@ export function useAuxWidth(open: boolean) {
     [total]
   )
 
-  return { groupRef, containerRef, share, onDragging }
+  // The page's width, for its layout to follow.
+  return { groupRef, containerRef, share, onDragging, width: total }
 }

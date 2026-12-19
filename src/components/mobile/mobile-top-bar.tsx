@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
 
+import { MobileListToggle, useMobileDetailPane } from "./mobile-detail-pane"
 import {
   MOBILE_HEADER_ROW,
   MOBILE_ICON_BUTTON,
@@ -32,6 +33,8 @@ export function MobileTopBar({
   className?: string
 }) {
   const t = useTranslations("Mobile")
+  // Beside its list: the list's switch where ← is.
+  const pane = useMobileDetailPane()
   return (
     <header
       className={cn(
@@ -40,7 +43,9 @@ export function MobileTopBar({
         className
       )}
     >
-      {onBack ? (
+      {pane && onBack ? (
+        <MobileListToggle pane={pane} />
+      ) : onBack ? (
         <button
           type="button"
           onClick={onBack}

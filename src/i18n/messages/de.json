@@ -15196,6 +15196,16 @@
       },
       "switchTo": "Anzeigen",
       "closeMenu": "Menü schließen"
+    },
+    "split": {
+      "showList": "Liste anzeigen",
+      "hideList": "Liste ausblenden",
+      "emptyConversations": "Unterhaltung auswählen",
+      "emptyConversationsHint": "Wähle eine aus der Liste oder starte eine neue Unterhaltung.",
+      "emptyAssistant": "Assistent auswählen",
+      "emptyAssistantHint": "Wähle einen aus der Liste, um mit ihm zu sprechen.",
+      "emptySettings": "Seite auswählen",
+      "emptySettingsHint": "Wähle eine Seite aus der Liste, um sie hier zu öffnen."
     }
   }
 }

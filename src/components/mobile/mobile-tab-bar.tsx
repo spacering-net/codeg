@@ -9,7 +9,10 @@ import { cn } from "@/lib/utils"
 
 import { MOBILE_TABS, type MobileTab } from "./mobile-location"
 
-const ICONS: Record<MobileTab, ComponentType<{ className?: string }>> = {
+export const MOBILE_TAB_ICONS: Record<
+  MobileTab,
+  ComponentType<{ className?: string }>
+> = {
   conversations: MessagesSquare,
   assistant: Bot,
   tasks: ListTodo,
@@ -21,7 +24,7 @@ const ICONS: Record<MobileTab, ComponentType<{ className?: string }>> = {
 /** Each icon's size: on a 1.4375rem square, as drawn. A lucide glyph keeps
  *  1/12 of its box clear on every side; the ring fills its own edge to edge,
  *  so it is drawn on the lucide glyph's 5/6 of the square, in its middle. */
-const ICON_SIZE: Record<MobileTab, string> = {
+export const MOBILE_TAB_ICON_SIZE: Record<MobileTab, string> = {
   conversations: "size-[1.4375rem]",
   assistant: "size-[1.4375rem]",
   tasks: "size-[1.4375rem]",
@@ -34,7 +37,7 @@ export const MOBILE_TAB_BAR_INSET =
   "calc(3.875rem + max(env(safe-area-inset-bottom), 0.625rem) + 1rem)"
 
 /** The frosted glass both pieces of the bar are made of. */
-const GLASS =
+export const MOBILE_TAB_GLASS =
   "pointer-events-auto bg-background/60 shadow-[0_8px_26px_rgba(0,0,0,0.12)] ring-1 ring-border/80 backdrop-blur-[14px] backdrop-saturate-[1.8] dark:bg-card/60"
 
 /**
@@ -50,26 +53,38 @@ export function MobileTabBar({
   onSelect,
   onNew,
   badges,
+  centered = false,
+  iconsOnly = false,
 }: {
   active: MobileTab
   onSelect: (tab: MobileTab) => void
   onNew: () => void
   badges?: Partial<Record<MobileTab, number | boolean>>
+  /** Over a page as wide as the screen (a tablet's tasks): a phone's width
+   *  of it, in the middle. */
+  centered?: boolean
+  /** At the foot of a list narrower than a phone (a tablet's list beside
+   *  its screen), where the names would be cut: the icons, named for the
+   *  screen reader and the pointer. */
+  iconsOnly?: boolean
 }) {
   const t = useTranslations("Mobile")
   return (
     <nav
       aria-label={t("tabBar")}
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(env(safe-area-inset-bottom),0.625rem)]"
+      className={cn(
+        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(env(safe-area-inset-bottom),0.625rem)]",
+        centered && "mx-auto max-w-[30rem]"
+      )}
     >
       <ul
         className={cn(
           "grid h-[3.875rem] min-w-0 flex-1 grid-cols-4 rounded-full p-1",
-          GLASS
+          MOBILE_TAB_GLASS
         )}
       >
         {MOBILE_TABS.map((tab) => {
-          const Icon = ICONS[tab]
+          const Icon = MOBILE_TAB_ICONS[tab]
           const selected = tab === active
           return (
             <li key={tab} className="min-w-0">
@@ -77,6 +92,7 @@ export function MobileTabBar({
                 type="button"
                 onClick={() => onSelect(tab)}
                 aria-current={selected ? "page" : undefined}
+                title={iconsOnly ? t(`tabs.${tab}`) : undefined}
                 className={cn(
                   "flex h-full w-full flex-col items-center justify-center gap-px rounded-full text-[0.65625rem] transition-transform active:scale-[0.96]",
                   selected
@@ -85,10 +101,12 @@ export function MobileTabBar({
                 )}
               >
                 <span className="relative">
-                  <Icon className={ICON_SIZE[tab]} />
-                  <TabBadge value={badges?.[tab]} />
+                  <Icon className={MOBILE_TAB_ICON_SIZE[tab]} />
+                  <MobileTabBadge value={badges?.[tab]} />
                 </span>
-                <span className="max-w-full truncate px-1">
+                <span
+                  className={iconsOnly ? "sr-only" : "max-w-full truncate px-1"}
+                >
                   {t(`tabs.${tab}`)}
                 </span>
               </button>
@@ -102,7 +120,7 @@ export function MobileTabBar({
         aria-label={t("newConversation")}
         className={cn(
           "flex size-[3.875rem] shrink-0 items-center justify-center rounded-full text-foreground transition-transform active:scale-[0.96]",
-          GLASS
+          MOBILE_TAB_GLASS
         )}
       >
         <SquarePen className="size-6" aria-hidden />
@@ -111,7 +129,7 @@ export function MobileTabBar({
   )
 }
 
-function TabBadge({
+export function MobileTabBadge({
   value,
 }: {
   value: number | boolean | undefined
