@@ -144,13 +144,13 @@ function StateBadge({ state }: { state: RowState }) {
     <span
       aria-hidden
       className={cn(
-        "absolute -end-1 -bottom-1 flex size-[1.125rem] items-center justify-center rounded-full text-white ring-2 ring-background",
+        "absolute -end-0.5 -bottom-0.5 flex size-3.5 items-center justify-center rounded-full text-white ring-[1.5px] ring-background",
         tone
       )}
     >
       <Icon
         className={cn(
-          "size-[0.6875rem] stroke-[2.6]",
+          "size-[0.5625rem] stroke-[2.8]",
           state.kind === "running" && "animate-spin"
         )}
       />
@@ -326,11 +326,21 @@ export function MobileConversationRow({
         // both sides: the avatar under the title's first letter, the time
         // and the pill on the headings' end.
         className={cn(
-          "relative flex w-full items-center gap-3 px-4 py-2.5 text-start select-none [-webkit-touch-callout:none] active:bg-muted/70",
+          "group/row relative flex w-full items-center gap-3 px-4 py-2.5 text-start select-none [-webkit-touch-callout:none] active:bg-muted/70",
           selected ? "bg-muted" : "hover:bg-muted/50"
         )}
       >
-        <span className="relative flex size-9 shrink-0 items-center justify-center rounded-[0.625rem] bg-muted">
+        {/* A muted tile on the page; on a tinted row (hovered, pressed,
+            open beside the list) the tile would melt into the tint, so it
+            turns to the page's colour with a hairline edge. */}
+        <span
+          className={cn(
+            "relative flex size-9 shrink-0 items-center justify-center rounded-[0.625rem] transition-colors",
+            selected
+              ? "bg-background ring-1 ring-border/70"
+              : "bg-muted group-hover/row:bg-background group-hover/row:ring-1 group-hover/row:ring-border/70 group-active/row:bg-background group-active/row:ring-1 group-active/row:ring-border/70"
+          )}
+        >
           <AgentIcon agentType={row.agentType} className="size-5" />
           <StateBadge state={row.state} />
         </span>
