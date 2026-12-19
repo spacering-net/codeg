@@ -133,7 +133,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
       'conversationFillsArea && "conversation-tab-hidden invisible"'
     )
     expect(workspaceLayoutSource).toMatch(
-      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-background ws-transparent-bg"/
+      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-canvas ws-transparent-bg"/
     )
     expect(workspaceLayoutSource).toContain(
       "inert={conversationFillsArea || undefined}"
@@ -162,7 +162,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(conversationColumn).toContain('data-workspace-pane="conversation"')
     expect(conversationColumn).not.toContain('data-workspace-pane="files"')
     expect(conversationColumn).toMatch(
-      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-background ws-transparent-bg"/
+      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-canvas ws-transparent-bg"/
     )
     expect(conversationColumn).toContain("<TabBar maximizeControl />")
 

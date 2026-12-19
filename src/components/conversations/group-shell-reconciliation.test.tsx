@@ -164,7 +164,7 @@ describe("split group shell source shape", () => {
     const stripIdx = shellBody.indexOf("{isSplit && (")
     const headerIdx = shellBody.indexOf("{isSplit && selTab && (")
     const contentIdx = shellBody.indexOf(
-      '<div className="relative min-h-0 flex-1 overflow-hidden">'
+      '"relative min-h-0 flex-1 overflow-hidden",'
     )
     expect(stripIdx).toBeGreaterThan(-1)
     expect(headerIdx).toBeGreaterThan(stripIdx)

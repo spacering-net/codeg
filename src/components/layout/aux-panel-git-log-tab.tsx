@@ -2,6 +2,7 @@
 
 import {
   type ReactElement,
+  type ReactNode,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -89,6 +90,11 @@ import {
 } from "@/components/ui/command"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AuxPanelNoFolderEmpty } from "@/components/layout/aux-panel-no-folder-empty"
+import {
+  AuxTabFrame,
+  AuxTabHeader,
+  useAuxTabHeaders,
+} from "@/components/layout/aux-panel-tab-header"
 import { GitLogCommitMessage } from "@/components/layout/git-log-commit-message"
 import { GitLogBranchFilterList } from "@/components/layout/git-log-branch-filter-list"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
@@ -1198,8 +1204,6 @@ function LogHeader({
   currentBranch,
   selectedBranch,
   onBranchChange,
-  onRefresh,
-  refreshing,
   meName,
   recentAuthors,
   selectedAuthor,
@@ -1207,16 +1211,12 @@ function LogHeader({
   onAuthorChange,
   onRemoveRecent,
   isMobile,
-  gitActions,
-  gitActionsStale,
-  onManageRemotes,
+  actions,
 }: {
   branchList: GitBranchList
   currentBranch: string | null
   selectedBranch: string | null
   onBranchChange: (branch: string | null) => void
-  onRefresh: () => void
-  refreshing: boolean
   meName: string | null
   recentAuthors: string[]
   selectedAuthor: string | null
@@ -1224,10 +1224,9 @@ function LogHeader({
   onAuthorChange: (author: string | null) => void
   onRemoveRecent: (name: string) => void
   isMobile: boolean
-  gitActions: GitQuickActions
-  /** Deferred render still on the PREVIOUS folder — see the call sites. */
-  gitActionsStale: boolean
-  onManageRemotes: () => void
+  /** The actions menu, at the row's end — or `null` where the desktop
+   *  island's header holds it. */
+  actions: ReactNode
 }) {
   // The FILTERS need refs to filter, the actions don't — so an empty branch list
   // hides the two pills, not the whole header. A repo created by `git init` has
@@ -1235,9 +1234,12 @@ function LogHeader({
   // an error there, so this tab renders normally), and that is exactly when
   // "manage remotes" matters most: adding the first remote before the first
   // push. This menu is now its only home, so the header must survive a repo with
-  // no refs yet.
+  // no refs yet (on the desktop the menu lives in the island's header).
   const hasBranches =
     branchList.local.length > 0 || branchList.remote.length > 0
+  // With the menu up in the island's header and no refs to filter by, the
+  // row has nothing left to hold.
+  if (!hasBranches && actions == null) return null
 
   return (
     <div
@@ -1270,14 +1272,7 @@ function LogHeader({
           />
         </>
       )}
-      <GitActionsMenu
-        actions={gitActions}
-        disabled={gitActionsStale}
-        onManageRemotes={onManageRemotes}
-        onRefresh={onRefresh}
-        refreshing={refreshing}
-        className="-mr-1 ml-auto"
-      />
+      {actions}
     </div>
   )
 }
@@ -1287,6 +1282,9 @@ export function GitLogTab() {
   const t = useTranslations("Folder.gitLogTab")
   const tCommon = useTranslations("Folder.common")
   const isMobile = useIsMobile()
+  // The desktop panel heads the tab with an island header, which takes the
+  // filter row's actions menu.
+  const headed = useAuxTabHeaders()
   // Defer the folder so a cross-folder conversation-tab switch commits first and
   // this tab's git-log refetch + commit-row render runs in a non-blocking
   // transition a frame later instead of janking the switch (see the file-tree /
@@ -2094,8 +2092,27 @@ export function GitLogTab() {
   }, [folderId])
 
   if (!folder) {
-    return <AuxPanelNoFolderEmpty />
+    return (
+      <AuxTabFrame header={<AuxTabHeader tab="git_log" />}>
+        <AuxPanelNoFolderEmpty />
+      </AuxTabFrame>
+    )
   }
+
+  // The git operations menu, refresh included: in the desktop island's
+  // header, otherwise at the end of the filter row. Inert while the deferred
+  // render is still on the previous folder.
+  const actionsMenu = (
+    <GitActionsMenu
+      actions={gitActions}
+      disabled={folderStale}
+      onManageRemotes={() => setManageRemotesOpen(true)}
+      onRefresh={handleRefresh}
+      refreshing={loading || refreshing}
+      className={headed ? undefined : "-mr-1 ml-auto"}
+    />
+  )
+  const header = <AuxTabHeader tab="git_log" actions={actionsMenu} />
 
   // The header — and so its actions menu — is live in every branch below, so the
   // dialog that menu opens has to mount alongside each of them. Saving rewrites
@@ -2125,13 +2142,12 @@ export function GitLogTab() {
   if (loading || folderStale) {
     return (
       <div className="flex h-full min-h-0 flex-col">
+        {header}
         <LogHeader
           branchList={branchList}
           currentBranch={currentBranch}
           selectedBranch={selectedBranch}
           onBranchChange={handleBranchChange}
-          onRefresh={handleRefresh}
-          refreshing={loading || refreshing}
           meName={meName}
           recentAuthors={recentAuthors}
           selectedAuthor={selectedAuthor}
@@ -2139,9 +2155,7 @@ export function GitLogTab() {
           onAuthorChange={handleAuthorChange}
           onRemoveRecent={handleRemoveRecent}
           isMobile={isMobile}
-          gitActions={gitActions}
-          gitActionsStale={folderStale}
-          onManageRemotes={() => setManageRemotesOpen(true)}
+          actions={headed ? null : actionsMenu}
         />
         <ScrollArea className="min-h-0 flex-1 px-3 py-3">
           <div className="space-y-4">
@@ -2166,40 +2180,46 @@ export function GitLogTab() {
   }
 
   if (!isGitRepo || notAGitRepo) {
+    // No actions menu here, as there is no filter row: nothing to pull,
+    // fetch or push in a folder that isn't a repository.
     return (
-      <ScrollArea className="h-full px-3 py-3">
-        <div className="flex flex-col items-center justify-center min-h-full gap-1 p-6 text-center">
-          <GitBranch className="size-5 text-muted-foreground/60" aria-hidden />
-          <p className="text-sm font-medium">{t("notAGitRepoTitle")}</p>
-          <p className="text-xs text-muted-foreground">
-            {t("notAGitRepoHint")}
-          </p>
-          {isGitRepo && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="mt-2"
-              onClick={() => {
-                void fetchLog()
-              }}
-            >
-              {t("retry")}
-            </Button>
-          )}
-        </div>
-      </ScrollArea>
+      <AuxTabFrame header={<AuxTabHeader tab="git_log" />}>
+        <ScrollArea className="h-full px-3 py-3">
+          <div className="flex flex-col items-center justify-center min-h-full gap-1 p-6 text-center">
+            <GitBranch
+              className="size-5 text-muted-foreground/60"
+              aria-hidden
+            />
+            <p className="text-sm font-medium">{t("notAGitRepoTitle")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("notAGitRepoHint")}
+            </p>
+            {isGitRepo && (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="mt-2"
+                onClick={() => {
+                  void fetchLog()
+                }}
+              >
+                {t("retry")}
+              </Button>
+            )}
+          </div>
+        </ScrollArea>
+      </AuxTabFrame>
     )
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {header}
       <LogHeader
         branchList={branchList}
         currentBranch={currentBranch}
         selectedBranch={selectedBranch}
         onBranchChange={handleBranchChange}
-        onRefresh={handleRefresh}
-        refreshing={loading || refreshing}
         meName={meName}
         recentAuthors={recentAuthors}
         selectedAuthor={selectedAuthor}
@@ -2207,9 +2227,7 @@ export function GitLogTab() {
         onAuthorChange={handleAuthorChange}
         onRemoveRecent={handleRemoveRecent}
         isMobile={isMobile}
-        gitActions={gitActions}
-        gitActionsStale={folderStale}
-        onManageRemotes={() => setManageRemotesOpen(true)}
+        actions={headed ? null : actionsMenu}
       />
       {error ? (
         <ScrollArea className="min-h-0 flex-1 px-3 py-3">

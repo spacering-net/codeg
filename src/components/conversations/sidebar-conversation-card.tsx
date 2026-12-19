@@ -458,8 +458,10 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     "group relative flex h-[1.9375rem] w-full items-center",
                     "rounded-full text-sidebar-foreground",
                     "transition-colors duration-[120ms]",
+                    // `sidebar-row-selected`: re-skinned on the desktop
+                    // canvas (globals.css), the drawer keeps the tint.
                     isSelected
-                      ? "bg-sidebar-primary/8"
+                      ? "bg-sidebar-primary/8 sidebar-row-selected"
                       : "hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
                   )}
                 >

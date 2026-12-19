@@ -3511,6 +3511,8 @@ export function ConversationDetailPanel() {
   const { activeFolder: folder } = useActiveFolder()
   const conversations = useAppWorkspaceStore((s) => s.conversations)
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
+  // The narrow drawer layout keeps split groups flush (see renderGroupShell).
+  const isMobile = useIsMobile()
   const tabs = useTabStore((s) => s.tabs)
   const tabsFollowFolder = useFolderTabsStore((s) => s.enabled)
   const visibleTabs = useVisibleConversationTabs()
@@ -3893,9 +3895,20 @@ export function ConversationDetailPanel() {
     // layout has no title-bar row above them) — the leftmost/rightmost of that
     // row carry the corner reserves the unsplit strip row normally provides.
     const touchesTop = rect.y <= GROUP_EDGE_EPSILON
-    const touchesLeft = touchesTop && rect.x <= GROUP_EDGE_EPSILON
-    const touchesRight =
-      touchesTop && rect.x + rect.w >= 100 - GROUP_EDGE_EPSILON
+    const atLeft = rect.x <= GROUP_EDGE_EPSILON
+    const atRight = rect.x + rect.w >= 100 - GROUP_EDGE_EPSILON
+    const atBottom = rect.y + rect.h >= 100 - GROUP_EDGE_EPSILON
+    const touchesLeft = touchesTop && atLeft
+    const touchesRight = touchesTop && atRight
+    // Split, each group is its own island (its strip on the canvas above it):
+    // a shell backs off half a gap from every edge it shares with another
+    // group, so two neighbours leave one whole `--island-gap` of canvas
+    // between them — the GroupSplitHandle sits in it. Edges on the container's
+    // own sides already line up with the column, and unsplit nothing backs off.
+    // The narrow drawer layout (a split carried over from a wide window) has
+    // no islands: there the groups stay flush, on the plain shaded strips.
+    const islands = isSplit && !isMobile
+    const halfGap = islands ? "calc(var(--island-gap) / 2)" : undefined
     // The group's SELECTED tab drives its header — each split group keeps the
     // full "tabs + conversation title bar" pairing of the unsplit layout.
     const selTab =
@@ -3919,6 +3932,10 @@ export function ConversationDetailPanel() {
           top: `${rect.y}%`,
           width: `${rect.w}%`,
           height: `${rect.h}%`,
+          paddingLeft: atLeft ? undefined : halfGap,
+          paddingRight: atRight ? undefined : halfGap,
+          paddingTop: touchesTop ? undefined : halfGap,
+          paddingBottom: atBottom ? undefined : halfGap,
           visibility: inScope ? undefined : "hidden",
           pointerEvents: inScope ? undefined : "none",
         }}
@@ -3927,9 +3944,17 @@ export function ConversationDetailPanel() {
             title-bar row is gone entirely), and the TOP-edge strips add the
             corner reserves that row normally carries. The top-right one also
             takes over the unsplit strip's maximize/restore button — the
-            column has one, so only one strip may carry it. */}
+            column has one, so only one strip may carry it. The strip is the
+            canvas; the header and the content below it are the group's
+            island (rounded top on the header, rounded bottom on the content —
+            two slots rather than one wrapper, see the NOTE above). */}
         {isSplit && (
-          <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+          <div
+            className={cn(
+              "flex h-10 shrink-0 items-stretch",
+              !islands && "bg-muted ws-transparent-bg"
+            )}
+          >
             {touchesLeft && <SplitStripCornerReserve side="left" />}
             <TabBar groupId={groupId} maximizeControl={touchesRight} />
             {touchesRight && <SplitStripCornerReserve side="right" />}
@@ -3937,7 +3962,10 @@ export function ConversationDetailPanel() {
         )}
         {isSplit && selTab && (
           <div
-            className="shrink-0"
+            className={cn(
+              "shrink-0",
+              islands && "island-bg overflow-hidden rounded-t-xl"
+            )}
             // Clicking a non-focused group's title bar focuses that group
             // (same gesture as clicking its content) — capture phase so the
             // header's own controls still receive the event afterwards.
@@ -3959,7 +3987,14 @@ export function ConversationDetailPanel() {
             />
           </div>
         )}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className={cn(
+            "relative min-h-0 flex-1 overflow-hidden",
+            islands && "island-bg",
+            islands && (selTab ? "rounded-b-xl" : "rounded-xl")
+          )}
+          data-island={islands ? "" : undefined}
+        >
           <TileScrollContainer canTile={canTileG}>
             <div
               className={cn(
@@ -3978,7 +4013,7 @@ export function ConversationDetailPanel() {
           </TileScrollContainer>
           {/* Drop-target cue while a tab from another group hovers here. */}
           {dragOverGroupId === groupId && (
-            <div className="pointer-events-none absolute inset-0 z-30 bg-primary/5 ring-2 ring-inset ring-primary/30" />
+            <div className="pointer-events-none absolute inset-0 z-30 rounded-[inherit] bg-primary/5 ring-2 ring-inset ring-primary/30" />
           )}
         </div>
       </div>
@@ -4036,6 +4071,7 @@ export function ConversationDetailPanel() {
                     handle={handle}
                     containerRef={groupContainerRef}
                     onResize={resizeGroupSplit}
+                    gap={!isMobile}
                   />
                 ))}
               {/* The selected folder has nothing open: every shell above is

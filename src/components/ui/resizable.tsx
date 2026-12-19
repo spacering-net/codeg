@@ -57,17 +57,48 @@ function ResizablePanel({
 export const RESIZE_HANDLE_CLASS =
   "relative z-20 flex w-px items-center justify-center overflow-visible [--resize-handle-thickness:1px] data-[resize-handle-state=hover]:[--resize-handle-thickness:5px] data-[resize-handle-state=drag]:[--resize-handle-thickness:5px] after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:h-full before:w-[var(--resize-handle-thickness)] before:-translate-x-1/2 before:bg-border before:transition-[width,height,background-color] before:duration-150 before:ease-out data-[resize-handle-state=hover]:before:bg-[var(--resize-handle-hover)] data-[resize-handle-state=drag]:before:bg-[var(--resize-handle-drag)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-1 data-[panel-group-direction=vertical]:h-px data-[panel-group-direction=vertical]:w-full data-[panel-group-direction=vertical]:after:inset-x-0 data-[panel-group-direction=vertical]:after:top-1/2 data-[panel-group-direction=vertical]:after:h-3 data-[panel-group-direction=vertical]:after:w-full data-[panel-group-direction=vertical]:after:-translate-y-1/2 data-[panel-group-direction=vertical]:after:translate-x-0 data-[panel-group-direction=vertical]:before:inset-x-0 data-[panel-group-direction=vertical]:before:inset-y-auto data-[panel-group-direction=vertical]:before:top-1/2 data-[panel-group-direction=vertical]:before:h-[var(--resize-handle-thickness)] data-[panel-group-direction=vertical]:before:w-full data-[panel-group-direction=vertical]:before:-translate-y-1/2 data-[panel-group-direction=vertical]:before:translate-x-0"
 
+/**
+ * The desktop workspace's handle (`variant="gap"`): the gap between two
+ * islands on the canvas, `--island-gap` across, clear at rest. Hovered or
+ * dragged, the whole gap takes a deeper tone of the canvas (`--gap-hover` /
+ * `--gap-drag`, globals.css) — no line of its own, which would sit oddly
+ * between two rounded islands. The grab area reaches a little into both
+ * islands (12px in all), as the gap itself is only 6–10px.
+ */
+const RESIZE_GAP_HANDLE_CLASS =
+  "resize-gap relative z-20 flex shrink-0 items-center justify-center overflow-visible focus-visible:outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 before:pointer-events-none before:absolute before:inset-0 before:rounded-full before:bg-transparent before:transition-colors before:duration-150 before:ease-out data-[resize-handle-state=hover]:before:bg-[var(--gap-hover)] data-[resize-handle-state=drag]:before:bg-[var(--gap-drag)] focus-visible:before:bg-[var(--gap-drag)] data-[panel-group-direction=vertical]:w-full data-[panel-group-direction=vertical]:after:inset-x-0 data-[panel-group-direction=vertical]:after:top-1/2 data-[panel-group-direction=vertical]:after:h-3 data-[panel-group-direction=vertical]:after:w-full data-[panel-group-direction=vertical]:after:-translate-y-1/2 data-[panel-group-direction=vertical]:after:translate-x-0"
+
+/** The gap's size along the group's axis: `--island-gap`, or nothing. */
+const RESIZE_GAP_OPEN_CLASS =
+  "w-[var(--island-gap)] data-[panel-group-direction=vertical]:h-[var(--island-gap)]"
+const RESIZE_GAP_COLLAPSED_CLASS =
+  "pointer-events-none w-0 after:hidden data-[panel-group-direction=vertical]:h-0"
+
 function ResizableHandle({
   withHandle,
+  variant = "line",
+  collapsed = false,
   className,
   ...props
 }: React.ComponentProps<typeof ResizablePrimitive.PanelResizeHandle> & {
   withHandle?: boolean
+  /** `gap`: the desktop workspace's gap between islands (see above). */
+  variant?: "line" | "gap"
+  /** `gap` only: the gap closes to nothing (its panel is collapsed). */
+  collapsed?: boolean
 }) {
   void withHandle
   return (
     <ResizablePrimitive.PanelResizeHandle
-      className={cn(RESIZE_HANDLE_CLASS, className)}
+      className={cn(
+        variant === "gap"
+          ? [
+              RESIZE_GAP_HANDLE_CLASS,
+              collapsed ? RESIZE_GAP_COLLAPSED_CLASS : RESIZE_GAP_OPEN_CLASS,
+            ]
+          : RESIZE_HANDLE_CLASS,
+        className
+      )}
       {...props}
     />
   )

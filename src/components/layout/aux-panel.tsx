@@ -59,6 +59,12 @@ import {
 } from "@/components/extensions/panel-context"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
+import { Island } from "./island"
+import {
+  AuxTabFrame,
+  AuxTabHeader,
+  AuxTabHeadersProvider,
+} from "./aux-panel-tab-header"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
 import { FileTreeTab } from "./aux-panel-file-tree-tab"
 import { GitChangesTab } from "./aux-panel-git-changes-tab"
@@ -470,14 +476,12 @@ export function AuxPanel({
   )
 
   return (
-    // Desktop: background matches the middle workspace (bg-background), not the
-    // darker sidebar shade, so the right column reads as one surface with it.
+    // Desktop: no background of its own — the top strip sits on the
+    // workspace canvas, and the tabs and the rail in one island (`Island`).
     // Mobile (Drawer) is unchanged — keep the sidebar shade.
     <aside
       className={cn(
         "group/aux-panel flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none",
-        // 桌面态背景交给 workspace 的 ws-surface wrapper，让背景图透出（未启用时
-        // wrapper 等价 bg-background，零回归）；移动态是抽屉，保持不透明。
         // 抽屉里的 ws-surface（会话详情吸顶的分组标题等）画抽屉自己的颜色，
         // 否则会在 bg-sidebar 上叠出一条 bg-background 的色带。globals.css 里
         // 的 .ws-surface 不在 layer 里，压得过工具类，所以要 `!`。
@@ -557,32 +561,22 @@ export function AuxPanel({
           </>
         ) : (
           <>
-            {/* Desktop top strip: the selected tab's title where the tabs used
-                to be (they moved to the rail below). It shares this h-10 row
-                with the fixed top-right window-chrome overlay, which floats
-                over the reserved slot at its end; the title and the empty
-                remainder are window-drag regions, the row being the window's
-                top edge.
-                Off-image `bg-muted` matches the conversation/file strips +
-                bottom StatusBar. With a workspace background image on, the
-                composition-family pair `ws-transparent-bg ws-strip-line` makes
-                this top strip go transparent (revealing the real background
-                like the column body / conversation + file tab strips do) and
-                draws a hairline bottom border to separate it from the tab
-                content — both are `[data-workspace-bg="on"]`-gated, so
-                off-image is unchanged. */}
-            <div className="flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3">
-              <h2
-                data-tauri-drag-region
-                className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"
-              >
-                {tabLabel(effectiveTab)}
-              </h2>
+            {/* Desktop top strip: on the canvas, empty but for the window
+                chrome. It shares this h-10 row with the fixed top-right
+                window-chrome overlay, which floats over the reserved slot at
+                its end; the rest is a window-drag region, the row being the
+                window's top edge. The tab's name heads its island below. */}
+            <div className="flex h-10 shrink-0 items-center">
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-              <ChromeReserve width={rightReserve} line={false} />
+              <ChromeReserve width={rightReserve} />
             </div>
-            <div className="flex min-h-0 flex-1">
-              <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
+            {/* One island: the tabs, which head themselves (see
+                `aux-panel-tab-header.tsx`), and the rail down its end edge —
+                they show and hide together. */}
+            <Island className="flex-1 flex-row">
+              <AuxTabHeadersProvider titleOf={tabLabel}>
+                <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
+              </AuxTabHeadersProvider>
               <AuxPanelTabRail
                 tabs={shownTabs}
                 visible={showFolderTabs || showChatTabs}
@@ -592,7 +586,7 @@ export function AuxPanel({
                 disabledTabs={disabledTabs}
                 onReselect={closePanel}
               />
-            </div>
+            </Island>
           </>
         )}
       </Tabs>
@@ -674,15 +668,23 @@ function ExtensionAuxTabContent({
       className="mt-0 flex-1 min-h-0 overflow-hidden"
     >
       {mounted ? (
-        <ExtensionPanelShownProvider shown={shown}>
-          <ExtensionPanelHost
-            panelKey={tab.key}
-            placement="workspace"
-            context={context}
-            launchTarget
-            className="h-full min-h-0"
-          />
-        </ExtensionPanelShownProvider>
+        // On the desktop the island's header names the panel, as it does a
+        // built-in tab; the extension's own content goes under it.
+        <AuxTabFrame
+          header={
+            isExtensionAuxTab(tab.key) ? <AuxTabHeader tab={tab.key} /> : null
+          }
+        >
+          <ExtensionPanelShownProvider shown={shown}>
+            <ExtensionPanelHost
+              panelKey={tab.key}
+              placement="workspace"
+              context={context}
+              launchTarget
+              className="h-full min-h-0"
+            />
+          </ExtensionPanelShownProvider>
+        </AuxTabFrame>
       ) : null}
     </TabsContent>
   )

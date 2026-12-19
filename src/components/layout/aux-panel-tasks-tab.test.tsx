@@ -120,6 +120,7 @@ vi.mock("@/components/shared/folder-select", () => ({
 
 import { TasksPage } from "@/components/tasks/tasks-page"
 import { TasksAuxTab } from "./aux-panel-tasks-tab"
+import { AuxTabHeadersProvider } from "./aux-panel-tab-header"
 
 function task(overrides: Partial<WorkTask>): WorkTask {
   return {
@@ -163,6 +164,23 @@ function mount() {
       <TasksAuxTab />
     </NextIntlClientProvider>
   )
+}
+
+/** The tab as the desktop aux panel shows it: headed by an island header. */
+function mountHeaded() {
+  return render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <AuxTabHeadersProvider titleOf={() => "To-dos"}>
+        <TasksAuxTab />
+      </AuxTabHeadersProvider>
+    </NextIntlClientProvider>
+  )
+}
+
+function islandHeader(): HTMLElement {
+  const header = document.querySelector<HTMLElement>("[data-island-header]")
+  if (!header) throw new Error("no island header rendered")
+  return header
 }
 
 /** The section headers, top to bottom, by their column name. */
@@ -313,6 +331,49 @@ describe("TasksAuxTab", () => {
   it("explains itself when there is no project", () => {
     scene.projectFolderId = null
     mount()
+    expect(
+      screen.getByText(enMessages.Folder.auxPanel.noFolderTitle)
+    ).toBeInTheDocument()
+  })
+
+  it("keeps its actions in its own band outside the desktop panel", () => {
+    mount()
+    expect(document.querySelector("[data-island-header]")).toBeNull()
+    expect(
+      screen.getByRole("button", { name: "New task" }).parentElement
+    ).toContainElement(screen.getByRole("textbox", { name: "Search tasks" }))
+  })
+
+  it("moves its count and actions up into the desktop island's header", async () => {
+    const user = userEvent.setup()
+    mountHeaded()
+    const header = islandHeader()
+    expect(within(header).getByRole("heading", { level: 2 })).toHaveTextContent(
+      "To-dos"
+    )
+    // Every task the list holds, the folded Done section's included.
+    expect(within(header).getByText("4")).toBeInTheDocument()
+    // Placed once: up in the header, not also in the search band.
+    expect(screen.getAllByRole("button", { name: "New task" })).toHaveLength(1)
+    expect(
+      within(header).queryByRole("textbox", { name: "Search tasks" })
+    ).toBeNull()
+    expect(
+      screen.getByRole("textbox", { name: "Search tasks" })
+    ).toBeInTheDocument()
+
+    await user.click(
+      within(header).getByRole("button", { name: "Open full page" })
+    )
+    expect(scene.setRoute).toHaveBeenCalledWith("tasks")
+  })
+
+  it("heads its empty state too", () => {
+    scene.projectFolderId = null
+    mountHeaded()
+    expect(
+      within(islandHeader()).getByRole("heading", { level: 2 })
+    ).toHaveTextContent("To-dos")
     expect(
       screen.getByText(enMessages.Folder.auxPanel.noFolderTitle)
     ).toBeInTheDocument()

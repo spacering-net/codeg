@@ -512,8 +512,10 @@ const FolderHeader = memo(function FolderHeader({
                 "rounded-full",
                 "transition-colors duration-150",
                 isDragging ? "cursor-grabbing" : "cursor-grab",
+                // `sidebar-row-selected`: re-skinned on the desktop canvas
+                // (globals.css), the drawer keeps the tint.
                 scopeSelected
-                  ? "bg-sidebar-primary/8"
+                  ? "bg-sidebar-primary/8 sidebar-row-selected"
                   : !isDragging &&
                       "hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
               )}
@@ -1543,6 +1545,10 @@ export function SidebarConversationList({
   const viewportRef = useRef<HTMLElement | null>(null)
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
   const handleViewportRef = useCallback((element: HTMLElement | null) => {
+    // Names this scroller for the sticky-overlay mask in globals.css (see
+    // `recomputeSticky`); the element belongs to OverlayScrollbars, so it is
+    // marked here rather than through JSX.
+    element?.setAttribute("data-sidebar-list-viewport", "")
     viewportRef.current = element
     setViewportEl(element)
   }, [])
@@ -2265,6 +2271,13 @@ export function SidebarConversationList({
   // stable (passing it to `<Virtualizer onScroll>` must not re-subscribe the
   // listener) and so it never participates in the memoized render path.
   const recomputeSticky = useCallback(() => {
+    // How much of the viewport's top the overlay covers, as `--sticky-cover`
+    // on the viewport. Where the sidebar has no opaque fill to occlude with
+    // (on the desktop canvas over a background image), CSS masks that band of
+    // the viewport so rows don't scroll visibly through the overlay.
+    const setCover = (px: number) => {
+      viewportRef.current?.style.setProperty("--sticky-cover", `${px}px`)
+    }
     const handle = virtualizerRef.current
     const currentRows = rowsRef.current
     const headers = headerFlatIndicesRef.current
@@ -2274,6 +2287,7 @@ export function SidebarConversationList({
       currentRows.length === 0 ||
       headers.length === 0
     ) {
+      setCover(0)
       setStickyFolderId((prev) => (prev === null ? prev : null))
       return
     }
@@ -2284,16 +2298,18 @@ export function SidebarConversationList({
     )
     const activeHeaderIndex = ownerHeaderIndexRef.current[topIndex]
     if (activeHeaderIndex < 0) {
+      setCover(0)
       setStickyFolderId((prev) => (prev === null ? prev : null))
       return
     }
     const nextHeaderIndex = nextHeaderAfter(headers, activeHeaderIndex)
+    const headerHeight = handle.getItemSize(activeHeaderIndex) || 32
     const { visible, translateY } = computeStickyState({
       scrollOffset,
       activeHeaderOffset: handle.getItemOffset(activeHeaderIndex),
       nextHeaderOffset:
         nextHeaderIndex == null ? null : handle.getItemOffset(nextHeaderIndex),
-      headerHeight: handle.getItemSize(activeHeaderIndex) || 32,
+      headerHeight,
     })
     if (overlayRef.current) {
       overlayRef.current.style.transform = `translateY(${translateY}px)`
@@ -2301,6 +2317,7 @@ export function SidebarConversationList({
     const activeRow = currentRows[activeHeaderIndex]
     const nextFolderId =
       visible && activeRow.kind === "folder" ? activeRow.folderId : null
+    setCover(nextFolderId === null ? 0 : Math.max(0, headerHeight + translateY))
     setStickyFolderId((prev) => (prev === nextFolderId ? prev : nextFolderId))
   }, [])
 
@@ -3892,8 +3909,11 @@ export function SidebarConversationList({
                 overlay is the keyboard/AT path to toggle/act on that folder.
                 `grip:false` — reordering is driven from the in-list header,
                 whose geometry the custom drag gesture relies on. `bg-sidebar`
-                is what occludes the rows scrolling beneath it — plain app-theme
-                sidebar, exactly the colour those rows are painted on.
+                is what occludes the rows scrolling beneath it — exactly the
+                colour those rows are painted on (the canvas, on the desktop).
+                Over a background image the sidebar has no opaque colour, so
+                there the viewport masks the band this overlay covers instead
+                (`--sticky-cover`, set in `recomputeSticky`).
               */}
               {stickyFolderId !== null && (
                 <div

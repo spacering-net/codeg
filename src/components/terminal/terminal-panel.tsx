@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { cn } from "@/lib/utils"
 import { TerminalTabBar } from "./terminal-tab-bar"
 import { TerminalView } from "./terminal-view"
 
@@ -17,8 +18,11 @@ const KEYBAR_COLLAPSED_STORAGE_KEY = "codeg:term-keybar"
  *     判据，否则会在断点边界上出现「桌面外壳里冒出移动端键栏」；
  *   · 折叠态持久化到 localStorage，避免多个终端 tab 各自记一份导致切 tab
  *     后展开/折叠不一致。
+ *
+ * `island`：桌面工作区里终端是一座岛，底色由岛给，面板自己不再铺 ws-surface（开背景图时
+ * 会在岛的半透明底色上再叠一层），顶栏按岛标题行的样式画。
  */
-export function TerminalPanel() {
+export function TerminalPanel({ island = false }: { island?: boolean } = {}) {
   const {
     isOpen,
     tabs,
@@ -65,9 +69,10 @@ export function TerminalPanel() {
   return (
     <section
       data-terminal-panel-region="true"
-      className="flex h-full min-h-0 flex-col ws-surface"
+      className={cn("flex h-full min-h-0 flex-col", !island && "ws-surface")}
     >
       <TerminalTabBar
+        island={island}
         showKeybarToggle={isMobile}
         keybarCollapsed={keybarCollapsed}
         onToggleKeybar={toggleKeybar}

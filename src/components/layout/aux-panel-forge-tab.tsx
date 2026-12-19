@@ -9,6 +9,7 @@ import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
 import { saveForgeFolderId, saveForgeTab } from "@/lib/forge-list-prefs"
 import type { ForgeTab } from "@/lib/types"
 import { AuxPanelNoFolderEmpty } from "./aux-panel-no-folder-empty"
+import { AuxTabFrame, AuxTabHeader } from "./aux-panel-tab-header"
 
 /**
  * The aux panel's Issues and Pull requests tabs: the repository panel's own
@@ -48,7 +49,13 @@ export function ForgeAuxTab({
     setRoute("forge")
   }, [folderId, forgeTab, setRoute])
 
-  if (folderId == null) return <AuxPanelNoFolderEmpty />
+  if (folderId == null) {
+    return (
+      <AuxTabFrame header={<AuxTabHeader tab={auxTab} />}>
+        <AuxPanelNoFolderEmpty />
+      </AuxTabFrame>
+    )
+  }
 
   return (
     // Keyed by project: another repository is another list, not a page of

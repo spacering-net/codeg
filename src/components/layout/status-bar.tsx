@@ -48,14 +48,15 @@ export function StatusBar() {
   }
 
   return (
-    <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted ps-2 pe-4 flex items-center justify-between text-xs text-muted-foreground">
+    // On the canvas under the islands: no fill and no top border of its own.
+    <div className="h-8 shrink-0 ps-[calc(0.5rem+var(--island-gap))] pe-4 flex items-center justify-between text-xs text-muted-foreground">
       {/* The branch selector, context-window circle and agent connection status
           moved to the below-composer folder/branch row; the left side now
           carries the SRN account entry (the window's bottom-left corner) —
           one menu for the account and the quick actions — then the
           workspace stats.
 
-          Leading padding is `ps-2`, not the symmetric `px-4` the trailing edge
+          Leading padding is `ps-2` (+ the canvas margin), not the symmetric `px-4` the trailing edge
           keeps (`pe-4`): it drops the SRN entry's glyph — the ring, or the
           avatar once signed in — onto the same vertical rail as the expanded
           sidebar's nav icons (New chat / Search / Automations / To-dos) and
@@ -65,7 +66,9 @@ export function StatusBar() {
           container `px-1.5`) + 0.4375rem (row `pl-[0.4375rem]`) + half of its
           0.875rem icon = 1.25rem; the entry's glyph is centered in a 1.5rem
           (`h-6 w-6`) box, so its axis is 0.75rem in from the box's leading
-          edge — hence 1.25 − 0.75 = 0.5rem here. Matching the EDGES too (not
+          edge — hence 1.25 − 0.75 = 0.5rem here, plus the canvas margin
+          (`--island-gap`) the workspace shell keeps at the window's edge
+          before the sidebar starts. Matching the EDGES too (not
           just the axis) additionally requires the glyph to be the sidebar's
           0.875rem: the ring and the avatar are both `size-3.5`. Measured
           against the built stylesheet, the glyph occupies exactly 13–27px.

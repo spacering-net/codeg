@@ -71,6 +71,10 @@ import {
 } from "@/components/shared/folder-select"
 import { OPEN_FORGE_SETTINGS_EVENT } from "@/components/forge/forge-chrome-actions"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
+import {
+  AuxTabHeader,
+  useAuxTabHeaders,
+} from "@/components/layout/aux-panel-tab-header"
 import { ForgeIssueDetailSheet } from "@/components/forge/forge-issue-detail-sheet"
 import { ForgeMarkdownProvider } from "@/components/forge/forge-markdown"
 import { ForgeCombineDialog } from "@/components/forge/forge-combine-dialog"
@@ -1794,6 +1798,7 @@ export function ForgePage({
     <div className="flex h-full min-h-0 flex-col">
       {embed != null ? (
         <EmbeddedHeader
+          auxTab={tab === "issues" ? "issues" : "pull_requests"}
           remote={remote}
           count={badge(tab)}
           state={stateFilter}
@@ -2354,9 +2359,11 @@ function SelectionBar({
  * with, in the git tabs' round-button language. The repository the list comes
  * from on the left (out to the forge on click), the count under the current
  * filters beside it, and the page-level actions on the right: file an issue,
- * reload, and go to the full panel.
+ * reload, and go to the full panel. In the desktop aux panel the same three
+ * go into the island's header, under the tab's name.
  */
 function EmbeddedHeader({
+  auxTab,
   remote,
   count,
   state,
@@ -2367,6 +2374,8 @@ function EmbeddedHeader({
   onNewIssue,
   onOpenFullPage,
 }: {
+  /** The aux-panel tab the page fills, which names the island's header. */
+  auxTab: "issues" | "pull_requests"
   remote: ForgeRemote | null
   count: number | null | undefined
   state: StateFilter
@@ -2382,25 +2391,30 @@ function EmbeddedHeader({
 }) {
   const t = useTranslations("Forge")
   const tAux = useTranslations("Folder.auxPanel")
-  return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
-      {remote != null ? (
-        <button
-          type="button"
-          className="inline-flex min-w-0 items-center gap-1 rounded-md font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-          title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
-          onClick={() => {
-            void openUrl(repoWebUrl(remote)).catch(() => {
-              // An unopenable remote must not take the panel down with it.
-            })
-          }}
-        >
-          <span className="min-w-0 truncate">{remote.owner_repo}</span>
-          <ExternalLink className="size-3 shrink-0 opacity-60" aria-hidden />
-        </button>
-      ) : null}
-      <TabCount value={count} state={state} pending={pending} />
-      <div className="min-w-0 flex-1" />
+  const headed = useAuxTabHeaders()
+  const repo =
+    remote != null ? (
+      <button
+        type="button"
+        className={cn(
+          "inline-flex min-w-0 items-center gap-1 rounded-md font-mono text-xs text-muted-foreground transition-colors hover:text-foreground",
+          // In the header's context slot, which truncates: the name shortens
+          // rather than the link being cut off.
+          headed && "max-w-full"
+        )}
+        title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
+        onClick={() => {
+          void openUrl(repoWebUrl(remote)).catch(() => {
+            // An unopenable remote must not take the panel down with it.
+          })
+        }}
+      >
+        <span className="min-w-0 truncate">{remote.owner_repo}</span>
+        <ExternalLink className="size-3 shrink-0 opacity-60" aria-hidden />
+      </button>
+    ) : null
+  const actions = (
+    <>
       {onNewIssue != null ? (
         <Button
           type="button"
@@ -2440,6 +2454,28 @@ function EmbeddedHeader({
       >
         <SquareArrowOutUpRight className="size-3.5" aria-hidden />
       </Button>
+    </>
+  )
+  if (headed) {
+    return (
+      <AuxTabHeader
+        tab={auxTab}
+        count={
+          count != null ? (
+            <TabCount value={count} state={state} pending={pending} />
+          ) : undefined
+        }
+        context={repo}
+        actions={actions}
+      />
+    )
+  }
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
+      {repo}
+      <TabCount value={count} state={state} pending={pending} />
+      <div className="min-w-0 flex-1" />
+      {actions}
     </div>
   )
 }
