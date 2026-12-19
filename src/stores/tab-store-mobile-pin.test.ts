@@ -4,7 +4,11 @@ import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "./app-workspace-store"
-import { resetTabStore, useTabStore } from "./tab-store"
+import {
+  __setTabStoreLocalModeForTests,
+  resetTabStore,
+  useTabStore,
+} from "./tab-store"
 import type { FolderDetail } from "@/lib/types"
 
 vi.mock("@/lib/api", () => ({
@@ -57,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   window.matchMedia = originalMatchMedia
+  __setTabStoreLocalModeForTests(false)
 })
 
 describe("opening a conversation without pinning", () => {
@@ -83,5 +88,16 @@ describe("opening a conversation without pinning", () => {
     setViewport(true)
     openUnpinned(1)
     expect(tabs()).toEqual([{ id: 1, pinned: true }])
+  })
+
+  it("pins in the touch UI at any width", () => {
+    setViewport(false)
+    __setTabStoreLocalModeForTests(true)
+    openUnpinned(1)
+    openUnpinned(2)
+    expect(tabs()).toEqual([
+      { id: 1, pinned: true },
+      { id: 2, pinned: true },
+    ])
   })
 })

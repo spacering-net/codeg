@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { useTerminalContext } from "@/contexts/terminal-context"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { TerminalTabBar } from "./terminal-tab-bar"
 import { TerminalView } from "./terminal-view"
@@ -26,7 +27,10 @@ export function TerminalPanel() {
     markTerminalRunning,
     markTerminalStarted,
   } = useTerminalContext()
-  const isMobile = useIsMobile()
+  // The touch UI (`/mobile`) at any width: a tablet types with the on-screen
+  // keyboard too, which has no Esc, Tab or arrows.
+  const mobileUi = useMobileUi()
+  const isMobile = useIsMobile() || mobileUi
 
   const [keybarCollapsed, setKeybarCollapsed] = useState(() => {
     if (typeof window === "undefined") return false

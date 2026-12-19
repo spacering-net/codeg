@@ -23,6 +23,7 @@ import {
   type MobileView,
 } from "./mobile-location"
 import { useMobileNavigator } from "./mobile-navigator"
+import { showTodoTasks } from "./workbench/mobile-tasks-mode"
 
 function isPageRoute(id: WorkbenchRouteId): id is MobilePageRoute {
   return (MOBILE_PAGE_ROUTES as readonly string[]).includes(id)
@@ -111,6 +112,8 @@ export function MobileRouteBridge() {
           return
         }
         if (id === "tasks") {
+          // A task asked for is a to-do task.
+          showTodoTasks()
           switchTab("tasks")
           return
         }

@@ -1770,8 +1770,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // A preview (unpinned) tab is made permanent by a second click; a phone
     // has no such gesture — a tap on a sidebar row opens it and closes the
     // drawer — so there every opened conversation is a pinned tab rather than
-    // one the next open silently replaces.
-    const pin = pinRequested || isMobileViewport()
+    // one the next open silently replaces. The touch UI (`localMode`) has
+    // none at any width: each conversation it opens is a screen of its own,
+    // and one replaced under it would be taken for closed.
+    const pin = localMode || pinRequested || isMobileViewport()
     const folderId = canonicalConversationFolder(
       requestedFolderId,
       conversationId,

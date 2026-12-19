@@ -406,3 +406,29 @@ describe("MobileConversationHost", () => {
     expect(window.location.search).not.toContain("id=6")
   })
 })
+
+describe("MobileConversationHost, a conversation deleted on screen", () => {
+  it("goes back rather than taking the active draft as its stand-in", () => {
+    renderHost()
+    go("?tab=conversations&v=conv&id=7")
+    act(() => {
+      const st = useTabStore.getState()
+      // A draft left open, active once the deleted conversation's tab goes.
+      st.openNewConversationTab(1, "/repo")
+      st.switchTab(tabIdOf(7))
+    })
+    act(() => {
+      useAppWorkspaceStore.getState().applyConversationRemove(7)
+      useTabStore.getState().closeTab(tabIdOf(7), { recordForReopen: false })
+    })
+    expect(window.location.search).toBe("?tab=conversations")
+  })
+
+  it("goes back when another client deletes it and its tab stays", () => {
+    renderHost()
+    go("?tab=conversations&v=conv&id=8")
+    act(() => useAppWorkspaceStore.getState().applyConversationRemove(8))
+    expect(openIds()).toEqual([8])
+    expect(window.location.search).toBe("?tab=conversations")
+  })
+})

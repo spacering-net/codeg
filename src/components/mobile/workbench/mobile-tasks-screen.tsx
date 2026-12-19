@@ -19,16 +19,20 @@ import { useTasksView } from "@/contexts/tasks-view-context"
 import { cn } from "@/lib/utils"
 
 import { useMobileNavigator } from "../mobile-navigator"
+import {
+  MOBILE_TASKS_MODES,
+  SHOW_TODO_EVENT,
+  loadTasksMode,
+  saveTasksMode,
+  type MobileTasksMode,
+} from "./mobile-tasks-mode"
 import { MobileTabHeader } from "../mobile-tab-header"
 import {
   MOBILE_CHROME_BUTTON,
   MOBILE_CHROME_ICON,
 } from "./mobile-workbench-bar"
 
-/** What the tasks tab shows: the to-do tasks, or the repository's pull
- *  requests or issues. */
-export type MobileTasksMode = "todo" | "prs" | "issues"
-const MODES: readonly MobileTasksMode[] = ["todo", "prs", "issues"]
+const MODES = MOBILE_TASKS_MODES
 const MODE_ICONS: Record<
   MobileTasksMode,
   ComponentType<{ className?: string }>
@@ -36,27 +40,6 @@ const MODE_ICONS: Record<
   todo: ListTodo,
   prs: GitPullRequest,
   issues: CircleDot,
-}
-
-const STORAGE_KEY = "codeg:mobile-tasks-mode"
-
-function loadMode(): MobileTasksMode {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    return MODES.includes(raw as MobileTasksMode)
-      ? (raw as MobileTasksMode)
-      : "todo"
-  } catch {
-    return "todo"
-  }
-}
-
-function saveMode(mode: MobileTasksMode): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, mode)
-  } catch {
-    // Not remembered: the tab opens on the to-do tasks next time.
-  }
 }
 
 /**
@@ -77,11 +60,17 @@ export function MobileTasksScreen() {
   useEffect(() => {
     // After mount: the static page has no storage to read.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setMode(loadMode())
+    setMode(loadTasksMode())
+    const onShowTodo = () => setMode("todo")
+    window.addEventListener(SHOW_TODO_EVENT, onShowTodo)
+    return () => window.removeEventListener(SHOW_TODO_EVENT, onShowTodo)
   }, [])
+  // A board's columns are wider than a phone: the list, while the page is on
+  // a phone's screen. The pick is the desktop's too (it is stored), so not
+  // made by a page kept mounted out of sight.
   useEffect(() => {
-    setViewMode("list")
-  }, [setViewMode])
+    if (!hidden) setViewMode("list")
+  }, [hidden, setViewMode])
   // Hidden behind another tab or a screen: the menu goes.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -96,7 +85,7 @@ export function MobileTasksScreen() {
   const pick = (next: MobileTasksMode) => {
     setMenuOpen(false)
     setMode(next)
-    saveMode(next)
+    saveTasksMode(next)
   }
 
   const label = (m: MobileTasksMode) => t(`modes.${m}`)

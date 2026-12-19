@@ -16,7 +16,10 @@ import { leafIds } from "@/lib/tab-group-layout"
 import { subscribeTabQueuedWork, tabHasQueuedWork } from "@/lib/tab-queued-work"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  isConversationDeleted,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore, type TabItem } from "@/stores/tab-store"
 
 import type { MobileView } from "../mobile-location"
@@ -264,12 +267,26 @@ export function MobileConversationHost({
 
   // A conversation on screen whose tab something else closed — its load
   // failed and "new session" put a draft in its place: the screen follows
-  // to that draft, or goes back when there is none.
+  // to that draft, or goes back when there is none. Deleted (from its row in
+  // the list beside it, or by another client), it goes back: the draft that
+  // happens to be active is not its stand-in.
   const convId = view?.v === "conv" ? view.id : null
   const convTabSeen = useRef<string | null>(null)
+  const conversations = useAppWorkspaceStore((s) => s.conversations)
   useEffect(() => {
     if (convId === null || targetKey === null) {
       convTabSeen.current = null
+      return
+    }
+    if (
+      isConversationDeleted(convId) &&
+      leaving.current !== targetKey &&
+      (convTabSeen.current === targetKey ||
+        tabs.some((tab) => tab.conversationId === convId))
+    ) {
+      convTabSeen.current = null
+      leaving.current = targetKey
+      nav.back()
       return
     }
     if (tabs.some((tab) => tab.conversationId === convId)) {
@@ -288,7 +305,7 @@ export function MobileConversationHost({
     const next = draftViewOf(active)
     adopt.current = { key: keyOf(targetOf(next)) as string, tabId: active.id }
     nav.replace(next)
-  }, [tabs, convId, targetKey, nav])
+  }, [tabs, conversations, convId, targetKey, nav])
   useEffect(() => {
     if (leaving.current !== targetKey) leaving.current = null
   }, [targetKey])
