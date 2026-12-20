@@ -215,6 +215,9 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     if (pushPermission() == "prompt") {
       requestPermissionForAlias(NOTIFICATIONS, invoke, "notificationsAnswered")
     } else {
+      // Firebase does not retry a registration that failed (offline at the
+      // app's start): asking again here lets the person's next try work.
+      if (PushState.installationId(activity) == null) registerForPush()
       invoke.resolve(pushStateObject())
     }
   }

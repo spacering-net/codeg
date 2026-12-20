@@ -5,10 +5,11 @@
 // hands each one the computer's record id and conversation (`userInfo`).
 //
 // tao's app delegate has no remote-notification callbacks: the two APNs
-// answers are added to its class when the plugin is made, which is inside
-// `application(_:didFinishLaunchingWithOptions:)`. The notification
-// center's delegate is set then too, so a tap that launched the app is
-// delivered (and kept until the app's Rust listens).
+// answers are added to its class when the plugin is made, while the app
+// launches and before the application has its delegate; the token is asked
+// for once it has (`registerOnceLaunched`). The notification center's
+// delegate is set when the plugin is made too, so a tap that launched the
+// app is delivered (and kept until the app's Rust listens).
 
 import ObjectiveC
 import Tauri
@@ -54,6 +55,25 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     UNUserNotificationCenter.current().delegate = self
     onMain {
       self.addTokenCallbacks()
+      self.registerOnceLaunched()
+    }
+  }
+
+  /// Asks APNs for the device token once tao's app delegate is in place:
+  /// the plugin is made before `UIApplicationMain` sets it, and APNs's
+  /// answer to a request made then never reaches the callbacks.
+  private func registerOnceLaunched() {
+    if UIApplication.shared.delegate != nil {
+      UIApplication.shared.registerForRemoteNotifications()
+      return
+    }
+    var observer: NSObjectProtocol?
+    observer = NotificationCenter.default.addObserver(
+      forName: UIApplication.didFinishLaunchingNotification, object: nil, queue: .main
+    ) { _ in
+      if let observer = observer {
+        NotificationCenter.default.removeObserver(observer)
+      }
       UIApplication.shared.registerForRemoteNotifications()
     }
   }
@@ -169,10 +189,13 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
-    let host = notification.request.content.userInfo["host"] as? String
+    let info = notification.request.content.userInfo
+    let host = info["host"] as? String
+    // A test push is what the person just asked for: shown on any page.
+    let test = (info["test"] as? Bool) == true
     onMain {
       let active = UIApplication.shared.applicationState == .active
-      if active, let host = host, host == self.openHost {
+      if active, !test, let host = host, host == self.openHost {
         completionHandler([])
       } else {
         completionHandler([.banner, .list, .sound])

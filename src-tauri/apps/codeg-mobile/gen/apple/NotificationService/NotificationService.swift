@@ -53,6 +53,10 @@ final class NotificationService: UNNotificationServiceExtension {
     if let conversationId = payload.conversationId {
       info["conversationId"] = NSNumber(value: conversationId)
     }
+    if payload.kind == .test {
+      // Shown even over that computer's page (`Push.swift`, `willPresent`).
+      info["test"] = true
+    }
     content.userInfo = info
     finish(content)
   }

@@ -68,13 +68,11 @@ enum AppKeychain {
       kSecAttrAccount as String: key,
       kSecAttrSynchronizable as String: false,
     ]
-    #if !targetEnvironment(simulator)
-      // A simulator build is signed without the group (and keeps secrets
-      // in its defaults when it has no Keychain): the item stays the app's.
-      if sharedKeys.contains(key) {
-        query[kSecAttrAccessGroup as String] = sharedGroup
-      }
-    #endif
+    // The simulator honours the group too when the build carries it (a
+    // build signed without it falls back to the defaults below).
+    if sharedKeys.contains(key) {
+      query[kSecAttrAccessGroup as String] = sharedGroup
+    }
     return query
   }
 

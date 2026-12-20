@@ -37,8 +37,10 @@ class CodegMessagingService : FirebaseMessagingService() {
     val payload = opened.payload
     // The page of that computer on screen tells of it itself; what waits for
     // the person is shown all the same (a HIGH message that shows nothing
-    // would have Firebase lower the app's priority).
-    if (!payload.urgent && PushState.foreground && PushState.openHost == opened.hostId) return
+    // would have Firebase lower the app's priority), and so is a test push,
+    // which the person just asked for.
+    val always = payload.urgent || payload.kind == "test"
+    if (!always && PushState.foreground && PushState.openHost == opened.hostId) return
     show(opened, message.data["t"])
   }
 
