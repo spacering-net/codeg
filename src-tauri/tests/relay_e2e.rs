@@ -1053,7 +1053,7 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     assert_eq!(health.status, 200);
     assert_eq!(
         health.json(),
-        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})
+        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "nativeContract": 1})
     );
     let devices = host.runtime.list_devices().await.expect("devices");
     assert!(devices[0].online, "the request proved the Device");
@@ -1512,7 +1512,7 @@ async fn the_relay_client_crate_pairs_fetches_opens_events_and_resumes() {
     let health: Value = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(
         health,
-        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})
+        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "nativeContract": 1})
     );
     let (status, page) = client_fetch(&tunnel, "GET", "/hello.txt", None).await;
     assert_eq!(status, 200);
