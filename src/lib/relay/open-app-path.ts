@@ -7,6 +7,7 @@
 // Shell competing for the one Host this browser may serve at a time. There the
 // page replaces the app in the Shell's frame instead.
 
+import { isNativeShell } from "../transport/detect"
 import { isRelayEmbedded } from "./embedded"
 
 /** Where in-place navigation goes; replaceable so tests can watch it (jsdom
@@ -28,11 +29,13 @@ export function isAppPath(path: string): boolean {
 
 /**
  * Whether app pages open in this frame rather than in a tab of their own:
- * inside the relay Shell. Callers that must reserve a window before an await
- * (popup blockers) ask this first, since there is then nothing to reserve.
+ * inside the relay Shell, and inside the Codeg mobile app (one WebView: a
+ * new window opens nothing on iOS, and replaces the page on Android).
+ * Callers that must reserve a window before an await (popup blockers) ask
+ * this first, since there is then nothing to reserve.
  */
 export function opensAppPagesInPlace(): boolean {
-  return isRelayEmbedded()
+  return isRelayEmbedded() || isNativeShell()
 }
 
 /**

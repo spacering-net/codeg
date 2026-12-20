@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "Couldn't save the file: {message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "Sessions",

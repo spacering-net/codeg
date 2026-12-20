@@ -1,8 +1,9 @@
 //! The proxy end to end: a WebView stand-in (reqwest, tokio-tungstenite)
 //! talking to a listener that forwards to a fake computer (axum).
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap as AxumHeaders;
@@ -18,15 +19,104 @@ const TOKEN: &str = "cdt_phone";
 const HOST_ID: &str = "0123456789abcdef";
 const LAUNCHER: &str = "tauri://localhost/";
 
-#[derive(Default)]
+/// Everything an app can offer.
+const ALL_FEATURES: &[&str] = &[
+    "open-external",
+    "share-file",
+    "save-file",
+    "haptics",
+    "theme",
+    "insets",
+];
+
+/// A file the app was handed, as it was when the app got it.
+#[derive(Debug)]
+struct Handed {
+    action: FileAction,
+    file: SharedFile,
+    bytes: Vec<u8>,
+}
+
 struct Hooks {
+    features: Vec<&'static str>,
+    share_dir: tempfile::TempDir,
     switcher: AtomicUsize,
+    opened: Mutex<Vec<String>>,
+    handed: Mutex<Vec<Handed>>,
+    haptics: Mutex<Vec<Haptic>>,
+    themes: Mutex<Vec<bool>>,
+    /// Closes the sheet for a file named `held.txt`, which stays open until.
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl Hooks {
+    fn new(features: &[&'static str]) -> Self {
+        Self {
+            features: features.to_vec(),
+            share_dir: tempfile::tempdir().unwrap(),
+            switcher: AtomicUsize::new(0),
+            opened: Mutex::default(),
+            handed: Mutex::default(),
+            haptics: Mutex::default(),
+            themes: Mutex::default(),
+            release: Arc::default(),
+        }
+    }
 }
 
 impl NativeHooks for Hooks {
     fn open_switcher(&self, host_id: &str) {
         assert_eq!(host_id, HOST_ID);
         self.switcher.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn features(&self) -> Vec<&'static str> {
+        self.features.clone()
+    }
+
+    fn open_external(&self, url: &Url) {
+        lock(&self.opened).push(url.to_string());
+    }
+
+    fn share_dir(&self) -> Option<PathBuf> {
+        Some(self.share_dir.path().join("share"))
+    }
+
+    fn share_file(&self, action: FileAction, file: SharedFile) -> HookFuture<Result<bool, String>> {
+        let bytes = std::fs::read(&file.path).unwrap();
+        // As if the person dismissed the save dialog for a file named so.
+        let done = file.name != "dismissed.txt";
+        let held = (file.name == "held.txt").then(|| self.release.clone());
+        lock(&self.handed).push(Handed {
+            action,
+            file,
+            bytes,
+        });
+        Box::pin(async move {
+            if let Some(release) = held {
+                release.notified().await;
+            }
+            Ok(done)
+        })
+    }
+
+    fn haptic(&self, kind: Haptic) {
+        lock(&self.haptics).push(kind);
+    }
+
+    fn set_theme(&self, dark: bool) {
+        lock(&self.themes).push(dark);
+    }
+
+    fn insets(&self) -> HookFuture<Option<Insets>> {
+        Box::pin(async {
+            Some(Insets {
+                top: 24.0,
+                right: 0.0,
+                bottom: 16.5,
+                left: 0.0,
+            })
+        })
     }
 }
 
@@ -131,8 +221,12 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
+    setup_with(ALL_FEATURES).await
+}
+
+async fn setup_with(features: &[&'static str]) -> Setup {
     let computer = computer().await;
-    let hooks = Arc::new(Hooks::default());
+    let hooks = Arc::new(Hooks::new(features));
     let proxy = Proxy::new(
         AppInfo {
             version: "2.0.0".into(),
@@ -439,6 +533,466 @@ async fn answers_the_apps_own_paths() {
         .await
         .unwrap();
     assert_eq!(res.status(), 404);
+}
+
+impl Setup {
+    /// A POST of the page to one of the app's own paths.
+    async fn native_post(
+        &self,
+        session: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        self.same_origin(self.client.post(self.url(path)), session)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn lists_what_the_app_offers() {
+    let info = |s: Setup| async move {
+        let session = s.enter().await;
+        let info: serde_json::Value = s
+            .same_origin(s.client.get(s.url("/__codeg_native/v1/info")), &session)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        info["features"].clone()
+    };
+    let mut all = FEATURES.to_vec();
+    all.extend(ALL_FEATURES);
+    assert_eq!(info(setup().await).await, serde_json::json!(all));
+    assert_eq!(info(setup_with(&[]).await).await, serde_json::json!(FEATURES));
+}
+
+#[tokio::test]
+async fn a_capability_not_offered_is_not_there() {
+    let s = setup_with(&[]).await;
+    let session = s.enter().await;
+    for (path, body) in [
+        ("/__codeg_native/v1/open-external", serde_json::json!({ "url": "https://a.b/" })),
+        ("/__codeg_native/v1/haptic", serde_json::json!({ "kind": "light" })),
+        ("/__codeg_native/v1/theme", serde_json::json!({ "dark": true })),
+        ("/__codeg_native/v1/share?name=a.txt", serde_json::json!({})),
+        ("/__codeg_native/v1/save?name=a.txt", serde_json::json!({})),
+    ] {
+        assert_eq!(s.native_post(&session, path, body).await.status(), 404, "{path}");
+    }
+    let res = s
+        .same_origin(s.client.get(s.url("/__codeg_native/v1/insets")), &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+    assert!(lock(&s.hooks.opened).is_empty());
+    assert!(lock(&s.hooks.haptics).is_empty());
+}
+
+#[tokio::test]
+async fn opens_web_and_mail_addresses_outside_the_app() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let open = "/__codeg_native/v1/open-external";
+    for url in ["https://github.com/x?y=1", "mailto:a@b.c"] {
+        let res = s.native_post(&session, open, serde_json::json!({ "url": url })).await;
+        assert_eq!(res.status(), 204, "{url}");
+    }
+    for url in ["javascript:alert(1)", "file:///etc/hosts", "tauri://localhost/"] {
+        let res = s.native_post(&session, open, serde_json::json!({ "url": url })).await;
+        assert_eq!(res.status(), 400, "{url}");
+    }
+    let res = s.native_post(&session, open, serde_json::json!({ "href": "x" })).await;
+    assert_eq!(res.status(), 400);
+    // Another computer's page.
+    let res = s
+        .client
+        .post(s.url(open))
+        .header("cookie", &session)
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", guard::own_origin(s.port + 1))
+        .json(&serde_json::json!({ "url": "https://evil.example/" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    // No session.
+    let res = s
+        .client
+        .post(s.url(open))
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", guard::own_origin(s.port))
+        .json(&serde_json::json!({ "url": "https://evil.example/" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    assert_eq!(
+        *lock(&s.hooks.opened),
+        ["https://github.com/x?y=1", "mailto:a@b.c"]
+    );
+}
+
+#[tokio::test]
+async fn hands_a_file_to_the_system_sheet() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let chunks = futures_util::stream::iter(
+        bytes
+            .chunks(16 * 1024)
+            .map(|c| Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(c)))
+            .collect::<Vec<_>>(),
+    );
+    let res = s
+        .same_origin(
+            s.client
+                .post(s.url("/__codeg_native/v1/share?name=..%2F..%2Fchart%201.png&type=image%2Fpng%3Bx%3Dy")),
+            &session,
+        )
+        .body(reqwest::Body::wrap_stream(chunks))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({ "done": true })
+    );
+    let handed = lock(&s.hooks.handed);
+    assert_eq!(handed.len(), 1);
+    assert_eq!(handed[0].action, FileAction::Share);
+    assert_eq!(handed[0].file.name, "chart 1.png");
+    assert_eq!(handed[0].file.mime, "image/png");
+    assert!(handed[0].file.path.starts_with(s.hooks.share_dir.path().join("share")));
+    assert!(handed[0].file.path.ends_with("chart 1.png"));
+    assert_eq!(handed[0].bytes, bytes);
+    // Kept for the app it went to.
+    assert!(handed[0].file.path.exists());
+}
+
+#[tokio::test]
+async fn a_saved_or_dismissed_file_is_not_kept() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let res = s
+        .same_origin(
+            s.client.post(s.url("/__codeg_native/v1/save?name=dismissed.txt&type=text%2Fplain")),
+            &session,
+        )
+        .body("hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({ "done": false })
+    );
+    let handed = lock(&s.hooks.handed);
+    assert_eq!(handed[0].action, FileAction::Save);
+    assert_eq!(handed[0].bytes, b"hello");
+    assert!(!handed[0].file.path.exists());
+}
+
+#[tokio::test]
+async fn one_file_is_saved_at_a_time() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let post = |action: &str, name: &str| {
+        s.same_origin(
+            s.client.post(s.url(&format!(
+                "/__codeg_native/v1/{action}?name={name}&type=text%2Fplain"
+            ))),
+            &session,
+        )
+        .body(name.to_string())
+        .send()
+    };
+    let first = tokio::spawn(post("save", "held.txt"));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock(&s.hooks.handed).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Its dialog is open: another save is refused, a share goes ahead.
+    let busy = post("save", "second.txt").await.unwrap();
+    assert_eq!(busy.status(), 409);
+    assert_eq!(
+        busy.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({ "error": "another file is being saved" })
+    );
+    let shared = post("share", "shared.txt").await.unwrap();
+    assert_eq!(shared.status(), 200);
+    s.hooks.release.notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(
+        first.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({ "done": true })
+    );
+    // Closed: the next one is saved.
+    let next = post("save", "third.txt").await.unwrap();
+    assert_eq!(next.status(), 200);
+    let names: Vec<String> = lock(&s.hooks.handed)
+        .iter()
+        .map(|handed| handed.file.name.clone())
+        .collect();
+    assert_eq!(names, ["held.txt", "shared.txt", "third.txt"]);
+}
+
+#[tokio::test]
+async fn a_save_left_open_keeps_its_file() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let post = |action: &str, name: &str| {
+        s.same_origin(
+            s.client.post(s.url(&format!(
+                "/__codeg_native/v1/{action}?name={name}&type=text%2Fplain"
+            ))),
+            &session,
+        )
+        .body(name.to_string())
+        .send()
+    };
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let age = |path: &std::path::Path| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    };
+    // A file shared earlier, and the one of a save dialog left open.
+    assert_eq!(post("share", "earlier.txt").await.unwrap().status(), 200);
+    let first = tokio::spawn(post("save", "held.txt"));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock(&s.hooks.handed).len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (earlier, held) = {
+        let handed = lock(&s.hooks.handed);
+        (handed[0].file.path.clone(), handed[1].file.path.clone())
+    };
+    // Both an hour old when the app comes back: only the open one stays.
+    age(&earlier);
+    age(&held);
+    assert!(s.proxy.revive().await.is_empty());
+    assert!(!earlier.exists());
+    assert!(held.exists());
+    s.hooks.release.notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.status(), 200);
+    // Closed and saved: gone, and no longer kept.
+    assert!(!held.exists());
+    assert!(lock(&s.proxy.inner.open_files).is_empty());
+}
+
+#[tokio::test]
+async fn refuses_a_file_larger_than_the_app_takes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = setup().await;
+    let session = s.enter().await;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
+    let request = format!(
+        "POST /__codeg_native/v1/share?name=big.bin HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncookie: {session}\r\nsec-fetch-site: same-origin\r\norigin: http://127.0.0.1:{port}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        super::share::MAX_SHARE_BYTES + 1,
+        port = s.port,
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = [0u8; 12];
+    stream.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 413");
+    assert!(lock(&s.hooks.handed).is_empty());
+}
+
+#[tokio::test]
+async fn plays_haptics_and_follows_the_theme() {
+    let s = setup().await;
+    let session = s.enter().await;
+    for kind in ["light", "success", "warning"] {
+        let res = s
+            .native_post(&session, "/__codeg_native/v1/haptic", serde_json::json!({ "kind": kind }))
+            .await;
+        assert_eq!(res.status(), 204);
+    }
+    let res = s
+        .native_post(&session, "/__codeg_native/v1/haptic", serde_json::json!({ "kind": "heavy" }))
+        .await;
+    assert_eq!(res.status(), 400);
+    assert_eq!(
+        *lock(&s.hooks.haptics),
+        [Haptic::Light, Haptic::Success, Haptic::Warning]
+    );
+    for dark in [true, false] {
+        let res = s
+            .native_post(&session, "/__codeg_native/v1/theme", serde_json::json!({ "dark": dark }))
+            .await;
+        assert_eq!(res.status(), 204);
+    }
+    assert_eq!(*lock(&s.hooks.themes), [true, false]);
+    let insets: serde_json::Value = s
+        .same_origin(s.client.get(s.url("/__codeg_native/v1/insets")), &session)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        insets,
+        serde_json::json!({ "top": 24.0, "right": 0.0, "bottom": 16.5, "left": 0.0 })
+    );
+}
+
+/// Reads the event stream until `wanted` shows up (or fails after a while).
+async fn read_until(
+    body: &mut (impl futures_util::Stream<Item = reqwest::Result<bytes::Bytes>> + Unpin),
+    seen: &mut String,
+    wanted: &str,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !seen.contains(wanted) {
+            let chunk = body.next().await.unwrap().unwrap();
+            seen.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {wanted:?} in {seen:?}"));
+}
+
+#[tokio::test]
+async fn tells_the_page_what_happens_to_the_app() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let res = s
+        .same_origin(s.client.get(s.url("/__codeg_native/v1/events")), &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers().get("content-type").unwrap(), "text/event-stream");
+    let mut body = res.bytes_stream();
+    let mut seen = String::new();
+    // Opens with the latest id, so that it reconnects with one.
+    read_until(&mut body, &mut seen, "id: 0
+
+").await;
+    s.proxy.notify(NativeEvent::TunnelReady {
+        host_id: "another".into(),
+    });
+    s.proxy.notify(NativeEvent::Resumed);
+    s.proxy.notify(NativeEvent::TunnelReady {
+        host_id: HOST_ID.into(),
+    });
+    read_until(&mut body, &mut seen, "event: tunnel-ready
+").await;
+    assert!(seen.contains("id: 2
+event: resumed
+data: {}
+
+"), "{seen}");
+    assert!(seen.contains("id: 3
+event: tunnel-ready
+"), "{seen}");
+    // Another computer's tunnel is not this page's news.
+    assert!(!seen.contains("id: 1
+"), "{seen}");
+}
+
+#[tokio::test]
+async fn a_stream_opened_again_catches_up() {
+    let s = setup().await;
+    let session = s.enter().await;
+    s.proxy.notify(NativeEvent::Resumed);
+    s.proxy.notify(NativeEvent::Resumed);
+    let res = s
+        .same_origin(s.client.get(s.url("/__codeg_native/v1/events")), &session)
+        .header("last-event-id", "1")
+        .send()
+        .await
+        .unwrap();
+    let mut body = res.bytes_stream();
+    let mut seen = String::new();
+    read_until(&mut body, &mut seen, "id: 2
+event: resumed
+").await;
+    assert!(!seen.contains("id: 1
+event"), "{seen}");
+}
+
+#[tokio::test]
+async fn the_event_stream_is_this_pages_only() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let res = s
+        .client
+        .get(s.url("/__codeg_native/v1/events"))
+        .header("cookie", &session)
+        .header("sec-fetch-site", "same-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+}
+
+#[tokio::test]
+async fn clears_a_removed_computers_storage_once() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let page = s.proxy.forget_page(HOST_ID).unwrap();
+    assert!(page.url.starts_with(&s.url("/__codeg_native/forget?k=")));
+    let res = s
+        .client
+        .get(&page.url)
+        .header(
+            "cookie",
+            format!("{session}; codeg_h{HOST_ID}_sid=1; codeg_hffffffffffffffff_sid=2; lang=en"),
+        )
+        .header("sec-fetch-site", "none")
+        .header("sec-fetch-mode", "navigate")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let expired: Vec<String> = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        expired,
+        [
+            format!("codeg_h{HOST_ID}_sid="),
+            format!("{}=", guard::session_cookie_name(s.port)),
+        ]
+    );
+    let body = res.text().await.unwrap();
+    assert!(body.contains("localStorage.clear()"), "{body}");
+    assert!(body.contains(&format!("location.replace(\"{LAUNCHER}?from={HOST_ID}\")")), "{body}");
+    // The app hears that the page went out.
+    tokio::time::timeout(std::time::Duration::from_secs(5), page.served)
+        .await
+        .unwrap()
+        .unwrap();
+    // A code works once: then it is only the way back to the launcher.
+    let again = s.client.get(&page.url).send().await.unwrap();
+    assert!(again.headers().get("set-cookie").is_none());
+    assert!(!again.text().await.unwrap().contains("localStorage"));
+    // Without a code, nothing is cleared.
+    let none = s.client.get(s.url("/__codeg_native/forget")).send().await.unwrap();
+    assert!(!none.text().await.unwrap().contains("localStorage"));
 }
 
 #[tokio::test]

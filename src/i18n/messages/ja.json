@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "ファイルを保存できませんでした：{message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "セッション",

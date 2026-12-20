@@ -5,7 +5,7 @@ import { useEffect } from "react"
 /**
  * Keeps `--kb-inset` on the document root at the on-screen keyboard's height,
  * in CSS pixels, so a screen's bottom edge can stay above it
- * (`pb-[max(env(safe-area-inset-bottom),var(--kb-inset))]`) — a CSS variable,
+ * (`pb-[max(var(--safe-bottom),var(--kb-inset))]`) — a CSS variable,
  * not React state, so typing never re-renders anything (plan §4).
  *
  * A native wrapper's own figure wins when it reports one

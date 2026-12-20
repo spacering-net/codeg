@@ -1,0 +1,6 @@
+# Copied in by `tauri-plugin`'s build script, and the native builds' own.
+/.tauri
+/android/.tauri
+/android/build
+/ios/.build
+/ios/.swiftpm

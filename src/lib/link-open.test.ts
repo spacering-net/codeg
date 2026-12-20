@@ -4,12 +4,15 @@ const mocks = vi.hoisted(() => ({
   desktop: false,
   remote: null as number | null,
   openUrl: vi.fn(() => Promise.resolve()),
+  // Whether the Codeg mobile app took the address.
+  native: vi.fn<(url: string) => boolean>(() => false),
 }))
 vi.mock("@/lib/transport", () => ({
   isDesktop: () => mocks.desktop,
   getActiveRemoteConnectionId: () => mocks.remote,
 }))
 vi.mock("@/lib/platform", () => ({ openUrl: mocks.openUrl }))
+vi.mock("@/lib/native-shell", () => ({ openExternalNatively: mocks.native }))
 
 import { openInSystemBrowser, openWithOsHandler } from "./link-open"
 
@@ -18,6 +21,7 @@ describe("link-open", () => {
     mocks.desktop = false
     mocks.remote = null
     mocks.openUrl.mockClear()
+    mocks.native.mockClear()
     vi.spyOn(window, "open").mockReturnValue(null)
   })
   afterEach(() => vi.restoreAllMocks())
@@ -54,5 +58,21 @@ describe("link-open", () => {
     mocks.remote = null
     await openWithOsHandler("tel:+2")
     expect(mocks.openUrl).toHaveBeenCalledWith("tel:+2")
+  })
+
+  it("inside the mobile app: the app opens it, no window and no anchor", async () => {
+    mocks.native.mockReturnValue(true)
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {})
+    await openInSystemBrowser("https://example.com/")
+    await openWithOsHandler("mailto:a@b.c")
+    expect(mocks.native.mock.calls).toEqual([
+      ["https://example.com/"],
+      ["mailto:a@b.c"],
+    ])
+    expect(window.open).not.toHaveBeenCalled()
+    expect(click).not.toHaveBeenCalled()
+    mocks.native.mockReturnValue(false)
   })
 })

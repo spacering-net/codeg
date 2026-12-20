@@ -2,8 +2,7 @@
  * The app's launcher page (`launcher.js`, loaded as a module by the
  * launcher's `index.html`), shown in the language of the phone.
  */
-import { onBackButtonPress } from "@tauri-apps/api/app"
-import type { PluginListener } from "@tauri-apps/api/core"
+import { addPluginListener, type PluginListener } from "@tauri-apps/api/core"
 
 import { browserLanguages, pickLocale } from "../i18n/index.ts"
 import { applyLocale, nativeTranslator } from "./i18n.ts"
@@ -12,12 +11,14 @@ import { Launcher } from "./launcher.ts"
 
 /**
  * Android's back button, while the camera is up: `onBack` instead of the
- * WebView going back (a listener replaces Tauri's default). iOS has none.
+ * app's own handling (which, on the launcher, sends the app to the
+ * background). The app's plugin (`plugins/codeg-native`) hands the key to
+ * its `back` listener while there is one. iOS has no back button.
  */
 function holdBack(onBack: () => void): () => void {
   let released = false
   let listener: PluginListener | null = null
-  onBackButtonPress(() => onBack()).then(
+  addPluginListener("codeg-native", "back", () => onBack()).then(
     (registered) => {
       if (released) void registered.unregister()
       else listener = registered

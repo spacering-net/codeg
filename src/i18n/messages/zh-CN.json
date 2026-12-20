@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "无法保存文件：{message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "会话",

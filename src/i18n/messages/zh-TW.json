@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "無法儲存檔案：{message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "工作階段",

@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "تعذّر حفظ الملف: {message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "الجلسات",

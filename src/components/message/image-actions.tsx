@@ -16,8 +16,25 @@ import {
   copyImageToClipboard,
 } from "@/lib/copy-image"
 import { downloadImage } from "@/lib/image-download"
+import { nativeFeatureNow, shareFileNatively } from "@/lib/native-shell"
 import { toErrorMessage } from "@/lib/app-error"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
+
+/**
+ * Inside the Codeg mobile app, an image its WebView will not put on the
+ * clipboard goes to the phone's share sheet instead, which can copy it.
+ * Whether it went.
+ */
+async function shareImageInstead(image: UserImageDisplay): Promise<boolean> {
+  if (!nativeFeatureNow("share-file")) return false
+  try {
+    const bytes = Uint8Array.from(atob(image.data), (c) => c.charCodeAt(0))
+    const blob = new Blob([bytes as BlobPart], { type: image.mime_type })
+    return (await shareFileNatively(blob, image.name)) !== null
+  } catch {
+    return false
+  }
+}
 
 /**
  * The copy/download pair behind every transcript image, shared by the
@@ -44,6 +61,7 @@ export function useImageActions(): {
         })
         toast.success(t("copiedImage"))
       } catch (err) {
+        if (await shareImageInstead(image)) return
         // Our own "can't be done here" carries an English developer string;
         // anything else is a browser error worth showing verbatim.
         toast.error(
@@ -71,7 +89,11 @@ export function useImageActions(): {
     [t]
   )
 
-  return { canCopy: canCopyImageToClipboard(), copy, download }
+  return {
+    canCopy: canCopyImageToClipboard() || nativeFeatureNow("share-file"),
+    copy,
+    download,
+  }
 }
 
 /**

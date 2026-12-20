@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "파일을 저장하지 못했습니다: {message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "세션",

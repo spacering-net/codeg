@@ -14,17 +14,23 @@
 //! The listeners outlive the page: the app starts one for every computer it
 //! knows, and [`Proxy::revive`] rebinds any the system took away while the
 //! app was in the background (iOS reclaims listening sockets of suspended
-//! apps).
+//! apps). What happens to the app meanwhile reaches the page as events
+//! ([`Proxy::notify`], `GET /__codeg_native/v1/events`).
 
 mod cache;
 pub mod cookies;
+mod events;
 mod forward;
 pub mod guard;
 mod native;
+mod share;
 mod tunnel;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -34,9 +40,12 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use url::Url;
 
 pub use cache::StaticCache;
+pub use events::NativeEvent;
+pub use native::FEATURES;
 
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// Unsync: a relay tunnel's response body is a `Send` stream only.
@@ -59,10 +68,95 @@ pub struct AppInfo {
     pub launcher_url: String,
 }
 
-/// What the page can ask of the app beyond answering a request.
+/// What a hook answers later (the system's share sheet waits for the
+/// person).
+pub type HookFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// A file the page handed the app (`share-file`, `save-file`), written to
+/// the app's own cache first ([`NativeHooks::share_dir`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedFile {
+    pub path: PathBuf,
+    /// A plain file name (no directories), the last part of `path`.
+    pub name: String,
+    /// A plain `type/subtype`, without parameters.
+    pub mime: String,
+}
+
+/// What the person does with a [`SharedFile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAction {
+    /// The system's share sheet (on iOS it offers "Save to Files" too).
+    Share,
+    /// The system's dialog for saving a document.
+    Save,
+}
+
+/// A tap the phone plays (`haptics`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Haptic {
+    /// Something the person did took effect (a message sent).
+    Light,
+    /// Something finished (the agent's turn).
+    Success,
+    /// Something waits for the person (a permission, a question).
+    Warning,
+}
+
+/// The parts of the page the system's bars and cutouts cover, in CSS
+/// pixels (`insets`, for a WebView that gives no `env(safe-area-inset-*)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Insets {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+/// What the page can ask of the app beyond answering a request. Only
+/// [`Self::open_switcher`] is always there; the others are offered to the
+/// page by name ([`Self::features`]) and answered only when offered.
 pub trait NativeHooks: Send + Sync + 'static {
     /// The page asked to switch computers: show the launcher's switcher.
     fn open_switcher(&self, host_id: &str);
+
+    /// The capabilities of this build of the app on top of the proxy's own
+    /// ([`FEATURES`]): `open-external`, `share-file`, `save-file`,
+    /// `haptics`, `theme`, `insets`.
+    fn features(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// Opens `url` (`http`, `https` or `mailto`) outside the app: the
+    /// system's browser or mail app.
+    fn open_external(&self, _url: &Url) {}
+
+    /// Where the files the page shares are written, one directory of their
+    /// own each. The app may empty it whenever no share is on screen.
+    fn share_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Shows the system's share sheet or save dialog for `file`. `Ok(true)`
+    /// when the person went through with it, `Ok(false)` when they
+    /// dismissed it.
+    fn share_file(
+        &self,
+        _action: FileAction,
+        _file: SharedFile,
+    ) -> HookFuture<Result<bool, String>> {
+        Box::pin(async { Err("this app cannot share files".to_string()) })
+    }
+
+    fn haptic(&self, _kind: Haptic) {}
+
+    /// The page's theme: the system's bars follow it.
+    fn set_theme(&self, _dark: bool) {}
+
+    /// What the system's bars cover now, if the app can tell.
+    fn insets(&self) -> HookFuture<Option<Insets>> {
+        Box::pin(async { None })
+    }
 }
 
 /// Where a listener's requests go.
@@ -153,6 +247,22 @@ struct EnterCode {
     expires: Instant,
 }
 
+/// A one-time address of the page that clears a removed computer's page
+/// storage ([`Proxy::forget_page`]).
+struct ForgetCode {
+    host_id: String,
+    expires: Instant,
+    served: oneshot::Sender<()>,
+}
+
+/// The address of the page that clears what a computer's pages kept in the
+/// WebView, and word of when the WebView got it (the listener is no longer
+/// needed then).
+pub struct ForgetPage {
+    pub url: String,
+    pub served: oneshot::Receiver<()>,
+}
+
 struct Inner {
     app: AppInfo,
     hooks: Arc<dyn NativeHooks>,
@@ -160,6 +270,17 @@ struct Inner {
     cache: StaticCache,
     listeners: Mutex<HashMap<String, ListenerHandle>>,
     enter_codes: Mutex<HashMap<String, EnterCode>>,
+    forget_codes: Mutex<HashMap<String, ForgetCode>>,
+    events: events::Hub,
+    /// Held while a file the page hands over is written: one at a time, so
+    /// the room each takes in the app's cache is counted right.
+    receiving: tokio::sync::Mutex<()>,
+    /// Held while a save dialog is open: one at a time (the system shows
+    /// one, and answers it without saying for which file).
+    saving: tokio::sync::Mutex<()>,
+    /// The directories of the files handed to a sheet or dialog still open:
+    /// kept whatever their age, as the system may read them only at the end.
+    open_files: Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -192,8 +313,20 @@ impl Proxy {
                 cache,
                 listeners: Mutex::new(HashMap::new()),
                 enter_codes: Mutex::new(HashMap::new()),
+                forget_codes: Mutex::new(HashMap::new()),
+                events: events::Hub::default(),
+                receiving: tokio::sync::Mutex::new(()),
+                saving: tokio::sync::Mutex::new(()),
+                open_files: Mutex::new(HashSet::new()),
             }),
         }
+    }
+
+    /// Tells the pages (`GET /__codeg_native/v1/events`) what happened to
+    /// the app. A page that reconnects its event stream shortly after still
+    /// gets it.
+    pub fn notify(&self, event: NativeEvent) {
+        self.inner.events.send(event);
     }
 
     pub fn app(&self) -> &AppInfo {
@@ -279,6 +412,7 @@ impl Proxy {
             handle.task.abort();
         }
         lock(&self.inner.enter_codes).retain(|_, code| code.host_id != host_id);
+        lock(&self.inner.forget_codes).retain(|_, code| code.host_id != host_id);
     }
 
     pub fn port_of(&self, host_id: &str) -> Option<u16> {
@@ -321,11 +455,19 @@ impl Proxy {
         ))
     }
 
+    /// The directories of the files a sheet or dialog still has open.
+    fn open_files(&self) -> Vec<PathBuf> {
+        lock(&self.inner.open_files).iter().cloned().collect()
+    }
+
     /// Rebinds every listener that stopped or no longer takes connections,
     /// on the same port and with the same session cookie. Run when the app
     /// returns to the foreground. Returns the computers whose port could
-    /// not be bound again.
+    /// not be bound again. Also deletes the files shared long ago.
     pub async fn revive(&self) -> Vec<(String, std::io::Error)> {
+        if let Some(dir) = self.inner.hooks.share_dir() {
+            share::sweep(&dir, &self.open_files()).await;
+        }
         let snapshot: Vec<(String, Arc<ListenerShared>, bool)> = lock(&self.inner.listeners)
             .iter()
             .map(|(id, h)| (id.clone(), h.shared.clone(), h.task.is_finished()))
@@ -378,6 +520,40 @@ impl Proxy {
             }
         }
         failed
+    }
+
+    /// A one-time address that, opened in the WebView, clears what the
+    /// computer's pages kept there (local and session storage, IndexedDB,
+    /// Cache Storage, its cookies) and goes back to the launcher. For a
+    /// computer being removed: another computer may get its port, and with
+    /// it its origin, later. `None` when the computer has no listener.
+    pub fn forget_page(&self, host_id: &str) -> Option<ForgetPage> {
+        let port = self.port_of(host_id)?;
+        let code = random_hex(16);
+        let (served, rx) = oneshot::channel();
+        let now = Instant::now();
+        {
+            let mut codes = lock(&self.inner.forget_codes);
+            codes.retain(|_, c| c.expires > now);
+            codes.insert(
+                code.clone(),
+                ForgetCode {
+                    host_id: host_id.to_string(),
+                    expires: now + ENTER_CODE_TTL,
+                    served,
+                },
+            );
+        }
+        Some(ForgetPage {
+            url: format!("{}{}?k={code}", guard::own_origin(port), native::FORGET_PATH),
+            served: rx,
+        })
+    }
+
+    /// Takes a forget code for `host_id`: whom to tell the page was served.
+    fn take_forget_code(&self, code: &str, host_id: &str) -> Option<oneshot::Sender<()>> {
+        let entry = lock(&self.inner.forget_codes).remove(code)?;
+        (entry.host_id == host_id && entry.expires > Instant::now()).then_some(entry.served)
     }
 
     fn take_enter_code(&self, code: &str, host_id: &str) -> bool {
@@ -498,6 +674,12 @@ async fn handle(
     if req.uri().path() == native::ENTER_PATH {
         return native::enter(&proxy, &target, port, &shared.secret, &req);
     }
+    // Opened by the app with a one-time code, as the enter page: the
+    // WebView may hold no session for this listener (not opened since the
+    // app started) and still keep the computer's storage.
+    if req.uri().path() == native::FORGET_PATH {
+        return native::forget(&proxy, &target, port, &req);
+    }
     if let Err(refusal) = guard::check_session(req.headers(), port, &shared.secret) {
         tracing::debug!(target: "codeg_mobile::proxy", "refused on {port}: {refusal:?}");
         // A page the WebView restored after the app was relaunched (the
@@ -518,7 +700,7 @@ async fn handle(
         return plain(403, "Forbidden");
     }
     if req.uri().path().starts_with(native::PREFIX) {
-        return native::handle(&inner.app, inner.hooks.as_ref(), &target, req).await;
+        return native::handle(&proxy, &target, req).await;
     }
     forward::forward(&inner.app, &inner.clients, &inner.cache, &target, port, req).await
 }

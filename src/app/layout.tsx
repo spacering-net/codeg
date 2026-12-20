@@ -20,6 +20,7 @@ import { PersonalAgentNotifier } from "@/components/personal-agent-notifier"
 import { PresenceHeartbeat } from "@/components/presence-heartbeat"
 import { ServiceWorkerInit } from "@/components/service-worker-init"
 import { RelayShellBridge } from "@/lib/relay/use-relay-shell-bridge"
+import { NativeShellBridge } from "@/lib/native-shell-bridge"
 import { WebConnectionGuard } from "@/components/connection/web-connection-guard"
 import { WebVersionNotice } from "@/components/connection/web-version-notice"
 import { WindowResizeGrips } from "@/components/layout/window-resize-grips"
@@ -121,6 +122,7 @@ export default async function RootLayout({
               <PersonalAgentNotifier />
               <ServiceWorkerInit />
               <RelayShellBridge />
+              <NativeShellBridge />
               <WebConnectionGuard />
               <WebVersionNotice />
               <WindowResizeGrips />

@@ -27,7 +27,7 @@ export function MobileLayoutClient({ children }: { children: ReactNode }) {
         duration={TOAST_DURATION_MS}
         closeButton
         mobileOffset={{
-          top: "calc(env(safe-area-inset-top) + 0.5rem)",
+          top: "calc(var(--safe-top) + 0.5rem)",
           left: "0.5rem",
           right: "0.5rem",
         }}

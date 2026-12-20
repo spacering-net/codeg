@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use codeg_mobile_core::hosts::{HostRecord, HostStore, HostStoreError};
 use codeg_mobile_core::ops::{Op, Operations};
 use codeg_mobile_core::pair_link::DirectInvite;
-use codeg_mobile_core::proxy::{AppInfo, NativeHooks, Proxy, StaticCache, Target, Upstream};
+use codeg_mobile_core::proxy::{AppInfo, NativeEvent, Proxy, StaticCache, Target, Upstream};
 use codeg_mobile_core::relay::RelayConnection;
 use codeg_mobile_core::secrets::{
     direct_token_key, relay_credentials_key, FileSecretStore, SecretStore,
@@ -21,6 +21,9 @@ use crate::commands::CommandError;
 
 /// How many ports a computer tries before giving up on starting.
 const MAX_PORT_MOVES: usize = 20;
+/// Longer than a tunnel takes to give up on an unanswered ping (5 s): one
+/// still open after this is alive.
+const TUNNEL_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 
 #[derive(Clone)]
 pub struct MobileState {
@@ -52,18 +55,6 @@ struct Inner {
     ops: Operations<PendingScan>,
 }
 
-/// What a computer's page may ask of the app.
-struct Hooks {
-    app: AppHandle,
-}
-
-impl NativeHooks for Hooks {
-    fn open_switcher(&self, host_id: &str) {
-        let url = format!("{}?from={host_id}", crate::LAUNCHER_URL);
-        show_launcher(&self.app, &url);
-    }
-}
-
 /// Navigates the WebView to `url` (the launcher, or a computer's enter
 /// address).
 pub(crate) fn navigate(app: &AppHandle, url: &str) -> Result<(), CommandError> {
@@ -76,12 +67,6 @@ pub(crate) fn navigate(app: &AppHandle, url: &str) -> Result<(), CommandError> {
     window
         .navigate(url)
         .map_err(|err| CommandError::internal(err.to_string()))
-}
-
-fn show_launcher(app: &AppHandle, url: &str) {
-    if let Err(err) = navigate(app, url) {
-        log::warn!("could not show the launcher: {}", err.detail);
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -106,7 +91,7 @@ impl MobileState {
                 platform: crate::platform().to_string(),
                 launcher_url: crate::LAUNCHER_URL.to_string(),
             },
-            Arc::new(Hooks { app: app.clone() }),
+            Arc::new(crate::native::Hooks::new(app)),
             StaticCache::open(cache_dir.join("static")),
         );
         Ok(Self {
@@ -352,18 +337,45 @@ impl MobileState {
     }
 
     /// Back in the foreground: listeners the system took away are bound
-    /// again, the tunnel in use checks it is still alive, and the files of
-    /// the computer's new build (if it was updated meanwhile) are fetched.
+    /// again (and the page hears it is back), the files of the computer's
+    /// new build (if it was updated meanwhile) are fetched, and the tunnel
+    /// in use checks it is still alive; one that is not is made again, and
+    /// the page hears that too, so its WebSocket need not wait out its
+    /// backoff.
     pub async fn revive(&self) {
         for (host_id, err) in self.proxy().revive().await {
             log::warn!("could not listen for {host_id} again: {err}");
         }
-        if let Some(tunnel) = self.active_tunnel() {
+        self.proxy().notify(NativeEvent::Resumed);
+        let Some(host_id) = lock(&self.inner.active).clone() else {
+            return;
+        };
+        self.proxy().prewarm(&host_id);
+        let Some(connection) = lock(&self.inner.relays).get(&host_id).cloned() else {
+            return;
+        };
+        if let Some(tunnel) = connection.current() {
             tunnel.set_presence(true);
             tunnel.ping_now();
+            // Alive if it answers the ping within its probe timeout; else it
+            // closes, and is made again below.
+            if tokio::time::timeout(TUNNEL_PROBE_WAIT, tunnel.closed())
+                .await
+                .is_err()
+            {
+                return;
+            }
         }
-        if let Some(active) = lock(&self.inner.active).clone() {
-            self.proxy().prewarm(&active);
+        if !self.is_active(&host_id) {
+            return;
+        }
+        match connection.tunnel().await {
+            Ok(tunnel) => {
+                tunnel.set_presence(true);
+                self.proxy().notify(NativeEvent::TunnelReady { host_id });
+            }
+            // The page's own reconnecting tries again, and says so.
+            Err(err) => log::warn!("could not reach {host_id} again: {err}"),
         }
     }
 
