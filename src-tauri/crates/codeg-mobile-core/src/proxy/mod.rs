@@ -23,7 +23,7 @@ mod native;
 mod share;
 mod tunnel;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::future::Future;
 use std::path::PathBuf;
@@ -273,6 +273,9 @@ struct Inner {
     /// Held while a save dialog is open: one at a time (the system shows
     /// one, and answers it without saying for which file).
     saving: tokio::sync::Mutex<()>,
+    /// The directories of the files handed to a sheet or dialog still open:
+    /// kept whatever their age, as the system may read them only at the end.
+    open_files: Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -303,6 +306,7 @@ impl Proxy {
                 events: events::Hub::default(),
                 receiving: tokio::sync::Mutex::new(()),
                 saving: tokio::sync::Mutex::new(()),
+                open_files: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -416,13 +420,18 @@ impl Proxy {
         ))
     }
 
+    /// The directories of the files a sheet or dialog still has open.
+    fn open_files(&self) -> Vec<PathBuf> {
+        lock(&self.inner.open_files).iter().cloned().collect()
+    }
+
     /// Rebinds every listener that stopped or no longer takes connections,
     /// on the same port and with the same session cookie. Run when the app
     /// returns to the foreground. Returns the computers whose port could
     /// not be bound again. Also deletes the files shared long ago.
     pub async fn revive(&self) -> Vec<(String, std::io::Error)> {
         if let Some(dir) = self.inner.hooks.share_dir() {
-            share::sweep(&dir).await;
+            share::sweep(&dir, &self.open_files()).await;
         }
         let snapshot: Vec<(String, Arc<ListenerShared>, bool)> = lock(&self.inner.listeners)
             .iter()

@@ -31,6 +31,8 @@
 //!
 //! [`events`]: super::events
 
+use std::path::{Path, PathBuf};
+
 use http::{header, Method, StatusCode};
 use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
@@ -389,6 +391,31 @@ pub(super) async fn handle(
     }
 }
 
+/// A file handed to a sheet or dialog, kept from the sweeps until it closes
+/// (or the page stops waiting for it).
+struct OpenFile<'a> {
+    proxy: &'a Proxy,
+    dir: Option<PathBuf>,
+}
+
+impl<'a> OpenFile<'a> {
+    fn new(proxy: &'a Proxy, path: &Path) -> Self {
+        let dir = path.parent().map(Path::to_path_buf);
+        if let Some(dir) = &dir {
+            super::lock(&proxy.inner.open_files).insert(dir.clone());
+        }
+        Self { proxy, dir }
+    }
+}
+
+impl Drop for OpenFile<'_> {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir {
+            super::lock(&self.proxy.inner.open_files).remove(dir);
+        }
+    }
+}
+
 /// `…/v1/share` and `…/v1/save`: the body to a file of the app's cache,
 /// then the system's sheet for it.
 async fn share_file(proxy: &Proxy, action: FileAction, req: Request<Incoming>) -> Response<Body> {
@@ -429,6 +456,7 @@ async fn share_file(proxy: &Proxy, action: FileAction, req: Request<Incoming>) -
             declared,
             share::MAX_SHARE_BYTES,
             share::MAX_SHARE_DIR_BYTES,
+            &proxy.open_files(),
         )
         .await
     };
@@ -445,7 +473,10 @@ async fn share_file(proxy: &Proxy, action: FileAction, req: Request<Incoming>) -
         name,
         mime,
     };
-    let outcome = hooks.share_file(action, file).await;
+    let outcome = {
+        let _open = OpenFile::new(proxy, &path);
+        hooks.share_file(action, file).await
+    };
     // A saved file was copied where the person chose; a shared one may
     // still be read by the app it went to (cleared later, `share::receive`).
     if action == FileAction::Save || outcome.is_err() {

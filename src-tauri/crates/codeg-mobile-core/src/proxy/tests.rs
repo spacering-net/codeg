@@ -748,6 +748,57 @@ async fn one_file_is_saved_at_a_time() {
 }
 
 #[tokio::test]
+async fn a_save_left_open_keeps_its_file() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let post = |action: &str, name: &str| {
+        s.same_origin(
+            s.client.post(s.url(&format!(
+                "/__codeg_native/v1/{action}?name={name}&type=text%2Fplain"
+            ))),
+            &session,
+        )
+        .body(name.to_string())
+        .send()
+    };
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let age = |path: &std::path::Path| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    };
+    // A file shared earlier, and the one of a save dialog left open.
+    assert_eq!(post("share", "earlier.txt").await.unwrap().status(), 200);
+    let first = tokio::spawn(post("save", "held.txt"));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock(&s.hooks.handed).len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (earlier, held) = {
+        let handed = lock(&s.hooks.handed);
+        (handed[0].file.path.clone(), handed[1].file.path.clone())
+    };
+    // Both an hour old when the app comes back: only the open one stays.
+    age(&earlier);
+    age(&held);
+    assert!(s.proxy.revive().await.is_empty());
+    assert!(!earlier.exists());
+    assert!(held.exists());
+    s.hooks.release.notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.status(), 200);
+    // Closed and saved: gone, and no longer kept.
+    assert!(!held.exists());
+    assert!(lock(&s.proxy.inner.open_files).is_empty());
+}
+
+#[tokio::test]
 async fn refuses_a_file_larger_than_the_app_takes() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let s = setup().await;

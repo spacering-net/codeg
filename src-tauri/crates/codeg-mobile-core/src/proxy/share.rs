@@ -98,7 +98,8 @@ pub(super) fn mime_type(raw: &str) -> String {
 /// oldest as a file of `declared` bytes (the request's length; `limit`
 /// when it has none) needs to fit in `total`. A file that does not fit is
 /// refused. One call at a time for a directory (the caller's lock): what
-/// the others are writing is not counted, and could be deleted.
+/// the others are writing is not counted, and could be deleted. `open`:
+/// the directories of files a sheet or dialog still has open, which stay.
 pub(super) async fn receive(
     dir: &Path,
     name: &str,
@@ -106,8 +107,9 @@ pub(super) async fn receive(
     declared: Option<u64>,
     limit: u64,
     total: u64,
+    open: &[PathBuf],
 ) -> Result<PathBuf, ReceiveError> {
-    let room = make_room(dir, declared.unwrap_or(limit), total)
+    let room = make_room(dir, declared.unwrap_or(limit), total, open)
         .await
         .min(limit);
     if declared.is_some_and(|len| len > room) {
@@ -198,26 +200,28 @@ async fn remove(path: &Path) {
     }
 }
 
-/// Deletes the files shared long enough ago.
-pub(super) async fn sweep(dir: &Path) {
+/// Deletes the files shared long enough ago, but for those still `open`
+/// (their directories): a save dialog reads its file only once the person
+/// has chosen where, however long that takes.
+pub(super) async fn sweep(dir: &Path, open: &[PathBuf]) {
     let now = SystemTime::now();
     for item in kept(dir).await {
         let old = now
             .duration_since(item.written)
             .is_ok_and(|age| age > KEEP_SHARED_FOR);
-        if old {
+        if old && !open.contains(&item.path) {
             remove(&item.path).await;
         }
     }
 }
 
-/// Sweeps, then deletes the oldest files until `needed` more bytes fit in
-/// `total`. Returns the room there is then.
-async fn make_room(dir: &Path, needed: u64, total: u64) -> u64 {
-    sweep(dir).await;
+/// Sweeps, then deletes the oldest files (not those still `open`) until
+/// `needed` more bytes fit in `total`. Returns the room there is then.
+async fn make_room(dir: &Path, needed: u64, total: u64, open: &[PathBuf]) -> u64 {
+    sweep(dir, open).await;
     let kept = kept(dir).await;
     let mut used: u64 = kept.iter().map(|item| item.bytes).sum();
-    for item in &kept {
+    for item in kept.iter().filter(|item| !open.contains(&item.path)) {
         if used.saturating_add(needed) <= total {
             break;
         }
@@ -251,13 +255,13 @@ mod tests {
         let b = keep(dir, "b", 100, minute * 2);
         let c = keep(dir, "c", 100, minute);
         // Fits as it is.
-        assert_eq!(make_room(dir, 50, 350).await, 50);
+        assert_eq!(make_room(dir, 50, 350, &[]).await, 50);
         assert!(a.exists());
         // The oldest goes.
-        assert_eq!(make_room(dir, 120, 350).await, 150);
+        assert_eq!(make_room(dir, 120, 350, &[]).await, 150);
         assert!(!a.exists() && b.exists() && c.exists());
         // All go, and the room is still short of it.
-        assert_eq!(make_room(dir, 400, 350).await, 350);
+        assert_eq!(make_room(dir, 400, 350, &[]).await, 350);
         assert!(!b.exists() && !c.exists());
     }
 
@@ -267,12 +271,30 @@ mod tests {
         let dir = tmp.path();
         let old = keep(dir, "old", 10, KEEP_SHARED_FOR + Duration::from_secs(60));
         let new = keep(dir, "new", 10, Duration::from_secs(60));
-        sweep(dir).await;
+        sweep(dir, &[]).await;
         assert!(!old.exists());
         assert!(new.exists());
         // No directory yet is nothing to do.
-        sweep(&dir.join("missing")).await;
-        assert_eq!(make_room(&dir.join("missing"), 10, 20).await, 20);
+        sweep(&dir.join("missing"), &[]).await;
+        assert_eq!(make_room(&dir.join("missing"), 10, 20, &[]).await, 20);
+    }
+
+    #[tokio::test]
+    async fn a_file_still_open_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let hour = KEEP_SHARED_FOR + Duration::from_secs(60);
+        let open = keep(dir, "open", 100, hour);
+        let other = keep(dir, "other", 100, Duration::from_secs(60));
+        let still_open = [open.clone()];
+        sweep(dir, &still_open).await;
+        assert!(open.exists());
+        // Making room passes it over, and counts what it takes.
+        assert_eq!(make_room(dir, 150, 250, &still_open).await, 150);
+        assert!(open.exists() && !other.exists());
+        // Closed, it goes like any other.
+        sweep(dir, &[]).await;
+        assert!(!open.exists());
     }
 
     #[test]
