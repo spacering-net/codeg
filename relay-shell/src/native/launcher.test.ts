@@ -7,12 +7,21 @@ import { NATIVE_MESSAGES, nativeTranslator, type NativeKey } from "./i18n.ts"
 import type {
   CommandError,
   HostView,
+  ImportResult,
   LauncherState,
   Native,
+  PendingImport,
   ScanView,
 } from "./ipc.ts"
 import { scanFailure } from "./ipc.ts"
 import { Launcher, errorCopy, looksLikeLink } from "./launcher.ts"
+import {
+  MIN_CHROMIUM,
+  WEBVIEW_STORE_URL,
+  chromiumMajor,
+  outdatedWebView,
+  renderWebViewGate,
+} from "./webview.ts"
 
 const t = nativeTranslator("en")
 
@@ -54,6 +63,14 @@ function fakeNative(initial: LauncherState): Native & {
     scanCode: vi.fn(async (): Promise<string | null> => null),
     cancelScan: vi.fn(async () => {}),
     openSettings: vi.fn(async () => {}),
+    pendingImports: vi.fn(async (): Promise<PendingImport[]> => []),
+    importPending: vi.fn(
+      async (): Promise<ImportResult> => ({ imported: 0, pending: [] })
+    ),
+    forgetPending: vi.fn(async (): Promise<PendingImport[]> => []),
+    allowPlaintextImport: vi.fn(
+      async (): Promise<ImportResult> => ({ imported: 0, pending: [] })
+    ),
   }
   return native
 }
@@ -128,6 +145,7 @@ describe("launcher dictionaries", () => {
       "direct_off",
       "camera_denied",
       "camera_unavailable",
+      "local_network",
     ]) {
       expect(errorCopy(code).title).not.toBe("error.generic.title")
     }
@@ -513,5 +531,276 @@ describe("Launcher row errors", () => {
     const error = root.querySelector(".host-error")!
     expect(error.textContent).toContain(t("error.unreachableRelay.body"))
     expect(error.textContent).not.toContain(t("error.unreachable.body"))
+  })
+})
+
+describe("Launcher and the local network", () => {
+  it("sends a phone kept off the local network to the settings", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    vi.mocked(native.open).mockRejectedValueOnce(
+      rejection("local_network", "EHOSTUNREACH")
+    )
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    await flush()
+    const error = root.querySelector(".host-error")!
+    expect(error.textContent).toContain(t("error.localNetwork.title"))
+    expect(error.textContent).toContain(t("error.localNetwork.body"))
+    button(root, t("error.openSettings")).click()
+    expect(native.openSettings).toHaveBeenCalled()
+    // Allowed meanwhile: trying again opens it.
+    button(root, t("error.retry")).click()
+    await flush()
+    expect(native.open).toHaveBeenCalledTimes(2)
+  })
+
+  it("offers the settings when adding a computer on the LAN fails so", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.scanCode).mockResolvedValue("https://codeg.app/add#d=x")
+    vi.mocked(native.scan).mockRejectedValueOnce(rejection("local_network"))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.scan")).click()
+    await flush()
+    await flush()
+    expect(root.textContent).toContain(t("error.localNetwork.title"))
+    button(root, t("error.openSettings")).click()
+    expect(native.openSettings).toHaveBeenCalled()
+  })
+})
+
+describe("Launcher and the previous app's computers", () => {
+  function pending(id: string, extra: Partial<PendingImport> = {}) {
+    return {
+      id,
+      name: `Old ${id}`,
+      address: `https://${id}.example.com`,
+      plaintext: false,
+      needsConsent: false,
+      failed: null,
+      lastError: null,
+      ...extra,
+    } satisfies PendingImport
+  }
+
+  it("lists them until they are added, then the computers", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.pendingImports).mockResolvedValue([pending("x")])
+    let finish: (result: ImportResult) => void = () => {}
+    vi.mocked(native.importPending).mockReturnValue(
+      new Promise((resolve) => (finish = resolve))
+    )
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    // Not the empty screen: the computer is on its way.
+    expect(root.textContent).not.toContain(t("list.empty.title"))
+    expect(root.textContent).toContain(t("import.title"))
+    expect(root.textContent).toContain("Old x")
+    expect(root.textContent).toContain(t("import.adding"))
+    expect(native.importPending).toHaveBeenCalledTimes(1)
+    native.current = state([host("a", { name: "Old x" })])
+    finish({ imported: 1, pending: [] })
+    await flush()
+    await flush()
+    expect(root.textContent).not.toContain(t("import.title"))
+    expect(
+      [...root.querySelectorAll(".host-name")].map((n) => n.textContent)
+    ).toEqual(["Old x"])
+    // Its dot is checked like the others'.
+    expect(native.status).toHaveBeenCalledWith("a")
+  })
+
+  it("keeps one that cannot be reached for the next time", async () => {
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([pending("x")])
+    vi.mocked(native.importPending).mockResolvedValue({
+      imported: 0,
+      pending: [pending("x")],
+    })
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    expect(root.textContent).toContain(t("import.waiting"))
+    await launcher.resume()
+    await flush()
+    expect(native.importPending).toHaveBeenCalledTimes(2)
+  })
+
+  it("says why one will not be added, and does not try it again", async () => {
+    const failed = pending("x", { failed: "unauthorized" })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([failed])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    expect(root.querySelector(".pending-failed")!.textContent).toBe(
+      t("error.unauthorized.title", { name: "Old x" })
+    )
+    expect(native.importPending).not.toHaveBeenCalled()
+    button(root, t("import.forget")).click()
+    await flush()
+    expect(native.forgetPending).toHaveBeenCalledWith("x")
+    expect(root.textContent).not.toContain(t("import.title"))
+  })
+
+  it("asks before a plain http one is contacted", async () => {
+    const plain = pending("x", {
+      address: "http://192.168.1.20:3080",
+      plaintext: true,
+      needsConsent: true,
+    })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([plain])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    // Nothing to add without the user's word.
+    expect(native.importPending).not.toHaveBeenCalled()
+    expect(root.querySelector(".pending-status")!.textContent).toBe(
+      t("plaintext.title")
+    )
+    button(root, t("plaintext.accept")).click()
+    // The warning every http:// address gets.
+    expect(root.textContent).toContain(t("plaintext.body"))
+    expect(native.allowPlaintextImport).not.toHaveBeenCalled()
+    let finish: (result: ImportResult) => void = () => {}
+    vi.mocked(native.allowPlaintextImport).mockReturnValue(
+      new Promise((resolve) => (finish = resolve))
+    )
+    button(root, t("plaintext.accept")).click()
+    expect(native.allowPlaintextImport).toHaveBeenCalledWith("x")
+    expect(root.textContent).toContain(t("import.adding"))
+    native.current = state([host("a"), host("b", { name: "Old x" })])
+    finish({ imported: 1, pending: [] })
+    await flush()
+    await flush()
+    expect(root.textContent).not.toContain(t("import.title"))
+    expect(native.importPending).not.toHaveBeenCalled()
+  })
+
+  it("going back from the warning leaves it waiting", async () => {
+    const plain = pending("x", { plaintext: true, needsConsent: true })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([plain])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    button(root, t("plaintext.accept")).click()
+    button(root, t("plaintext.back")).click()
+    expect(native.allowPlaintextImport).not.toHaveBeenCalled()
+    expect(root.textContent).toContain(t("import.title"))
+  })
+
+  it("cannot forget one while it is being added", async () => {
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([pending("x")])
+    let finish: (result: ImportResult) => void = () => {}
+    vi.mocked(native.importPending).mockReturnValue(
+      new Promise((resolve) => (finish = resolve))
+    )
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    const forget = button(root, t("import.forget"))
+    expect(forget.disabled).toBe(true)
+    forget.click()
+    await flush()
+    expect(native.forgetPending).not.toHaveBeenCalled()
+    finish({ imported: 0, pending: [pending("x")] })
+    await flush()
+    await flush()
+    const after = button(root, t("import.forget"))
+    expect(after.disabled).toBe(false)
+    after.click()
+    await flush()
+    expect(native.forgetPending).toHaveBeenCalledWith("x")
+  })
+
+  it("points to Settings when the local network is refused", async () => {
+    const refused = pending("x", { lastError: "local_network" })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([refused])
+    vi.mocked(native.importPending).mockResolvedValue({
+      imported: 0,
+      pending: [refused],
+    })
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    await flush()
+    expect(root.querySelector(".pending-status")!.textContent).toBe(
+      t("error.localNetwork.title")
+    )
+    button(root, t("error.openSettings")).click()
+    expect(native.openSettings).toHaveBeenCalled()
+  })
+
+  it("says so when an import added it before it was forgotten", async () => {
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([
+      pending("x", { failed: "devices_full" }),
+    ])
+    vi.mocked(native.forgetPending).mockRejectedValue(
+      rejection("already_added")
+    )
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    native.current = state([host("a"), host("b", { name: "Old x" })])
+    button(root, t("import.forget")).click()
+    await flush()
+    expect(root.textContent).toContain(t("error.alreadyAdded.title"))
+    button(root, t("error.back")).click()
+    await flush()
+    await flush()
+    expect(root.textContent).not.toContain(t("import.title"))
+    expect(
+      [...root.querySelectorAll(".host-name")].map((n) => n.textContent)
+    ).toContain("Old x")
+  })
+
+  it("says when the previous app kept no token", async () => {
+    const lost = pending("x", { failed: "no_token" })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([lost])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    expect(root.querySelector(".pending-failed")!.textContent).toBe(
+      t("error.noToken.title", { name: "Old x" })
+    )
+  })
+})
+
+describe("WebView floor", () => {
+  const OLD =
+    "Mozilla/5.0 (Linux; Android 11; Pixel 3 Build/RQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/83.0.4103.106 Mobile Safari/537.36"
+  const NEW = OLD.replace("Chrome/83.0.4103.106", "Chrome/131.0.6778.39")
+
+  it("reads the Chromium version of the user agent", () => {
+    expect(chromiumMajor(OLD)).toBe(83)
+    expect(chromiumMajor(NEW)).toBe(131)
+    expect(chromiumMajor("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15")).toBe(
+      null
+    )
+  })
+
+  it("stops an Android WebView older than Tailwind v4's floor only", () => {
+    expect(outdatedWebView("android", OLD)).toBe(83)
+    expect(outdatedWebView("android", NEW)).toBeNull()
+    const floor = OLD.replace("Chrome/83.", `Chrome/${MIN_CHROMIUM}.`)
+    expect(outdatedWebView("android", floor)).toBeNull()
+    // iOS has WebKit; a desktop build is not checked.
+    expect(outdatedWebView("ios", OLD)).toBeNull()
+    expect(outdatedWebView(undefined, OLD)).toBeNull()
+  })
+
+  it("asks to update it on Google Play", () => {
+    const root = document.createElement("div")
+    root.textContent = "spinner"
+    renderWebViewGate(root, t, 83)
+    expect(root.textContent).toContain(t("webview.title"))
+    expect(root.textContent).toContain(
+      t("webview.body", { version: "83", required: String(MIN_CHROMIUM) })
+    )
+    expect(root.textContent).not.toContain("spinner")
+    const link = root.querySelector("a")!
+    expect(link.textContent).toBe(t("webview.update"))
+    expect(link.getAttribute("href")).toBe(WEBVIEW_STORE_URL)
   })
 })

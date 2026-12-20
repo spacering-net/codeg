@@ -11,9 +11,9 @@ use codeg_mobile_core::ops::{Op, Operations};
 use codeg_mobile_core::pair_link::DirectInvite;
 use codeg_mobile_core::proxy::{AppInfo, NativeEvent, Proxy, StaticCache, Target, Upstream};
 use codeg_mobile_core::relay::RelayConnection;
-use codeg_mobile_core::secrets::{
-    direct_token_key, relay_credentials_key, FileSecretStore, SecretStore,
-};
+#[cfg(not(mobile))]
+use codeg_mobile_core::secrets::FileSecretStore;
+use codeg_mobile_core::secrets::{direct_token_key, relay_credentials_key, SecretStore};
 use codeg_relay_client::{Credentials, Pairing};
 use tauri::{AppHandle, Manager};
 
@@ -69,6 +69,33 @@ pub(crate) fn navigate(app: &AppHandle, url: &str) -> Result<(), CommandError> {
         .map_err(|err| CommandError::internal(err.to_string()))
 }
 
+/// Where the computers' credentials are kept: the Keychain / Keystore on a
+/// phone; an app-private file on a desktop, where the app is developed.
+#[cfg(mobile)]
+fn secret_store(app: &AppHandle, dir: &std::path::Path) -> Arc<dyn SecretStore> {
+    use tauri_plugin_codeg_secrets::SecretsExt;
+    // Development builds before the secure store kept the secrets in a
+    // file: no release ever did, so there is nothing to move, only a file
+    // that must not stay behind.
+    let leftover = dir.join(SECRETS_FILE);
+    if leftover.exists() {
+        if let Err(err) = std::fs::remove_file(&leftover) {
+            log::warn!("could not delete {}: {err}", leftover.display());
+        }
+    }
+    Arc::new(crate::native_store::NativeSecrets(
+        app.codeg_secrets().clone(),
+    ))
+}
+
+#[cfg(not(mobile))]
+fn secret_store(_app: &AppHandle, dir: &std::path::Path) -> Arc<dyn SecretStore> {
+    Arc::new(FileSecretStore::new(dir.join(SECRETS_FILE)))
+}
+
+/// The desktop build's secret store.
+const SECRETS_FILE: &str = "secrets.json";
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -78,10 +105,7 @@ impl MobileState {
         let dir = app.path().app_data_dir()?;
         std::fs::create_dir_all(&dir)?;
         let hosts = HostStore::load(dir.join("hosts.json"));
-        // An app-private file. The Keychain / Keystore store replaces it
-        // before the first release.
-        let secrets: Arc<dyn SecretStore> =
-            Arc::new(FileSecretStore::new(dir.join("secrets.json")));
+        let secrets = secret_store(app, &dir);
         // The computers' static files: the system may clear the cache
         // directory when storage runs low, which costs only a download.
         let cache_dir = app.path().app_cache_dir().unwrap_or_else(|_| dir.join("cache"));

@@ -162,7 +162,7 @@ pub fn launcher_state(state: State<'_, MobileState>) -> LauncherState {
 }
 
 /// How this phone is listed among the computer's devices.
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     match crate::platform() {
         "ios" => "Codeg iOS".to_string(),
         "android" => "Codeg Android".to_string(),
@@ -171,7 +171,7 @@ fn device_name() -> String {
 }
 
 /// A name for a computer the user did not name: its address's host.
-fn default_name(base: &str) -> String {
+pub(crate) fn default_name(base: &str) -> String {
     url::Url::parse(base)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
@@ -182,7 +182,7 @@ fn default_name(base: &str) -> String {
 /// that address, whose token is replaced; the computer is then told to
 /// forget the device this phone was before). The token is stored first; on
 /// failure the computer is told to forget the new device again.
-async fn keep_direct(
+pub(crate) async fn keep_direct(
     state: &MobileState,
     paired: direct::Paired,
     name: String,

@@ -90,5 +90,19 @@
   "error.cameraUnavailable.body": "Codeg 无法在这台设备上使用相机，请改为输入电脑的地址。",
   "error.openSettings": "打开设置",
   "error.scanAgain": "重新扫码",
-  "error.someComputer": "这台电脑"
+  "error.someComputer": "这台电脑",
+  "error.localNetwork.title": "Codeg 无法访问本地网络",
+  "error.localNetwork.body": "请在“设置 › Codeg › 本地网络”中允许，然后重试。如果刚才 iOS 询问时你已允许，直接重试即可。",
+  "error.noToken.title": "旧版应用没有保存 {name} 的访问令牌",
+  "error.noToken.body": "请用地址和访问令牌重新添加这台电脑。",
+  "error.alreadyAdded.title": "已经添加了",
+  "error.alreadyAdded.body": "在你移除之前它已连上电脑，现在已在你的电脑列表里。如果不需要，请在列表中删除它。",
+  "webview.title": "请更新 Android System WebView",
+  "webview.body": "电脑上的 Codeg 需要 Android System WebView {required} 或更高版本，这部手机是 {version}。请在 Google Play 上更新后重新打开 Codeg。",
+  "webview.update": "前往 Google Play 更新",
+  "import.title": "来自旧版 Codeg App",
+  "import.waiting": "能连上时会自动添加",
+  "import.adding": "正在添加…",
+  "import.forget": "忽略",
+  "import.forgetLabel": "忽略 {name}"
 }

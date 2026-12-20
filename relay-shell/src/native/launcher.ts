@@ -18,6 +18,12 @@
  * Adding a computer: scan the code its "Add device" dialog shows (or paste
  * the link), compare the verification code (relay), and allow the phone on
  * the computer; or type its address and access token.
+ *
+ * The computers the previous Codeg app (the native one this app replaced)
+ * kept are listed under the computers until they are added: whenever the
+ * list is shown, those that answer are added (`importPending`). A plain
+ * http:// one waits for the user's "Use anyway" first, like any http://
+ * address (`allowPlaintext`).
  */
 import { h } from "../ui/dom.ts"
 import { icon, type IconName } from "../ui/icons.ts"
@@ -27,8 +33,10 @@ import {
   isCancelled,
   type CommandError,
   type HostView,
+  type ImportResult,
   type LauncherState,
   type Native,
+  type PendingImport,
   type ScanView,
 } from "./ipc.ts"
 
@@ -44,6 +52,7 @@ type Screen =
   | { kind: "add"; values: AddValues; error: CommandError | null }
   | { kind: "plaintext"; values: AddValues }
   | { kind: "plaintext-scan"; view: Extract<ScanView, { kind: "direct" }> }
+  | { kind: "plaintext-import"; pending: PendingImport }
   | { kind: "verify"; view: Extract<ScanView, { kind: "relay" }> }
   | { kind: "approve"; view: Extract<ScanView, { kind: "direct" }> }
   | { kind: "confirm-remove"; host: HostView }
@@ -165,6 +174,21 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     body: "error.cameraUnavailable.body",
     icon: "scan",
   },
+  local_network: {
+    title: "error.localNetwork.title",
+    body: "error.localNetwork.body",
+    icon: "wifiOff",
+  },
+  no_token: {
+    title: "error.noToken.title",
+    body: "error.noToken.body",
+    icon: "alert",
+  },
+  already_added: {
+    title: "error.alreadyAdded.title",
+    body: "error.alreadyAdded.body",
+    icon: "laptop",
+  },
 }
 
 const GENERIC_COPY: ErrorCopy = {
@@ -175,6 +199,11 @@ const GENERIC_COPY: ErrorCopy = {
 
 export function errorCopy(code: string): ErrorCopy {
   return ERROR_COPY[code] ?? GENERIC_COPY
+}
+
+/** Errors the system settings fix (a permission the app was refused). */
+function needsSettings(code: string): boolean {
+  return code === "camera_denied" || code === "local_network"
 }
 
 /** Errors after which the computer no longer takes this phone. */
@@ -217,6 +246,12 @@ export class Launcher {
   private flow = 0
   /** Ends the running camera scan as cancelled (see `cancelScan`). */
   private endScan: (() => void) | null = null
+  /** The previous Codeg app's computers not added yet. */
+  private pending: PendingImport[] = []
+  /** Adding those is under way (`importPending`). */
+  private importing = false
+  /** Those being added right now: not to be forgotten meanwhile. */
+  private readonly adding = new Set<string>()
 
   private readonly root: HTMLElement
   private readonly native: Native
@@ -241,9 +276,11 @@ export class Launcher {
     const from = params.get("from")
     const error = params.get("error")
     if (!(await this.refresh())) return
+    await this.loadPending()
     const state = this.state
     if (from && error) this.row(from).error = { code: error, detail: "" }
     this.showList()
+    void this.importPending()
     if (!from && state) {
       const last = state.hosts.find((host) => host.id === state.lastOpened)
       const only = state.hosts.length === 1 ? state.hosts[0] : undefined
@@ -264,7 +301,82 @@ export class Launcher {
     if (await this.refresh()) {
       this.showList()
       this.checkStatuses(null)
+      void this.importPending()
     }
+  }
+
+  // ---- The previous app's computers --------------------------------------
+
+  private async loadPending(): Promise<void> {
+    try {
+      this.pending = await this.native.pendingImports()
+    } catch {
+      // Not worth an error screen: the computers list is what matters.
+      this.pending = []
+    }
+  }
+
+  /** Adds those of the previous app's computers that answer now. */
+  private async importPending(): Promise<void> {
+    if (this.importing) return
+    const ids = this.pending
+      .filter((p) => p.failed === null && !p.needsConsent)
+      .map((p) => p.id)
+    if (ids.length === 0) return
+    this.importing = true
+    for (const id of ids) this.adding.add(id)
+    this.redrawList()
+    try {
+      await this.applyImport(await this.native.importPending())
+    } catch {
+      // Tried again the next time the list shows.
+    } finally {
+      this.importing = false
+      for (const id of ids) this.adding.delete(id)
+      this.redrawList()
+    }
+  }
+
+  /** The user agreed to plain http:// for `id`: adds it now if it answers. */
+  private async allowPlaintext(id: string): Promise<void> {
+    this.adding.add(id)
+    this.showList()
+    try {
+      await this.applyImport(await this.native.allowPlaintextImport(id))
+    } catch (err) {
+      this.adding.delete(id)
+      this.show({ kind: "error", error: asCommandError(err), retryScan: false })
+      return
+    }
+    this.adding.delete(id)
+    this.redrawList()
+  }
+
+  private async applyImport(result: ImportResult): Promise<void> {
+    this.pending = result.pending
+    if (result.imported > 0 && (await this.refresh())) {
+      // The added computers' dots.
+      for (const host of this.state?.hosts ?? []) {
+        if (!this.rows.get(host.id)?.status) this.checkStatus(host.id)
+      }
+    }
+  }
+
+  private async forgetPending(id: string): Promise<void> {
+    // The app would wait for the pairing under way anyway.
+    if (this.adding.has(id)) return
+    try {
+      this.pending = await this.native.forgetPending(id)
+    } catch (err) {
+      const error = asCommandError(err)
+      // An import got to it first: it is a computer now (Back shows it).
+      if (error.code === "already_added") {
+        this.pending = this.pending.filter((p) => p.id !== id)
+      }
+      this.show({ kind: "error", error, retryScan: false })
+      return
+    }
+    this.redrawList()
   }
 
   private async refresh(): Promise<boolean> {
@@ -305,21 +417,24 @@ export class Launcher {
   /** Asks every computer (but `skip`, being opened) whether it answers. */
   private checkStatuses(skip: string | null): void {
     for (const host of this.state?.hosts ?? []) {
-      if (host.id === skip) continue
-      const row = this.row(host.id)
-      row.status = "checking"
-      void this.native.status(host.id).then(
-        (status) => {
-          row.status = status.online ? "online" : "offline"
-          this.redrawList()
-        },
-        () => {
-          row.status = null
-          this.redrawList()
-        }
-      )
+      if (host.id !== skip) this.checkStatus(host.id)
     }
     this.redrawList()
+  }
+
+  private checkStatus(id: string): void {
+    const row = this.row(id)
+    row.status = "checking"
+    void this.native.status(id).then(
+      (status) => {
+        row.status = status.online ? "online" : "offline"
+        this.redrawList()
+      },
+      () => {
+        row.status = null
+        this.redrawList()
+      }
+    )
   }
 
   // ---- Opening -----------------------------------------------------------
@@ -541,6 +656,11 @@ export class Launcher {
           () => this.show({ kind: "add", values: screen.values, error: null }),
           () => void this.add(screen.values, true)
         )
+      case "plaintext-import":
+        return this.renderPlaintext(
+          () => this.showList(),
+          () => void this.allowPlaintext(screen.pending.id)
+        )
       case "plaintext-scan":
         return this.renderPlaintext(
           () => this.cancelFlow(),
@@ -652,7 +772,7 @@ export class Launcher {
         ? this.t("list.version", { version: this.state.version })
         : "",
     })
-    if (hosts.length === 0) {
+    if (hosts.length === 0 && this.pending.length === 0) {
       return this.screen(
         this.card(
           "laptop",
@@ -674,7 +794,8 @@ export class Launcher {
       "main",
       { class: "list-screen" },
       h("h1", { class: "list-title", text: t("list.title") }),
-      h("ul", { class: "hosts" }, ...rows),
+      rows.length ? h("ul", { class: "hosts" }, ...rows) : null,
+      this.renderPending(),
       h(
         "div",
         { class: "list-foot" },
@@ -774,6 +895,91 @@ export class Launcher {
     return row
   }
 
+  /** The previous app's computers, under the list until they are added. */
+  private renderPending(): HTMLElement | null {
+    if (this.pending.length === 0) return null
+    const t = this.t
+    const rows = this.pending.map((pending) => {
+      const name = pending.name.trim() || pending.address
+      const sub = h(
+        "span",
+        { class: "host-sub" },
+        h("span", { class: "host-address", text: pending.address })
+      )
+      if (pending.plaintext) {
+        sub.append(h("span", { class: "badge", text: t("list.plaintext") }))
+      }
+      const adding = this.adding.has(pending.id)
+      // A refused permission: the user can fix that in Settings.
+      const refused =
+        pending.lastError && needsSettings(pending.lastError)
+          ? pending.lastError
+          : null
+      const settings = refused !== null
+      let status: string
+      if (pending.failed) status = t(errorCopy(pending.failed).title, { name })
+      else if (adding) status = t("import.adding")
+      else if (pending.needsConsent) status = t("plaintext.title")
+      else if (refused) status = t(errorCopy(refused).title, { name })
+      else status = t("import.waiting")
+      const actions: HTMLElement[] = []
+      if (!pending.failed && !adding && pending.needsConsent) {
+        actions.push(
+          this.button(t("plaintext.accept"), "secondary", () =>
+            this.show({ kind: "plaintext-import", pending })
+          )
+        )
+      } else if (!pending.failed && !adding && settings) {
+        actions.push(
+          this.button(t("error.openSettings"), "secondary", () => {
+            void this.native.openSettings()
+          })
+        )
+      }
+      const forget = this.button(
+        t("import.forget"),
+        "ghost",
+        () => void this.forgetPending(pending.id),
+        { "aria-label": t("import.forgetLabel", { name }) }
+      )
+      forget.disabled = adding
+      actions.push(forget)
+      return h(
+        "li",
+        { class: "host" },
+        h(
+          "div",
+          { class: "host-row" },
+          h(
+            "span",
+            { class: "host-open pending-host" },
+            h("span", { class: "host-icon" }, icon("laptop")),
+            h(
+              "span",
+              { class: "host-text" },
+              h("span", { class: "host-name", text: name }),
+              sub,
+              h("span", {
+                class:
+                  pending.failed || settings
+                    ? "pending-status pending-failed"
+                    : "pending-status",
+                text: status,
+              })
+            )
+          ),
+          h("span", { class: "pending-actions" }, ...actions)
+        )
+      )
+    })
+    return h(
+      "section",
+      { class: "pending" },
+      h("h2", { class: "pending-title", text: t("import.title") }),
+      h("ul", { class: "hosts" }, ...rows)
+    )
+  }
+
   private renderRowError(host: HostView, error: CommandError): HTMLElement {
     const t = this.t
     const copy = errorCopy(error.code)
@@ -786,6 +992,13 @@ export class Launcher {
     const buttons = [
       this.button(t("error.retry"), "secondary", () => void this.open(host)),
     ]
+    if (needsSettings(error.code)) {
+      buttons.push(
+        this.button(t("error.openSettings"), "secondary", () => {
+          void this.native.openSettings()
+        })
+      )
+    }
     if (isRevocation(error.code)) {
       buttons.push(
         this.button(t("error.remove"), "danger", () =>
@@ -1029,7 +1242,7 @@ export class Launcher {
     // Which computer is not known yet when adding one failed.
     const vars = { name: t("error.someComputer") }
     const buttons: HTMLButtonElement[] = []
-    if (error.code === "camera_denied") {
+    if (needsSettings(error.code)) {
       buttons.push(
         this.button(t("error.openSettings"), "primary", () => {
           void this.native.openSettings()

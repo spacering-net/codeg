@@ -90,5 +90,19 @@
   "error.cameraUnavailable.body": "Codeg kann auf diesem Gerät keine Kamera verwenden. Gib stattdessen die Adresse des Computers ein.",
   "error.openSettings": "Einstellungen öffnen",
   "error.scanAgain": "Erneut scannen",
-  "error.someComputer": "der Computer"
+  "error.someComputer": "der Computer",
+  "error.localNetwork.title": "Codeg kann dein lokales Netzwerk nicht erreichen",
+  "error.localNetwork.body": "Erlaube es unter Einstellungen › Codeg › Lokales Netzwerk und versuche es dann erneut. Wenn iOS gerade gefragt hat und du es erlaubt hast, versuche es einfach erneut.",
+  "error.noToken.title": "Die vorherige App hat kein Zugriffstoken für {name} gespeichert",
+  "error.noToken.body": "Füge den Computer mit seiner Adresse und seinem Zugriffstoken erneut hinzu.",
+  "error.alreadyAdded.title": "Bereits hinzugefügt",
+  "error.alreadyAdded.body": "Er wurde erreicht, bevor du ihn vergessen hast, und ist jetzt in deinen Computern. Entferne ihn dort, wenn du ihn nicht willst.",
+  "webview.title": "Android System WebView aktualisieren",
+  "webview.body": "Codeg auf deinen Computern braucht Android System WebView {required} oder neuer, dieses Telefon hat {version}. Aktualisiere es bei Google Play und öffne Codeg dann erneut.",
+  "webview.update": "Bei Google Play aktualisieren",
+  "import.title": "Aus der früheren Codeg-App",
+  "import.waiting": "Wird hinzugefügt, sobald er erreichbar ist",
+  "import.adding": "Wird hinzugefügt…",
+  "import.forget": "Verwerfen",
+  "import.forgetLabel": "{name} verwerfen"
 }

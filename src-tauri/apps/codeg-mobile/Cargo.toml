@@ -25,6 +25,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 codeg-mobile-core = { path = "../../crates/codeg-mobile-core" }
 codeg-relay-client = { workspace = true }
+futures-util = { workspace = true }
 log = { version = "0.4" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { workspace = true }
@@ -39,9 +40,12 @@ tracing = { workspace = true, features = ["log"] }
 url = { workspace = true }
 
 # Phones only: scanning a computer's pairing code (camera), what the pages
-# ask of the phone (haptics; the app's own plugin: the share sheet, the
-# system bars, the back key).
+# ask of the phone (haptics; the app's own plugin `plugins/codeg-native`:
+# the share sheet, the system bars, the back key), and the secure store
+# (the Keychain, the Keystore; `plugins/secrets`).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+base64 = { workspace = true }
 tauri-plugin-barcode-scanner = { version = "2" }
 tauri-plugin-codeg-native = { path = "plugins/codeg-native" }
+tauri-plugin-codeg-secrets = { path = "plugins/secrets" }
 tauri-plugin-haptics = { version = "2" }

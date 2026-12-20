@@ -136,17 +136,17 @@ jobs:
             # `codeg-relay` (`apps/`), and the mobile app's core
             # (`crates/codeg-mobile-core`: its loopback proxy, computer list
             # and pairing). The mobile app itself (`apps/codeg-mobile`) is
-            # left out: it is a Tauri app, as is its own plugin
-            # (`tauri-plugin-codeg-native`). None of the others reaches the
-            # Tauri runtime,
-            # so no system libraries are needed, and the Windows and macOS
+            # left out: it is a Tauri app, as are its own plugins
+            # (`tauri-plugin-codeg-native`, `tauri-plugin-codeg-secrets`;
+            # mobile-check.yml builds and lints them). None of the others
+            # reaches the Tauri runtime, so no system libraries are needed, and the Windows and macOS
             # cells run these tests too (the relay ships for Linux only, but
             # it is kept building everywhere). `codeg-history/test-utils`
             # is the parser scaffolding (`with_base_dir`) its snapshot tests
             # use; `codeg-extension/test-utils` opens the contract's doubles
             # (`codeg_extension::testing`) to its integration tests.
-            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --features codeg-history/test-utils,codeg-extension/test-utils"
-            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --all-targets --features codeg-history/test-utils,codeg-extension/test-utils"
+            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --features codeg-history/test-utils,codeg-extension/test-utils"
+            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --all-targets --features codeg-history/test-utils,codeg-extension/test-utils"
     steps:
       - uses: actions/checkout@v4
 

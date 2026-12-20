@@ -49,6 +49,26 @@ export interface HostStatus {
   code: string | null
 }
 
+/** A computer of the previous Codeg app, not added yet. */
+export interface PendingImport {
+  id: string
+  name: string
+  address: string
+  plaintext: boolean
+  /** Plain http:// the user has not agreed to: not contacted until then. */
+  needsConsent: boolean
+  /** Why it will not be added (an error code); null while it is tried. */
+  failed: string | null
+  /** What the last try ran into (an error code), while it is tried. */
+  lastError: string | null
+}
+
+export interface ImportResult {
+  /** How many computers were added. */
+  imported: number
+  pending: PendingImport[]
+}
+
 export interface Native {
   state(): Promise<LauncherState>
   addDirect(args: AddDirect): Promise<HostView>
@@ -69,8 +89,18 @@ export interface Native {
   scanCode(): Promise<string | null>
   /** Stops a running `scanCode` (it answers null). */
   cancelScan(): Promise<void>
-  /** Opens the app's page in the system settings (camera permission). */
+  /**
+   * Opens the app's page in the system settings (camera, local network).
+   */
   openSettings(): Promise<void>
+  /** The previous Codeg app's computers not added yet (nothing contacted). */
+  pendingImports(): Promise<PendingImport[]>
+  /** Adds those that can be reached now. */
+  importPending(): Promise<ImportResult>
+  /** The user agreed to plain http:// for one: added now if it answers. */
+  allowPlaintextImport(id: string): Promise<ImportResult>
+  /** Drops one the user does not want; answers the rest. */
+  forgetPending(id: string): Promise<PendingImport[]>
 }
 
 /** The text of a rejection: plugins reject with `{ message }`. */
@@ -166,4 +196,9 @@ export const tauriNative: Native = {
   scanCode,
   cancelScan,
   openSettings: () => invoke<void>("plugin:barcode-scanner|open_app_settings"),
+  pendingImports: () => invoke<PendingImport[]>("legacy_pending"),
+  importPending: () => invoke<ImportResult>("legacy_import"),
+  allowPlaintextImport: (id) =>
+    invoke<ImportResult>("legacy_allow_plaintext", { id }),
+  forgetPending: (id) => invoke<PendingImport[]>("legacy_forget", { id }),
 }

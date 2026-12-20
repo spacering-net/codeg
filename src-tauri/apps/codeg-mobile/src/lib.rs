@@ -10,7 +10,10 @@
 //! them); they reach the app through `/__codeg_native/` on their own origin.
 
 mod commands;
+mod legacy;
 mod native;
+#[cfg(mobile)]
+mod native_store;
 mod state;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -111,7 +114,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_barcode_scanner::init())
         .plugin(tauri_plugin_haptics::init())
-        .plugin(tauri_plugin_codeg_native::init());
+        .plugin(tauri_plugin_codeg_native::init())
+        .plugin(tauri_plugin_codeg_secrets::init());
     let app = app
         .invoke_handler(tauri::generate_handler![
             commands::launcher_state,
@@ -123,10 +127,18 @@ pub fn run() {
             commands::host_open,
             commands::host_remove,
             commands::host_rename,
+            legacy::legacy_pending,
+            legacy::legacy_import,
+            legacy::legacy_allow_plaintext,
+            legacy::legacy_forget,
         ])
         .setup(|app| {
             let state = MobileState::init(app.handle())?;
             app.manage(state.clone());
+            app.manage(legacy::LegacyImports::load(app.handle())?);
+            // The previous native app's computers, read once (the launcher
+            // adds them, `legacy::legacy_import`).
+            tauri::async_runtime::spawn(legacy::take_over_at_start(app.handle().clone()));
             create_main_window(app.handle(), state.clone())?;
             tauri::async_runtime::spawn(async move { state.start_listeners().await });
             Ok(())

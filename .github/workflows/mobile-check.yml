@@ -96,7 +96,7 @@ jobs:
           export CC_aarch64_linux_android="$bin/aarch64-linux-android30-clang"
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          cargo clippy --locked -p codeg-mobile --target aarch64-linux-android -- -D warnings
+          cargo clippy --locked -p codeg-mobile -p tauri-plugin-codeg-native -p tauri-plugin-codeg-secrets --target aarch64-linux-android -- -D warnings
 
   ios:
     name: iOS build, app tests
@@ -139,7 +139,7 @@ jobs:
 
       - name: cargo clippy (iOS)
         working-directory: src-tauri
-        run: cargo clippy --locked -p codeg-mobile --target aarch64-apple-ios -- -D warnings
+        run: cargo clippy --locked -p codeg-mobile -p tauri-plugin-codeg-native -p tauri-plugin-codeg-secrets --target aarch64-apple-ios -- -D warnings
 
       - name: App unit tests and clippy (host)
         # The app's platform-independent parts (commands' wire shapes, the

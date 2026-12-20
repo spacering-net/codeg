@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- No backups: the app keeps each computer's device token and relay key
-         in its own files until the Keystore holds them. -->
+    <!-- No backups: the computers' credentials are sealed by a Keystore key
+         that never leaves this phone, so a restored copy could not be
+         opened anyway (and the computer list would point at nothing). -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

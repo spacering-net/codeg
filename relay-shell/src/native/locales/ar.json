@@ -90,5 +90,19 @@
   "error.cameraUnavailable.body": "لا يستطيع Codeg استخدام كاميرا على هذا الجهاز. أدخل عنوان الكمبيوتر بدلًا من ذلك.",
   "error.openSettings": "فتح الإعدادات",
   "error.scanAgain": "المسح مجددًا",
-  "error.someComputer": "الحاسوب"
+  "error.someComputer": "الحاسوب",
+  "error.localNetwork.title": "لا يستطيع Codeg الوصول إلى شبكتك المحلية",
+  "error.localNetwork.body": "اسمح بذلك من الإعدادات › Codeg › الشبكة المحلية، ثم حاول مرة أخرى. إذا سألك iOS للتو وسمحت، فحاول مرة أخرى فقط.",
+  "error.noToken.title": "لم يحتفظ التطبيق السابق برمز وصول لـ {name}",
+  "error.noToken.body": "أضف الكمبيوتر مرة أخرى باستخدام عنوانه ورمز الوصول.",
+  "error.alreadyAdded.title": "تمت إضافته بالفعل",
+  "error.alreadyAdded.body": "تم الوصول إليه قبل أن تنساه، لذا أصبح الآن ضمن أجهزة الكمبيوتر لديك. أزله من هناك إذا كنت لا تريده.",
+  "webview.title": "حدّث Android System WebView",
+  "webview.body": "يحتاج Codeg على أجهزة الكمبيوتر إلى Android System WebView {required} أو أحدث، وهذا الهاتف يحتوي على {version}. حدّثه من Google Play، ثم افتح Codeg مرة أخرى.",
+  "webview.update": "التحديث من Google Play",
+  "import.title": "من تطبيق Codeg السابق",
+  "import.waiting": "ستتم إضافته بمجرد إمكانية الوصول إليه",
+  "import.adding": "جارٍ الإضافة…",
+  "import.forget": "تجاهل",
+  "import.forgetLabel": "تجاهل {name}"
 }
