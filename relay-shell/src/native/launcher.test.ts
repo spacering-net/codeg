@@ -85,6 +85,7 @@ function fakeNative(initial: LauncherState): Native & {
     srnPair: vi.fn(),
     srnOpenLinkSettings: vi.fn(async () => {}),
     takeLink: vi.fn(async (): Promise<string | null> => null),
+    takePushOpen: vi.fn(async (): Promise<string | null> => null),
   }
   return native
 }
@@ -627,6 +628,89 @@ describe("Launcher and links that open the app", () => {
     await launcher.takeLink()
     expect(native.scan).not.toHaveBeenCalled()
     expect(root.querySelector(".host-name")!.textContent).toBe("Mac a")
+  })
+})
+
+describe("Launcher and tapped notifications", () => {
+  it("opens the tapped notification's computer instead of the last one", async () => {
+    const native = fakeNative(state([host("a"), host("b")], "a"))
+    vi.mocked(native.takePushOpen).mockResolvedValueOnce("b")
+    const { launcher, replaceUrl } = setup(native, "?from=push")
+    await launcher.start()
+    expect(native.open).toHaveBeenCalledTimes(1)
+    expect(native.open).toHaveBeenCalledWith("b")
+    expect(replaceUrl).toHaveBeenCalledWith("?from=b")
+    expect(native.status).not.toHaveBeenCalledWith("b")
+  })
+
+  it("lets a waiting pairing link go first", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    vi.mocked(native.takeLink).mockResolvedValueOnce(
+      "https://codeg.app/add#d=abc"
+    )
+    vi.mocked(native.takePushOpen).mockResolvedValue("a")
+    vi.mocked(native.scan).mockReturnValue(new Promise(() => {}))
+    const { launcher } = setup(native)
+    await launcher.start()
+    expect(native.takePushOpen).not.toHaveBeenCalled()
+    expect(native.open).not.toHaveBeenCalled()
+  })
+
+  it("opens none when the tapped computer is gone", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    vi.mocked(native.takePushOpen).mockResolvedValueOnce("gone")
+    const { launcher, root } = setup(native, "?from=push")
+    await launcher.start()
+    expect(native.open).not.toHaveBeenCalled()
+    expect(root.querySelector(".host-name")!.textContent).toBe("Mac a")
+  })
+
+  it("takes a tap that comes while it starts once it has started", async () => {
+    const native = fakeNative(state([host("a"), host("b")], "a"))
+    let listed: (s: LauncherState) => void = () => {}
+    vi.mocked(native.state).mockReturnValueOnce(
+      new Promise((resolve) => {
+        listed = resolve
+      })
+    )
+    vi.mocked(native.takePushOpen)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("b")
+    const { launcher } = setup(native, "?from=a")
+    const started = launcher.start()
+    await launcher.takePushOpen()
+    expect(native.takePushOpen).not.toHaveBeenCalled()
+    listed(state([host("a"), host("b")], "a"))
+    await started
+    expect(native.takePushOpen).toHaveBeenCalledTimes(2)
+    expect(native.open).toHaveBeenCalledWith("b")
+  })
+
+  it("leaves the camera for a tap that comes while scanning", async () => {
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.scanCode).mockReturnValue(new Promise(() => {}))
+    const { launcher, root, back } = setup(native, "?from=a")
+    await launcher.start()
+    button(root, t("list.scan")).click()
+    await flush()
+    vi.mocked(native.takePushOpen).mockResolvedValueOnce("a")
+    await launcher.takePushOpen()
+    await flush()
+    expect(native.cancelScan).toHaveBeenCalledTimes(1)
+    expect(back.release).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.classList.contains("scanning")).toBe(false)
+    expect(native.open).toHaveBeenCalledWith("a")
+    expect(root.querySelector(".host-busy")).not.toBeNull()
+  })
+
+  it("opens the tapped computer when the page comes back from history", async () => {
+    const native = fakeNative(state([host("a"), host("b")]))
+    const { launcher } = setup(native, "?from=a")
+    await launcher.start()
+    expect(native.open).not.toHaveBeenCalled()
+    vi.mocked(native.takePushOpen).mockResolvedValueOnce("b")
+    await launcher.resume()
+    expect(native.open).toHaveBeenCalledWith("b")
   })
 })
 

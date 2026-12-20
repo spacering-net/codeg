@@ -27,6 +27,7 @@ const ALL_FEATURES: &[&str] = &[
     "haptics",
     "theme",
     "insets",
+    "push",
 ];
 
 /// A file the app was handed, as it was when the app got it.
@@ -45,6 +46,8 @@ struct Hooks {
     handed: Mutex<Vec<Handed>>,
     haptics: Mutex<Vec<Haptic>>,
     themes: Mutex<Vec<bool>>,
+    /// The push switch of `HOST_ID`.
+    push: Mutex<bool>,
     /// Closes the sheet for a file named `held.txt`, which stays open until.
     release: Arc<tokio::sync::Notify>,
 }
@@ -59,6 +62,7 @@ impl Hooks {
             handed: Mutex::default(),
             haptics: Mutex::default(),
             themes: Mutex::default(),
+            push: Mutex::default(),
             release: Arc::default(),
         }
     }
@@ -117,6 +121,33 @@ impl NativeHooks for Hooks {
                 left: 0.0,
             })
         })
+    }
+
+    fn push_state(&self, host_id: &str) -> HookFuture<Option<PushSwitch>> {
+        let state = (host_id == HOST_ID).then(|| PushSwitch {
+            permission: crate::push::Permission::Prompt,
+            enabled: *lock(&self.push),
+        });
+        Box::pin(async move { state })
+    }
+
+    fn set_push(
+        &self,
+        host_id: &str,
+        enabled: bool,
+    ) -> HookFuture<Result<serde_json::Value, PushRefusal>> {
+        assert_eq!(host_id, HOST_ID);
+        // As if the person said no to the system's question the second time.
+        let outcome = if enabled && *lock(&self.push) {
+            Err(PushRefusal {
+                status: 403,
+                code: "permission_denied",
+            })
+        } else {
+            *lock(&self.push) = enabled;
+            Ok(serde_json::json!({ "subscribed": enabled, "kind": "native" }))
+        };
+        Box::pin(async move { outcome })
     }
 }
 
@@ -588,6 +619,7 @@ async fn a_capability_not_offered_is_not_there() {
         ("/__codeg_native/v1/theme", serde_json::json!({ "dark": true })),
         ("/__codeg_native/v1/share?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/save?name=a.txt", serde_json::json!({})),
+        ("/__codeg_native/v1/push", serde_json::json!({ "enabled": true })),
     ] {
         assert_eq!(s.native_post(&session, path, body).await.status(), 404, "{path}");
     }
@@ -862,6 +894,48 @@ async fn plays_haptics_and_follows_the_theme() {
     );
 }
 
+#[tokio::test]
+async fn turns_the_computers_push_switch() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let path = "/__codeg_native/v1/push";
+    let (page, cookie) = (&s, session.as_str());
+    let state = move || async move {
+        page.same_origin(page.client.get(page.url(path)), cookie)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        state().await,
+        serde_json::json!({ "permission": "prompt", "enabled": false })
+    );
+    let res = s
+        .native_post(&session, path, serde_json::json!({ "enabled": true }))
+        .await;
+    assert_eq!(res.status(), 200);
+    let status: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(
+        status,
+        serde_json::json!({ "subscribed": true, "kind": "native" })
+    );
+    assert_eq!(state().await["enabled"], true);
+    // A refusal is a fixed word.
+    let res = s
+        .native_post(&session, path, serde_json::json!({ "enabled": true }))
+        .await;
+    assert_eq!(res.status(), 403);
+    let refusal: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(refusal, serde_json::json!({ "error": "permission_denied" }));
+    let res = s
+        .native_post(&session, path, serde_json::json!({ "enabled": "yes" }))
+        .await;
+    assert_eq!(res.status(), 400);
+}
+
 /// Reads the event stream until `wanted` shows up (or fails after a while).
 async fn read_until(
     body: &mut (impl futures_util::Stream<Item = reqwest::Result<bytes::Bytes>> + Unpin),
@@ -936,6 +1010,53 @@ event: resumed
 ").await;
     assert!(!seen.contains("id: 1
 event"), "{seen}");
+}
+
+#[tokio::test]
+async fn a_tapped_conversation_reaches_the_page_that_opens_after_it() {
+    let s = setup().await;
+    let session = s.enter().await;
+    // Tapped before the page is there: it waits for the page's stream.
+    s.proxy.notify(NativeEvent::OpenConversation {
+        host_id: HOST_ID.into(),
+        conversation_id: 42,
+    });
+    let (page, cookie) = (&s, session.as_str());
+    let open = move || async move {
+        page.same_origin(
+            page.client.get(page.url("/__codeg_native/v1/events")),
+            cookie,
+        )
+        .send()
+        .await
+        .unwrap()
+        .bytes_stream()
+    };
+    let mut body = open().await;
+    let mut seen = String::new();
+    read_until(
+        &mut body,
+        &mut seen,
+        "event: open-conversation\ndata: {\"conversationId\":42}\n\n",
+    )
+    .await;
+    // Tapped while the page listens: right away, once.
+    s.proxy.notify(NativeEvent::OpenConversation {
+        host_id: "another".into(),
+        conversation_id: 5,
+    });
+    s.proxy.notify(NativeEvent::OpenConversation {
+        host_id: HOST_ID.into(),
+        conversation_id: 43,
+    });
+    read_until(&mut body, &mut seen, "{\"conversationId\":43}").await;
+    assert!(!seen.contains("\"conversationId\":5"), "{seen}");
+    // Taken: a stream opened again does not open it again.
+    let mut again = open().await;
+    let mut seen_again = String::new();
+    s.proxy.notify(NativeEvent::Resumed);
+    read_until(&mut again, &mut seen_again, "event: resumed\n").await;
+    assert!(!seen_again.contains("open-conversation"), "{seen_again}");
 }
 
 #[tokio::test]

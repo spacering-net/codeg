@@ -9,7 +9,9 @@
 //! pages are remote origins, which Tauri gives no IPC (no capability names
 //! them); they reach the app through `/__codeg_native/` on their own origin.
 //! A computer's "Add device" link the system opens the app with goes to the
-//! launcher too (`app_link`).
+//! launcher too (`app_link`). Push notifications (`push`) are each
+//! computer's own, turned on from its page; a tapped one opens its computer
+//! and conversation (`push_open`).
 
 mod app_link;
 mod commands;
@@ -18,6 +20,8 @@ mod legacy;
 mod native;
 #[cfg(mobile)]
 mod native_store;
+mod push;
+mod push_open;
 mod routes;
 mod srn;
 mod state;
@@ -145,18 +149,21 @@ pub fn run() {
             srn::srn_pair,
             srn::srn_open_link_settings,
             app_link::app_link_take,
+            push_open::push_open_take,
         ])
         .setup(|app| {
             let state = MobileState::init(app.handle())?;
             app.manage(state.clone());
             app.manage(legacy::LegacyImports::load(app.handle())?);
             app.manage(app_link::Inbox::default());
+            app.manage(push_open::Inbox::default());
             // The previous native app's computers, read once (the launcher
             // adds them, `legacy::legacy_import`).
             tauri::async_runtime::spawn(legacy::take_over_at_start(app.handle().clone()));
             create_main_window(app.handle(), state.clone())?;
             #[cfg(mobile)]
             app_link::listen(app.handle());
+            push::start(app.handle(), state.clone());
             tauri::async_runtime::spawn(async move { state.start_listeners().await });
             Ok(())
         })
@@ -172,14 +179,20 @@ pub fn run() {
             // listening sockets away meanwhile (iOS), and the tunnel in use
             // checks it is still alive.
             RunEvent::Resumed => {
-                tauri::async_runtime::spawn(async move { state.revive().await });
+                tauri::async_runtime::spawn(async move {
+                    state.revive().await;
+                    push::on_foreground(&state).await;
+                });
             }
             #[cfg(mobile)]
             RunEvent::WindowEvent {
                 event: tauri::WindowEvent::Resumed,
                 ..
             } => {
-                tauri::async_runtime::spawn(async move { state.revive().await });
+                tauri::async_runtime::spawn(async move {
+                    state.revive().await;
+                    push::on_foreground(&state).await;
+                });
             }
             #[cfg(mobile)]
             RunEvent::WindowEvent {

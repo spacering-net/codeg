@@ -113,6 +113,23 @@ pub struct Insets {
     pub left: f64,
 }
 
+/// The page's push switch for its computer (`GET …/v1/push`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PushSwitch {
+    /// Whether the system lets the app show notifications.
+    pub permission: crate::push::Permission,
+    /// Whether the person turned this computer's notifications on.
+    pub enabled: bool,
+}
+
+/// Why the push switch could not be turned (`POST …/v1/push`): the HTTP
+/// status and a fixed word for the page (`crate::push::PushError::code`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushRefusal {
+    pub status: u16,
+    pub code: &'static str,
+}
+
 /// What the page can ask of the app beyond answering a request. Only
 /// [`Self::open_switcher`] is always there; the others are offered to the
 /// page by name ([`Self::features`]) and answered only when offered.
@@ -122,7 +139,7 @@ pub trait NativeHooks: Send + Sync + 'static {
 
     /// The capabilities of this build of the app on top of the proxy's own
     /// ([`FEATURES`]): `open-external`, `share-file`, `save-file`,
-    /// `haptics`, `theme`, `insets`.
+    /// `haptics`, `theme`, `insets`, `push`.
     fn features(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -156,6 +173,26 @@ pub trait NativeHooks: Send + Sync + 'static {
     /// What the system's bars cover now, if the app can tell.
     fn insets(&self) -> HookFuture<Option<Insets>> {
         Box::pin(async { None })
+    }
+
+    /// The push switch of `host_id` (`None`: no such computer any more).
+    fn push_state(&self, _host_id: &str) -> HookFuture<Option<PushSwitch>> {
+        Box::pin(async { None })
+    }
+
+    /// Turns `host_id`'s push notifications on (asking for the system's
+    /// permission first) or off. The computer's `PushStatus` as it answered.
+    fn set_push(
+        &self,
+        _host_id: &str,
+        _enabled: bool,
+    ) -> HookFuture<Result<serde_json::Value, PushRefusal>> {
+        Box::pin(async {
+            Err(PushRefusal {
+                status: 501,
+                code: "unsupported",
+            })
+        })
     }
 }
 

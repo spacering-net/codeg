@@ -39,8 +39,18 @@ struct KeychainFailure: Error {
 /// `AfterFirstUnlockThisDeviceOnly`: readable whenever the phone has been
 /// unlocked once since it started (the app also runs in the background),
 /// never synced to iCloud Keychain and never restored onto another phone.
+///
+/// One item is shared with the app's notification service extension: the
+/// computers' push keys (`push.keys`), which it decrypts their pushes with.
+/// It lives in the keychain group both name in their entitlements; every
+/// other item stays in the app's own group (the first of its
+/// `keychain-access-groups`, where items naming no group go).
 enum AppKeychain {
   static let service = "app.codeg.mobile.secrets"
+
+  /// The items the extension reads, and the group they live in.
+  private static let sharedKeys: Set<String> = ["push.keys"]
+  private static let sharedGroup = "9L8S788XMV.app.codeg.ios.shared"
 
   #if targetEnvironment(simulator)
     // A simulator build without the `application-identifier` entitlement has
@@ -52,12 +62,20 @@ enum AppKeychain {
   #endif
 
   private static func query(_ key: String) -> [String: Any] {
-    [
+    var query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,
       kSecAttrAccount as String: key,
       kSecAttrSynchronizable as String: false,
     ]
+    #if !targetEnvironment(simulator)
+      // A simulator build is signed without the group (and keeps secrets
+      // in its defaults when it has no Keychain): the item stays the app's.
+      if sharedKeys.contains(key) {
+        query[kSecAttrAccessGroup as String] = sharedGroup
+      }
+    #endif
+    return query
   }
 
   static func get(_ key: String) throws -> String? {

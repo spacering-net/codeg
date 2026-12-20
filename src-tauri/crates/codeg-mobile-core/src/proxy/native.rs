@@ -28,6 +28,13 @@
 //!   page's theme.
 //! - `GET …/v1/insets` (`insets`): what the system's bars cover, in CSS
 //!   pixels, where the WebView gives no `env(safe-area-inset-*)`.
+//! - `GET …/v1/push` (`push`): `{"permission": "granted" | "denied" |
+//!   "prompt" | "unsupported", "enabled"}`, this computer's push switch.
+//!   `POST …/v1/push` `{"enabled"}` turns it (asking for the system's
+//!   permission first) and answers the computer's `PushStatus`; a refusal is
+//!   `{"error": <code>}` (`permission_denied`, `unsupported`, `no_token`,
+//!   `unreachable`, …). Only the switch: the keys and the phone's push
+//!   address never reach the page.
 //!
 //! [`events`]: super::events
 
@@ -291,6 +298,11 @@ struct ThemeRequest {
     dark: bool,
 }
 
+#[derive(Deserialize)]
+struct PushRequest {
+    enabled: bool,
+}
+
 /// An address the page may open outside the app.
 fn external_url(raw: &str) -> Option<url::Url> {
     let url = url::Url::parse(raw.trim()).ok()?;
@@ -385,6 +397,22 @@ pub(super) async fn handle(
             match hooks.insets().await {
                 Some(insets) => json(200, serde_json::json!(insets)),
                 None => plain(503, "Service Unavailable"),
+            }
+        }
+        (&Method::GET, "/__codeg_native/v1/push") if offers("push") => {
+            match hooks.push_state(&target.host_id).await {
+                Some(state) => json(200, serde_json::json!(state)),
+                None => plain(404, "Not Found"),
+            }
+        }
+        (&Method::POST, "/__codeg_native/v1/push") if offers("push") => {
+            let body: PushRequest = match read_json(req).await {
+                Ok(body) => body,
+                Err(refusal) => return refusal,
+            };
+            match hooks.set_push(&target.host_id, body.enabled).await {
+                Ok(status) => json(200, status),
+                Err(refusal) => json(refusal.status, serde_json::json!({ "error": refusal.code })),
             }
         }
         _ => plain(404, "Not Found"),

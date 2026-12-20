@@ -19,7 +19,11 @@ name: Mobile release
 # Secrets:
 # - Android: ANDROID_RELEASE_KEYSTORE_BASE64, ANDROID_RELEASE_STORE_PASSWORD,
 #   ANDROID_RELEASE_KEY_ALIAS, ANDROID_RELEASE_KEY_PASSWORD (the names the
-#   earlier codeg-android repository used).
+#   earlier codeg-android repository used); ANDROID_GOOGLE_SERVICES_JSON,
+#   the base64 of the Firebase project's `google-services.json` (with a
+#   client for `app.codeg.android`; `app.codeg.android.dev` too for debug
+#   builds) for push notifications. Never committed: other builds use a
+#   placeholder.
 # - iOS: APPLE_API_ISSUER, APPLE_API_KEY (the key id), APPLE_API_KEY_P8 (the
 #   .p8 private key's contents), APPLE_DEVELOPMENT_TEAM. Xcode signs
 #   automatically with the App Store Connect API key.
@@ -176,6 +180,29 @@ jobs:
           } > "$properties"
           chmod 600 "$properties"
 
+      - name: Restore the Firebase configuration
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GOOGLE_SERVICES_JSON" ]]; then
+            echo "The Firebase configuration (ANDROID_GOOGLE_SERVICES_JSON) is not configured." >&2
+            exit 1
+          fi
+          target=src-tauri/apps/codeg-mobile/gen/android/app/google-services.json
+          printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > "$target"
+          # A release must never ship the placeholder: push would be off.
+          project=$(jq -r '.project_info.project_id' "$target")
+          if [[ -z "$project" || "$project" == "null" || "$project" == "codeg-placeholder" ]]; then
+            echo "ANDROID_GOOGLE_SERVICES_JSON is not a Firebase project's configuration." >&2
+            exit 1
+          fi
+          if ! jq -e '.client[] | select(.client_info.android_client_info.package_name == "app.codeg.android")' "$target" > /dev/null; then
+            echo "ANDROID_GOOGLE_SERVICES_JSON has no client for app.codeg.android." >&2
+            exit 1
+          fi
+
       - name: Build
         working-directory: src-tauri/apps/codeg-mobile
         # The runner image sets ANDROID_NDK_LATEST_HOME in the shell; the
@@ -240,7 +267,7 @@ jobs:
 
       - name: Remove signing material
         if: always()
-        run: rm -f src-tauri/apps/codeg-mobile/gen/android/keystore.properties "$RUNNER_TEMP/codeg-release.jks"
+        run: rm -f src-tauri/apps/codeg-mobile/gen/android/keystore.properties "$RUNNER_TEMP/codeg-release.jks" src-tauri/apps/codeg-mobile/gen/android/app/google-services.json
 
       - uses: actions/upload-artifact@v4
         with:

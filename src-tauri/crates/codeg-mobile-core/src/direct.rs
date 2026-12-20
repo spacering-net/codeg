@@ -358,6 +358,38 @@ pub async fn unregister(
     }
 }
 
+/// Largest JSON answer [`post_json`] reads.
+const MAX_JSON_ANSWER: usize = 64 * 1024;
+
+/// `POST path` with a JSON `body` to the computer at `base`, as this
+/// phone's device (`device_token`): the status and the answer's bytes (at
+/// most 64 KiB). The direct twin of [`crate::relay::post_json`].
+pub async fn post_json(
+    client: &reqwest::Client,
+    base: &Url,
+    device_token: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<(u16, Vec<u8>), DirectError> {
+    let mut res = client
+        .post(endpoint(base, path)?)
+        .bearer_auth(device_token)
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(body)
+        .send()
+        .await
+        .map_err(classify)?;
+    let status = res.status().as_u16();
+    let mut data = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(classify)? {
+        if data.len() + chunk.len() > MAX_JSON_ANSWER {
+            return Err(DirectError::NotCodeg(format!("{path}: too large")));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok((status, data))
+}
+
 pub fn is_device_token(token: &str) -> bool {
     token.len() > DEVICE_TOKEN_PREFIX.len() && token.starts_with(DEVICE_TOKEN_PREFIX)
 }

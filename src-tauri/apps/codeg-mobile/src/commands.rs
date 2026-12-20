@@ -18,6 +18,7 @@ use std::time::Duration;
 use codeg_mobile_core::direct::{self, DirectError};
 use codeg_mobile_core::hosts::{DirectRoute, HostRecord, HostStoreError, RouteKind, RoutePref};
 use codeg_mobile_core::pair_link::{self, Scanned};
+use codeg_mobile_core::revoke::{DirectRevoke, PendingRevoke};
 use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_key, SecretError};
 use serde::Serialize;
 use tauri::State;
@@ -638,7 +639,10 @@ pub async fn host_set_route(
 /// WebView before its listener stops (the WebView goes through a page of the
 /// listener, and back to the launcher). The computer forgets every way in
 /// of the phone at once (its device group): asked directly when the phone
-/// knows its direct device, else through the relay tunnel.
+/// knows its direct device, else through the relay tunnel. A computer that
+/// does not hear it is asked again later (`codeg_mobile_core::revoke`), as
+/// its push notifications would otherwise go on coming. The computer's push
+/// key goes at once: what it still sends cannot be read here.
 #[tauri::command]
 pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let record = state.host(&id)?;
@@ -672,13 +676,19 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
                     .map_err(CommandError::from)
             };
             match tokio::time::timeout(UNREGISTER_TIMEOUT, forget).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => told = true,
                 Ok(Err(err)) => {
                     log::warn!("the computer did not forget this phone: {}", err.detail)
                 }
                 Err(_) => log::warn!("the computer did not answer the removal in time"),
             }
         }
+    }
+    if !told {
+        queue_revoke(&state, &record);
+    }
+    if let Err(err) = state.push().remove_key(&id) {
+        log::warn!("could not remove the computer's push key: {err}");
     }
     state.forget_relay(&id);
     for key in host_keys(&id) {
@@ -693,6 +703,33 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
     Ok(())
 }
 
+/// Keeps what tells a removed computer to forget this phone, for asking
+/// again later.
+fn queue_revoke(state: &MobileState, record: &HostRecord) {
+    let secret = |key: String| state.secrets().get(&key).ok().flatten();
+    let direct = record.direct.as_ref().and_then(|route| {
+        Some(DirectRevoke {
+            base_url: route.base_url.clone(),
+            device_id: route.device_id?,
+            token: secret(direct_token_key(&record.id))?,
+        })
+    });
+    let relay = record
+        .relay
+        .as_ref()
+        .and_then(|_| secret(relay_credentials_key(&record.id)))
+        .and_then(|json| serde_json::from_str(&json).ok());
+    let pending = PendingRevoke {
+        host_id: record.id.clone(),
+        added_at: codeg_mobile_core::now_ms(),
+        direct,
+        relay,
+    };
+    if let Err(err) = state.revocations().add(pending) {
+        log::warn!("could not keep the removed computer to ask again: {err}");
+    }
+}
+
 #[tauri::command]
 pub fn host_rename(
     state: State<'_, MobileState>,
@@ -700,6 +737,10 @@ pub fn host_rename(
     name: String,
 ) -> Result<HostView, CommandError> {
     let record = state.with_hosts(|hosts| hosts.rename(&id, &name))?;
+    // Its notifications are titled by its name.
+    if let Err(err) = state.push().rename_key(&record.id, &record.name) {
+        log::warn!("could not rename the computer's push key: {err}");
+    }
     Ok(HostView::from(&record))
 }
 

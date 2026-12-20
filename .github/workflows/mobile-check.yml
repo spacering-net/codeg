@@ -6,7 +6,14 @@ name: Mobile check
 # crates cell; the launcher's vitest runs in the frontend job. This workflow
 # builds the app itself for both platforms — the Rust code for the phone
 # targets (`cfg(target_os = "ios" / "android")`) and the Swift and Kotlin
-# plugin code no other job compiles — and runs its own unit tests and clippy.
+# plugin code no other job compiles — and runs its own unit tests and clippy,
+# and the Swift and Kotlin push decryption tests (against the vectors the
+# Rust tests open too, `apps/codeg-mobile/push-vectors.json`).
+#
+# No real Firebase configuration exists here: the Android build takes the
+# committed placeholder (`gen/android/google-services.placeholder.json`),
+# well-formed and naming no real project. Never commit a real one: only
+# mobile-release.yml writes it, from a secret.
 #
 # Only when something the app is built from changes: the runners (macOS
 # especially) are expensive, and nothing else can break these builds.
@@ -84,6 +91,12 @@ jobs:
           workspaces: "./src-tauri -> target"
           shared-key: mobile-check-android
 
+      - name: Firebase placeholder configuration
+        # What app/build.gradle.kts would copy by itself; done here so the
+        # check never runs with anything else.
+        working-directory: src-tauri/apps/codeg-mobile/gen/android
+        run: cp google-services.placeholder.json app/google-services.json
+
       - name: Build (debug, arm64)
         # Compiles the Rust library for the phone and the app's Kotlin,
         # plugins included.
@@ -103,6 +116,12 @@ jobs:
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo clippy --locked -p codeg-mobile -p tauri-plugin-codeg-native -p tauri-plugin-codeg-secrets --target aarch64-linux-android -- -D warnings
+
+      - name: Push decryption tests (Kotlin, JVM)
+        # In the Gradle project the build above set up (it names the
+        # plugins' Android libraries).
+        working-directory: src-tauri/apps/codeg-mobile/gen/android
+        run: ./gradlew --no-daemon :tauri-plugin-codeg-native:testDebugUnitTest
 
   ios:
     name: iOS build, app tests
@@ -137,9 +156,15 @@ jobs:
           workspaces: "./src-tauri -> target"
           shared-key: mobile-check-ios
 
+      - name: Push decryption tests (Swift)
+        # The notification service extension's package, on the Mac.
+        working-directory: src-tauri/apps/codeg-mobile/gen/apple/PushCrypto
+        run: swift test
+
       - name: Build (debug, simulator)
         # Compiles the Rust library for the phone and the app's Swift,
-        # plugins included. A simulator build needs no signing.
+        # plugins and the notification service extension included. A
+        # simulator build needs no signing.
         working-directory: src-tauri/apps/codeg-mobile
         run: pnpm exec tauri ios build --ci --debug --target aarch64-sim
 

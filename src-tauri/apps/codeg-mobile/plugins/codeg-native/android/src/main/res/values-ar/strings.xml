@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">تنبيهات الوكلاء</string>
+    <string name="push_channel_description">الردود المكتملة وطلبات الإذن والأسئلة من الوكلاء على أجهزة الكمبيوتر</string>
+    <string name="push_turn_complete">%1$s أنهى الاستجابة</string>
+    <string name="push_turn_complete_generic">أنهى أحد الوكلاء الاستجابة</string>
+    <string name="push_permission_request">%1$s يحتاج إلى إذنك</string>
+    <string name="push_permission_request_generic">يحتاج أحد الوكلاء إلى إذنك</string>
+    <string name="push_question_request">%1$s ينتظر إجابتك</string>
+    <string name="push_question_request_generic">ينتظر أحد الوكلاء إجابتك</string>
+    <string name="push_error">واجه %1$s خطأً</string>
+    <string name="push_error_generic">واجه أحد الوكلاء خطأً</string>
+    <string name="push_test">إشعارات الدفع تعمل بشكل صحيح</string>
+</resources>

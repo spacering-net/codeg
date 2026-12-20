@@ -15,6 +15,9 @@ build
 local.properties
 key.properties
 keystore.properties
+# Firebase's configuration: the release's real one comes from a secret, the
+# rest copy google-services.placeholder.json (app/build.gradle.kts).
+/app/google-services.json
 
 /.tauri
 /tauri.settings.gradle

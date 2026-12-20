@@ -1,0 +1,55 @@
+{
+  "about": "RFC 8291 (aes128gcm) push bodies and the phone keys that open them, for the Rust, Swift and Kotlin decryption tests. 'rfc8291-section5' is the RFC's example; the others are payloads as a computer sends them, sealed by its own encryption (src-tauri/src/relay/push/ece.rs, padded to 1024 bytes) to a key of their own. Base64url without padding. Made by a throwaway program that includes ece.rs by #[path] and calls ece::encrypt; regenerate only if the format changes.",
+  "vectors": [
+    {
+      "body": "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+      "key": {
+        "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+        "d": "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94",
+        "p": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+      },
+      "name": "rfc8291-section5",
+      "plaintext": "When I grow up, I want to be a watermelon"
+    },
+    {
+      "body": "ZW4PeCAPP_rfGgtYH0fW-wAAEABBBDoQ_B4fR5v0VZ-RXnzdvNgqP29uIJ88k3HcaxhBID2EEaIhHtyabc-JEDvLOPJePesCWTzr-9awVhZt-FKfW_9MaB-MsiFW_qG1PBykKY9WqL-lcuCMcpFYZE6qEDwygCxRv5uyOsufYD4bUApTV6n4FS16U8Jc6bGeuvBGsrfiPFg6gbiH0CZ1eDbnUM7jF3yKr-1cDFdqwQNyMWWFgs3rkuOYH9JYnkCCI4ITuv5nQAh4EUpmOqtK487dF-afpJJ1THIZ7o4xiLW2CunPW2fv4Msz8kYkHrioTCr3AyUjad4osAlVFRCUX_Yy7g4Goa-PdPzfZ1H3jAZBut0UD-et_veCGPc2YPVXFpcFnwXryR4f5CWEHe-ATiJuWYBhX1lIhrJkiEdZND3BUxMRdKLCk1HGqJBGBo1cWdlRwEL8GGth9w8frn8d6hF7WjJ7lTy1JCGj9Qo7C0WekaZva5rU5A6RYD4tZWPddjCaxbi01g7LygzXeUIT08a4s5gbzTpyM6p8MvVRSQ7OXzt2VkDUQ1vrP62_mMjfApy3tPWikHfdt50Oy5tNA8SsMSI_PuhGOt2Z-O06a7CzeI-f97Yu_cOeq05i7qgYyNQbgQZ8hMS85gD6vH4wXLFvp9gCwlun59b3Pdm4o8E5MzOALacCWGUdJZ9VhYqTT6BcmjpcjDB2UNmyJDJylpSMJBhohyuj2GFf3sSy2Xfb5eTVjxWY5RFmhTV_SoCGDqvGjYXEc_RBILPAGKrKpleTCadSQkcj9Vqak0BhdVZkhEmyPObIwBSh3rFXKvPyDC7yb4ZPwkNRLgRliBAbiQ44-XeS_FALC2AB1cCv54pqRlcAFEuxXJO19tmrimr06A41sN5blrIwbr9XR09Igktry1ZcfdhgGQbWJcjycKpKraEaD6lAJaMUHU4fYMma9-Op42KJC7hVdosK7E766DYPTOMTk_0d0qVOEaV7Yr9vJ-kEWrPZqqOlCh7OkeSODEqWlWpCOXZDqNlaRbkZKcsruXGYoI6aiwmWcCE_YcYD_xSlWw5qOa07TdwdGKaAVugYi7tOp4JkfCAFVKQzFc0W7UiZQ1fCcyNLgtPfljho0pSyLdR-Yk4LspTPRCScWhS-0Z5Mx2yN9L32GEVmXw3BzJzFPJSydSZ4FiG1qIMn7oLz7mn2IDS768SGeswpy6E1vzA2NzR96gUKdu0y7tCLOTtxb6zjRuxuJccawo2YLW1oPZh2_HP9Crm5SFr1Efe-LyBjJ07QWLmHUkBh0t7XjDb0lf8gPotAKBOx3Ca82kNC4LquBl6fVVlgBRl7EHEJUgQx44OxhLy-dJRqJsmMAy8gMmIxKCfA3_XbC2hH80Zl7vgDrcMX5v9bSdLiLs4IMjllohAanjWTo7cdvXWF-iS7eytGdmQl_U1Lc-l7D82CxrJRu0yB0CBkxq88WYCkPdNiWJY3Va4sw4f3kzRpJskJ3ak",
+      "key": {
+        "auth": "-LjSbqBkmkf07AJj1zox4g",
+        "d": "eEACZ63LkTSSZfZ2P2EBbKgn2EKyrHvOJra3HFK4DA4",
+        "p": "BMUw-vtB_gQ3d0WkoS2wP4s_D2-n1DVvRseZMkAPsKuAQs4m249RFY0Z6byjzDeDXDS-xyX-1qaygaOleKHx28U"
+      },
+      "name": "turn-complete",
+      "plaintext": "{\"v\":1,\"hostId\":\"h_3f9a\",\"kind\":\"turn_complete\",\"conversationId\":42,\"title\":\"Fix the login bug\",\"agent\":\"Claude Code\",\"at\":1766300000000}"
+    },
+    {
+      "body": "Cf7_UB_vEhQ9XfZbjhL_lgAAEABBBI_r6yUfsw-NSwHF0yruGPs8iYwa0HXSjBA9tZz8wwK2c8YfWS0rPu4upAYg_Hh9_JRvj8JmaIBexwrmxFggaGFV8c5EtDnjRvAfdJP5cQyu6wOq07UHUc4Bhn-p5F5z7Jt8nClgiMP5xXtD9kHnq3cTohGIuipvFkf0cQ0UZxyfXgRFbD3hwvkcbUTV6cNrIK40MteGUSwVDeep-pjHzW_VWP8yy-B4ZSfp_TGlRT7awXKcfdyBmcizsQExZaiVNFaNuKplyztW_xjmwOtsGFCCgGRoTBF6nhAn5G58YTrfMUl9cKVimD13ViNsQJXgRqQCu0yMZoL6vW9Ayowy3XN4_7EsaPg9lekO4vp0bUs5Ui_QujP3v5k0Nj92_bpRrP9lfrIYGEkFpOvYahaM7ErodBtyddvDQDfyqkEpDdDcDffu97Yeci9NDFJV0Z2hs3H54KaIkxT3ebBnyoidn3B09gf5m5GvqAIckybELd4SW2x9ltqvFcJW4vpeRpAPsXIiAS7MHfDaaCCg_jcuHyG7xSGPN8bhSiQXHZVKdOuOemIGQ4BOLxTJGHzLPS94x80bUwjdLiDUtsz7DlQsbs-PTfXM-aLX9ouGSZHJruFfRc3K3NanhvNvvcFD0iR-8moiGqv-UzHT2VWfxA8jiBdl07rbdDDs3GANgSiiHNgqy_e0xt92l3xqxZ9goMXiIDBxyuwxlqhu8HYaitwC-3268Akpqi_caciH7otENf51ttNiWuMZmz_Nry5mGvmyJSrX8iOdOOmd3Om0QjDIkNt4NQgG0DX2LbXMVqC5T-hMUTilvfHEsmChAGV2izU5BzLKP3S5IwcxnwrGUaIlW4UWgFBDbXTuQMixHWf_eIywbHWhOqk_oOK4Cd2Ho2atC8eNiD3WPTfE7Tl0izSiMYJpmWXWYL4LQXIPfBMJIIeAbSpupuUelgt6rsPaBpa7uy6PzfCPdEjsWoJ4lmINsJxGwZZa-6yRXPwevG2cY8rsPwaSDVNQQMy6eGyvLPueHthw434bRXWd_4I3EnJ1JupahGocYcycncLbVCQEKYIUAy0oQiYE2oDTYQ2-M3CZ3L7wjYdNLSYH2w86nJ1LZSe41uneghJ9pHEa586gephCQWNwGiQEUyoA0i_W7A7R4YwWyrqeTUIYARd_RtKH7ipQaWZoTZos-a1Tc2Qe9e1tjfsBifMLDNW2Acpw3gEFpSXYCX4Px4CsaE8sMmUemnUlOPTh5hw5Z1edzhaK0izDltfxQOxzYiYk_dca4c-14DVhrLxhYc_iQXLsyR3HInxVhZtEiJH_FM-jiBF3F_ktYRgfOW-DnTrRf12swvLnjr0XxSpsXeW73AIwS6SwmEzVTV5iW5fMGIyPdOQ4L3vK8pLERaylCNU8i8wOqxJJdHxTvP9ezYaDTmgQDvhcg1kSfbLhcRkbLzWdO79xjIlvXWGC_r3hhRxDocn4Td7gYp4",
+      "key": {
+        "auth": "5a9CzXRBnqP-ubP_pNWZnQ",
+        "d": "KCFmHs-ps6WFmMw_nT2QiPor2wL7bXAegMg5wGfjXSI",
+        "p": "BHvLw05LMhoiRB0BimJ8JNeftvF2TRMUCgvzHPs-8sYItCYUyU8541tJ2lu-EcNWxePZM8qJWZv3JbqFm_BcDPY"
+      },
+      "name": "permission-request-unicode",
+      "plaintext": "{\"v\":1,\"hostId\":\"h_3f9a\",\"kind\":\"permission_request\",\"conversationId\":7,\"title\":\"修复登录问题 🐛 — «ok»\",\"agent\":\"Codex\",\"at\":1766300000001}"
+    },
+    {
+      "body": "WuVltmjy9uSlkfay8rWuzAAAEABBBDMrHAs-kmEsMmfPHHXkLfaPskzMtdc8Us6qNzw33aWPXKRGfv2OBkQH4XlFBgBYiKV50aYMBUh-xpbdLKpKKnz4qhzM498zQZqxpQFcMUwmkqPC7s8mpJLn2W3xw77hAR9AaAJudSenvgLz9jWen4KKdRNd_OyGUWjJthBZZdaathuDj3018o7NP5bf6x0QDEsuU1FYhZpjfuRjCk2KCFisPEXCpiK-dbEkmAUt4l7qVVNmN59xx80OYxZXqvHn3kN8Rwsr30Oz4QJitWy3SQ0b9saBgyD_Bvj8LUl3kDYdddYAf8vOVMs-8IXidMjAaIGxdCfihD2U6JWvKsIZ3c7_j7iGZP4N2Ax_hB3Eymzh07hIEuPk9w2wIxQNyt5wQvR7-tpTGQMS_tt28JUUSwMSMNixZwOtbsFjRVp86kMmz-gn73jKZA2T90Yetj9UH4Ryz7Bi4o0L8Dn6APhgG4ngdple2ZMxMr5-1s4MWruhGBUtv_nOJyHyV9gG4QYLKCp2M9d-nBI71AY1sAlHwDOgMOGQjuomkvDqwbPG8zCol1XwhsdY8_PcAvI-0NX2eMnPYgaIxqACD_oQ5VUNoq4nYWfthGw7wVxT5pD591LpA9tF8LbvD-ZaLsgAIkBCGdO7bEYwijIZBHxlpFA_SRxk-nIVrhyNfyO_GK4avyXlT7ssmsV81hvyVhlwRiV2G1qB-NT7XxUEaZBZhqMpVuBAr1V1GtO9vCzweDhMfgrsiVcwmqLXEnFckfTutrm433reVOlxWfeLry7TiyrJcJgY4NxxvBiELXTOOAqELQxsXDY5wEr4sEJNPkeokQvprbaOjBPVaIOZKEGAjDyAm7a6fKS-HPQcecXdJGdbaZu1PpSLnAF2jl0vlpr4dTsXwLG9dFRahDPyBJCIGHiXNtdust-qgA3ek03MOUSL9l_g9L3PHyRSuCa79uJRT3qQRtwKZVVQAiwWnbgtG1xtqOdYRjrP3KksnvCHdv4RuzNLmUZziuX2ZK938Be8YDUuzteu7YwlsO8zqK1lMfrqcaZ9kFa0SKs5_ib_VE1cnz5vl4BT_hGnxvlmIrq5TsryTWv_nfkiuE0YS_uMufZECVaDBqERi0MLzDc76DR7LElEMPUxRQMoBksQNDwSmeGyJqv-Q1rlxy3O61z1788NGneJwTg2pcq6I8iB9MX9wsk9pOVS2PKpo_SoEm03gUxqdg8qfFr34fUcsoo2cQ-2rINSM_zOyuG_s6a3A6RRAQetzLTUlbpQ7S40lAJd_4A85o3VpuDazPtH7lLzWivWSXUkACk_fwIopRpx1KV8DqUo0kvlmjCJm3Ke3MLZ5KaGAJxhpTJHYAUgOSi7xaa9XAzB0FMmmwsx9YuYq3IHouUVS8Q80Ix2J4tGV9mVhtvgj4YIBojpgZ4dcFMLOfvWV2sNiABNdzehAD417zK1UJ_iYR4Nu-uV-iPta0loyJsOwYY",
+      "key": {
+        "auth": "TmFHLkP3oi5NMnDMagn3_A",
+        "d": "kUadSXjXhlHfcMVolCkAK_hvR3um6pOoBww_f2J5T18",
+        "p": "BGWBuVsBppYoUJmkneHMN3utDkJgXhrtdt3fw3DMkaQ1u01edG19Y_JE2cvUZw4y2-nf4E1SldHpktFJfVKWW2M"
+      },
+      "name": "question-hidden-content-no-host-id",
+      "plaintext": "{\"v\":1,\"kind\":\"question_request\",\"conversationId\":2147483647,\"at\":1766300000002}"
+    },
+    {
+      "body": "_PjZYD1HK_iVw5anN6Xc1wAAEABBBNs2kpWtkxoFOdX6YnQ-jGESNxbTAyBDAK-RM--iI4RP_ou9953u6NqT31cOe7X7M9hsgggmauCCncAqWWgjo63hz2ZXfJMau70ykRSOHwf_juIj8UDTAcDL8D6udjuohHe3DRAhRzOr7D4dm31xNFejSIyxCvJPKYS1sAd5ywN39MHnpTrL5XMYVNi5aPLn3hwIphq2Vv1UedHc3iHefTdc9W16NwtOLAuxaMHk8N1VOQVuwJtY5xTqeWA93zHGQzm3MPbpNZTGTuS8U-qht47Tlvyae49g6ElJc6KnHuBghqzFNOUO6lnXPGVmahrvNwpbAC-3ss5uaB3TXeKBUfyFd1_H7Q4loA6W3mh9hJOwrjXUHcLa1-coBW8yggIxfLeBNfmMgsYEtFRmhBoHLTncV1h43jXRLH96QG5ll7BXB8sXbOGOLa2kXipKGtnzh3UkPXNEXgxJnTESLWpDZWKXBytdrvSg0zyFQNZkvFuYjKI8s6X5P_K3wsPduePyMr9S1AfdPifFhN7lert_kXhV_OzeOs2E-Id_y1hPJU8jaCR650mWurNzsubMD8KfEurORhMYth8KYHM5tRdFuw9qmUL1VYyBXNFPNHwoQcmSYgb1IV1msgUajzTbYv2K8Y_2rhjWo1cOB2lvkVIebUbkerYkJhiKoX4f1abfYseMQ4dIh4AKljBKOYwOeCeT8DpfWYRAlThlEj6k93-eJ0-NdrRrohw4j8VO5q7pxn5iCz3vwq8NenIPIASW37sGJz6YFBl8Q_LdQzDEZHvvcIdwQvSAY_gaTX26XanWgTjgsyqfPr2QvwHOKFn__a1k8huhnKO1s5b9oY-z3E6Zyh8Vz0QIWZVPWmr0ThG0LASF6Br9RQVpTN7QYtS79LCDpzNAmTXxncDQOG2Tydn1GV2nG_BuIYSLb4IcYmunDNFAIT77mOp1YLYYLSh4ERwWTTXIsyW9ZPXn4rWA0lYPwmiqSLDBH1FgLuZ86yVzGP6SVa_wiaR46CDmcyZPEvR9pSa_ZEYcqFDG9iGMRQaB2vGocsqhITy2QXYS8LQ6dXELH3VTGo9kl_aW-I4VXZkqBHM7L8ytsjaopuca8xHyvVolgAN7QrN-Uero-BfYSjn7cDLHwcwcGMO17fpD2weT5B08XR-xK0fp2BsIauPnP9kRD77zjvs_BDJup8zfhN6-MQqJSszPbHT97BTY-LRnVsjj23rJykQDiRTfv4IA4DPiH96_MbyC8WFSq8eTwqoOkwolkubdG_44c431DaAX6nzNuT-7kQZddppw4BwpxHgG3AjQ_LZ8cHhzqUWIHDYRjBcanFyv3tJsrm4K42SywzTaQFO-zEx0yqbGQQiXT3anJnHi9ViWma0CMcKXTToYngI0xSa7ZGJoC7DHgRNDgNncmgZ8MBwJbVqD96FMgcGTfUlxNreG78HnzcygcDG5-lnoAn6Ifq5DHrwMqvugc7w",
+      "key": {
+        "auth": "bFY9kBuUypV7y25wb-RcNQ",
+        "d": "ctyvLdbONrlwCtJdLdPnQh-2ECMdb0MKulrThCcdViY",
+        "p": "BKFjy_7S5vGwDdRCiX1cGMpS8oiP036IM9V0ogKDbKmiXNqXoffkQWnDyBBsHTcTz5WWjzLJbPRln0mtgBOjRnw"
+      },
+      "name": "test-push",
+      "plaintext": "{\"v\":1,\"hostId\":\"h_3f9a\",\"kind\":\"test\",\"at\":1766300000003}"
+    }
+  ]
+}

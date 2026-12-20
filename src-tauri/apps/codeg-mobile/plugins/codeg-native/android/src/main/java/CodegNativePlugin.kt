@@ -1,11 +1,13 @@
 // The Codeg mobile app's own native pieces on Android (see `src/lib.rs`):
 // the share sheet, the save dialog, the system bars' style and insets, the
-// back key, signing in to SpaceRing in a Custom Tab, and the links that
-// open the app. Called from the app's Rust only, but for the launcher's
-// `back` listener.
+// back key, signing in to SpaceRing in a Custom Tab, the links that open
+// the app, and push notifications (the permission, Firebase's installation
+// ID, the notifications tapped; `CodegMessagingService` shows them). Called
+// from the app's Rust only, but for the launcher's `back` listener.
 
 package app.codeg.nativeshell
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -22,19 +24,27 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.Logger
+import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 
 @InvokeArg
@@ -58,6 +68,20 @@ class UrlArgs {
 class LinkHandlerArgs {
   lateinit var handler: Channel
 }
+
+@InvokeArg
+class OpenHostArgs {
+  var host: String? = null
+}
+
+/** The notification permission's alias (`@TauriPlugin`). */
+private const val NOTIFICATIONS = "notifications"
+
+/**
+ * The Firebase project of builds without the real `google-services.json`
+ * (`gen/android/google-services.placeholder.json`): they have no push.
+ */
+private const val PLACEHOLDER_PROJECT = "codeg-placeholder"
 
 /** The launcher's own address (Tauri serves it as plain http on Android). */
 private const val LAUNCHER_URL = "http://tauri.localhost/"
@@ -88,7 +112,11 @@ private const val ADD_PATH = "/add"
  */
 private const val CALLBACK_GRACE_MS = 800L
 
-@TauriPlugin
+@TauriPlugin(
+  permissions = [
+    Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = NOTIFICATIONS),
+  ]
+)
 class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   private var webView: WebView? = null
 
@@ -105,6 +133,11 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   /** A link that came before the handler was set (the launch intent's). */
   private var pendingLink: String? = null
 
+  /** Where tapped notifications go (the app's Rust), once it is set. */
+  private var pushOpenHandler: Channel? = null
+  /** A tap that came before the handler was set (the launch intent's). */
+  private var pendingOpen: JSObject? = null
+
   private val back = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
       onBack()
@@ -118,6 +151,127 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     // shows, and closes the app at the end).
     back.remove()
     (activity as AppCompatActivity).onBackPressedDispatcher.addCallback(back)
+    // The launch intent's tap, read once.
+    deliverPushOpen(activity.intent)
+    registerForPush()
+  }
+
+  // ---- Push notifications ----------------------------------------------
+
+  /**
+   * Whether this phone and build can receive the computers' pushes: Google
+   * Play services, and Firebase set up with a real project.
+   */
+  private fun pushAvailable(): Boolean {
+    val play = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity)
+    if (play != ConnectionResult.SUCCESS) return false
+    return try {
+      val project = FirebaseApp.getInstance().options.projectId
+      !project.isNullOrEmpty() && project != PLACEHOLDER_PROJECT
+    } catch (ex: IllegalStateException) {
+      false
+    }
+  }
+
+  /** Firebase answers with the installation ID (`CodegMessagingService`). */
+  private fun registerForPush() {
+    if (!pushAvailable()) return
+    try {
+      FirebaseMessaging.getInstance().register().addOnFailureListener { ex ->
+        Logger.error("could not register for push notifications: ${ex.message}")
+      }
+    } catch (ex: Exception) {
+      Logger.error("could not register for push notifications: ${ex.message}")
+    }
+  }
+
+  /** `granted`, `denied`, `prompt` (Android 13+, not asked yet) or `unsupported`. */
+  private fun pushPermission(): String {
+    if (!pushAvailable()) return "unsupported"
+    if (NotificationManagerCompat.from(activity).areNotificationsEnabled()) return "granted"
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return "denied"
+    return when (getPermissionState(NOTIFICATIONS)) {
+      PermissionState.PROMPT, PermissionState.PROMPT_WITH_RATIONALE -> "prompt"
+      // Allowed, but turned off in the system's settings; or refused.
+      else -> "denied"
+    }
+  }
+
+  private fun pushStateObject(): JSObject {
+    val state = JSObject().put("permission", pushPermission()).put("platform", "fcm")
+    PushState.installationId(activity)?.let { state.put("token", it) }
+    return state
+  }
+
+  /** `{permission, platform: "fcm", token?}`. */
+  @Command
+  fun pushState(invoke: Invoke) {
+    invoke.resolve(pushStateObject())
+  }
+
+  /** The system's question (Android 13+, when not asked yet), then `pushState`. */
+  @Command
+  fun requestPushPermission(invoke: Invoke) {
+    if (pushPermission() == "prompt") {
+      requestPermissionForAlias(NOTIFICATIONS, invoke, "notificationsAnswered")
+    } else {
+      invoke.resolve(pushStateObject())
+    }
+  }
+
+  @PermissionCallback
+  fun notificationsAnswered(invoke: Invoke) {
+    registerForPush()
+    invoke.resolve(pushStateObject())
+  }
+
+  /** The app's Rust hears when the installation ID changes. */
+  @Command
+  fun setPushTokenHandler(invoke: Invoke) {
+    val args = invoke.parseArgs(LinkHandlerArgs::class.java)
+    PushState.tokenHandler = args.handler
+    invoke.resolve()
+  }
+
+  /** The app's Rust takes the tapped notifications from now on, and one before. */
+  @Command
+  fun setPushOpenHandler(invoke: Invoke) {
+    val args = invoke.parseArgs(LinkHandlerArgs::class.java)
+    activity.runOnUiThread {
+      pushOpenHandler = args.handler
+      pendingOpen?.let { open ->
+        pendingOpen = null
+        args.handler.send(open)
+      }
+      invoke.resolve()
+    }
+  }
+
+  /** The computer whose page is on screen (none: the launcher). */
+  @Command
+  fun setOpenHost(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenHostArgs::class.java)
+    PushState.openHost = args.host
+    invoke.resolve()
+  }
+
+  /** Hands a tapped notification in `intent` on (kept until there is a handler). */
+  private fun deliverPushOpen(intent: Intent?): Boolean {
+    val host = intent?.getStringExtra(EXTRA_PUSH_HOST) ?: return false
+    val open = JSObject().put("host", host)
+    if (intent.hasExtra(EXTRA_PUSH_CONVERSATION)) {
+      open.put("conversationId", intent.getLongExtra(EXTRA_PUSH_CONVERSATION, 0))
+    }
+    // Read once.
+    intent.removeExtra(EXTRA_PUSH_HOST)
+    intent.removeExtra(EXTRA_PUSH_CONVERSATION)
+    val handler = pushOpenHandler
+    if (handler == null) {
+      pendingOpen = open
+    } else {
+      handler.send(open)
+    }
+    return true
   }
 
   /**
@@ -222,6 +376,7 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
    * invitation to add a computer (never both: their paths differ).
    */
   override fun onNewIntent(intent: Intent) {
+    if (deliverPushOpen(intent)) return
     if (deliverCallback(intent)) return
     deliverLink(intent)
   }
@@ -266,6 +421,7 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onPause(activity: AppCompatActivity) {
+    PushState.foreground = false
     if (pendingAuth != null) authLeftApp = true
   }
 
@@ -276,6 +432,7 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
    * launch intent (and an invitation, likewise, goes to the link handler).
    */
   override fun onResume(activity: AppCompatActivity) {
+    PushState.foreground = true
     if (deliverCallback(activity.intent)) return
     // An activity recreated with an invitation as its launch intent.
     deliverLink(activity.intent)

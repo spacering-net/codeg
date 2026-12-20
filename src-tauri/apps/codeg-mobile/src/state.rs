@@ -1,6 +1,7 @@
 //! The app's state: the computer list, their credentials, the proxy, the
-//! relay connections, and the launcher's one long operation at a time
-//! (opening a computer, or waiting for a computer to allow this phone).
+//! relay connections, push notifications, and the launcher's one long
+//! operation at a time (opening a computer, or waiting for a computer to
+//! allow this phone).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -12,7 +13,9 @@ use codeg_mobile_core::hosts::{
 use codeg_mobile_core::ops::{Op, Operations};
 use codeg_mobile_core::pair_link::DirectInvite;
 use codeg_mobile_core::proxy::{AppInfo, NativeEvent, Proxy, StaticCache, Target, Upstream};
+use codeg_mobile_core::push::PushSync;
 use codeg_mobile_core::relay::RelayConnection;
+use codeg_mobile_core::revoke::Revocations;
 #[cfg(not(mobile))]
 use codeg_mobile_core::secrets::FileSecretStore;
 use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_key, SecretStore};
@@ -76,6 +79,10 @@ struct Inner {
     ops: Operations<PendingScan>,
     /// The SpaceRing account computers are added from (`crate::srn`).
     srn: SrnAccount,
+    /// Each computer's push key and subscription (`crate::push`).
+    push: PushSync,
+    /// Removed computers still to be told to forget this phone.
+    revocations: Revocations,
 }
 
 /// Navigates the WebView to `url` (the launcher, or a computer's enter
@@ -150,13 +157,20 @@ impl MobileState {
             dir.join("srn.json"),
             secrets.clone(),
         );
+        let api = codeg_mobile_core::direct::api_client_for(&user_agent);
+        let push = PushSync::new(
+            secrets.clone(),
+            api.clone(),
+            codeg_mobile_core::push::gateway_url(),
+        );
+        let revocations = Revocations::new(secrets.clone(), api.clone());
         Ok(Self {
             inner: Arc::new(Inner {
                 app: app.clone(),
                 hosts: Mutex::new(hosts),
                 secrets,
                 proxy,
-                api: codeg_mobile_core::direct::api_client_for(&user_agent),
+                api,
                 quick: codeg_mobile_core::direct::probe_client(&user_agent),
                 device_name,
                 user_agent,
@@ -167,6 +181,8 @@ impl MobileState {
                 active: Mutex::new(None),
                 ops: Operations::default(),
                 srn,
+                push,
+                revocations,
             }),
         })
     }
@@ -191,6 +207,16 @@ impl MobileState {
     /// The SpaceRing account.
     pub fn srn(&self) -> &SrnAccount {
         &self.inner.srn
+    }
+
+    /// Each computer's push key and subscription.
+    pub fn push(&self) -> &PushSync {
+        &self.inner.push
+    }
+
+    /// Removed computers still to be told to forget this phone.
+    pub fn revocations(&self) -> &Revocations {
+        &self.inner.revocations
     }
 
     pub fn secrets(&self) -> &dyn SecretStore {
@@ -418,6 +444,19 @@ impl MobileState {
     /// records stay as they were, and the next check of the computer tries
     /// again.
     pub async fn merge_hosts(&self, a: &str, b: &str) -> Result<HostRecord, CommandError> {
+        // The record going away unsubscribes while its route still works:
+        // its device stays on the computer until the computer's cleanup,
+        // and would go on receiving pushes no key here reads.
+        let going = self.with_hosts(|hosts| hosts.plan_merge(a, b)).ok();
+        if let Some(going) = going.map(|plan| plan.gone) {
+            let hosts = crate::push::Hosts::new(self);
+            if let Err(err) = self.push().retire(&hosts, &going.id).await {
+                log::warn!(
+                    "could not unsubscribe {} before merging it: {err}",
+                    going.id
+                );
+            }
+        }
         let merged = self.with_hosts(|hosts| hosts.merge_with_secrets(self.secrets(), a, b));
         let merged: Merged = match merged {
             Ok(merged) => merged,
@@ -459,6 +498,9 @@ impl MobileState {
                 log::warn!("could not remove a credential of {}: {err}", gone.id);
             }
         }
+        if let Err(err) = self.push().remove_key(&gone.id) {
+            log::warn!("could not remove the push key of {}: {err}", gone.id);
+        }
         log::info!(
             "{} and {} are one computer: kept {}",
             kept.id,
@@ -470,6 +512,11 @@ impl MobileState {
         }
         // Its two devices came from two records.
         crate::routes::spawn_group(self, &kept);
+        // The kept record subscribes, when either had push on.
+        if kept.push.enabled {
+            let state = self.clone();
+            tauri::async_runtime::spawn(async move { crate::push::sync(&state).await });
+        }
         Ok(kept)
     }
 
@@ -482,6 +529,7 @@ impl MobileState {
                 connection.close();
             }
         }
+        crate::push::tell_open_host(self.app(), Some(host_id.to_string()));
     }
 
     /// No computer on screen (the launcher shows): the one that was lets go
@@ -490,6 +538,7 @@ impl MobileState {
         let Some(id) = lock(&self.inner.active).take() else {
             return;
         };
+        crate::push::tell_open_host(self.app(), None);
         if let Some(connection) = lock(&self.inner.relays).get(&id) {
             connection.close();
         }
@@ -497,6 +546,11 @@ impl MobileState {
 
     pub fn is_active(&self, host_id: &str) -> bool {
         lock(&self.inner.active).as_deref() == Some(host_id)
+    }
+
+    /// The computer on screen (or about to be).
+    pub fn active_host(&self) -> Option<String> {
+        lock(&self.inner.active).clone()
     }
 
     /// The tunnel of the computer on screen, if it is reached through a relay.

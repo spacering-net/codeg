@@ -16,6 +16,11 @@
  * sends the WebView back here with `?from=<id>&error=<code>`, shown on its
  * row.
  *
+ * A tapped notification opens its computer (whose page then shows the
+ * conversation) instead of the one used last: the app hands it here
+ * (`takePushOpen`), after bringing the WebView back with `?from=push` when
+ * another computer's page was up. A pairing link waiting goes first.
+ *
  * Adding a computer: scan the code its "Add device" dialog shows (or paste
  * the link), compare the verification code (relay), and allow the phone on
  * the computer; or type its address and access token. The code scanned with
@@ -366,6 +371,8 @@ export class Launcher {
   private ready = false
   /** A link came while `start` was still deciding (see `takeLink`). */
   private nudged = false
+  /** A tapped notification came meanwhile (see `takePushOpen`). */
+  private pushNudged = false
 
   private readonly root: HTMLElement
   private readonly native: Native
@@ -405,6 +412,14 @@ export class Launcher {
       this.checkStatuses(null)
       return
     }
+    // Then the computer of a tapped notification, instead of the last one.
+    let tapped = await this.openFromPush()
+    if (tapped === null && this.pushNudged) tapped = await this.openFromPush()
+    this.pushNudged = false
+    if (tapped !== null) {
+      this.checkStatuses(tapped)
+      return
+    }
     if (!from && state) {
       const last = state.hosts.find((host) => host.id === state.lastOpened)
       const only = state.hosts.length === 1 ? state.hosts[0] : undefined
@@ -427,7 +442,7 @@ export class Launcher {
       this.showList()
       this.checkStatuses(null)
       void this.importPending()
-      await this.addFromLink()
+      if (!(await this.addFromLink())) await this.openFromPush()
     }
   }
 
@@ -439,6 +454,36 @@ export class Launcher {
   async takeLink(): Promise<void> {
     if (this.ready) await this.addFromLink()
     else this.nudged = true
+  }
+
+  /**
+   * The user tapped a notification: its computer is opened. Before `start`
+   * has decided what to show, `start` takes it.
+   */
+  async takePushOpen(): Promise<void> {
+    if (this.ready) await this.openFromPush()
+    else this.pushNudged = true
+  }
+
+  /**
+   * Opens the computer of the tapped notification, if one waits and is in
+   * the list: it takes over from the camera or another computer being
+   * opened. Its id; null when none was opened.
+   */
+  private async openFromPush(): Promise<string | null> {
+    let id: string | null
+    try {
+      id = await this.native.takePushOpen()
+    } catch {
+      return null
+    }
+    if (id === null) return null
+    const host = this.state?.hosts.find((h) => h.id === id)
+    if (!host) return null
+    this.cancelScan()
+    this.showList()
+    void this.open(host)
+    return host.id
   }
 
   /**
