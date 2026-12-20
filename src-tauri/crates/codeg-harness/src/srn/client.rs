@@ -53,7 +53,7 @@ use super::error::SrnError;
 use super::pkce::{AccessToken, AuthCode, FlowSecret, RequestId};
 use super::relay::{
     RelayLimits, RelayRegisterRequest, RelayRegisterResponse, RelayRegisterStatus,
-    RelayTokenResponse,
+    RelayTokenRequest, RelayTokenResponse,
 };
 use crate::harness::client as http;
 use crate::harness::origin::Origin;
@@ -88,6 +88,11 @@ const LOGOUT: &str = "/api/client/v1/logout";
 const RELAY_HOSTS: &str = "/api/client/v1/relay/hosts";
 const RELAY_TOKEN: &str = "/api/client/v1/relay/token";
 const RELAY_REGIONS: &str = "/api/client/v1/relay/regions";
+/// Where SpaceRing publishes the keys that sign its relay tokens and its
+/// pairing tickets (`codeg_relay_proto::SRN_JWKS_PATH`).
+pub const RELAY_JWKS_PATH: &str = "/.well-known/codeg-relay/jwks.json";
+/// The media type a JWK set may also be served as (RFC 7517 §8.5).
+const JWK_SET_MEDIA_TYPE: &str = "application/jwk-set+json";
 
 /// Where SpaceRing serves its account pictures.
 const AVATAR_PREFIX: &str = "/api/avatars/";
@@ -453,10 +458,17 @@ impl SrnApi {
     pub async fn relay_token(
         &self,
         token: &AccessToken,
-        host_id: &str,
+        request: &RelayTokenRequest,
         region: Option<&Origin>,
     ) -> Result<RelayTokenResponse, SrnError> {
-        let body = json!({ "host_id": host_id });
+        let mut body = json!({
+            "host_id": request.host_id,
+            "noise_pk": request.noise_pk,
+            "noise_sig": request.noise_sig,
+        });
+        if let Some(region) = &request.region {
+            body["region"] = json!(region);
+        }
         let answer = self
             .call_first(
                 &self.relay_origins(region),
@@ -672,6 +684,22 @@ pub async fn fetch_relay_regions(
     success_body(answer, false)
 }
 
+/// `GET /.well-known/codeg-relay/jwks.json` on `origin`: the keys SpaceRing
+/// signs relay tokens and pairing tickets with, as the unread JSON body (the
+/// relay runtime parses it). No credentials of any kind, no redirect
+/// followed, at most `timeout` and [`MAX_ANSWER_BYTES`] (64 KiB) of answer,
+/// through the person's proxy like every other SpaceRing request.
+#[codeg_macros::boxed_async]
+pub async fn fetch_relay_jwks(origin: &Origin, timeout: Duration) -> Result<Vec<u8>, SrnError> {
+    // A bare API: no client credentials, and no token is passed below.
+    let api = SrnApi::with_timeout(origin.clone(), timeout);
+    let answer = api.call(Method::GET, RELAY_JWKS_PATH, None, None).await?;
+    if answer.status.is_success() && answer.content_type == JWK_SET_MEDIA_TYPE {
+        return Ok(answer.body);
+    }
+    success_body(answer, false)
+}
+
 /// The body of a JSON success, or why the answer is not one.
 fn success_body(answer: Answer, bearer: bool) -> Result<Vec<u8>, SrnError> {
     let status = answer.status;
@@ -878,6 +906,15 @@ mod tests {
         Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap()
     }
 
+    fn token_request(host_id: &str) -> RelayTokenRequest {
+        RelayTokenRequest {
+            host_id: host_id.into(),
+            noise_pk: "N".repeat(43),
+            noise_sig: "S".repeat(86),
+            region: None,
+        }
+    }
+
     fn relay_token_json(regions_rev: u64) -> serde_json::Value {
         json!({
             "token": "eyJhbGciOiJFZERTQSJ9.eyJoaWQiOiJ4In0.c2ln",
@@ -908,7 +945,7 @@ mod tests {
         let page = "x".repeat(MAX_ANSWER_BYTES as usize + 1);
         region.script_relay_token(Reply::Text(502, "text/html", page.clone()));
         let issued = api
-            .relay_token(&token, "host1", Some(region.origin()))
+            .relay_token(&token, &token_request("host1"), Some(region.origin()))
             .await
             .unwrap();
         assert_eq!(issued.regions_rev, Some(5));
@@ -917,7 +954,7 @@ mod tests {
         // the last address's is the answer, by its status
         main.script_relay_token(Reply::Text(503, "text/html", page));
         assert!(matches!(
-            api.relay_token(&token, "host1", Some(region.origin()))
+            api.relay_token(&token, &token_request("host1"), Some(region.origin()))
                 .await
                 .unwrap_err(),
             SrnError::Status { status: 503, .. }
@@ -935,7 +972,7 @@ mod tests {
 
         // the region's entry answers: the main site is not asked
         let issued = api
-            .relay_token(&token, "host1", Some(region.origin()))
+            .relay_token(&token, &token_request("host1"), Some(region.origin()))
             .await
             .unwrap();
         assert_eq!(issued.regions_rev, Some(7));
@@ -953,7 +990,7 @@ mod tests {
         // a server error there: the main site
         region.script_relay_token(Reply::Status(502, json!({ "error": "bad_gateway" })));
         let issued = api
-            .relay_token(&token, "host1", Some(region.origin()))
+            .relay_token(&token, &token_request("host1"), Some(region.origin()))
             .await
             .unwrap();
         assert_eq!(issued.regions_rev, Some(5));
@@ -966,7 +1003,7 @@ mod tests {
             json!({ "error": "host_not_registered" }),
         ));
         assert_eq!(
-            api.relay_token(&token, "host1", Some(region.origin()))
+            api.relay_token(&token, &token_request("host1"), Some(region.origin()))
                 .await
                 .unwrap_err(),
             SrnError::Status {
@@ -976,7 +1013,7 @@ mod tests {
         );
         region.script_relay_token(Reply::RateLimited(9));
         assert_eq!(
-            api.relay_token(&token, "host1", Some(region.origin()))
+            api.relay_token(&token, &token_request("host1"), Some(region.origin()))
                 .await
                 .unwrap_err(),
             SrnError::RateLimited { seconds: 9 }
@@ -984,7 +1021,7 @@ mod tests {
         // and neither is a redirect followed to it
         region.script_relay_token(Reply::Redirect(RELAY_TOKEN.into()));
         assert!(matches!(
-            api.relay_token(&token, "host1", Some(region.origin()))
+            api.relay_token(&token, &token_request("host1"), Some(region.origin()))
                 .await
                 .unwrap_err(),
             SrnError::Status { status: 302, .. }
@@ -993,14 +1030,17 @@ mod tests {
 
         // no answer at all: the main site
         let dead = dead_origin();
-        let issued = api.relay_token(&token, "host1", Some(&dead)).await.unwrap();
+        let issued = api
+            .relay_token(&token, &token_request("host1"), Some(&dead))
+            .await
+            .unwrap();
         assert_eq!(issued.regions_rev, Some(5));
         assert_eq!(main.count(RELAY_TOKEN), 2);
 
         // the main site failing too is the answer
         main.script_relay_token(Reply::Status(503, json!({ "error": "unavailable" })));
         assert_eq!(
-            api.relay_token(&token, "host1", Some(&dead))
+            api.relay_token(&token, &token_request("host1"), Some(&dead))
                 .await
                 .unwrap_err(),
             SrnError::Status {

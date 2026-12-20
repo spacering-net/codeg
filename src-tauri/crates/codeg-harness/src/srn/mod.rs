@@ -65,7 +65,7 @@ pub mod types;
 pub use instance::account_service;
 pub use relay::{
     RelayApiError, RelayLimits, RelayRegisterRequest, RelayRegisterResponse, RelayRegisterStatus,
-    RelayTokenResponse,
+    RelayTokenRequest, RelayTokenResponse,
 };
 
 // Also under `test-utils`: the root package's `srn::web` tests run against

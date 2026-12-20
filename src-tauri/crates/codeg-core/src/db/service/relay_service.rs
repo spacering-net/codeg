@@ -2,7 +2,7 @@
 //! (`relay_endpoint`), the devices paired through a relay (`relay_device`),
 //! their Web Push subscriptions (`relay_push_subscription`) and the
 //! settings in `app_metadata` (`relay_srn_enabled`, `relay_srn_region`,
-//! the cached region list). Keys and tokens never come
+//! `relay_srn_account_auto_approve`, the cached region list). Keys and tokens never come
 //! here in the clear: a relay's access key lives in the system keyring, a
 //! device's reconnect token arrives already hashed.
 
@@ -25,6 +25,9 @@ pub const RELAY_SRN_ENABLED_KEY: &str = "relay_srn_enabled";
 pub const RELAY_SRN_REGION_KEY: &str = "relay_srn_region";
 /// `app_metadata` key of the last region list fetched from SpaceRing (JSON).
 pub const RELAY_SRN_REGIONS_KEY: &str = "relay_srn_regions";
+/// `app_metadata` key of the switch letting devices of this computer's
+/// SpaceRing account pair without asking the person at it.
+pub const RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY: &str = "relay_srn_account_auto_approve";
 /// A device that stayed away this many counted hours (90 days of this
 /// computer running with the access method on) is removed.
 pub const INACTIVE_LIMIT_HOURS: i32 = 2160;
@@ -85,6 +88,24 @@ pub async fn set_relay_srn_enabled(
     enabled: bool,
 ) -> Result<(), DbError> {
     set_switch(conn, RELAY_SRN_ENABLED_KEY, enabled).await
+}
+
+/// Whether a device that pairs with a pairing ticket of this computer's
+/// SpaceRing account is let in without asking. Off until the person turns
+/// it on: whoever takes over the account could then control this computer.
+#[codeg_macros::boxed_async]
+pub async fn get_relay_srn_account_auto_approve(
+    conn: &DatabaseConnection,
+) -> Result<bool, DbError> {
+    get_switch(conn, RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY).await
+}
+
+#[codeg_macros::boxed_async]
+pub async fn set_relay_srn_account_auto_approve(
+    conn: &DatabaseConnection,
+    on: bool,
+) -> Result<(), DbError> {
+    set_switch(conn, RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY, on).await
 }
 
 /// The selected SpaceRing region; none until the person picks one.
@@ -948,6 +969,16 @@ mod tests {
                 .as_deref(),
             Some("false")
         );
+
+        assert!(!get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
+        set_relay_srn_account_auto_approve(&db.conn, true)
+            .await
+            .unwrap();
+        assert!(get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
+        set_relay_srn_account_auto_approve(&db.conn, false)
+            .await
+            .unwrap();
+        assert!(!get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
     }
 
     #[tokio::test]

@@ -7,6 +7,8 @@
 //! - [`link`] — one relay: login, heartbeat, reconnect, data connections.
 //! - [`srn`] — SpaceRing registration and relay tokens.
 //! - [`srn_regions`] — SpaceRing's region config: built in, fetched, cached.
+//! - `srn_tickets` — SpaceRing pairing tickets: the account pairings of
+//!   the mobile app, checked against SpaceRing's keys and let in once.
 //! - [`push`] — Web Push to the paired devices.
 //! - [`runtime`] — all of it together: links, pairing, approvals, devices,
 //!   status and events. One per process ([`runtime()`]).
@@ -26,6 +28,7 @@ pub mod runtime;
 mod session;
 pub mod srn;
 pub mod srn_regions;
+mod srn_tickets;
 pub mod tunnel;
 
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -4822,7 +4822,9 @@
         "limits": "컴퓨터 최대 {hosts}대, 각 기기 최대 {devices}대",
         "account": "계정",
         "manageAccount": "시스템 설정에서 관리",
-        "details": "SpaceRing 릴레이 설정"
+        "details": "SpaceRing 릴레이 설정",
+        "accountAutoApprove": "같은 SpaceRing 계정에 로그인한 기기는 확인 없이 연결",
+        "accountAutoApproveHint": "여기서 묻지 않고 바로 연결됩니다. SpaceRing 계정이 탈취되면 이 컴퓨터를 완전히 제어당할 수 있습니다."
       },
       "region": {
         "label": "리전",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "이미 등록된 기기",
       "addsLanAsk": "{device}에서 LAN 접속을 추가하려고 합니다",
       "addsRelayAsk": "{device}에서 릴레이 접속을 추가하려고 합니다",
-      "addsHint": "이미 한 가지 방법으로 이 컴퓨터에 접속할 수 있습니다. 허용하면 이 방법도 쓸 수 있으며, 나중에 기기를 제거하면 두 방법 모두 제거됩니다."
+      "addsHint": "이미 한 가지 방법으로 이 컴퓨터에 접속할 수 있습니다. 허용하면 이 방법도 쓸 수 있으며, 나중에 기기를 제거하면 두 방법 모두 제거됩니다.",
+      "accountAsk": "SpaceRing 계정의 {device}이(가) 이 컴퓨터에 연결하려고 합니다",
+      "accountHint": "방금 그 기기에서 이 컴퓨터를 선택한 경우에만 허용하세요."
     },
     "srnSignOut": {
       "title": "SpaceRing에서 로그아웃할까요?",

@@ -42,8 +42,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use codeg_relay_proto::{
-    b64u_encode, close, feature, reason, Ctrl, HostIdentity, LinkRelay, PairingLink, PairingSecret,
-    RegionNode, RegionsConfig, PAIR_APPROVAL_TIMEOUT_SECS, PAIR_GATE_MAX_TTL_SECS,
+    b64u_encode, close, feature, reason, Ctrl, HostIdentity, LinkRelay, PairTicketClaims,
+    PairingLink, PairingSecret, RegionNode, RegionsConfig, PAIR_APPROVAL_TIMEOUT_SECS,
+    PAIR_GATE_MAX_TTL_SECS,
 };
 use rand::RngCore;
 use sea_orm::DatabaseConnection;
@@ -55,7 +56,7 @@ use crate::db::entities::{relay_device, relay_endpoint};
 use crate::db::error::DbError;
 use crate::db::service::relay_service::{self, NewRelayDevice};
 use crate::relay::dto::{
-    OwnRelayProblem, RegionSwitchResult, RegionSwitching, RelayApprovalRequest,
+    ApprovalSource, OwnRelayProblem, RegionSwitchResult, RegionSwitching, RelayApprovalRequest,
     RelayApprovalResolved, RelayDevice, RelayDeviceExclusion, RelayExclusionReason, RelayKind,
     RelayLimits, RelayLinkError, RelayLinkState, RelayLinkStatus, RelayPairing, RelayPairingLink,
     RelaySrnAccount, RelaySrnRegion, RelaySrnRegionStatus, RelayStatus, SrnRegionState,
@@ -68,10 +69,11 @@ use crate::relay::link::{
     backoff_delay, error_code, is_loopback_origin, LinkConfig, LinkCredential, LinkError,
     LinkEvent, LinkState,
 };
-use crate::relay::srn::{clock_offset, clock_skew};
+use crate::relay::srn::{clock_offset, clock_skew, unix_now, SelectedRegion};
 use crate::relay::srn_regions::{
     RefreshTrigger, RegionsSnapshot, LATENCY_REUSE, MANUAL_REFRESH_MIN_GAP,
 };
+use crate::relay::srn_tickets::{self, Clock, Expected, PairTickets, TicketRefusal};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 use crate::web::shutdown::ShutdownSignal;
 
@@ -542,6 +544,9 @@ pub struct RelayRuntime {
     /// Moves on when the account or the region config changes: SpaceRing's
     /// driver then asks for a token again at once, its wait reset.
     kick: watch::Sender<u64>,
+    /// SpaceRing pairing tickets: the keys they are checked with and the
+    /// ones let in already, one table for the whole process.
+    tickets: PairTickets,
     me: Weak<RelayRuntime>,
     /// Holds the next bound admission before it takes the group lock
     /// ([`RelayRuntime::pause_next_bound_admission`]).
@@ -604,6 +609,8 @@ impl RelayRuntime {
             srn_toggle: AtomicU64::new(0),
             account_pending: AtomicBool::new(false),
             kick: watch::Sender::new(0),
+            // Built at startup: tickets issued before it are refused.
+            tickets: PairTickets::new(srn_tickets::ticket_issuer(), unix_now()),
             me: me.clone(),
             #[cfg(any(test, feature = "test-utils"))]
             admit_pause: Mutex::new(None),
@@ -971,7 +978,7 @@ impl RelayRuntime {
             .regions
             .current()
             .region(&to)
-            .map(|region| region.api.clone());
+            .map(|region| SelectedRegion::new(region.id.clone(), region.api.clone()));
         // The old region's link, stopped once its tunnels had a moment to
         // pass the new list on.
         let mut retired: Option<Slot> = None;
@@ -1061,7 +1068,7 @@ impl RelayRuntime {
             });
         }
         if switched {
-            self.deps.srn.set_region_api(api);
+            self.deps.srn.set_region(api);
         }
         self.emit_status();
         self.emit_devices();
@@ -1452,7 +1459,7 @@ impl RelayRuntime {
         let srn_api = srn_region
             .as_deref()
             .and_then(|id| regions.region(id))
-            .map(|region| region.api.clone());
+            .map(|region| SelectedRegion::new(region.id.clone(), region.api.clone()));
         // Read to installed under the devices lock, like every other reload.
         let devices_guard = self.devices_lock.lock().await;
         let devices = relay_service::list_relay_devices(db)
@@ -1535,7 +1542,7 @@ impl RelayRuntime {
         for id in resolved {
             self.emit_resolved(&id);
         }
-        self.deps.srn.set_region_api(srn_api);
+        self.deps.srn.set_region(srn_api);
 
         let identity = match identity {
             Ok(identity) => identity,
@@ -1699,6 +1706,7 @@ impl RelayRuntime {
                 ticket,
                 kind,
                 tag,
+                account,
                 ..
             } => {
                 let start = {
@@ -1717,6 +1725,7 @@ impl RelayRuntime {
                             ticket,
                             kind,
                             tag,
+                            account,
                         })
                 };
                 if let (Some(start), Some(runtime)) = (start, self.arc()) {
@@ -2196,14 +2205,17 @@ impl RelayRuntime {
 
     // ─── Approvals ──────────────────────────────────────────────────────
 
-    /// Asks the person at this computer whether a device may pair. The
-    /// receiver yields the decision; it fails if the approval was dropped.
+    /// Asks the person at this computer whether a device may pair: one
+    /// that came by QR code (`sas`: the code both sides show), or one of
+    /// this computer's SpaceRing account (no code). The receiver yields the
+    /// decision; it fails if the approval was dropped.
     pub(crate) fn raise_approval(
         &self,
         device_name: &str,
         user_agent: &str,
         relay_id: &str,
-        sas: &str,
+        source: ApprovalSource,
+        sas: Option<&str>,
     ) -> (String, oneshot::Receiver<bool>) {
         let (decide, decision) = oneshot::channel();
         let id = random_b64u(16);
@@ -2215,7 +2227,8 @@ impl RelayRuntime {
                 user_agent: user_agent.to_string(),
                 relay_id: relay_id.to_string(),
                 relay_name: slot_name(&state, relay_id),
-                sas: sas.to_string(),
+                source,
+                sas: sas.map(str::to_string),
                 expires_at: now_ms() + (PAIR_APPROVAL_TIMEOUT_SECS as i64) * 1000,
                 no_capacity: !has_capacity(&state),
             };
@@ -2229,14 +2242,75 @@ impl RelayRuntime {
             request
         };
         emit_event(&self.deps.emitter, RELAY_APPROVAL_REQUESTED_EVENT, &request);
+        let body = match &request.sas {
+            Some(sas) => format!(
+                "\u{201c}{}\u{201d} wants to connect through {}. Verification code {sas}.",
+                request.device_name, request.relay_name
+            ),
+            None => format!(
+                "\u{201c}{}\u{201d} on your SpaceRing account wants to connect to this computer.",
+                request.device_name
+            ),
+        };
+        self.deps.app.notify("Codeg".to_string(), body);
+        (id, decision)
+    }
+
+    /// Whether some online relay has room for another device: allowing a
+    /// pairing is possible ([`RelayRuntime::decide_approval`]).
+    pub(crate) fn has_room(&self) -> bool {
+        has_capacity(&self.state())
+    }
+
+    /// A device of this computer's SpaceRing account was let in without
+    /// asking (`relay_srn_account_auto_approve`): logged, and told the way
+    /// an approval request is.
+    pub(crate) fn note_auto_approved(&self, device_name: &str, relay_id: &str) {
+        tracing::info!(
+            target: "codeg_lib::relay",
+            "[RELAY] \"{device_name}\" of this computer's SpaceRing account was allowed without asking (through {relay_id})"
+        );
         self.deps.app.notify(
             "Codeg".to_string(),
             format!(
-                "\u{201c}{}\u{201d} wants to connect through {}. Verification code {}.",
-                request.device_name, request.relay_name, request.sas
+                "Allowed \u{201c}{device_name}\u{201d} on your SpaceRing account to connect to this computer."
             ),
         );
-        (id, decision)
+    }
+
+    // ─── Account pairing ────────────────────────────────────────────────
+
+    /// Checks the SpaceRing pairing ticket of an account pairing, and takes
+    /// it so no other connection can use it (`relay::srn_tickets`).
+    pub(crate) async fn check_pair_ticket(
+        &self,
+        ticket: &str,
+        expected: Expected<'_>,
+    ) -> Result<PairTicketClaims, TicketRefusal> {
+        let srn = &self.deps.srn;
+        self.tickets
+            .check(ticket, expected, Clock::now(), || srn.relay_jwks())
+            .await
+    }
+
+    /// Whether devices of this computer's SpaceRing account pair without
+    /// asking. Read from the database each time a pairing needs it.
+    pub async fn srn_account_auto_approve(&self) -> Result<bool, AppCommandError> {
+        relay_service::get_relay_srn_account_auto_approve(&self.deps.db)
+            .await
+            .map_err(db_error)
+    }
+
+    pub async fn set_srn_account_auto_approve(&self, on: bool) -> Result<bool, AppCommandError> {
+        relay_service::set_relay_srn_account_auto_approve(&self.deps.db, on)
+            .await
+            .map_err(db_error)?;
+        tracing::info!(
+            target: "codeg_lib::relay",
+            "[RELAY] devices of the SpaceRing account {} without asking",
+            if on { "now pair" } else { "no longer pair" }
+        );
+        Ok(on)
     }
 
     /// The approval ended without a decision (timeout, the device left).

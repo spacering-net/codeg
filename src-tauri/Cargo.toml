@@ -524,6 +524,8 @@ libc = "0.2"
 # and mint SpaceRing relay tokens.
 codeg-relay = { path = "apps/codeg-relay" }
 codeg-relay-proto = { workspace = true, features = ["test-utils"] }
+# SpaceRing's signing keys in the pairing ticket tests (`relay::srn_tickets`).
+ed25519-dalek = { workspace = true }
 # The Device side the mobile app uses, paired against the real host runtime
 # in `tests/relay_e2e.rs`.
 codeg-relay-client = { workspace = true }

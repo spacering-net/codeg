@@ -157,6 +157,7 @@ function approval(
     userAgent: "Mozilla/5.0 (iPhone)",
     relayId: "srn",
     relayName: "SpaceRing",
+    source: "pair",
     sas: "482913",
     expiresAt: Date.now() + 300_000,
     noCapacity: false,

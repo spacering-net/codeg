@@ -4822,7 +4822,9 @@
         "limits": "Até {hosts, plural, one {# computador} other {# computadores}}, {devices, plural, one {# dispositivo} other {# dispositivos}} cada",
         "account": "Conta",
         "manageAccount": "Gerenciar em Sistema",
-        "details": "Configurações do relay da SpaceRing"
+        "details": "Configurações do relay da SpaceRing",
+        "accountAutoApprove": "Dispositivos conectados à mesma conta SpaceRing não precisam de confirmação",
+        "accountAutoApproveHint": "Eles se conectam sem perguntar aqui antes. Se alguém assumir sua conta SpaceRing, poderá controlar este computador por completo."
       },
       "region": {
         "label": "Região",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "Já é um dos seus dispositivos",
       "addsLanAsk": "{device} quer adicionar acesso pela LAN",
       "addsRelayAsk": "{device} quer adicionar acesso por relay",
-      "addsHint": "Ele já alcança este computador de um jeito. Permita que use este também; remover o dispositivo depois remove os dois."
+      "addsHint": "Ele já alcança este computador de um jeito. Permita que use este também; remover o dispositivo depois remove os dois.",
+      "accountAsk": "{device}, da sua conta SpaceRing, quer se conectar a este computador",
+      "accountHint": "Permita apenas se você acabou de escolher este computador nesse dispositivo."
     },
     "srnSignOut": {
       "title": "Sair do SpaceRing?",

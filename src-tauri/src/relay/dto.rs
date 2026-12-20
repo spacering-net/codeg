@@ -230,6 +230,17 @@ pub struct RelayDevice {
     pub group: Option<String>,
 }
 
+/// How a device asking to be let in through a relay came: with the QR
+/// code's pairing secret (`pair`, both sides show a code to compare), or
+/// with a SpaceRing pairing ticket of the account this computer's relay
+/// login is for (`account`, protocol §8.5: nothing to compare).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalSource {
+    Pair,
+    Account,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayApprovalRequest {
@@ -238,7 +249,10 @@ pub struct RelayApprovalRequest {
     pub user_agent: String,
     pub relay_id: String,
     pub relay_name: String,
-    pub sas: String,
+    pub source: ApprovalSource,
+    /// The six-digit code both sides show; pairings by QR code only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sas: Option<String>,
     /// Unix ms.
     pub expires_at: i64,
     pub no_capacity: bool,
@@ -457,7 +471,8 @@ mod tests {
             user_agent: "UA".into(),
             relay_id: "own-2".into(),
             relay_name: "Home".into(),
-            sas: "012345".into(),
+            source: ApprovalSource::Pair,
+            sas: Some("012345".into()),
             expires_at: 9,
             no_capacity: true,
         };
@@ -465,10 +480,19 @@ mod tests {
             serde_json::to_value(&approval).unwrap(),
             json!({
                 "id": "a", "deviceName": "Phone", "userAgent": "UA",
-                "relayId": "own-2", "relayName": "Home", "sas": "012345",
-                "expiresAt": 9, "noCapacity": true
+                "relayId": "own-2", "relayName": "Home", "source": "pair",
+                "sas": "012345", "expiresAt": 9, "noCapacity": true
             })
         );
+        // An account pairing has no code to compare.
+        let account = RelayApprovalRequest {
+            source: ApprovalSource::Account,
+            sas: None,
+            ..approval
+        };
+        let value = serde_json::to_value(&account).unwrap();
+        assert_eq!(value["source"], json!("account"));
+        assert!(value.get("sas").is_none());
         assert_eq!(
             serde_json::to_value(RelayApprovalResolved { id: "a".into() }).unwrap(),
             json!({"id": "a"})

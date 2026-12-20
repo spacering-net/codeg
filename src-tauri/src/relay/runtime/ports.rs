@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use codeg_relay_proto::{DeviceEntry, HostIdentity, RegionsConfig};
+use codeg_relay_proto::{DeviceEntry, HostIdentity, Jwks, RegionsConfig};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -18,6 +18,7 @@ use crate::relay::dto::{RelayLimits, RelaySrnAccount};
 use crate::relay::link::{
     DataSocket, LinkConfig, LinkCredential, LinkError, LinkEvent, OwnRelayProblem,
 };
+use crate::relay::srn::SelectedRegion;
 use crate::relay::srn_regions::{RefreshTrigger, RegionsSnapshot};
 use crate::web::shutdown::ShutdownSignal;
 
@@ -85,9 +86,13 @@ pub trait SrnPort: Send + Sync {
         name: &str,
         may_register: bool,
     ) -> Result<SrnConnection, LinkError>;
-    /// The selected region's `api` origin, tried first for SpaceRing's relay
-    /// requests; `None`: the main site only.
-    fn set_region_api(&self, api: Option<String>);
+    /// The selected region: its `api` origin is tried first for SpaceRing's
+    /// relay requests, and its id goes with token requests; `None`: the main
+    /// site only, and no region named.
+    fn set_region(&self, region: Option<SelectedRegion>);
+    /// SpaceRing's JWKS, fetched now: the keys its pairing tickets are
+    /// signed with (`relay::srn_tickets` caches it).
+    async fn relay_jwks(&self) -> Result<Jwks, String>;
 }
 
 /// SpaceRing's region config (`relay::srn_regions::SrnRegions` in the app).

@@ -68,6 +68,7 @@ function approval(
     userAgent: "Mozilla/5.0 (iPhone)",
     relayId: "srn",
     relayName: "SpaceRing",
+    source: "pair",
     sas: "482913",
     expiresAt: Date.now() + 300_000,
     noCapacity: false,
@@ -153,6 +154,28 @@ describe("RemoteAccessApprovalHost", () => {
     expect(screen.getByText("Phone a")).toBeInTheDocument()
     expect(screen.getByText("Via SpaceRing")).toBeInTheDocument()
     expect(screen.getByText(/Denied automatically in/)).toBeInTheDocument()
+  })
+
+  /** A device of this computer's SpaceRing account: SpaceRing vouched for
+   *  it, so there is no code to compare; the answer goes to the relay. */
+  it("asks about a device of the SpaceRing account without a code", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([
+      approval("p", { source: "account", sas: undefined }),
+    ])
+    mount()
+    expect(
+      await screen.findByTestId("relay-approval-account")
+    ).toHaveTextContent(
+      "Phone p on your SpaceRing account wants to connect to this computer"
+    )
+    expect(screen.queryByTestId("relay-approval-sas")).toBeNull()
+    expect(screen.getByText("Via SpaceRing")).toBeInTheDocument()
+    expect(screen.getByTestId("relay-approval-scope")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    await waitFor(() =>
+      expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("p", true)
+    )
   })
 
   /** The "Add device" dialog answers inline while open on its relay tab:

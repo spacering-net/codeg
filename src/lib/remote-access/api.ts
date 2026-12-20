@@ -63,6 +63,25 @@ export async function measureSrnRegions(): Promise<RelayStatus> {
   return getTransport().call("relay_measure_srn_regions")
 }
 
+/** Whether devices signed in to this computer's SpaceRing account are let in
+ *  without asking when they choose this computer (off by default). */
+export async function getSrnAccountAutoApprove(): Promise<boolean> {
+  return getTransport().call("relay_get_srn_account_auto_approve")
+}
+
+/** Let devices of this computer's SpaceRing account in without asking, or
+ *  ask again. Answers the setting now in effect. */
+export async function setSrnAccountAutoApprove(
+  enabled: boolean,
+  options?: CallOptions
+): Promise<boolean> {
+  return getTransport().call(
+    "relay_set_srn_account_auto_approve",
+    { enabled },
+    options
+  )
+}
+
 /** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
  *  and save it. Fails with an `AppCommandError` whose `detail` is an
  *  `OwnRelayProblem`. */
