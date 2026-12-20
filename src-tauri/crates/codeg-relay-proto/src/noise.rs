@@ -74,6 +74,12 @@ fn is_low_order(public: &[u8; 32]) -> Result<bool, NoiseError> {
     Ok(shared.iter().all(|byte| *byte == 0))
 }
 
+/// Whether an X25519 public key must be refused because it has small order
+/// (a key that cannot be checked counts as one).
+pub fn is_small_order_x25519(public: &[u8; 32]) -> bool {
+    is_low_order(public).unwrap_or(true)
+}
+
 fn reject_low_order(public: &[u8; 32]) -> Result<(), NoiseError> {
     if is_low_order(public)? {
         Err(NoiseError::LowOrderKey)

@@ -186,6 +186,8 @@ pub(crate) async fn run(runtime: Arc<RelayRuntime>, start: SessionStart) {
     match kind {
         ConnKind::Pair => session.pair(socket, msg1).await,
         ConnKind::Resume => session.resume(socket, msg1, tag).await,
+        // Account pairings (protocol §8.5) are not taken yet.
+        ConnKind::Account => refuse(socket, close::HOST_OUTDATED, "account").await,
     }
 }
 

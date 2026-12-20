@@ -27,6 +27,7 @@ fn kind_label(kind: ConnKind) -> &'static str {
     match kind {
         ConnKind::Pair => "pair",
         ConnKind::Resume => "resume",
+        ConnKind::Account => "account",
     }
 }
 
@@ -62,7 +63,9 @@ pub(crate) async fn device_socket(
         Ok(Inbound::Binary | Inbound::TooLarge) => None,
     };
     let Some(hello) = hello.filter(|hello| match hello {
-        DeviceHello::Pair { v, .. } | DeviceHello::Resume { v, .. } => *v == PROTOCOL_VERSION,
+        DeviceHello::Pair { v, .. }
+        | DeviceHello::Resume { v, .. }
+        | DeviceHello::Account { v, .. } => *v == PROTOCOL_VERSION,
     }) else {
         count("unknown", "protocol");
         refuse_ws(&mut ws, close::PROTOCOL, "expected pair or resume").await;
@@ -71,6 +74,7 @@ pub(crate) async fn device_socket(
     let kind = match hello {
         DeviceHello::Pair { .. } => ConnKind::Pair,
         DeviceHello::Resume { .. } => ConnKind::Resume,
+        DeviceHello::Account { .. } => ConnKind::Account,
     };
     let label = kind_label(kind);
 

@@ -450,6 +450,20 @@ pub struct Msg1Pair {
     pub token_hash: String,
 }
 
+/// Account pairing msg1 payload (Device → Host, §8.5): a pairing msg1 that
+/// also carries the SpaceRing pairing ticket the Host checks again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Msg1Account {
+    pub proto: Vec<u32>,
+    pub name: String,
+    pub ua: String,
+    /// b64u SHA-256 of the device token `T`.
+    pub token_hash: String,
+    /// The compact JWS the Device showed the relay.
+    pub ticket: String,
+}
+
 /// Resume msg1 payload (Device → Host).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

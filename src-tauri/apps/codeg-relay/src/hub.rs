@@ -598,6 +598,9 @@ impl Hub {
                 }
                 (ConnKind::Resume, Some(tag.clone()))
             }
+            // Account pairings are admitted by the relay's ticket checks
+            // (protocol §5), not yet written.
+            DeviceHello::Account { .. } => return Err(AdmitError::Offline),
         };
         if slot.pending.len() + slot.active.len() >= slot.limits.conns as usize {
             return Err(AdmitError::OverLimit);
