@@ -21,8 +21,10 @@ function host(id: string, extra: Partial<HostView> = {}): HostView {
     id,
     name: `Mac ${id}`,
     route: "direct",
+    preferred: "auto",
     address: `http://10.0.0.${id.length}:3080`,
     plaintext: true,
+    plaintextAccepted: true,
     lastOpenedAt: null,
     createdAt: 1,
     hostVersion: "0.57.0",
@@ -51,6 +53,9 @@ function fakeNative(initial: LauncherState): Native & {
     open: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),
     rename: vi.fn(),
+    setRoute: vi.fn(
+      async (id: string) => native.current.hosts.find((h) => h.id === id)!
+    ),
     scanCode: vi.fn(async (): Promise<string | null> => null),
     cancelScan: vi.fn(async () => {}),
     openSettings: vi.fn(async () => {}),
@@ -128,6 +133,7 @@ describe("launcher dictionaries", () => {
       "direct_off",
       "camera_denied",
       "camera_unavailable",
+      "plaintext_not_accepted",
     ]) {
       expect(errorCopy(code).title).not.toBe("error.generic.title")
     }
@@ -513,5 +519,89 @@ describe("Launcher row errors", () => {
     const error = root.querySelector(".host-error")!
     expect(error.textContent).toContain(t("error.unreachableRelay.body"))
     expect(error.textContent).not.toContain(t("error.unreachable.body"))
+  })
+})
+
+describe("Launcher with both routes", () => {
+  const both = (extra: Partial<HostView> = {}) =>
+    host("a", { route: "both", ...extra })
+
+  it("shows a computer reached both ways once, with both", async () => {
+    const native = fakeNative(state([both()]))
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    const row = root.querySelector(".host")!
+    expect(row.textContent).toContain("http://10.0.0.1:3080")
+    expect(row.querySelector(".badge-route")!.textContent).toBe(
+      t("list.routeBoth")
+    )
+  })
+
+  it("picks the route from the row's menu", async () => {
+    const native = fakeNative(state([both()]))
+    vi.mocked(native.setRoute).mockImplementationOnce(async () => {
+      native.current = state([both({ preferred: "relay" })])
+      return native.current.hosts[0]
+    })
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    root.querySelector<HTMLButtonElement>(".host-more")!.click()
+    expect(root.textContent).toContain(t("list.connectVia"))
+    expect(button(root, t("list.routeAuto")).getAttribute("aria-pressed")).toBe(
+      "true"
+    )
+    button(root, t("list.routeRelay")).click()
+    await flush()
+    expect(native.setRoute).toHaveBeenCalledWith("a", "relay", false)
+    expect(root.querySelector(".badge-route")!.textContent).toBe(
+      t("list.routeRelayOnly")
+    )
+    // Checked again by the route it now opens by.
+    expect(native.status).toHaveBeenCalledTimes(2)
+  })
+
+  it("asks before using a plain http LAN address the app added", async () => {
+    const native = fakeNative(state([both({ plaintextAccepted: false })]))
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    root.querySelector<HTMLButtonElement>(".host-more")!.click()
+    button(root, t("list.routeLan")).click()
+    expect(native.setRoute).not.toHaveBeenCalled()
+    expect(root.textContent).toContain(t("plaintext.title"))
+    button(root, t("plaintext.accept")).click()
+    await flush()
+    expect(native.setRoute).toHaveBeenCalledWith("a", "direct", true)
+  })
+
+  it("offers no route choice for a computer with one route", async () => {
+    const native = fakeNative(state([host("a")]))
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    root.querySelector<HTMLButtonElement>(".host-more")!.click()
+    expect(root.textContent).not.toContain(t("list.connectVia"))
+    expect(root.querySelector(".badge-route")).toBeNull()
+  })
+
+  it("says what to check when neither route answers", async () => {
+    const native = fakeNative(state([both()]))
+    const { launcher, root } = setup(native, "?from=a&error=unreachable")
+    await launcher.start()
+    expect(root.querySelector(".host-error")!.textContent).toContain(
+      t("error.unreachableBoth.body")
+    )
+  })
+
+  it("lets the user agree to plain http when it is the only way left", async () => {
+    const native = fakeNative(state([host("a", { plaintextAccepted: false })]))
+    const { launcher, root } = setup(
+      native,
+      "?from=a&error=plaintext_not_accepted"
+    )
+    await launcher.start()
+    button(root, t("plaintext.accept")).click()
+    expect(root.textContent).toContain(t("plaintext.title"))
+    button(root, t("plaintext.accept")).click()
+    await flush()
+    expect(native.setRoute).toHaveBeenCalledWith("a", "direct", true)
   })
 })

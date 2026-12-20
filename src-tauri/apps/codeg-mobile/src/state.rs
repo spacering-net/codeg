@@ -2,19 +2,21 @@
 //! relay connections, and the launcher's one long operation at a time
 //! (opening a computer, or waiting for a computer to allow this phone).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use codeg_mobile_core::hosts::{HostRecord, HostStore, HostStoreError};
+use codeg_mobile_core::hosts::{
+    HostRecord, HostStore, HostStoreError, Merged, RouteKind, RoutePlan,
+};
 use codeg_mobile_core::ops::{Op, Operations};
 use codeg_mobile_core::pair_link::DirectInvite;
 use codeg_mobile_core::proxy::{AppInfo, NativeHooks, Proxy, Target, Upstream};
 use codeg_mobile_core::relay::RelayConnection;
 use codeg_mobile_core::secrets::{
-    direct_token_key, relay_credentials_key, FileSecretStore, SecretStore,
+    direct_token_key, host_keys, relay_credentials_key, FileSecretStore, SecretStore,
 };
-use codeg_relay_client::{Credentials, Pairing};
+use codeg_relay_client::{Credentials, DeviceKey, PairOptions, Pairing};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::CommandError;
@@ -42,6 +44,19 @@ struct Inner {
     secrets: Arc<dyn SecretStore>,
     proxy: Proxy,
     api: reqwest::Client,
+    /// [`Self::api`] that gives up on a computer not taking the connection
+    /// at once: trying the LAN before the relay.
+    quick: reqwest::Client,
+    /// What computers list this phone as (`Codeg iOS · iPhone 16`).
+    device_name: String,
+    /// What this phone's own requests say they come from.
+    user_agent: String,
+    /// The route each computer's listener goes by, as the last open or check
+    /// found; computers not in it go by their first planned route.
+    chosen: Mutex<HashMap<String, RouteKind>>,
+    /// Computers a route is being added to in the background
+    /// (`crate::routes`), by kind: one at a time each.
+    filling: Mutex<HashSet<(String, RouteKind)>>,
     /// One per computer reached through a relay, kept across opens so its
     /// tunnel is reused.
     relays: Mutex<HashMap<String, Arc<RelayConnection>>>,
@@ -105,13 +120,21 @@ impl MobileState {
             },
             Arc::new(Hooks { app: app.clone() }),
         );
+        let facts = crate::device::facts();
+        let device_name = codeg_mobile_core::device::device_label(&facts);
+        let user_agent = codeg_mobile_core::device::user_agent(&facts, env!("CARGO_PKG_VERSION"));
         Ok(Self {
             inner: Arc::new(Inner {
                 app: app.clone(),
                 hosts: Mutex::new(hosts),
                 secrets,
                 proxy,
-                api: codeg_mobile_core::direct::api_client(),
+                api: codeg_mobile_core::direct::api_client_for(&user_agent),
+                quick: codeg_mobile_core::direct::probe_client(&user_agent),
+                device_name,
+                user_agent,
+                chosen: Mutex::new(HashMap::new()),
+                filling: Mutex::new(HashSet::new()),
                 relays: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 ops: Operations::default(),
@@ -131,8 +154,39 @@ impl MobileState {
         &self.inner.api
     }
 
+    /// [`Self::api`] for trying the LAN first ([`codeg_mobile_core::direct::QUICK_CONNECT`]).
+    pub fn quick(&self) -> &reqwest::Client {
+        &self.inner.quick
+    }
+
     pub fn secrets(&self) -> &dyn SecretStore {
         self.inner.secrets.as_ref()
+    }
+
+    /// How computers list this phone.
+    pub fn device_name(&self) -> &str {
+        &self.inner.device_name
+    }
+
+    /// The options a relay pairing names this phone with; `key` when the
+    /// computer was told the key beforehand (`crate::routes`).
+    pub fn pair_options(&self, key: Option<DeviceKey>) -> PairOptions {
+        PairOptions {
+            device_name: self.inner.device_name.clone(),
+            user_agent: self.inner.user_agent.clone(),
+            device_key: key,
+            ..PairOptions::default()
+        }
+    }
+
+    /// Marks a route of `host_id` as being added; `false` when it already
+    /// is. [`Self::end_fill`] when done.
+    pub(crate) fn begin_fill(&self, host_id: &str, kind: RouteKind) -> bool {
+        lock(&self.inner.filling).insert((host_id.to_string(), kind))
+    }
+
+    pub(crate) fn end_fill(&self, host_id: &str, kind: RouteKind) {
+        lock(&self.inner.filling).remove(&(host_id.to_string(), kind));
     }
 
     /// Runs `f` on the computer list. Never held across an await.
@@ -248,34 +302,132 @@ impl MobileState {
         }
     }
 
-    /// Where the computer's listener sends requests.
-    pub fn target(&self, record: &HostRecord) -> Result<Target, CommandError> {
-        let upstream = if let Some(direct) = record.direct.as_ref() {
-            let token = self
-                .secrets()
-                .get(&direct_token_key(&record.id))
-                .map_err(CommandError::storage)?
-                .ok_or_else(|| {
-                    CommandError::new("unauthorized", "this phone has no token for the computer")
-                })?;
-            let base = codeg_mobile_core::direct::normalize_base_url(&direct.base_url)
-                .map_err(CommandError::from)?;
-            Upstream::Direct { base, token }
-        } else if record.relay.is_some() {
-            Upstream::Relay {
-                connection: self.relay_connection(record)?,
+    /// The route the computer's listener goes by when nothing was checked:
+    /// the one the last open found, else the first one planned.
+    pub fn default_route(&self, record: &HostRecord) -> Result<RouteKind, CommandError> {
+        let planned = match record.route_plan() {
+            RoutePlan::Only(kind) => kind,
+            RoutePlan::DirectThenRelay => RouteKind::Direct,
+            RoutePlan::NeedsConsent => {
+                return Err(CommandError::new(
+                    "plaintext_not_accepted",
+                    "plain http needs the user's consent",
+                ))
             }
-        } else {
-            return Err(CommandError::new(
-                "no_route",
-                "the computer has no way to reach it",
-            ));
+            RoutePlan::None => {
+                return Err(CommandError::new(
+                    "no_route",
+                    "the computer has no way to reach it",
+                ))
+            }
+        };
+        let chosen = lock(&self.inner.chosen).get(&record.id).copied();
+        Ok(match (chosen, record.route_plan()) {
+            (Some(kind), RoutePlan::DirectThenRelay) => kind,
+            _ => planned,
+        })
+    }
+
+    /// Where the computer's listener sends requests, by its default route.
+    pub fn target(&self, record: &HostRecord) -> Result<Target, CommandError> {
+        self.target_via(record, self.default_route(record)?)
+    }
+
+    /// Where the computer's listener sends requests going by `kind`.
+    pub fn target_via(&self, record: &HostRecord, kind: RouteKind) -> Result<Target, CommandError> {
+        let upstream = match kind {
+            RouteKind::Direct => {
+                let direct = record.direct.as_ref().ok_or_else(|| {
+                    CommandError::new("no_route", "the computer has no direct route")
+                })?;
+                let token = self
+                    .secrets()
+                    .get(&direct_token_key(&record.id))
+                    .map_err(CommandError::storage)?
+                    .ok_or_else(|| {
+                        CommandError::new(
+                            "unauthorized",
+                            "this phone has no token for the computer",
+                        )
+                    })?;
+                let base = codeg_mobile_core::direct::normalize_base_url(&direct.base_url)
+                    .map_err(CommandError::from)?;
+                Upstream::Direct { base, token }
+            }
+            RouteKind::Relay => Upstream::Relay {
+                connection: self.relay_connection(record)?,
+            },
         };
         Ok(Target {
             host_id: record.id.clone(),
             host_name: record.name.clone(),
             upstream,
         })
+    }
+
+    /// Remembers that `kind` reached the computer, for its listener.
+    pub fn note_route(&self, host_id: &str, kind: RouteKind) {
+        lock(&self.inner.chosen).insert(host_id.to_string(), kind);
+    }
+
+    /// Makes two records of one computer one ([`HostStore::merge`]): the
+    /// credentials of the routes the kept record took move to it, the other
+    /// record's listener stops and what it kept goes.
+    pub async fn merge_hosts(&self, a: &str, b: &str) -> Result<HostRecord, CommandError> {
+        let merged: Merged = self.with_hosts(|hosts| hosts.merge(a, b))?;
+        let Merged {
+            kept,
+            gone,
+            took_direct,
+            took_relay,
+        } = merged;
+        let moves = [
+            (took_direct, direct_token_key as fn(&str) -> String),
+            (took_relay, relay_credentials_key),
+        ];
+        for (took, key) in moves {
+            if !took {
+                continue;
+            }
+            match self.secrets().get(&key(&gone.id)) {
+                Ok(Some(value)) => {
+                    if let Err(err) = self.secrets().set(&key(&kept.id), &value) {
+                        log::warn!("could not move a credential of {}: {err}", gone.id);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => log::warn!("could not read a credential of {}: {err}", gone.id),
+            }
+        }
+        // A direct device the other held that the kept record does not use
+        // is left to the computer's cleanup of unused devices: removing it
+        // from here would remove its whole device group there, which may be
+        // the relay device the kept record just took.
+        self.proxy().stop(&gone.id);
+        if took_relay {
+            // Its connection is read again from the moved credentials.
+            self.forget_relay(&kept.id);
+        }
+        self.forget_relay(&gone.id);
+        lock(&self.inner.chosen).remove(&gone.id);
+        if lock(&self.inner.active).as_deref() == Some(gone.id.as_str()) {
+            *lock(&self.inner.active) = Some(kept.id.clone());
+        }
+        for key in host_keys(&gone.id) {
+            if let Err(err) = self.secrets().remove(&key) {
+                log::warn!("could not remove a credential of {}: {err}", gone.id);
+            }
+        }
+        log::info!(
+            "{} and {} are one computer: kept {}",
+            kept.id,
+            gone.id,
+            kept.id
+        );
+        if let Err(err) = self.serve(&kept).await {
+            log::warn!("could not restart {}: {}", kept.id, err.detail);
+        }
+        Ok(kept)
     }
 
     /// Makes `host_id` the computer on screen; the other computers' relay
@@ -314,6 +466,15 @@ impl MobileState {
     /// port when something else on the phone holds its own. Returns the port.
     pub async fn serve(&self, record: &HostRecord) -> Result<u16, CommandError> {
         let target = self.target(record)?;
+        self.serve_target(record, target).await
+    }
+
+    /// [`Self::serve`] going to `target`.
+    pub async fn serve_target(
+        &self,
+        record: &HostRecord,
+        target: Target,
+    ) -> Result<u16, CommandError> {
         let mut port = record.port;
         let mut taken = Vec::new();
         for _ in 0..MAX_PORT_MOVES {

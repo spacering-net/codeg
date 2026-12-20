@@ -93,6 +93,21 @@ pub struct DirectApprovalRequest {
     pub client_ip: String,
     /// Unix ms: denied on its own then.
     pub expires_at: i64,
+    /// Set when a device already let in asks to add another way in for its
+    /// phone (`web::handlers::native_routes`) rather than a new device
+    /// asking to come in: which one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adds: Option<AddedRoute>,
+}
+
+/// The way in a device asks to add for its phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AddedRoute {
+    /// Direct access, on the LAN or at this computer's own address.
+    Lan,
+    /// Through a relay.
+    Relay,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -450,6 +465,18 @@ impl DirectPairing {
         user_agent: &str,
         client_ip: Option<IpAddr>,
     ) -> (PendingApproval<'_>, oneshot::Receiver<Decision>) {
+        self.raise_for(device_name, user_agent, client_ip, None)
+    }
+
+    /// [`DirectPairing::raise`], for a device that `adds` a way in for its
+    /// phone when set.
+    pub fn raise_for(
+        &self,
+        device_name: &str,
+        user_agent: &str,
+        client_ip: Option<IpAddr>,
+        adds: Option<AddedRoute>,
+    ) -> (PendingApproval<'_>, oneshot::Receiver<Decision>) {
         let (decide, decision) = oneshot::channel();
         let request = DirectApprovalRequest {
             id: random_b64u(16),
@@ -459,6 +486,7 @@ impl DirectPairing {
                 .map(|ip| canonical_ip(ip).to_string())
                 .unwrap_or_default(),
             expires_at: now_ms() + self.approval_timeout.as_millis() as i64,
+            adds,
         };
         let emitter = {
             let mut inner = self.inner();
@@ -472,12 +500,17 @@ impl DirectPairing {
             inner.emitter.clone()
         };
         tracing::info!(
-            "[WEB] direct access: \"{}\" from {} asks to be added",
+            "[WEB] direct access: \"{}\" from {} asks {}",
             request.device_name,
             if request.client_ip.is_empty() {
                 "an unknown address"
             } else {
                 request.client_ip.as_str()
+            },
+            match adds {
+                None => "to be added",
+                Some(AddedRoute::Lan) => "to add direct access",
+                Some(AddedRoute::Relay) => "to add relay access",
             }
         );
         self.emit(emitter, DIRECT_APPROVAL_REQUESTED_EVENT, &request);

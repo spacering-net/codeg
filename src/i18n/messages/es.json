@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "¿Quitar «{name}»?",
         "description": "Se desconecta de inmediato y tendrá que vincularse de nuevo por código QR para volver a entrar.",
+        "descriptionBoth": "Se desconecta al instante, tanto directamente como por el relay, y tiene que añadirse de nuevo para volver a entrar.",
         "confirm": "Quitar"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} quiere conectarse por acceso directo",
       "directFrom": "Desde <code>{address}</code>",
       "directHint": "Permítelo solo si acabas de escanear el código en ese dispositivo.",
-      "directDevicesFull": "No caben más dispositivos de acceso directo. Quita uno que ya no uses en Dispositivos y vuelve a escanear."
+      "directDevicesFull": "No caben más dispositivos de acceso directo. Quita uno que ya no uses en Dispositivos y vuelve a escanear.",
+      "addsKnownDevice": "Ya es uno de tus dispositivos",
+      "addsLanAsk": "{device} quiere añadir acceso por LAN",
+      "addsRelayAsk": "{device} quiere añadir acceso por relay",
+      "addsHint": "Ya puede llegar a este ordenador de una forma. Permítele usar también esta; si quitas el dispositivo más adelante, se quitan las dos."
     },
     "srnSignOut": {
       "title": "¿Cerrar sesión en SpaceRing?",

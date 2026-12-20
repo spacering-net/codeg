@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "Remover “{name}”?",
         "description": "Ele é desconectado na hora e precisará ser pareado de novo por código QR para voltar.",
+        "descriptionBoth": "Ele é desconectado na hora, tanto direto quanto pelo relay, e precisa ser adicionado de novo para voltar.",
         "confirm": "Remover"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} quer se conectar por acesso direto",
       "directFrom": "De <code>{address}</code>",
       "directHint": "Permita apenas se você acabou de ler o código nesse dispositivo.",
-      "directDevicesFull": "Não há espaço para outro dispositivo de acesso direto. Remova um que não usa mais em Dispositivos e leia o código de novo."
+      "directDevicesFull": "Não há espaço para outro dispositivo de acesso direto. Remova um que não usa mais em Dispositivos e leia o código de novo.",
+      "addsKnownDevice": "Já é um dos seus dispositivos",
+      "addsLanAsk": "{device} quer adicionar acesso pela LAN",
+      "addsRelayAsk": "{device} quer adicionar acesso por relay",
+      "addsHint": "Ele já alcança este computador de um jeito. Permita que use este também; remover o dispositivo depois remove os dois."
     },
     "srnSignOut": {
       "title": "Sair do SpaceRing?",

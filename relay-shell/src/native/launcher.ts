@@ -17,7 +17,10 @@
  *
  * Adding a computer: scan the code its "Add device" dialog shows (or paste
  * the link), compare the verification code (relay), and allow the phone on
- * the computer; or type its address and access token.
+ * the computer; or type its address and access token. The app then adds the
+ * computer's other route by itself, so a row may show both (LAN and relay);
+ * its menu then picks which one opens it (automatic: the LAN when the
+ * computer answers there at once).
  */
 import { h } from "../ui/dom.ts"
 import { icon, type IconName } from "../ui/icons.ts"
@@ -29,6 +32,7 @@ import {
   type HostView,
   type LauncherState,
   type Native,
+  type RoutePreference,
   type ScanView,
 } from "./ipc.ts"
 
@@ -47,6 +51,7 @@ type Screen =
   | { kind: "verify"; view: Extract<ScanView, { kind: "relay" }> }
   | { kind: "approve"; view: Extract<ScanView, { kind: "direct" }> }
   | { kind: "confirm-remove"; host: HostView }
+  | { kind: "plaintext-route"; host: HostView }
   | { kind: "rename"; host: HostView }
   | { kind: "error"; error: CommandError; retryScan: boolean }
   | { kind: "scanning" }
@@ -165,7 +170,19 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     body: "error.cameraUnavailable.body",
     icon: "scan",
   },
+  plaintext_not_accepted: {
+    title: "error.plaintextPending.title",
+    body: "error.plaintextPending.body",
+    icon: "lock",
+  },
 }
+
+/** The choices of a computer's "Connect via", in menu order. */
+const ROUTE_CHOICES: { pref: RoutePreference; label: NativeKey }[] = [
+  { pref: "auto", label: "list.routeAuto" },
+  { pref: "direct", label: "list.routeLan" },
+  { pref: "relay", label: "list.routeRelay" },
+]
 
 const GENERIC_COPY: ErrorCopy = {
   title: "error.generic.title",
@@ -175,6 +192,18 @@ const GENERIC_COPY: ErrorCopy = {
 
 export function errorCopy(code: string): ErrorCopy {
   return ERROR_COPY[code] ?? GENERIC_COPY
+}
+
+/** The badge of a computer with both routes: which one opens it. */
+function routeBadge(pref: RoutePreference): NativeKey {
+  switch (pref) {
+    case "direct":
+      return "list.routeLanOnly"
+    case "relay":
+      return "list.routeRelayOnly"
+    case "auto":
+      return "list.routeBoth"
+  }
 }
 
 /** Errors after which the computer no longer takes this phone. */
@@ -516,6 +545,38 @@ export class Launcher {
     if (await this.refresh()) this.showList()
   }
 
+  /**
+   * Picks the route a computer with both opens by. A plain http:// LAN
+   * route the app added by itself is used only once the user agrees.
+   */
+  private async chooseRoute(
+    host: HostView,
+    pref: RoutePreference,
+    acceptPlaintext = false
+  ): Promise<void> {
+    if (
+      pref === "direct" &&
+      host.plaintext &&
+      !host.plaintextAccepted &&
+      !acceptPlaintext
+    ) {
+      this.show({ kind: "plaintext-route", host })
+      return
+    }
+    try {
+      await this.native.setRoute(host.id, pref, acceptPlaintext)
+    } catch (err) {
+      this.show({ kind: "error", error: asCommandError(err), retryScan: false })
+      return
+    }
+    const row = this.row(host.id)
+    row.error = null
+    if (await this.refresh()) {
+      this.showList()
+      this.checkStatuses(null)
+    }
+  }
+
   private async rename(host: HostView, name: string): Promise<void> {
     try {
       await this.native.rename(host.id, name)
@@ -555,6 +616,11 @@ export class Launcher {
         return this.renderApprove(screen.view)
       case "confirm-remove":
         return this.renderConfirmRemove(screen.host)
+      case "plaintext-route":
+        return this.renderPlaintext(
+          () => this.showList(),
+          () => void this.chooseRoute(screen.host, "direct", true)
+        )
       case "rename":
         return this.renderRename(screen.host)
       case "error":
@@ -693,6 +759,14 @@ export class Launcher {
     } else if (host.address) {
       sub.append(h("span", { class: "host-address", text: host.address }))
     }
+    if (host.route === "both") {
+      sub.append(
+        h("span", {
+          class: "badge badge-quiet badge-route",
+          text: t(routeBadge(host.preferred)),
+        })
+      )
+    }
     if (host.plaintext) {
       sub.append(h("span", { class: "badge", text: t("list.plaintext") }))
     }
@@ -756,6 +830,9 @@ export class Launcher {
     if (state.error && !state.opening) {
       row.append(this.renderRowError(host, state.error))
     }
+    if (menuOpen && !state.opening && host.route === "both") {
+      row.append(this.renderRouteMenu(host))
+    }
     if (menuOpen && !state.opening) {
       row.append(
         h(
@@ -774,18 +851,52 @@ export class Launcher {
     return row
   }
 
+  /** "Connect via": which of its two routes opens the computer. */
+  private renderRouteMenu(host: HostView): HTMLElement {
+    const t = this.t
+    return h(
+      "div",
+      {
+        class: "host-menu route-menu",
+        attrs: { role: "group", "aria-label": t("list.connectVia") },
+      },
+      h("span", { class: "label", text: t("list.connectVia") }),
+      ...ROUTE_CHOICES.map(({ pref, label }) =>
+        this.button(
+          t(label),
+          pref === host.preferred ? "primary" : "secondary",
+          () => void this.chooseRoute(host, pref),
+          { "aria-pressed": String(pref === host.preferred) }
+        )
+      )
+    )
+  }
+
   private renderRowError(host: HostView, error: CommandError): HTMLElement {
     const t = this.t
     const copy = errorCopy(error.code)
     const vars = { name: host.name }
     // Through a relay, what to check is not the computer's address.
-    const body =
-      error.code === "unreachable" && host.route === "relay"
-        ? "error.unreachableRelay.body"
-        : copy.body
-    const buttons = [
-      this.button(t("error.retry"), "secondary", () => void this.open(host)),
-    ]
+    let body = copy.body
+    if (error.code === "unreachable" && host.route === "relay") {
+      body = "error.unreachableRelay.body"
+    } else if (error.code === "unreachable" && host.route === "both") {
+      body = "error.unreachableBoth.body"
+    }
+    const buttons =
+      error.code === "plaintext_not_accepted"
+        ? [
+            this.button(t("plaintext.accept"), "secondary", () =>
+              this.show({ kind: "plaintext-route", host })
+            ),
+          ]
+        : [
+            this.button(
+              t("error.retry"),
+              "secondary",
+              () => void this.open(host)
+            ),
+          ]
     if (isRevocation(error.code)) {
       buttons.push(
         this.button(t("error.remove"), "danger", () =>
@@ -980,7 +1091,7 @@ export class Launcher {
       this.card(
         "laptop",
         t("remove.title", { name: host.name }),
-        t(host.route === "relay" ? "remove.bodyRelay" : "remove.body"),
+        t("remove.body"),
         this.actions(
           this.button(
             t("remove.confirm"),

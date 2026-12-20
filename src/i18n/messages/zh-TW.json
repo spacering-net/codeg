@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "移除「{name}」？",
         "description": "移除後它會立即中斷，之後需要重新掃碼配對才能再存取。",
+        "descriptionBoth": "它會立即中斷直連和中繼兩種連線，需要重新新增才能再次存取。",
         "confirm": "移除"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} 要求透過直接存取連線",
       "directFrom": "來自 <code>{address}</code>",
       "directHint": "只有在你剛用該裝置掃碼時才允許。",
-      "directDevicesFull": "直接存取裝置已滿。請在「裝置」中移除不再使用的裝置後重新掃碼。"
+      "directDevicesFull": "直接存取裝置已滿。請在「裝置」中移除不再使用的裝置後重新掃碼。",
+      "addsKnownDevice": "已是你的裝置",
+      "addsLanAsk": "{device} 想要新增區域網路存取",
+      "addsRelayAsk": "{device} 想要新增中繼存取",
+      "addsHint": "它已經能透過一種方式存取這台電腦。允許後它也能用這種方式；之後移除該裝置會同時移除兩種方式。"
     },
     "srnSignOut": {
       "title": "要登出 SpaceRing 嗎？",

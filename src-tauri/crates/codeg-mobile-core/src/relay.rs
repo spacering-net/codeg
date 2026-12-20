@@ -162,39 +162,53 @@ impl RelayConnection {
     }
 }
 
-/// Largest `/api/health` answer read through a tunnel.
-const MAX_HEALTH_BODY: usize = 64 * 1024;
+/// Largest JSON answer read through a tunnel.
+const MAX_JSON_BODY: usize = 64 * 1024;
 
-/// Asks the computer at the other end of `tunnel` who it is (as
-/// [`crate::direct::probe`] does directly), and tells a computer too old
-/// for this app: its page must speak [`crate::NATIVE_CONTRACT`].
-pub async fn health(tunnel: &Tunnel) -> Result<HostHealth, DirectError> {
+/// `POST path` with a JSON `body` through `tunnel`: the status and the
+/// answer's bytes (at most 64 KiB).
+pub async fn post_json(
+    tunnel: &Tunnel,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<(u16, Vec<u8>), DirectError> {
     let request = HttpRequest {
         method: "POST".into(),
-        path: "/api/health".into(),
+        path: path.into(),
         query: String::new(),
-        headers: vec![("content-type".into(), "application/json".into())],
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            ("x-requested-with".into(), "XMLHttpRequest".into()),
+        ],
     };
+    let bytes = bytes::Bytes::from(body.to_string());
     let body: codeg_relay_client::BodyStream = Box::pin(futures_util::stream::once(async {
-        Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"{}"))
+        Ok::<_, std::io::Error>(bytes)
     }));
     let mut res = tunnel
         .http(request, Some(body))
         .await
         .map_err(|err| DirectError::Unreachable(err.to_string()))?;
-    if res.status != 200 {
-        return Err(DirectError::NotCodeg(format!(
-            "/api/health answered {}",
-            res.status
-        )));
-    }
     let mut data = Vec::new();
     while let Some(chunk) = res.body.next().await {
         let chunk = chunk.map_err(|err| DirectError::Unreachable(err.to_string()))?;
-        if data.len() + chunk.len() > MAX_HEALTH_BODY {
-            return Err(DirectError::NotCodeg("/api/health: too large".into()));
+        if data.len() + chunk.len() > MAX_JSON_BODY {
+            return Err(DirectError::NotCodeg(format!("{path}: too large")));
         }
         data.extend_from_slice(&chunk);
+    }
+    Ok((res.status, data))
+}
+
+/// Asks the computer at the other end of `tunnel` who it is (as
+/// [`crate::direct::probe`] does directly), and tells a computer too old
+/// for this app: its page must speak [`crate::NATIVE_CONTRACT`].
+pub async fn health(tunnel: &Tunnel) -> Result<HostHealth, DirectError> {
+    let (status, data) = post_json(tunnel, "/api/health", &serde_json::json!({})).await?;
+    if status != 200 {
+        return Err(DirectError::NotCodeg(format!(
+            "/api/health answered {status}"
+        )));
     }
     let health: HostHealth = serde_json::from_slice(&data)
         .map_err(|err| DirectError::NotCodeg(format!("/api/health: {err}")))?;

@@ -65,7 +65,6 @@
   "verify.waiting": "正在等待电脑…",
   "approve.title": "在电脑上允许这部手机",
   "approve.body": "在 {name} 上为这部手机点“允许”。",
-  "remove.bodyRelay": "这部手机会忘掉这台电脑。要同时收回它的访问权限，请在电脑的设备列表里移除这部手机。",
   "error.hostOffline.title": "{name} 不在线",
   "error.hostOffline.body": "电脑可能已关机或休眠，或者 Codeg 没有运行。等它恢复后再试。",
   "error.revoked.title": "{name} 已移除这部手机",
@@ -90,5 +89,15 @@
   "error.cameraUnavailable.body": "Codeg 无法在这台设备上使用相机，请改为输入电脑的地址。",
   "error.openSettings": "打开设置",
   "error.scanAgain": "重新扫码",
-  "error.someComputer": "这台电脑"
+  "error.someComputer": "这台电脑",
+  "list.routeBoth": "局域网 + 中继",
+  "list.routeLanOnly": "仅局域网",
+  "list.routeRelayOnly": "仅中继",
+  "list.connectVia": "连接方式",
+  "list.routeAuto": "自动",
+  "list.routeLan": "局域网",
+  "list.routeRelay": "中继",
+  "error.unreachableBoth.body": "请确认电脑已开机、Codeg 正在运行，并且这部手机已联网。",
+  "error.plaintextPending.title": "{name} 的局域网地址未加密",
+  "error.plaintextPending.body": "它使用 http://，同一网络中的任何人都能看到内容。你可以仍然使用，或改用中继连接。"
 }

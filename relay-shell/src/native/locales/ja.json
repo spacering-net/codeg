@@ -65,7 +65,6 @@
   "verify.waiting": "コンピューターの応答を待っています…",
   "approve.title": "コンピューターでこのスマートフォンを許可",
   "approve.body": "{name} で、このスマートフォンの「許可」を選んでください。",
-  "remove.bodyRelay": "このスマートフォンからコンピューターを削除します。アクセス権も取り消すには、コンピューターのデバイス一覧からこのスマートフォンを削除してください。",
   "error.hostOffline.title": "{name} はオフラインです",
   "error.hostOffline.body": "コンピューターの電源が切れているかスリープ中、または Codeg が起動していません。復帰してから再試行してください。",
   "error.revoked.title": "{name} がこのスマートフォンを削除しました",
@@ -90,5 +89,15 @@
   "error.cameraUnavailable.body": "このデバイスでは Codeg がカメラを使えません。代わりにコンピューターのアドレスを入力してください。",
   "error.openSettings": "設定を開く",
   "error.scanAgain": "もう一度スキャン",
-  "error.someComputer": "コンピューター"
+  "error.someComputer": "コンピューター",
+  "list.routeBoth": "LAN + リレー",
+  "list.routeLanOnly": "LAN のみ",
+  "list.routeRelayOnly": "リレーのみ",
+  "list.connectVia": "接続方法",
+  "list.routeAuto": "自動",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "リレー",
+  "error.unreachableBoth.body": "コンピューターの電源が入っていて Codeg が動いていること、このスマートフォンがオンラインであることを確認してください。",
+  "error.plaintextPending.title": "{name} の LAN アドレスは暗号化されていません",
+  "error.plaintextPending.body": "http:// を使うため、同じネットワークの誰でも内容を読めます。このまま使うか、リレー経由で接続してください。"
 }

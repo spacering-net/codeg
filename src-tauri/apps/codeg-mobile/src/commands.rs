@@ -16,15 +16,13 @@
 use std::time::Duration;
 
 use codeg_mobile_core::direct::{self, DirectError};
-use codeg_mobile_core::hosts::{DirectRoute, HostRecord, HostStoreError, RelayRoute};
+use codeg_mobile_core::hosts::{DirectRoute, HostRecord, HostStoreError, RouteKind, RoutePref};
 use codeg_mobile_core::pair_link::{self, Scanned};
-use codeg_mobile_core::relay::RelayConnection;
-use codeg_mobile_core::secrets::{
-    direct_token_key, host_keys, relay_credentials_key, SecretError,
-};
+use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_key, SecretError};
 use serde::Serialize;
 use tauri::State;
 
+use crate::routes;
 use crate::state::{navigate, MobileState, PendingScan};
 
 /// Removing a computer tells it to forget this phone, but waits no longer
@@ -101,11 +99,17 @@ impl From<HostStoreError> for CommandError {
 pub struct HostView {
     pub id: String,
     pub name: String,
-    /// `direct` or `relay`.
+    /// `direct`, `relay`, or `both`.
     pub route: &'static str,
+    /// Which route opens it when it has both: `auto`, `direct`, `relay`.
+    pub preferred: &'static str,
     /// The direct address, for the list's second line.
     pub address: Option<String>,
+    /// The direct route is plain `http://`.
     pub plaintext: bool,
+    /// The user agreed to that plain `http://` (false for one the app added
+    /// by itself until the user chooses it).
+    pub plaintext_accepted: bool,
     pub last_opened_at: Option<i64>,
     pub created_at: i64,
     pub host_version: Option<String>,
@@ -113,19 +117,23 @@ pub struct HostView {
 
 impl From<&HostRecord> for HostView {
     fn from(record: &HostRecord) -> Self {
+        let plaintext = record
+            .direct
+            .as_ref()
+            .is_some_and(DirectRoute::is_plaintext);
         Self {
             id: record.id.clone(),
             name: record.name.clone(),
-            route: if record.direct.is_some() {
-                "direct"
-            } else {
-                "relay"
+            route: match (record.direct.is_some(), record.relay.is_some()) {
+                (true, true) => "both",
+                (true, false) => "direct",
+                _ => "relay",
             },
+            preferred: record.route_pref.as_str(),
             address: record.direct.as_ref().map(|d| d.base_url.clone()),
-            plaintext: record
-                .direct
-                .as_ref()
-                .is_some_and(DirectRoute::is_plaintext),
+            plaintext,
+            plaintext_accepted: plaintext
+                && record.direct.as_ref().is_some_and(|d| !d.consent_pending),
             last_opened_at: record.last_opened_at,
             created_at: record.created_at,
             host_version: record.host_version.clone(),
@@ -161,15 +169,6 @@ pub fn launcher_state(state: State<'_, MobileState>) -> LauncherState {
     })
 }
 
-/// How this phone is listed among the computer's devices.
-fn device_name() -> String {
-    match crate::platform() {
-        "ios" => "Codeg iOS".to_string(),
-        "android" => "Codeg Android".to_string(),
-        other => format!("Codeg mobile ({other})"),
-    }
-}
-
 /// A name for a computer the user did not name: its address's host.
 fn default_name(base: &str) -> String {
     url::Url::parse(base)
@@ -179,21 +178,32 @@ fn default_name(base: &str) -> String {
 }
 
 /// Keeps a computer reached directly (a new entry, or the one already at
-/// that address, whose token is replaced; the computer is then told to
-/// forget the device this phone was before). The token is stored first; on
-/// failure the computer is told to forget the new device again.
+/// that address or of the same computer, whose token is replaced; the
+/// computer is then told to forget the device this phone was before). The
+/// token is stored first; on failure the computer is told to forget the new
+/// device again. Then asks the computer for a relay route, in the
+/// background, when it has relay access and the phone none.
 async fn keep_direct(
     state: &MobileState,
     paired: direct::Paired,
     name: String,
 ) -> Result<HostRecord, CommandError> {
     let base = direct::base_string(&paired.base);
+    let relay_host_id = paired.relay_host_id().map(str::to_string);
     let route = DirectRoute {
         base_url: base.clone(),
         device_id: paired.device_id,
+        relay_host_id: relay_host_id.clone(),
+        consent_pending: false,
     };
     let version = Some(paired.health.version.clone());
-    let existing = state.with_hosts(|hosts| hosts.find_by_direct(&base).cloned());
+    let (by_address, by_computer) = state.with_hosts(|hosts| {
+        let by_computer = relay_host_id
+            .as_deref()
+            .and_then(|id| hosts.find_by_computer(id).cloned());
+        (hosts.find_by_direct(&base).cloned(), by_computer)
+    });
+    let existing = by_address.clone().or_else(|| by_computer.clone());
     // The device this phone was on that computer, with its token.
     let replaced = existing.as_ref().and_then(|record| {
         let id = record.direct.as_ref()?.device_id?;
@@ -202,7 +212,8 @@ async fn keep_direct(
             .get(&direct_token_key(&record.id))
             .ok()
             .flatten()?;
-        (Some(id) != paired.device_id).then_some((id, token))
+        let base = direct::normalize_base_url(&record.direct.as_ref()?.base_url).ok()?;
+        (Some(id) != paired.device_id).then_some((base, id, token))
     });
     let kept = match &existing {
         Some(record) => state.with_hosts(|hosts| hosts.set_direct(&record.id, Some(route))),
@@ -232,25 +243,66 @@ async fn keep_direct(
         forget_new_device(state, &paired).await;
         return Err(CommandError::storage(err));
     }
-    if let Some((old_id, old_token)) = replaced {
+    // The computer's other record, found by its address and by its relay
+    // identity: one.
+    let record = match (&by_address, &by_computer) {
+        (Some(a), Some(b)) if a.id != b.id => state.merge_hosts(&a.id, &b.id).await?,
+        _ => record,
+    };
+    // A relay route is asked for once per relay identity.
+    let fill_relay = match relay_host_id.as_deref() {
+        Some(relay_host_id) if record.relay_fill_tried.as_deref() != Some(relay_host_id) => {
+            state.with_hosts(|hosts| hosts.set_relay_fill_tried(&record.id, relay_host_id))?;
+            true
+        }
+        _ => false,
+    };
+    if let Some((old_base, old_id, old_token)) = replaced {
         // Best effort, in the background: the computer may be busy.
-        let api = state.api().clone();
-        let base = paired.base.clone();
+        // Forgetting the old device also takes the relay device it was
+        // grouped with: the relay route is asked for again, for the new one.
+        let state = state.clone();
+        let id = record.id.clone();
+        let had_relay = record.relay.is_some();
+        let refill = relay_host_id.is_some();
         tauri::async_runtime::spawn(async move {
-            match tokio::time::timeout(
+            let forgotten = match tokio::time::timeout(
                 UNREGISTER_TIMEOUT,
-                direct::unregister(&api, &base, &old_token, old_id),
+                direct::unregister(state.api(), &old_base, &old_token, old_id),
             )
             .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => log::warn!("the computer kept the replaced device: {err}"),
-                Err(_) => log::warn!("the computer did not answer removing the replaced device"),
+                Ok(Ok(())) => true,
+                Ok(Err(err)) => {
+                    log::warn!("the computer kept the replaced device: {err}");
+                    false
+                }
+                Err(_) => {
+                    log::warn!("the computer did not answer removing the replaced device");
+                    false
+                }
+            };
+            if forgotten && had_relay {
+                drop_relay_route(&state, &id);
+            }
+            if refill && (forgotten || !had_relay) {
+                routes::spawn_relay_fill(&state, &id);
             }
         });
+    } else if fill_relay && record.relay.is_none() {
+        routes::spawn_relay_fill(state, &record.id);
     }
     state.serve(&record).await?;
     Ok(record)
+}
+
+/// Forgets a computer's relay route, which the computer revoked.
+fn drop_relay_route(state: &MobileState, id: &str) {
+    state.forget_relay(id);
+    let _ = state.secrets().remove(&relay_credentials_key(id));
+    if let Err(err) = state.with_hosts(|hosts| hosts.set_relay(id, None)) {
+        log::warn!("could not drop the relay route of {id}: {err}");
+    }
 }
 
 /// Asks the computer to forget the device it just made for this phone, when
@@ -286,7 +338,7 @@ pub async fn host_add_direct(
                 state.api(),
                 &address,
                 &token,
-                &device_name(),
+                state.device_name(),
                 accept_plaintext,
             )
             .await
@@ -331,7 +383,7 @@ pub async fn host_scan(state: State<'_, MobileState>, text: String) -> Result<Sc
         match pair_link::parse(&text, codeg_mobile_core::now_ms() / 1000)? {
             Scanned::Relay { link } => {
                 let pairing =
-                    codeg_relay_client::begin_pairing(&link, Default::default()).await?;
+                    codeg_relay_client::begin_pairing(&link, state.pair_options(None)).await?;
                 let view = ScanView::Relay {
                     host_name: pairing.host_name.clone(),
                     sas: pairing.sas.clone(),
@@ -394,7 +446,7 @@ pub async fn host_pair(
                         state.api(),
                         std::slice::from_ref(&base),
                         &invite.code,
-                        &device_name(),
+                        state.device_name(),
                         accept_plaintext,
                     )
                     .await
@@ -408,41 +460,17 @@ pub async fn host_pair(
 }
 
 /// Keeps a computer paired through its relay (a new entry, or the one
-/// already paired with the same computer, whose credentials are replaced).
+/// already known as the same computer, whose credentials are replaced), then
+/// asks it for direct access, in the background, when the phone has none.
 async fn keep_relay(
     state: &MobileState,
     credentials: codeg_relay_client::Credentials,
     tunnel: codeg_relay_client::Tunnel,
 ) -> Result<HostRecord, CommandError> {
-    let relay_host_id = credentials.host_id.clone();
-    let name = tunnel.host_info().host_name;
-    let name = if name.trim().is_empty() {
-        credentials.host_name.clone()
-    } else {
-        name
-    };
-    let route = RelayRoute {
-        host_id: relay_host_id.clone(),
-    };
-    let existing = state.with_hosts(|hosts| hosts.find_by_relay(&relay_host_id).cloned());
-    // No version yet: the first open checks the computer's page speaks this
-    // app's contract (`host_open`).
-    let record = match &existing {
-        Some(record) => state.with_hosts(|hosts| hosts.set_relay(&record.id, Some(route)))?,
-        None => state.with_hosts(|hosts| hosts.add(&name, None, Some(route), None))?,
-    };
-    let json = serde_json::to_string(&credentials)
-        .map_err(|err| CommandError::internal(err.to_string()))?;
-    if let Err(err) = state.secrets().set(&relay_credentials_key(&record.id), &json) {
-        tunnel.close();
-        if existing.is_none() {
-            let _ = state.with_hosts(|hosts| hosts.remove(&record.id));
-        }
-        return Err(CommandError::storage(err));
+    let record = routes::store_relay(state, None, credentials, tunnel).await?;
+    if record.direct.is_none() {
+        routes::spawn_direct_fill(state, &record.id);
     }
-    let connection = RelayConnection::with_tunnel(credentials, tunnel, state.saver(&record.id));
-    state.adopt_relay(&record.id, connection);
-    state.serve(&record).await?;
     Ok(record)
 }
 
@@ -458,81 +486,74 @@ pub fn operation_cancel(state: State<'_, MobileState>) {
 #[serde(rename_all = "camelCase")]
 pub struct HostStatus {
     pub online: bool,
+    /// The route that answered: `direct` or `relay`.
+    pub via: Option<&'static str>,
     /// Why not, when not (an error code).
     pub code: Option<String>,
 }
 
-/// Checks a computer without opening it. A relay computer's tunnel is closed
-/// again afterwards unless it is the one on screen.
+/// Checks a computer without opening it, by the route an open would take.
+/// A relay tunnel opened for the check is closed again unless the computer
+/// is the one on screen.
 #[tauri::command]
 pub async fn host_status(
     state: State<'_, MobileState>,
     id: String,
 ) -> Result<HostStatus, CommandError> {
+    let state = state.inner().clone();
     let record = state.host(&id)?;
-    let result: Result<(), CommandError> = async {
-        if record.direct.is_some() {
-            let target = state.target(&record)?;
-            if let codeg_mobile_core::proxy::Upstream::Direct { base, token } = &target.upstream {
-                direct::probe(state.api(), base, token).await?;
-            }
-            Ok(())
-        } else {
-            let connection = state.relay_connection(&record)?;
-            if connection.current().is_none() {
-                connection.tunnel().await?;
-                if !state.is_active(&id) {
+    let tunnel_was_open = record.relay.is_some()
+        && state
+            .relay_connection(&record)
+            .ok()
+            .and_then(|connection| connection.current())
+            .is_some();
+    Ok(match routes::reach(&state, &record, false).await {
+        Ok(reached) => {
+            if reached.kind == RouteKind::Relay && !tunnel_was_open && !state.is_active(&id) {
+                if let Ok(connection) = state.relay_connection(&record) {
                     connection.close();
                 }
             }
-            Ok(())
+            if reached.kind == RouteKind::Direct {
+                routes::learn_identity(&state, &id, reached.relay_host_id).await;
+            }
+            HostStatus {
+                online: true,
+                via: Some(reached.kind.as_str()),
+                code: None,
+            }
         }
-    }
-    .await;
-    Ok(match result {
-        Ok(()) => HostStatus {
-            online: true,
-            code: None,
-        },
         Err(err) => HostStatus {
             online: false,
+            via: None,
             code: Some(err.code),
         },
     })
 }
 
-/// Opens a computer: checks it answers and still knows this phone, then
-/// takes the WebView to its `/mobile` page. Cancelled by
-/// [`operation_cancel`] or by opening another computer.
+/// Opens a computer: reaches it by its route plan (with both routes,
+/// directly when it answers there at once, else through the relay), checks
+/// it still knows this phone, then takes the WebView to its `/mobile` page.
+/// Cancelled by [`operation_cancel`] or by opening another computer.
 #[tauri::command]
 pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let state = state.inner().clone();
     let work = async {
         let record = state.host(&id)?;
-        let version = if record.direct.is_some() {
-            let target = state.target(&record)?;
-            match &target.upstream {
-                codeg_mobile_core::proxy::Upstream::Direct { base, token } => {
-                    Some(direct::probe(state.api(), base, token).await?.version)
-                }
-                codeg_mobile_core::proxy::Upstream::Relay { .. } => None,
-            }
-        } else {
-            let tunnel = state.relay_connection(&record)?.tunnel().await?;
-            let version = tunnel.host_info().host_version;
-            // A computer new to this phone, or updated since: its page must
-            // speak this app's contract (the relay hello does not say).
-            if record.host_version.as_deref() != Some(version.as_str()) {
-                codeg_mobile_core::relay::health(&tunnel).await?;
-            }
-            Some(version)
-        };
-        state.serve(&record).await?;
-        Ok(version)
+        let reached = routes::reach(&state, &record, true).await?;
+        state.note_route(&record.id, reached.kind);
+        state.serve_target(&record, reached.target.clone()).await?;
+        Ok(reached)
     };
     let op = state.start_op();
-    let version = state.run_op(op, work).await?;
-    state.with_hosts(|hosts| hosts.mark_opened(&id, version))?;
+    let reached = state.run_op(op, work).await?;
+    // What it said of its relay identity may make two records one.
+    let id = match reached.kind {
+        RouteKind::Direct => routes::learn_identity(&state, &id, reached.relay_host_id).await,
+        RouteKind::Relay => id,
+    };
+    state.with_hosts(|hosts| hosts.mark_opened(&id, reached.version))?;
     if !state.is_current(op) {
         return Err(CommandError::new("cancelled", ""));
     }
@@ -544,14 +565,55 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
     navigate(state.app(), &url)
 }
 
+/// Sets which route opens a computer that has both: `auto`, `direct` or
+/// `relay`. Choosing a plain `http://` direct route the app added by itself
+/// takes the user's consent (`accept_plaintext`).
+#[tauri::command]
+pub async fn host_set_route(
+    state: State<'_, MobileState>,
+    id: String,
+    route: String,
+    accept_plaintext: bool,
+) -> Result<HostView, CommandError> {
+    let pref = RoutePref::parse(&route)
+        .ok_or_else(|| CommandError::new("invalid", format!("no route {route}")))?;
+    let record = state.host(&id)?;
+    match pref {
+        RoutePref::Direct => {
+            let direct = record
+                .direct
+                .clone()
+                .ok_or_else(|| CommandError::new("no_route", "no direct route"))?;
+            if direct.consent_pending {
+                if !accept_plaintext {
+                    return Err(DirectError::PlaintextNotAccepted.into());
+                }
+                let direct = DirectRoute {
+                    consent_pending: false,
+                    ..direct
+                };
+                state.with_hosts(|hosts| hosts.set_direct(&id, Some(direct)))?;
+            }
+        }
+        RoutePref::Relay if record.relay.is_none() => {
+            return Err(CommandError::new("no_route", "no relay route"));
+        }
+        RoutePref::Relay | RoutePref::Auto => {}
+    }
+    let record = state.with_hosts(|hosts| hosts.set_route_pref(&id, pref))?;
+    Ok(HostView::from(&record))
+}
+
 /// Removes a computer: stops its listener, asks it to forget this phone
-/// (best effort, direct access only: it may be off; a relay computer lists
-/// the phone until it is removed there), and deletes what the phone kept.
+/// (best effort: it may be off), and deletes what the phone kept. The
+/// computer forgets every way in of the phone at once (its device group):
+/// asked directly when the phone knows its direct device, else through the
+/// relay tunnel.
 #[tauri::command]
 pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let record = state.host(&id)?;
     state.proxy().stop(&id);
-    state.forget_relay(&id);
+    let mut told = false;
     if let Some(route) = &record.direct {
         let token = state.secrets().get(&direct_token_key(&id)).ok().flatten();
         if let (Some(device_id), Some(token), Ok(base)) = (
@@ -565,12 +627,30 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
             )
             .await
             {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => told = true,
                 Ok(Err(err)) => log::warn!("the computer did not remove this phone: {err}"),
                 Err(_) => log::warn!("the computer did not answer the removal in time"),
             }
         }
     }
+    if !told && record.relay.is_some() {
+        if let Ok(connection) = state.relay_connection(&record) {
+            let forget = async {
+                let tunnel = connection.tunnel().await.map_err(CommandError::from)?;
+                codeg_mobile_core::routes::forget(&tunnel)
+                    .await
+                    .map_err(CommandError::from)
+            };
+            match tokio::time::timeout(UNREGISTER_TIMEOUT, forget).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    log::warn!("the computer did not forget this phone: {}", err.detail)
+                }
+                Err(_) => log::warn!("the computer did not answer the removal in time"),
+            }
+        }
+    }
+    state.forget_relay(&id);
     for key in host_keys(&id) {
         state
             .secrets()

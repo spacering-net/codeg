@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "“{name}”을(를) 제거할까요?",
         "description": "즉시 연결이 끊기며, 다시 들어오려면 QR 코드로 다시 페어링해야 합니다.",
+        "descriptionBoth": "직접 연결과 릴레이 연결이 모두 즉시 끊기며, 다시 접속하려면 다시 추가해야 합니다.",
         "confirm": "제거"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device}이(가) 직접 액세스로 연결하려고 합니다",
       "directFrom": "출발지 <code>{address}</code>",
       "directHint": "방금 그 기기에서 코드를 스캔한 경우에만 허용하세요.",
-      "directDevicesFull": "직접 액세스 기기가 가득 찼습니다. 기기에서 더 이상 쓰지 않는 기기를 제거한 뒤 다시 스캔하세요."
+      "directDevicesFull": "직접 액세스 기기가 가득 찼습니다. 기기에서 더 이상 쓰지 않는 기기를 제거한 뒤 다시 스캔하세요.",
+      "addsKnownDevice": "이미 등록된 기기",
+      "addsLanAsk": "{device}에서 LAN 접속을 추가하려고 합니다",
+      "addsRelayAsk": "{device}에서 릴레이 접속을 추가하려고 합니다",
+      "addsHint": "이미 한 가지 방법으로 이 컴퓨터에 접속할 수 있습니다. 허용하면 이 방법도 쓸 수 있으며, 나중에 기기를 제거하면 두 방법 모두 제거됩니다."
     },
     "srnSignOut": {
       "title": "SpaceRing에서 로그아웃할까요?",

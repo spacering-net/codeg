@@ -515,6 +515,7 @@ mod tests {
                 name: name.into(),
                 user_agent: "UA".into(),
                 token_hash: token_hash(&token),
+                device_group: None,
             },
         )
         .await
@@ -594,6 +595,7 @@ mod tests {
                 name: "Late".into(),
                 user_agent: "UA".into(),
                 token_hash: token_hash(&token),
+                device_group: None,
             },
         )
         .await

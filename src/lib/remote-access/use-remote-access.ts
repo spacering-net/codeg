@@ -224,6 +224,12 @@ export function useRelayDevices(): {
 }
 
 const CLIENT_EVENTS = [DIRECT_ACCESS_CLIENTS_CHANGED_EVENT] as const
+/** A phone's direct-access device comes and goes with its relay device
+ *  (their device group): a relay device list change may be one of them. */
+const DIRECT_DEVICE_EVENTS = [
+  DIRECT_ACCESS_CLIENTS_CHANGED_EVENT,
+  RELAY_DEVICES_CHANGED_EVENT,
+] as const
 
 /** Browsers holding their own direct-access device token. A browser
  *  connecting or leaving (`online`) is announced as a client count change,
@@ -233,7 +239,10 @@ export function useDirectDevices(): {
   devices: DirectDevice[] | null | undefined
   refresh: () => Promise<void>
 } {
-  const { value, refresh } = useFollowedRead(CLIENT_EVENTS, listDirectDevices)
+  const { value, refresh } = useFollowedRead(
+    DIRECT_DEVICE_EVENTS,
+    listDirectDevices
+  )
   return { devices: value, refresh }
 }
 

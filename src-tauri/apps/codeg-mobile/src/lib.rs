@@ -10,6 +10,8 @@
 //! them); they reach the app through `/__codeg_native/` on their own origin.
 
 mod commands;
+mod device;
+mod routes;
 mod state;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -107,6 +109,7 @@ pub fn run() {
             commands::host_open,
             commands::host_remove,
             commands::host_rename,
+            commands::host_set_route,
         ])
         .setup(|app| {
             let state = MobileState::init(app.handle())?;

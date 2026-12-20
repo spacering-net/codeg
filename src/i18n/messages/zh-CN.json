@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "移除「{name}」？",
         "description": "移除后它会立即断开，之后需要重新扫码配对才能再访问。",
+        "descriptionBoth": "它会立即断开直连和中继两种连接，需要重新添加才能再次访问。",
         "confirm": "移除"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} 请求通过直接访问连接",
       "directFrom": "来自 <code>{address}</code>",
       "directHint": "仅当你刚在该设备上扫了码时才允许。",
-      "directDevicesFull": "直接访问设备已满。请在「设备」中移除不再使用的设备后重新扫码。"
+      "directDevicesFull": "直接访问设备已满。请在「设备」中移除不再使用的设备后重新扫码。",
+      "addsKnownDevice": "已是你的设备",
+      "addsLanAsk": "{device} 想要添加局域网访问",
+      "addsRelayAsk": "{device} 想要添加中继访问",
+      "addsHint": "它已经能通过一种方式访问这台电脑。允许后它也能用这种方式；以后移除该设备会同时移除两种方式。"
     },
     "srnSignOut": {
       "title": "退出 SpaceRing 登录？",

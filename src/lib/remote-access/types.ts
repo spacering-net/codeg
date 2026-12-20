@@ -197,6 +197,9 @@ export interface RelayDevice {
   excludedFrom: RelayDeviceExclusion[]
   /** The device has a live (not expired) push subscription. */
   push: boolean
+  /** The phone's device group: its direct-access device has the same one,
+   *  and the lists show the two as one phone. `null` when alone. */
+  group?: string | null
 }
 
 export interface RelayApprovalRequest {
@@ -245,6 +248,9 @@ export interface DirectDevice {
   online: boolean
   /** The device making this call. */
   current: boolean
+  /** The phone's device group: its relay device has the same one, and the
+   *  lists show the two as one phone. `null` when alone. */
+  group?: string | null
 }
 
 /** A dialog's hold on direct-access pairing (`direct_devices_pairing_start`). */
@@ -279,6 +285,10 @@ export interface DirectApprovalRequest {
   clientIp: string
   /** Unix ms. */
   expiresAt: number
+  /** Set when a device already let in asks to add another way in for its
+   *  phone (`lan`: direct access; `relay`: through a relay) rather than a
+   *  new device asking to come in. */
+  adds?: "lan" | "relay"
 }
 
 export interface DirectDevicesRemoved {

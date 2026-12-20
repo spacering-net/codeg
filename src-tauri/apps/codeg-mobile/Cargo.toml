@@ -38,6 +38,8 @@ tokio = { workspace = true, features = ["time", "sync", "macros"] }
 tracing = { workspace = true, features = ["log"] }
 url = { workspace = true }
 
-# Scanning a computer's pairing code (camera): phones only.
+# Scanning a computer's pairing code (camera): phones only. `libc`: the
+# phone's model and OS version for the name it gives computers (`device.rs`).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+libc = { workspace = true }
 tauri-plugin-barcode-scanner = { version = "2" }

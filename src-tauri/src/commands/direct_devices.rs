@@ -26,7 +26,9 @@ use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::db::service::direct_device_service::{self, NewDirectDevice, DIRECT_DEVICES_MAX};
 #[cfg(feature = "tauri-runtime")]
 use crate::db::AppDatabase;
+use crate::relay::runtime::RelayRuntime;
 use crate::web::auth::{AuthKind, SHARED_TOKEN_REQUIRED_DETAIL};
+use crate::web::device_groups;
 use crate::web::direct_devices::{new_device_token, token_hash, DirectDevices};
 use crate::web::direct_pairing::{
     CodeRejection, Decision, DirectApprovalRequest, DirectPairing, DirectPairingLease,
@@ -59,6 +61,9 @@ pub struct DirectDevice {
     pub online: bool,
     /// The device making the request.
     pub current: bool,
+    /// The phone's device group: its relay device has the same one
+    /// (`web::device_groups`). Null when it is the only one of its phone.
+    pub group: Option<String>,
 }
 
 /// What registering hands the browser: its token, shown this once.
@@ -67,6 +72,11 @@ pub struct DirectDevice {
 pub struct RegisteredDirectDevice {
     pub id: i32,
     pub token: String,
+    /// This computer's relay identity, when it has one: what lets the Codeg
+    /// app tell that this computer is one it also reaches through a relay
+    /// (`web::device_groups`). Filled in by the web routes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_host_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -131,6 +141,7 @@ pub async fn direct_devices_list_core(
             user_agent: device.user_agent,
             created_at: device.created_at.timestamp_millis(),
             last_seen_at: device.last_seen_at.map(|at| at.timestamp_millis()),
+            group: device.device_group,
         })
         .collect())
 }
@@ -151,7 +162,7 @@ pub async fn direct_devices_register_core(
         )
         .with_detail(SHARED_TOKEN_REQUIRED_DETAIL));
     }
-    add_device(db, registry, name, user_agent).await
+    add_device(db, registry, name, user_agent, None).await
 }
 
 fn devices_full() -> AppCommandError {
@@ -162,12 +173,14 @@ fn devices_full() -> AppCommandError {
 }
 
 /// Adds a device and hands back its token: what registering with the shared
-/// token and an allowed pairing both come to.
-async fn add_device(
+/// token, an allowed pairing and a phone adding its direct route
+/// (`web::handlers::native_routes`, into its device `group`) all come to.
+pub(crate) async fn add_device(
     db: &DatabaseConnection,
     registry: &DirectDevices,
     name: Option<&str>,
     user_agent: &str,
+    group: Option<String>,
 ) -> Result<RegisteredDirectDevice, AppCommandError> {
     let name = label(name.unwrap_or_default(), MAX_NAME_CHARS, DEFAULT_NAME);
     let user_agent = label(user_agent, MAX_USER_AGENT_CHARS, "");
@@ -183,41 +196,63 @@ async fn add_device(
             name,
             user_agent,
             token_hash: token_hash(&token),
+            device_group: group,
         },
     )
     .await?;
     Ok(RegisteredDirectDevice {
         id: device.id,
         token,
+        relay_host_id: None,
     })
 }
 
 /// Removes a device and closes its sockets in this process (other processes
-/// on the same data directory notice within about 30 s). Removing one that
-/// is already gone is not an error: the cleanup or another window may have
-/// been first.
+/// on the same data directory notice within about 30 s), along with the
+/// other ways in of its phone (its device group, `web::device_groups`):
+/// `relay` ends the tunnels of those that came through a relay. Removing one
+/// that is already gone is not an error: the cleanup or another window may
+/// have been first.
 pub async fn direct_devices_remove_core(
     db: &DatabaseConnection,
     registry: &DirectDevices,
+    relay: Option<&RelayRuntime>,
     caller: AuthKind,
     id: i32,
 ) -> Result<(), AppCommandError> {
     refuse_relay(caller)?;
+    let group = direct_device_service::get_direct_device(db, id)
+        .await?
+        .and_then(|device| device.device_group);
     direct_device_service::delete_direct_device(db, id).await?;
     registry.device_removed(id);
+    if let Some(group) = group {
+        let members = device_groups::members(db, &group).await?;
+        device_groups::remove_direct(db, registry, &members.direct).await?;
+        device_groups::remove_relay(db, relay, &members.relay).await?;
+    }
     Ok(())
 }
 
 pub async fn direct_devices_remove_all_core(
     db: &DatabaseConnection,
     registry: &DirectDevices,
+    relay: Option<&RelayRuntime>,
     caller: AuthKind,
 ) -> Result<RemovedAllDirectDevices, AppCommandError> {
     refuse_relay(caller)?;
+    // Their phones' relay devices go with them.
+    let groups: Vec<String> = direct_device_service::list_direct_devices(db)
+        .await?
+        .into_iter()
+        .filter_map(|device| device.device_group)
+        .collect();
     let removed = direct_device_service::delete_all_direct_devices(db).await?;
     for id in &removed {
         registry.device_removed(*id);
     }
+    let siblings = device_groups::relay_siblings(db, &groups).await?;
+    device_groups::remove_relay(db, relay, &siblings).await?;
     Ok(RemovedAllDirectDevices {
         removed_self: caller.device_id().is_some_and(|id| removed.contains(&id)),
     })
@@ -383,7 +418,7 @@ pub async fn direct_pair_core(
         tracing::info!("[WEB] direct access: \"{device_name}\" was denied");
         return Err(DirectPairError::Denied);
     }
-    match add_device(db, registry, Some(&device_name), &user_agent).await {
+    match add_device(db, registry, Some(&device_name), &user_agent, None).await {
         Ok(device) => {
             tracing::info!(
                 "[WEB] direct access: added \"{device_name}\" (device {}) by pairing",
@@ -415,7 +450,14 @@ pub async fn direct_devices_remove(
     db: State<'_, AppDatabase>,
     id: i32,
 ) -> Result<(), AppCommandError> {
-    direct_devices_remove_core(&db.conn, DirectDevices::global(), AuthKind::DesktopApp, id).await
+    direct_devices_remove_core(
+        &db.conn,
+        DirectDevices::global(),
+        crate::relay::runtime().as_deref(),
+        AuthKind::DesktopApp,
+        id,
+    )
+    .await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -423,7 +465,13 @@ pub async fn direct_devices_remove(
 pub async fn direct_devices_remove_all(
     db: State<'_, AppDatabase>,
 ) -> Result<RemovedAllDirectDevices, AppCommandError> {
-    direct_devices_remove_all_core(&db.conn, DirectDevices::global(), AuthKind::DesktopApp).await
+    direct_devices_remove_all_core(
+        &db.conn,
+        DirectDevices::global(),
+        crate::relay::runtime().as_deref(),
+        AuthKind::DesktopApp,
+    )
+    .await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -614,7 +662,7 @@ mod tests {
         let registry = DirectDevices::new();
         let phone = register(&db.conn, &registry, "Phone").await;
         let socket = registry.open_connection(phone.id);
-        direct_devices_remove_core(&db.conn, &registry, AuthKind::DesktopApp, phone.id)
+        direct_devices_remove_core(&db.conn, &registry, None, AuthKind::DesktopApp, phone.id)
             .await
             .unwrap();
         assert!(socket.closed().is_cancelled());
@@ -623,7 +671,7 @@ mod tests {
             None
         );
         // Already gone: still fine.
-        direct_devices_remove_core(&db.conn, &registry, AuthKind::DesktopApp, phone.id)
+        direct_devices_remove_core(&db.conn, &registry, None, AuthKind::DesktopApp, phone.id)
             .await
             .unwrap();
     }
@@ -636,10 +684,14 @@ mod tests {
         let laptop = register(&db.conn, &registry, "Laptop").await;
         let socket = registry.open_connection(laptop.id);
 
-        let result =
-            direct_devices_remove_all_core(&db.conn, &registry, AuthKind::DeviceToken(phone.id))
-                .await
-                .unwrap();
+        let result = direct_devices_remove_all_core(
+            &db.conn,
+            &registry,
+            None,
+            AuthKind::DeviceToken(phone.id),
+        )
+        .await
+        .unwrap();
         assert!(result.removed_self);
         assert!(socket.closed().is_cancelled());
         for token in [&phone.token, &laptop.token] {
@@ -651,10 +703,99 @@ mod tests {
         );
 
         register(&db.conn, &registry, "Tablet").await;
-        let result = direct_devices_remove_all_core(&db.conn, &registry, AuthKind::SharedToken)
+        let result =
+            direct_devices_remove_all_core(&db.conn, &registry, None, AuthKind::SharedToken)
+                .await
+                .unwrap();
+        assert!(!result.removed_self);
+    }
+
+    async fn relay_device(db: &DatabaseConnection, name: &str, group: Option<&str>) -> i32 {
+        use crate::db::service::relay_service::{insert_relay_device, NewRelayDevice};
+        insert_relay_device(
+            db,
+            NewRelayDevice {
+                name: name.into(),
+                user_agent: "UA".into(),
+                noise_pk: format!("pk-{name}"),
+                tag: format!("tag-{name}"),
+                token_hash: format!("hash-{name}"),
+                device_group: group.map(str::to_string),
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    async fn relay_ids(db: &DatabaseConnection) -> Vec<i32> {
+        crate::db::service::relay_service::list_relay_devices(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|device| device.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn removing_a_phone_s_direct_device_removes_its_relay_device_too() {
+        let db = fresh_in_memory_db().await;
+        let registry = DirectDevices::new();
+        let phone = add_device(&db.conn, &registry, Some("Phone"), "UA", Some("g1".into()))
             .await
             .unwrap();
-        assert!(!result.removed_self);
+        let laptop = register(&db.conn, &registry, "Laptop").await;
+        relay_device(&db.conn, "Phone", Some("g1")).await;
+        let tablet_relay = relay_device(&db.conn, "Tablet", Some("g2")).await;
+
+        let listed = direct_devices_list_core(&db.conn, &registry, AuthKind::DesktopApp)
+            .await
+            .unwrap();
+        let mine = listed.iter().find(|d| d.id == phone.id).unwrap();
+        assert_eq!(mine.group.as_deref(), Some("g1"));
+        assert_eq!(serde_json::to_value(mine).unwrap()["group"], "g1");
+
+        direct_devices_remove_core(&db.conn, &registry, None, AuthKind::DesktopApp, phone.id)
+            .await
+            .unwrap();
+        assert_eq!(relay_ids(&db.conn).await, vec![tablet_relay]);
+        let left = direct_devices_list_core(&db.conn, &registry, AuthKind::DesktopApp)
+            .await
+            .unwrap();
+        assert_eq!(left.iter().map(|d| d.id).collect::<Vec<_>>(), [laptop.id]);
+    }
+
+    #[tokio::test]
+    async fn removing_all_direct_devices_takes_their_phones_relay_devices() {
+        let db = fresh_in_memory_db().await;
+        let registry = DirectDevices::new();
+        add_device(&db.conn, &registry, Some("Phone"), "UA", Some("g1".into()))
+            .await
+            .unwrap();
+        relay_device(&db.conn, "Phone", Some("g1")).await;
+        let alone = relay_device(&db.conn, "Tablet", None).await;
+        direct_devices_remove_all_core(&db.conn, &registry, None, AuthKind::DesktopApp)
+            .await
+            .unwrap();
+        assert_eq!(relay_ids(&db.conn).await, vec![alone]);
+    }
+
+    #[test]
+    fn the_registration_answer_names_the_relay_identity_only_when_known() {
+        let mut device = RegisteredDirectDevice {
+            id: 3,
+            token: "cdt_x".into(),
+            relay_host_id: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&device).unwrap(),
+            serde_json::json!({ "id": 3, "token": "cdt_x" })
+        );
+        device.relay_host_id = Some("host".into());
+        assert_eq!(
+            serde_json::to_value(&device).unwrap()["relayHostId"],
+            "host"
+        );
     }
 
     #[tokio::test]
@@ -665,12 +806,16 @@ mod tests {
         assert!(direct_devices_list_core(&db.conn, &registry, caller)
             .await
             .is_err());
-        assert!(direct_devices_remove_core(&db.conn, &registry, caller, 1)
-            .await
-            .is_err());
-        assert!(direct_devices_remove_all_core(&db.conn, &registry, caller)
-            .await
-            .is_err());
+        assert!(
+            direct_devices_remove_core(&db.conn, &registry, None, caller, 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            direct_devices_remove_all_core(&db.conn, &registry, None, caller)
+                .await
+                .is_err()
+        );
     }
 
     fn pair_request(code: &str) -> PairRequest<'_> {

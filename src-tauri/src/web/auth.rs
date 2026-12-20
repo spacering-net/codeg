@@ -730,6 +730,7 @@ mod tests {
                 name: "Phone".into(),
                 user_agent: "UA".into(),
                 token_hash: token_hash(&token),
+                device_group: None,
             },
         )
         .await

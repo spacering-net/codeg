@@ -34,7 +34,6 @@ import {
   QrCode,
   Server,
   Settings2,
-  Smartphone,
   TriangleAlert,
   Wifi,
 } from "lucide-react"
@@ -58,6 +57,7 @@ import {
 } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
+import { DeviceKindIcon } from "@/components/remote-access/device-kind-icon"
 import {
   isSharedTokenCancel,
   useSharedTokenConfirm,
@@ -77,7 +77,6 @@ import {
   regionName,
 } from "@/components/settings/remote-access/region-text"
 import {
-  deviceKind,
   linkStateText,
   linkTone,
   relayCommandErrorMessage,
@@ -317,7 +316,7 @@ function CopyAddress({ address }: { address: string }) {
 function DeviceIcon({ userAgent }: { userAgent: string }) {
   return (
     <IconBox dot>
-      {deviceKind(userAgent) === "phone" ? <Smartphone /> : <Laptop />}
+      <DeviceKindIcon userAgent={userAgent} />
     </IconBox>
   )
 }
@@ -352,9 +351,12 @@ function DevicesInUse({
 
   const rows: ReactNode[] = []
   let count = 0
+  /** Device groups already listed: a phone connected both ways is one. */
+  const listedGroups = new Set<string>()
   if (relay?.enabled) {
     for (const device of relayDevices ?? []) {
       if (!device.online) continue
+      if (device.group) listedGroups.add(device.group)
       const via = relayName(device.viaRelayId)
       count += 1
       rows.push(
@@ -376,6 +378,7 @@ function DevicesInUse({
   if (directOnline) {
     const online = (directDevices ?? []).filter((d) => d.online)
     for (const device of online) {
+      if (device.group && listedGroups.has(device.group)) continue
       count += 1
       rows.push(
         <Row

@@ -15,15 +15,20 @@
 //!   HTTPS address) and pairing with it.
 //! - [`relay`]: reaching a computer through a relay (end-to-end encrypted
 //!   tunnel, `codeg-relay-client`).
+//! - [`routes`]: asking a computer for the route the phone lacks, so one
+//!   scan gives both.
 //! - [`pair_link`]: what a scanned QR code (or a pasted link) asks for.
 //! - [`proxy`]: the loopback proxy.
+//! - [`device`]: how the phone names itself to a computer.
 
+pub mod device;
 pub mod direct;
 pub mod hosts;
 pub mod ops;
 pub mod pair_link;
 pub mod proxy;
 pub mod relay;
+pub mod routes;
 pub mod secrets;
 
 /// The version of the contract between the app and a computer's `/mobile`

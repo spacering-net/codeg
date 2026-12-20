@@ -6,6 +6,12 @@
 //! every other computer's. A port is never handed to another computer, even
 //! after its computer is removed (`retired_ports`): the new one would find
 //! the old one's storage there.
+//!
+//! One computer can be reached two ways: directly and through a relay. Its
+//! record then holds both routes; which one an open uses is
+//! [`HostRecord::route_plan`]. Two records found to be the same computer
+//! (its relay identity, `hostId`, tells) are merged into one
+//! ([`HostStore::merge`]).
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +49,111 @@ pub struct HostRecord {
     /// The Codeg version the computer last reported.
     #[serde(default)]
     pub host_version: Option<String>,
+    /// Which route to open it by when it has both.
+    #[serde(default)]
+    pub route_pref: RoutePref,
+    /// The relay identity this phone last asked the computer for a relay
+    /// route under (`/api/native/relay-route`), so it asks once, not on
+    /// every open.
+    #[serde(default)]
+    pub relay_fill_tried: Option<String>,
+}
+
+/// One of a computer's routes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteKind {
+    Direct,
+    Relay,
+}
+
+impl RouteKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Relay => "relay",
+        }
+    }
+}
+
+/// The user's choice of route for a computer with both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutePref {
+    /// Directly when the computer answers there at once, else the relay.
+    #[default]
+    Auto,
+    Direct,
+    Relay,
+}
+
+impl RoutePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Direct => "direct",
+            Self::Relay => "relay",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "auto" => Some(Self::Auto),
+            "direct" => Some(Self::Direct),
+            "relay" => Some(Self::Relay),
+            _ => None,
+        }
+    }
+}
+
+/// How an open goes about a computer ([`HostRecord::route_plan`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoutePlan {
+    /// This route only.
+    Only(RouteKind),
+    /// Directly if the computer answers there at once, else the relay.
+    DirectThenRelay,
+    /// The direct route is plain `http://` the user has not agreed to yet,
+    /// and there is no other.
+    NeedsConsent,
+    /// No route at all.
+    None,
+}
+
+impl HostRecord {
+    /// The direct route, when the user may be taken over it: not a plain
+    /// `http://` one the app filled in that the user has not agreed to.
+    pub fn usable_direct(&self) -> Option<&DirectRoute> {
+        self.direct.as_ref().filter(|d| !d.consent_pending)
+    }
+
+    /// Which routes an open tries, and in what order.
+    pub fn route_plan(&self) -> RoutePlan {
+        let direct = self.usable_direct().is_some();
+        let relay = self.relay.is_some();
+        match (self.route_pref, direct, relay) {
+            (RoutePref::Direct, true, _) => RoutePlan::Only(RouteKind::Direct),
+            (RoutePref::Relay, _, true) => RoutePlan::Only(RouteKind::Relay),
+            (_, true, true) => RoutePlan::DirectThenRelay,
+            (_, true, false) => RoutePlan::Only(RouteKind::Direct),
+            (_, false, true) => RoutePlan::Only(RouteKind::Relay),
+            (_, false, false) if self.direct.is_some() => RoutePlan::NeedsConsent,
+            (_, false, false) => RoutePlan::None,
+        }
+    }
+
+    /// Whether the computer is this one: its relay identity is
+    /// `relay_host_id`, on either route.
+    pub fn is_computer(&self, relay_host_id: &str) -> bool {
+        self.relay
+            .as_ref()
+            .is_some_and(|r| r.host_id == relay_host_id)
+            || self
+                .direct
+                .as_ref()
+                .and_then(|d| d.relay_host_id.as_deref())
+                == Some(relay_host_id)
+    }
 }
 
 /// Reaching the computer's web service directly.
@@ -56,6 +167,14 @@ pub struct DirectRoute {
     /// removing the computer here removes the phone there too.
     #[serde(default)]
     pub device_id: Option<i32>,
+    /// The computer's relay identity (`hostId`), when it has one: what tells
+    /// that a computer reached here is one reached through a relay too.
+    #[serde(default)]
+    pub relay_host_id: Option<String>,
+    /// A plain `http://` route the app added by itself (the computer handed
+    /// it over the relay): not used until the user agrees to it.
+    #[serde(default)]
+    pub consent_pending: bool,
 }
 
 /// Reaching the computer through a relay (end-to-end encrypted tunnel).
@@ -86,6 +205,19 @@ struct HostsFile {
     /// The computer opened last, which a cold start opens again.
     #[serde(default)]
     last_opened: Option<String>,
+}
+
+/// What [`HostStore::merge`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    /// The record that stays, with both routes.
+    pub kept: HostRecord,
+    /// The record removed, as it was.
+    pub gone: HostRecord,
+    /// `kept` took `gone`'s direct route (its token moves with it).
+    pub took_direct: bool,
+    /// `kept` took `gone`'s relay route (its credentials move with it).
+    pub took_relay: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -168,6 +300,17 @@ impl HostStore {
             .find(|h| h.relay.as_ref().is_some_and(|r| r.host_id == relay_host_id))
     }
 
+    /// The computer whose relay identity is `relay_host_id`, on either of
+    /// its routes; the oldest such record when there are two (not merged
+    /// yet).
+    pub fn find_by_computer(&self, relay_host_id: &str) -> Option<&HostRecord> {
+        self.data
+            .hosts
+            .iter()
+            .filter(|h| h.is_computer(relay_host_id))
+            .min_by_key(|h| h.created_at)
+    }
+
     /// The computer reached directly at `base_url`.
     pub fn find_by_direct(&self, base_url: &str) -> Option<&HostRecord> {
         self.data
@@ -195,6 +338,8 @@ impl HostStore {
             created_at: crate::now_ms(),
             last_opened_at: None,
             host_version,
+            route_pref: RoutePref::Auto,
+            relay_fill_tried: None,
         };
         self.data.hosts.push(record.clone());
         if let Err(err) = self.save() {
@@ -251,6 +396,94 @@ impl HostStore {
         let record = record.clone();
         self.save()?;
         Ok(record)
+    }
+
+    pub fn set_route_pref(
+        &mut self,
+        id: &str,
+        pref: RoutePref,
+    ) -> Result<HostRecord, HostStoreError> {
+        let record = self.get_mut(id)?;
+        record.route_pref = pref;
+        let record = record.clone();
+        self.save()?;
+        Ok(record)
+    }
+
+    /// Notes that the computer was asked for a relay route under
+    /// `relay_host_id`.
+    pub fn set_relay_fill_tried(
+        &mut self,
+        id: &str,
+        relay_host_id: &str,
+    ) -> Result<HostRecord, HostStoreError> {
+        let record = self.get_mut(id)?;
+        record.relay_fill_tried = Some(relay_host_id.to_string());
+        let record = record.clone();
+        self.save()?;
+        Ok(record)
+    }
+
+    /// Makes two records of one computer one. The older stays (its id, port,
+    /// name: the page storage the user has is there); it takes the other's
+    /// routes it lacks. The other is removed and its port retired. When both
+    /// had a route of a kind, the older's is kept, and the other's is in
+    /// [`Merged::gone`] for the caller to tidy up on the computer.
+    pub fn merge(&mut self, a: &str, b: &str) -> Result<Merged, HostStoreError> {
+        let first = self
+            .get(a)
+            .cloned()
+            .ok_or_else(|| HostStoreError::NotFound(a.into()))?;
+        let second = self
+            .get(b)
+            .cloned()
+            .ok_or_else(|| HostStoreError::NotFound(b.into()))?;
+        let (mut kept, gone) = if (first.created_at, &first.id) <= (second.created_at, &second.id) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let took_direct = kept.direct.is_none() && gone.direct.is_some();
+        let took_relay = kept.relay.is_none() && gone.relay.is_some();
+        if took_direct {
+            kept.direct = gone.direct.clone();
+        }
+        if took_relay {
+            kept.relay = gone.relay.clone();
+        }
+        // What the other knew of the computer's identity stays known.
+        if let (Some(direct), Some(relay)) = (kept.direct.as_mut(), kept.relay.as_ref()) {
+            if direct.relay_host_id.is_none() {
+                direct.relay_host_id = Some(relay.host_id.clone());
+            }
+        }
+        if kept.route_pref == RoutePref::Auto {
+            kept.route_pref = gone.route_pref;
+        }
+        kept.last_opened_at = kept.last_opened_at.max(gone.last_opened_at);
+        if kept.host_version.is_none() {
+            kept.host_version = gone.host_version.clone();
+        }
+        if kept.relay_fill_tried.is_none() {
+            kept.relay_fill_tried = gone.relay_fill_tried.clone();
+        }
+        let before = self.data.clone();
+        *self.get_mut(&kept.id)? = kept.clone();
+        self.data.hosts.retain(|h| h.id != gone.id);
+        self.retire(gone.port);
+        if self.data.last_opened.as_deref() == Some(gone.id.as_str()) {
+            self.data.last_opened = Some(kept.id.clone());
+        }
+        if let Err(err) = self.save() {
+            self.data = before;
+            return Err(err);
+        }
+        Ok(Merged {
+            kept,
+            gone,
+            took_direct,
+            took_relay,
+        })
     }
 
     pub fn mark_opened(
@@ -357,7 +590,158 @@ mod tests {
         Some(DirectRoute {
             base_url: url.to_string(),
             device_id: Some(1),
+            relay_host_id: None,
+            consent_pending: false,
         })
+    }
+
+    fn relay(host_id: &str) -> Option<RelayRoute> {
+        Some(RelayRoute {
+            host_id: host_id.to_string(),
+        })
+    }
+
+    fn record(direct_route: Option<DirectRoute>, relay_route: Option<RelayRoute>) -> HostRecord {
+        HostRecord {
+            id: "h".into(),
+            name: "Mac".into(),
+            port: PORT_FIRST,
+            direct: direct_route,
+            relay: relay_route,
+            created_at: 1,
+            last_opened_at: None,
+            host_version: None,
+            route_pref: RoutePref::Auto,
+            relay_fill_tried: None,
+        }
+    }
+
+    #[test]
+    fn an_open_tries_the_lan_first_unless_told_otherwise() {
+        let both = record(direct("https://mac.example"), relay("hid"));
+        assert_eq!(both.route_plan(), RoutePlan::DirectThenRelay);
+        let pinned = HostRecord {
+            route_pref: RoutePref::Relay,
+            ..both.clone()
+        };
+        assert_eq!(pinned.route_plan(), RoutePlan::Only(RouteKind::Relay));
+        let pinned = HostRecord {
+            route_pref: RoutePref::Direct,
+            ..both.clone()
+        };
+        assert_eq!(pinned.route_plan(), RoutePlan::Only(RouteKind::Direct));
+        // Pinned to a route it lacks: the one it has.
+        let relay_only = HostRecord {
+            route_pref: RoutePref::Direct,
+            ..record(None, relay("hid"))
+        };
+        assert_eq!(relay_only.route_plan(), RoutePlan::Only(RouteKind::Relay));
+        assert_eq!(
+            record(direct("http://10.0.0.2:3080"), None).route_plan(),
+            RoutePlan::Only(RouteKind::Direct)
+        );
+        assert_eq!(record(None, None).route_plan(), RoutePlan::None);
+    }
+
+    #[test]
+    fn plain_http_the_app_added_waits_for_the_user() {
+        let mut route = direct("http://10.0.0.2:3080").unwrap();
+        route.consent_pending = true;
+        let both = record(Some(route.clone()), relay("hid"));
+        assert_eq!(both.route_plan(), RoutePlan::Only(RouteKind::Relay));
+        assert!(both.usable_direct().is_none());
+        let pinned = HostRecord {
+            route_pref: RoutePref::Direct,
+            ..both
+        };
+        assert_eq!(pinned.route_plan(), RoutePlan::Only(RouteKind::Relay));
+        assert_eq!(
+            record(Some(route), None).route_plan(),
+            RoutePlan::NeedsConsent
+        );
+    }
+
+    #[test]
+    fn a_computer_is_known_by_its_relay_identity_on_either_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let mut route = direct("http://10.0.0.2:3080").unwrap();
+        route.relay_host_id = Some("hid".into());
+        let lan = hosts.add("Mac", Some(route), None, None).unwrap();
+        let other = hosts.add("Linux", None, relay("other"), None).unwrap();
+        assert_eq!(hosts.find_by_computer("hid").unwrap().id, lan.id);
+        assert_eq!(hosts.find_by_computer("other").unwrap().id, other.id);
+        assert!(hosts.find_by_computer("nobody").is_none());
+    }
+
+    #[test]
+    fn two_records_of_one_computer_merge_into_the_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let lan = hosts
+            .add("Mac", direct("http://10.0.0.2:3080"), None, None)
+            .unwrap();
+        hosts.mark_opened(&lan.id, Some("0.57.0".into())).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let relayed = hosts.add("Mac (relay)", None, relay("hid"), None).unwrap();
+        hosts.set_route_pref(&relayed.id, RoutePref::Relay).unwrap();
+        hosts.mark_opened(&relayed.id, None).unwrap();
+
+        let merged = hosts.merge(&relayed.id, &lan.id).unwrap();
+        assert_eq!(merged.kept.id, lan.id);
+        assert_eq!(merged.kept.port, lan.port);
+        assert_eq!(merged.kept.name, "Mac");
+        assert_eq!(merged.gone.id, relayed.id);
+        assert!(merged.took_relay && !merged.took_direct);
+        assert_eq!(merged.kept.relay, relay("hid"));
+        assert_eq!(
+            merged
+                .kept
+                .direct
+                .as_ref()
+                .unwrap()
+                .relay_host_id
+                .as_deref(),
+            Some("hid")
+        );
+        assert_eq!(merged.kept.route_pref, RoutePref::Relay);
+        assert_eq!(merged.kept.host_version.as_deref(), Some("0.57.0"));
+
+        let again = store(&dir);
+        assert_eq!(again.hosts(), std::slice::from_ref(&merged.kept));
+        assert_eq!(again.last_opened().unwrap().id, lan.id);
+        // The other's port is never handed out again.
+        assert!(again.data.retired_ports.contains(&relayed.port));
+    }
+
+    #[test]
+    fn merging_keeps_the_older_route_of_a_kind_both_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let a = hosts
+            .add("A", direct("http://10.0.0.2:3080"), None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let b = hosts
+            .add("B", direct("http://10.0.0.9:3080"), relay("hid"), None)
+            .unwrap();
+        let merged = hosts.merge(&a.id, &b.id).unwrap();
+        assert_eq!(merged.kept.id, a.id);
+        assert!(!merged.took_direct && merged.took_relay);
+        assert_eq!(merged.kept.direct.unwrap().base_url, "http://10.0.0.2:3080");
+        assert_eq!(merged.gone.direct.unwrap().base_url, "http://10.0.0.9:3080");
+    }
+
+    #[test]
+    fn route_preferences_have_stable_names() {
+        for pref in [RoutePref::Auto, RoutePref::Direct, RoutePref::Relay] {
+            assert_eq!(RoutePref::parse(pref.as_str()), Some(pref));
+            assert_eq!(
+                serde_json::to_value(pref).unwrap(),
+                serde_json::json!(pref.as_str())
+            );
+        }
+        assert_eq!(RoutePref::parse("lan"), None);
     }
 
     #[test]

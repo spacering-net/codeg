@@ -1846,6 +1846,7 @@ version = "2.0.0"
 dependencies = [
  "codeg-mobile-core",
  "codeg-relay-client",
+ "libc",
  "log",
  "reqwest 0.12.28",
  "serde",

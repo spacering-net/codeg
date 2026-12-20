@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "Retirer « {name} » ?",
         "description": "Il est déconnecté immédiatement et devra être associé à nouveau par code QR pour revenir.",
+        "descriptionBoth": "Il est déconnecté aussitôt, en direct comme par le relais, et doit être ajouté de nouveau pour revenir.",
         "confirm": "Retirer"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} souhaite se connecter par accès direct",
       "directFrom": "Depuis <code>{address}</code>",
       "directHint": "N'autorisez que si vous venez de scanner le code sur cet appareil.",
-      "directDevicesFull": "Il n'y a plus de place pour un autre appareil en accès direct. Retirez-en un que vous n'utilisez plus dans Appareils, puis scannez à nouveau."
+      "directDevicesFull": "Il n'y a plus de place pour un autre appareil en accès direct. Retirez-en un que vous n'utilisez plus dans Appareils, puis scannez à nouveau.",
+      "addsKnownDevice": "Déjà un de vos appareils",
+      "addsLanAsk": "{device} veut ajouter l'accès LAN",
+      "addsRelayAsk": "{device} veut ajouter l'accès par relais",
+      "addsHint": "Il peut déjà joindre cet ordinateur d'une façon. Autorisez-le à utiliser aussi celle-ci ; retirer l'appareil plus tard retire les deux."
     },
     "srnSignOut": {
       "title": "Se déconnecter de SpaceRing ?",

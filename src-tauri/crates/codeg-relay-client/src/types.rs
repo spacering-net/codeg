@@ -225,6 +225,36 @@ pub const MAX_STREAMS: usize = 128;
 /// Sanity: one stream window holds several upload slices.
 const _: () = assert!(STREAM_WINDOW as usize > consts::SHELL_UPLOAD_SLICE);
 
+/// A device's Noise static key, made before pairing when the Host has to
+/// know it first: a Host that hands one device a pairing of its own (the
+/// Codeg app asking a computer it reaches directly for a relay route) lets
+/// in only the key it was told.
+#[derive(Clone)]
+pub struct DeviceKey([u8; 32]);
+
+impl DeviceKey {
+    pub fn generate() -> Self {
+        DeviceKey(codeg_relay_proto::generate_x25519_private_key())
+    }
+
+    /// Base64url (no padding) of the public key: what the Host is told.
+    pub fn public_b64u(&self) -> String {
+        let public = codeg_relay_proto::x25519_public_key(&self.0)
+            .expect("an X25519 private key always has a public key");
+        b64u_encode(public)
+    }
+
+    pub(crate) fn private_bytes(&self) -> [u8; 32] {
+        self.0
+    }
+}
+
+impl fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DeviceKey").field(&"<redacted>").finish()
+    }
+}
+
 /// Options of [`crate::begin_pairing`].
 #[derive(Debug, Clone)]
 pub struct PairOptions {
@@ -235,6 +265,8 @@ pub struct PairOptions {
     /// Whether the app is visible when the tunnel starts (§10.4 cadence).
     pub visible: bool,
     pub timings: Timings,
+    /// The Noise static key to pair with; a fresh one when `None`.
+    pub device_key: Option<DeviceKey>,
 }
 
 impl Default for PairOptions {
@@ -244,6 +276,7 @@ impl Default for PairOptions {
             user_agent: format!("codeg-relay-client/{}", env!("CARGO_PKG_VERSION")),
             visible: true,
             timings: Timings::default(),
+            device_key: None,
         }
     }
 }

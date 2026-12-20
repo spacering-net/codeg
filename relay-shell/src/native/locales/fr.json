@@ -65,7 +65,6 @@
   "verify.waiting": "En attente de l'ordinateur…",
   "approve.title": "Autorisez ce téléphone sur l'ordinateur",
   "approve.body": "Sur {name}, choisissez « Autoriser » pour ce téléphone.",
-  "remove.bodyRelay": "Ce téléphone oublie l'ordinateur. Pour lui retirer aussi l'accès, supprimez ce téléphone des appareils de l'ordinateur.",
   "error.hostOffline.title": "{name} est hors ligne",
   "error.hostOffline.body": "L'ordinateur est éteint ou en veille, ou Codeg n'est pas lancé. Réessayez quand il sera de retour.",
   "error.revoked.title": "{name} a retiré ce téléphone",
@@ -90,5 +89,15 @@
   "error.cameraUnavailable.body": "Codeg ne peut pas utiliser d'appareil photo sur cet appareil. Saisissez plutôt l'adresse de l'ordinateur.",
   "error.openSettings": "Ouvrir les Réglages",
   "error.scanAgain": "Scanner à nouveau",
-  "error.someComputer": "l'ordinateur"
+  "error.someComputer": "l'ordinateur",
+  "list.routeBoth": "LAN + relais",
+  "list.routeLanOnly": "LAN uniquement",
+  "list.routeRelayOnly": "Relais uniquement",
+  "list.connectVia": "Se connecter via",
+  "list.routeAuto": "Automatique",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "Relais",
+  "error.unreachableBoth.body": "Vérifiez que l'ordinateur est allumé, que Codeg est lancé et que ce téléphone est connecté.",
+  "error.plaintextPending.title": "L'adresse LAN de {name} n'est pas chiffrée",
+  "error.plaintextPending.body": "Elle utilise http://, que n'importe qui sur le même réseau peut lire. Utilisez-la quand même ou connectez-vous via le relais."
 }

@@ -65,7 +65,6 @@
   "verify.waiting": "Aguardando o computador…",
   "approve.title": "Permita este telefone no computador",
   "approve.body": "Em {name}, escolha \"Permitir\" para este telefone.",
-  "remove.bodyRelay": "Este telefone esquece o computador. Para retirar também o acesso, remova este telefone dos dispositivos do computador.",
   "error.hostOffline.title": "{name} está offline",
   "error.hostOffline.body": "O computador está desligado ou em repouso, ou o Codeg não está em execução. Tente de novo quando ele voltar.",
   "error.revoked.title": "{name} removeu este telefone",
@@ -90,5 +89,15 @@
   "error.cameraUnavailable.body": "O Codeg não consegue usar uma câmera neste dispositivo. Digite o endereço do computador.",
   "error.openSettings": "Abrir Ajustes",
   "error.scanAgain": "Ler de novo",
-  "error.someComputer": "o computador"
+  "error.someComputer": "o computador",
+  "list.routeBoth": "LAN + relay",
+  "list.routeLanOnly": "Só LAN",
+  "list.routeRelayOnly": "Só relay",
+  "list.connectVia": "Conectar por",
+  "list.routeAuto": "Automático",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "Relay",
+  "error.unreachableBoth.body": "Verifique se o computador está ligado, se o Codeg está em execução e se este telefone está online.",
+  "error.plaintextPending.title": "O endereço LAN de {name} não é criptografado",
+  "error.plaintextPending.body": "Ele usa http://, que qualquer pessoa na mesma rede pode ler. Use mesmo assim ou conecte pelo relay."
 }

@@ -352,7 +352,10 @@ pub async fn begin_pairing(link: &str, opts: PairOptions) -> Result<Pairing, Err
     let secret = link
         .secret()
         .map_err(|_| Error::InvalidLink("secret".into()))?;
-    let device_key = generate_x25519_private_key();
+    let device_key = match &opts.device_key {
+        Some(key) => key.private_bytes(),
+        None => generate_x25519_private_key(),
+    };
     // One token per pairing; the Host stores only its hash.
     let token: [u8; 32] = rand::random();
     let msg1 = serde_json::to_vec(&Msg1Pair {

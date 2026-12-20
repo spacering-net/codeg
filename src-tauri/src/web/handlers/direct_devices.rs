@@ -97,15 +97,23 @@ pub async fn direct_devices_register(
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    commands::direct_devices_register_core(
+    let mut device = commands::direct_devices_register_core(
         &state.db.conn,
         DirectDevices::global(),
         caller(auth),
         params.name.as_deref(),
         user_agent,
     )
-    .await
-    .map(Json)
+    .await?;
+    device.relay_host_id = relay_host_id(&state);
+    Ok(Json(device))
+}
+
+/// This computer's relay identity, if it has one, even with relay access off
+/// (the relay runtime loads it at start; never made here): see
+/// [`RegisteredDirectDevice::relay_host_id`].
+pub(crate) fn relay_host_id(state: &AppState) -> Option<String> {
+    state.relay()?.host_id()
 }
 
 pub async fn direct_devices_remove(
@@ -116,6 +124,7 @@ pub async fn direct_devices_remove(
     commands::direct_devices_remove_core(
         &state.db.conn,
         DirectDevices::global(),
+        state.relay().as_deref(),
         caller(auth),
         params.id,
     )
@@ -127,9 +136,14 @@ pub async fn direct_devices_remove_all(
     Extension(state): Extension<Arc<AppState>>,
     auth: Option<Extension<AuthKind>>,
 ) -> Result<Json<RemovedAllDirectDevices>, AppCommandError> {
-    commands::direct_devices_remove_all_core(&state.db.conn, DirectDevices::global(), caller(auth))
-        .await
-        .map(Json)
+    commands::direct_devices_remove_all_core(
+        &state.db.conn,
+        DirectDevices::global(),
+        state.relay().as_deref(),
+        caller(auth),
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn direct_devices_pairing_start(
@@ -222,8 +236,8 @@ pub async fn direct_pair_probe(
 }
 
 /// `POST /api/direct/pair` `{code, name}`: held open until the person at this
-/// computer answers; see [`commands::direct_pair_core`]. `200 {id, token}`
-/// once allowed; otherwise `{"error": …}` with 403 `denied`, 408 `timeout`,
+/// computer answers; see [`commands::direct_pair_core`]. `200 {id, token,
+/// relayHostId?}` once allowed; otherwise `{"error": …}` with 403 `denied`, 408 `timeout`,
 /// 410 `expired`, 409 `devices_full`, 429 `rate_limited`, or 404 when direct
 /// access is off.
 pub async fn direct_pair(
@@ -255,7 +269,10 @@ pub async fn direct_pair(
     )
     .await;
     match result {
-        Ok(device) => Json(device).into_response(),
+        Ok(mut device) => {
+            device.relay_host_id = relay_host_id(&state);
+            Json(device).into_response()
+        }
         Err(DirectPairError::RateLimited) => {
             pair_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited")
         }

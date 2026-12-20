@@ -7,6 +7,11 @@
 //! account this computer is registered with, or read or change the other ways
 //! in (the direct-access token, command-line access) — any of which would let
 //! it keep a way in after the person at this computer removes it.
+//!
+//! The one sanctioned exception: the Codeg app may add direct access for
+//! itself (`POST /api/native/direct-route`, `web::handlers::native_routes`).
+//! What it gets joins its device group (`web::device_groups`), so removing
+//! the phone removes that way in too, and it cannot outlive the removal.
 
 use axum::extract::Request;
 use axum::middleware::Next;

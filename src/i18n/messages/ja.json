@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "「{name}」を削除しますか？",
         "description": "すぐに切断され、再びアクセスするには QR コードでもう一度ペアリングする必要があります。",
+        "descriptionBoth": "直接接続とリレー接続の両方がすぐに切断され、再びアクセスするには追加し直す必要があります。",
         "confirm": "削除"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} が直接アクセスでの接続を求めています",
       "directFrom": "接続元 <code>{address}</code>",
       "directHint": "そのデバイスでたった今コードをスキャンした場合のみ許可してください。",
-      "directDevicesFull": "直接アクセスのデバイスがいっぱいです。「デバイス」で使わなくなったものを削除してから、もう一度スキャンしてください。"
+      "directDevicesFull": "直接アクセスのデバイスがいっぱいです。「デバイス」で使わなくなったものを削除してから、もう一度スキャンしてください。",
+      "addsKnownDevice": "登録済みのデバイス",
+      "addsLanAsk": "{device} が LAN アクセスの追加を求めています",
+      "addsRelayAsk": "{device} がリレーアクセスの追加を求めています",
+      "addsHint": "すでに一つの方法でこのコンピューターに接続できます。許可するとこの方法も使えます。あとでデバイスを削除すると両方とも削除されます。"
     },
     "srnSignOut": {
       "title": "SpaceRing からサインアウトしますか？",

@@ -225,6 +225,9 @@ pub struct RelayDevice {
     pub excluded_from: Vec<RelayDeviceExclusion>,
     /// The device has a live (not expired) push subscription.
     pub push: bool,
+    /// The phone's device group: its direct-access device has the same one
+    /// (`web::device_groups`). Null when it is the only one of its phone.
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +439,7 @@ mod tests {
                 reason: RelayExclusionReason::OverLimit,
             }],
             push: true,
+            group: Some("g".into()),
         };
         assert_eq!(
             serde_json::to_value(&device).unwrap(),
@@ -444,7 +448,7 @@ mod tests {
                 "lastSeenAt": null, "online": false, "viaRelayId": null,
                 "lastRelayId": "own-1",
                 "excludedFrom": [{"relayId": "srn", "reason": "over_limit"}],
-                "push": true
+                "push": true, "group": "g"
             })
         );
         let approval = RelayApprovalRequest {
