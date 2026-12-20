@@ -90,5 +90,15 @@
   "error.cameraUnavailable.body": "このデバイスでは Codeg がカメラを使えません。代わりにコンピューターのアドレスを入力してください。",
   "error.openSettings": "設定を開く",
   "error.scanAgain": "もう一度スキャン",
-  "error.someComputer": "コンピューター"
+  "error.someComputer": "コンピューター",
+  "error.localNetwork.title": "Codeg がローカルネットワークにアクセスできません",
+  "error.localNetwork.body": "「設定 › Codeg › ローカルネットワーク」で許可してから、もう一度お試しください。iOS の確認で今許可した場合は、そのままもう一度お試しください。",
+  "webview.title": "Android System WebView を更新してください",
+  "webview.body": "コンピューター上の Codeg には Android System WebView {required} 以降が必要ですが、このスマートフォンは {version} です。Google Play で更新してから、Codeg を開き直してください。",
+  "webview.update": "Google Play で更新",
+  "import.title": "以前の Codeg アプリから",
+  "import.waiting": "接続できるようになると追加されます",
+  "import.adding": "追加しています…",
+  "import.forget": "追加しない",
+  "import.forgetLabel": "{name} を追加しない"
 }

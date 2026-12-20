@@ -90,5 +90,15 @@
   "error.cameraUnavailable.body": "Codeg 無法在這台裝置上使用相機，請改為輸入電腦的位址。",
   "error.openSettings": "開啟設定",
   "error.scanAgain": "重新掃碼",
-  "error.someComputer": "這台電腦"
+  "error.someComputer": "這台電腦",
+  "error.localNetwork.title": "Codeg 無法存取區域網路",
+  "error.localNetwork.body": "請在「設定 › Codeg › 區域網路」中允許，然後再試一次。如果剛才 iOS 詢問時你已允許，直接再試一次即可。",
+  "webview.title": "請更新 Android System WebView",
+  "webview.body": "電腦上的 Codeg 需要 Android System WebView {required} 或更新版本，這支手機是 {version}。請在 Google Play 上更新後重新開啟 Codeg。",
+  "webview.update": "前往 Google Play 更新",
+  "import.title": "來自舊版 Codeg App",
+  "import.waiting": "能連上時會自動加入",
+  "import.adding": "正在加入…",
+  "import.forget": "忽略",
+  "import.forgetLabel": "忽略 {name}"
 }

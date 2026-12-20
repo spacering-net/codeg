@@ -25,6 +25,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 codeg-mobile-core = { path = "../../crates/codeg-mobile-core" }
 codeg-relay-client = { workspace = true }
+futures-util = { workspace = true }
 log = { version = "0.4" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { workspace = true }
@@ -38,6 +39,9 @@ tokio = { workspace = true, features = ["time", "sync", "macros"] }
 tracing = { workspace = true, features = ["log"] }
 url = { workspace = true }
 
-# Scanning a computer's pairing code (camera): phones only.
+# Scanning a computer's pairing code (camera), and the secure store (the
+# Keychain, the Keystore; `plugins/secrets`): phones only.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+base64 = { workspace = true }
 tauri-plugin-barcode-scanner = { version = "2" }
+tauri-plugin-codeg-secrets = { path = "plugins/secrets" }

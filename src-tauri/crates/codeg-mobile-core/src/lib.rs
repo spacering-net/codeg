@@ -16,10 +16,12 @@
 //! - [`relay`]: reaching a computer through a relay (end-to-end encrypted
 //!   tunnel, `codeg-relay-client`).
 //! - [`pair_link`]: what a scanned QR code (or a pasted link) asks for.
+//! - [`legacy`]: bringing over the computers the previous native apps kept.
 //! - [`proxy`]: the loopback proxy.
 
 pub mod direct;
 pub mod hosts;
+pub mod legacy;
 pub mod ops;
 pub mod pair_link;
 pub mod proxy;

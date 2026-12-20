@@ -195,7 +195,12 @@ fn bad_gateway(
     err: &reqwest::Error,
 ) -> Response<Body> {
     tracing::warn!(target: "codeg_mobile::proxy", "the computer did not answer: {err}");
-    unreachable(app, target, headers, "unreachable")
+    let code = if crate::direct::is_local_network_denied(err) {
+        "local_network"
+    } else {
+        "unreachable"
+    };
+    unreachable(app, target, headers, code)
 }
 
 pub(super) fn has_body(headers: &HeaderMap) -> bool {

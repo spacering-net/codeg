@@ -90,5 +90,15 @@
   "error.cameraUnavailable.body": "Codeg no puede usar una cámara en este dispositivo. Escribe la dirección del ordenador.",
   "error.openSettings": "Abrir Ajustes",
   "error.scanAgain": "Escanear de nuevo",
-  "error.someComputer": "el ordenador"
+  "error.someComputer": "el ordenador",
+  "error.localNetwork.title": "Codeg no puede acceder a tu red local",
+  "error.localNetwork.body": "Permítelo en Ajustes › Codeg › Red local y vuelve a intentarlo. Si iOS acaba de preguntarte y lo has permitido, simplemente vuelve a intentarlo.",
+  "webview.title": "Actualiza Android System WebView",
+  "webview.body": "Codeg en tus ordenadores necesita Android System WebView {required} o posterior, y este teléfono tiene la {version}. Actualízalo en Google Play y vuelve a abrir Codeg.",
+  "webview.update": "Actualizar en Google Play",
+  "import.title": "De la app anterior de Codeg",
+  "import.waiting": "Se añadirá en cuanto se pueda conectar",
+  "import.adding": "Añadiendo…",
+  "import.forget": "Descartar",
+  "import.forgetLabel": "Descartar {name}"
 }

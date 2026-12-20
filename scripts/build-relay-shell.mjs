@@ -65,19 +65,24 @@ const check = process.argv.includes("--check")
 // The Shell's runtime requirements (WebCrypto X25519/Ed25519, module workers
 // and so on) are newer still and are detected at runtime, not here.
 const target = ["safari16", "chrome110", "firefox115"]
+// The launcher goes further back: on an Android System WebView too old for
+// the computers' pages (Chromium < 111) it must still run far enough to ask
+// for the update (`relay-shell/src/native/webview.ts`). Android 11, the
+// oldest the app installs on, shipped Chromium 83.
+const launcherTarget = ["safari16", "chrome80"]
 
 const banner =
   "/* GENERATED - do not edit. Built from relay-shell/ by " +
   "scripts/build-relay-shell.mjs (pnpm relay:shell). */"
 
-async function bundle(entry, format, define = {}) {
+async function bundle(entry, format, define = {}, syntax = target) {
   const result = await build({
     entryPoints: [resolve(shellSrc, entry)],
     write: false,
     bundle: true,
     format,
     platform: "browser",
-    target,
+    target: syntax,
     minify: true,
     legalComments: "none",
     banner: { js: banner },
@@ -137,7 +142,10 @@ outputs.set(
 // Android System WebView the app requires.
 const launcherOutputs = new Map([
   ["index.html", copy("static/native/index.html")],
-  ["launcher.js", await bundle("src/native/main.ts", "esm")],
+  [
+    "launcher.js",
+    await bundle("src/native/main.ts", "esm", {}, launcherTarget),
+  ],
   ["shell.css", copy("static/shell.css")],
   ["launcher.css", copy("static/native/launcher.css")],
 ])

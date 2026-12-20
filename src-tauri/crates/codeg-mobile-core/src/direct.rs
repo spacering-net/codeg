@@ -29,6 +29,10 @@ pub enum DirectError {
     PlaintextNotAccepted,
     #[error("the computer could not be reached: {0}")]
     Unreachable(String),
+    /// iOS refused a connection to the local network: the user did not
+    /// allow Codeg to reach devices there (Settings, Codeg, Local Network).
+    #[error("iOS keeps Codeg off the local network: {0}")]
+    LocalNetworkDenied(String),
     #[error("the computer's certificate is not trusted: {0}")]
     Certificate(String),
     #[error("the computer did not accept the token")]
@@ -57,6 +61,7 @@ impl DirectError {
             Self::InvalidUrl(_) => "invalid_url",
             Self::PlaintextNotAccepted => "plaintext_not_accepted",
             Self::Unreachable(_) => "unreachable",
+            Self::LocalNetworkDenied(_) => "local_network",
             Self::Certificate(_) => "certificate",
             Self::Unauthorized => "unauthorized",
             Self::DevicesFull => "devices_full",
@@ -142,7 +147,55 @@ fn endpoint(base: &Url, path: &str) -> Result<Url, DirectError> {
         .map_err(|err| DirectError::InvalidUrl(err.to_string()))
 }
 
+/// `EHOSTUNREACH` on Apple's systems.
+const EHOSTUNREACH_APPLE: i32 = 65;
+
+/// Whether a failed connection is iOS's local network privacy at work. A
+/// socket connect to the local network fails with `EHOSTUNREACH` while the
+/// user has not allowed the app there, the first time too (the system's
+/// question shows meanwhile; Apple TN3179). The same errno can mean a real
+/// routing failure, so only addresses on the local network count.
+pub fn is_local_network_denied(err: &reqwest::Error) -> bool {
+    cfg!(target_os = "ios") && local_network_refusal(err)
+}
+
+fn local_network_refusal(err: &reqwest::Error) -> bool {
+    let Some(host) = err.url().and_then(Url::host) else {
+        return false;
+    };
+    let mut source = std::error::Error::source(err);
+    while let Some(inner) = source {
+        if let Some(io) = inner.downcast_ref::<std::io::Error>() {
+            if io.raw_os_error() == Some(EHOSTUNREACH_APPLE) {
+                return is_local_host(&host);
+            }
+        }
+        source = inner.source();
+    }
+    false
+}
+
+/// A private, link-local or `.local` address: what iOS counts as the local
+/// network.
+fn is_local_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Ipv4(ip) => ip.is_private() || ip.is_link_local(),
+        // Unique local (fc00::/7) and link-local (fe80::/10).
+        url::Host::Ipv6(ip) => {
+            let first = ip.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name.ends_with(".local")
+        }
+    }
+}
+
 fn classify(err: reqwest::Error) -> DirectError {
+    if is_local_network_denied(&err) {
+        return DirectError::LocalNetworkDenied(err.to_string());
+    }
     // rustls reports an untrusted certificate as an io error under the
     // connect error; its text is the only portable way to tell.
     let mut text = err.to_string();
@@ -493,6 +546,34 @@ mod tests {
                 matches!(normalize_base_url(input), Err(DirectError::InvalidUrl(_))),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn tells_local_network_addresses() {
+        let host = |h: &str| {
+            let url = Url::parse(&format!("http://{h}:3080")).unwrap();
+            is_local_host(&url.host().unwrap())
+        };
+        for local in [
+            "192.168.1.5",
+            "10.0.0.2",
+            "172.16.3.4",
+            "169.254.1.1",
+            "[fd00::1]",
+            "[fe80::1]",
+            "mac.local",
+            "Mac.Local.",
+        ] {
+            assert!(host(local), "{local}");
+        }
+        for remote in [
+            "8.8.8.8",
+            "codeg.example.com",
+            "[2001:db8::1]",
+            "100.64.0.1",
+        ] {
+            assert!(!host(remote), "{remote}");
         }
     }
 

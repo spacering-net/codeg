@@ -1844,8 +1844,10 @@ dependencies = [
 name = "codeg-mobile"
 version = "2.0.0"
 dependencies = [
+ "base64 0.22.1",
  "codeg-mobile-core",
  "codeg-relay-client",
+ "futures-util",
  "log",
  "reqwest 0.12.28",
  "serde",
@@ -1853,6 +1855,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-barcode-scanner",
+ "tauri-plugin-codeg-secrets",
  "tauri-plugin-log",
  "tauri-plugin-opener",
  "tokio",
@@ -8692,6 +8695,16 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-codeg-secrets"
+version = "2.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

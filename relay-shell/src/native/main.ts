@@ -9,6 +9,12 @@ import { browserLanguages, pickLocale } from "../i18n/index.ts"
 import { applyLocale, nativeTranslator } from "./i18n.ts"
 import { tauriNative } from "./ipc.ts"
 import { Launcher } from "./launcher.ts"
+import { outdatedWebView, renderWebViewGate } from "./webview.ts"
+
+/** What the app tells every page about itself (`native_marker_script`). */
+interface AppMarker {
+  platform?: string
+}
 
 /**
  * Android's back button, while the camera is up: `onBack` instead of the
@@ -39,7 +45,15 @@ function boot(): void {
     mount.id = "launcher"
     document.body.append(mount)
   }
-  const launcher = new Launcher(mount, tauriNative, nativeTranslator(locale), {
+  const t = nativeTranslator(locale)
+  // A WebView too old for the computers' pages: no computer is opened.
+  const marker = (window as { __CODEG_MOBILE__?: AppMarker }).__CODEG_MOBILE__
+  const outdated = outdatedWebView(marker?.platform, navigator.userAgent)
+  if (outdated !== null) {
+    renderWebViewGate(mount, t, outdated)
+    return
+  }
+  const launcher = new Launcher(mount, tauriNative, t, {
     search: location.search,
     replaceUrl: (search) => history.replaceState(null, "", search),
     holdBack,

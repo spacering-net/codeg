@@ -7,6 +7,10 @@
 # resolves `version.workspace = true` for a package that a `members` entry
 # names (its `getWorkspaceDir`).
 members = [".", "crates/*", "apps/*"]
+# The mobile app's own Tauri plugins (Swift and Kotlin beside their Rust)
+# build only as the app's dependencies, for phones: as members they would
+# join `--workspace` runs, which leave the Tauri app out.
+exclude = ["apps/codeg-mobile/plugins/secrets"]
 default-members = ["."]
 resolver = "2"
 

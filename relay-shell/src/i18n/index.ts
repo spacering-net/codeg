@@ -76,8 +76,10 @@ export function format(
   template: string,
   vars: Record<string, string> = {}
 ): string {
+  // Not `Object.hasOwn` (Chromium 93): the mobile launcher formats its
+  // "update the WebView" screen on WebViews older than that.
   return template.replace(/\{(\w+)\}/g, (whole: string, name: string) => {
-    return Object.hasOwn(vars, name) ? vars[name] : whole
+    return Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : whole
   })
 }
 

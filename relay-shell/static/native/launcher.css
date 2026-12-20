@@ -284,6 +284,52 @@ body {
   font-size: 14px;
 }
 
+/* The previous Codeg app's computers, until they are added. */
+.pending {
+  margin-top: 20px;
+}
+
+.pending-title {
+  margin: 0 4px 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pending-host {
+  cursor: default;
+}
+
+.pending-host:active {
+  background: transparent;
+}
+
+.pending-status {
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.pending-failed {
+  color: var(--danger);
+}
+
+.pending .host-row > .btn {
+  flex: none;
+  width: auto;
+  height: auto;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+/* The "update the WebView" link looks like the buttons. */
+a.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 /* Adding by code. */
 .sas {
   margin: 20px 0 0;
