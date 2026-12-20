@@ -1,15 +1,16 @@
 //! What a computer's page may ask of the app (`/__codeg_native/v1/*` on its
 //! own origin, answered by the proxy: `codeg_mobile_core::proxy::native`),
 //! done with the phone's own pieces: the opener plugin, the haptics plugin
-//! and the app's own plugin (`plugins/codeg-native`).
+//! and the app's own plugin (`plugins/codeg-native`); the push switch with
+//! `crate::push`.
 
 use std::path::PathBuf;
 
 #[cfg(target_os = "android")]
 use codeg_mobile_core::proxy::Insets;
-use codeg_mobile_core::proxy::NativeHooks;
 #[cfg(mobile)]
-use codeg_mobile_core::proxy::{FileAction, Haptic, HookFuture, SharedFile};
+use codeg_mobile_core::proxy::{FileAction, Haptic, SharedFile};
+use codeg_mobile_core::proxy::{HookFuture, NativeHooks, PushRefusal, PushSwitch};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -36,7 +37,7 @@ impl Hooks {
 fn features() -> Vec<&'static str> {
     let mut features = vec!["open-external"];
     if cfg!(mobile) {
-        features.extend(["share-file", "save-file", "haptics", "theme"]);
+        features.extend(["share-file", "save-file", "haptics", "theme", "push"]);
     }
     // iOS gives the page `env(safe-area-inset-*)`; Android's WebView, under
     // edge-to-edge bars, not always.
@@ -110,6 +111,22 @@ impl NativeHooks for Hooks {
                 log::warn!("could not style the status bar: {err}");
             }
         });
+    }
+
+    fn push_state(&self, host_id: &str) -> HookFuture<Option<PushSwitch>> {
+        let app = self.app.clone();
+        let host_id = host_id.to_string();
+        Box::pin(async move { crate::push::switch(&app, &host_id).await })
+    }
+
+    fn set_push(
+        &self,
+        host_id: &str,
+        enabled: bool,
+    ) -> HookFuture<Result<serde_json::Value, PushRefusal>> {
+        let app = self.app.clone();
+        let host_id = host_id.to_string();
+        Box::pin(async move { crate::push::set_switch(&app, &host_id, enabled).await })
     }
 
     #[cfg(target_os = "android")]
@@ -196,6 +213,7 @@ mod tests {
         let offered = features();
         assert!(offered.contains(&"open-external"));
         assert_eq!(offered.contains(&"share-file"), cfg!(mobile));
+        assert_eq!(offered.contains(&"push"), cfg!(mobile));
         assert_eq!(offered.contains(&"insets"), cfg!(target_os = "android"));
         for feature in &offered {
             assert!(

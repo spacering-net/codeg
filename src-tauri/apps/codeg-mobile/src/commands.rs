@@ -638,7 +638,12 @@ pub async fn host_set_route(
 /// WebView before its listener stops (the WebView goes through a page of the
 /// listener, and back to the launcher). The computer forgets every way in
 /// of the phone at once (its device group): asked directly when the phone
-/// knows its direct device, else through the relay tunnel.
+/// knows its direct device, else through the relay tunnel. A computer that
+/// does not hear it is asked again later (`codeg_mobile_core::revoke`), as
+/// its push notifications would otherwise go on coming. The computer's push
+/// key goes at once: what it still sends cannot be read here. When either
+/// cannot be kept or done, the removal is refused and the computer stays
+/// listed with its credentials, for the user to try again.
 #[tauri::command]
 pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let record = state.host(&id)?;
@@ -672,7 +677,7 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
                     .map_err(CommandError::from)
             };
             match tokio::time::timeout(UNREGISTER_TIMEOUT, forget).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => told = true,
                 Ok(Err(err)) => {
                     log::warn!("the computer did not forget this phone: {}", err.detail)
                 }
@@ -680,6 +685,10 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
             }
         }
     }
+    state
+        .revocations()
+        .prepare_removal(&record, told, state.push())
+        .map_err(CommandError::storage)?;
     state.forget_relay(&id);
     for key in host_keys(&id) {
         state
@@ -700,6 +709,10 @@ pub fn host_rename(
     name: String,
 ) -> Result<HostView, CommandError> {
     let record = state.with_hosts(|hosts| hosts.rename(&id, &name))?;
+    // Its notifications are titled by its name.
+    if let Err(err) = state.push().rename_key(&record.id, &record.name) {
+        log::warn!("could not rename the computer's push key: {err}");
+    }
     Ok(HostView::from(&record))
 }
 

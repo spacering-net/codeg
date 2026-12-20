@@ -1885,6 +1885,7 @@ dependencies = [
 name = "codeg-mobile-core"
 version = "2.0.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -1893,10 +1894,12 @@ dependencies = [
  "codeg-relay-proto",
  "flate2",
  "futures-util",
+ "hkdf 0.12.4",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "p256",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
@@ -2903,6 +2906,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
+ "digest 0.11.3",
  "elliptic-curve",
  "signature 3.0.0",
  "spki 0.8.1",
@@ -7922,6 +7926,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
+ "digest 0.11.3",
  "rand_core 0.10.1",
 ]
 

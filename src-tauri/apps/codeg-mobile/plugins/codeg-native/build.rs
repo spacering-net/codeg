@@ -11,6 +11,23 @@ const COMMANDS: &[&str] = &["register_listener", "remove_listener"];
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const RELAY_REGIONS: &[&str] = &["kr", "jp", "us"];
 
+/// The app's keychain access groups (iOS). Its own comes first: the secrets
+/// stored without naming a group stay there, readable by the app alone. The
+/// shared one holds only `push.keys`, which the notification service
+/// extension reads to decrypt the computers' pushes (`gen/apple/
+/// NotificationService`, whose entitlements name the shared group alone).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const KEYCHAIN_GROUPS: &[&str] = &[
+    "9L8S788XMV.app.codeg.ios",
+    "9L8S788XMV.app.codeg.ios.shared",
+];
+
+/// The APNs environment: a build setting of the app's target
+/// (`gen/apple/project.yml`: `development` for debug builds, `production`
+/// for release ones), which Xcode puts in when it signs the app.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const APS_ENVIRONMENT: &str = "$(CODEG_APS_ENVIRONMENT)";
+
 /// The app's verified App Links on Android (`MainActivity`, where the
 /// plugin's `onNewIntent` gets them): codeg.app's `assetlinks.json` names
 /// the app, so no other app can take them. Relay pairing links are not
@@ -47,8 +64,9 @@ fn main() {
     declare_links();
 }
 
-/// Writes the links the plugin receives into the app's generated projects,
-/// so they survive regenerating them (`tauri ios init`, `tauri android
+/// Writes the links the plugin receives (and, on iOS, the app's push and
+/// keychain entitlements) into the app's generated projects, so they
+/// survive regenerating them (`tauri ios init`, `tauri android
 /// init`). Both steps do nothing outside a mobile build by the Tauri CLI,
 /// which names the projects, and leave files that already say this alone.
 fn declare_links() {
@@ -79,6 +97,15 @@ fn declare_links() {
             .map(plist::Value::String)
             .collect();
         entitlements.insert(KEY.into(), plist::Value::Array(domains));
+        entitlements.insert(
+            "aps-environment".into(),
+            plist::Value::String(APS_ENVIRONMENT.into()),
+        );
+        let groups = KEYCHAIN_GROUPS
+            .iter()
+            .map(|group| plist::Value::String(group.to_string()))
+            .collect();
+        entitlements.insert("keychain-access-groups".into(), plist::Value::Array(groups));
     })
     .expect("failed to write the app's associated domains into its entitlements");
 }

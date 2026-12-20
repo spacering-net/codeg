@@ -1,7 +1,8 @@
 // The Codeg mobile app's own native pieces on iOS (see `src/lib.rs`):
 // the share sheet, the save dialog, the status bar's style, signing in to
-// SpaceRing in the system browser, and the Universal Links that start a
-// scene. Called from the app's Rust only.
+// SpaceRing in the system browser, the Universal Links that start a
+// scene, and push notifications (`Push.swift`). Called from the app's Rust
+// only.
 
 import AuthenticationServices
 import ObjectiveC
@@ -270,5 +271,6 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
 func initPlugin() -> Plugin {
   let plugin = CodegNativePlugin()
   plugin.catchSceneLinks()
+  PushCenter.shared.start()
   return plugin
 }

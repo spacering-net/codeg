@@ -6,6 +6,17 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("rust")
+    id("com.google.gms.google-services")
+}
+
+// Firebase (push notifications, `plugins/codeg-native`) reads the project it
+// belongs to from `google-services.json`. The real one is written by
+// .github/workflows/mobile-release.yml from a secret and never committed;
+// every other build gets the placeholder: well-formed, naming no real
+// project, so the app builds and runs with push reported unavailable.
+val googleServicesFile = file("google-services.json")
+if (!googleServicesFile.exists()) {
+    rootProject.file("google-services.placeholder.json").copyTo(googleServicesFile)
 }
 
 val tauriProperties = Properties().apply {

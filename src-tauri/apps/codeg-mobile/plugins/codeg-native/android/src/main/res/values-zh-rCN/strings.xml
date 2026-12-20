@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">智能体动态</string>
+    <string name="push_channel_description">电脑上智能体的完成回复、授权请求和提问</string>
+    <string name="push_turn_complete">%1$s 已完成响应</string>
+    <string name="push_turn_complete_generic">智能体已完成响应</string>
+    <string name="push_permission_request">%1$s 需要你授权</string>
+    <string name="push_permission_request_generic">智能体需要你授权</string>
+    <string name="push_question_request">%1$s 正在等你回答</string>
+    <string name="push_question_request_generic">智能体正在等你回答</string>
+    <string name="push_error">%1$s 遇到错误</string>
+    <string name="push_error_generic">智能体遇到错误</string>
+    <string name="push_test">推送通知工作正常</string>
+</resources>

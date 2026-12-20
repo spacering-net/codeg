@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">エージェントの通知</string>
+    <string name="push_channel_description">コンピューター上のエージェントの応答完了・権限の許可・質問</string>
+    <string name="push_turn_complete">%1$s の応答が完了しました</string>
+    <string name="push_turn_complete_generic">エージェントの応答が完了しました</string>
+    <string name="push_permission_request">%1$s が権限の許可を求めています</string>
+    <string name="push_permission_request_generic">エージェントが権限の許可を求めています</string>
+    <string name="push_question_request">%1$s が回答を待っています</string>
+    <string name="push_question_request_generic">エージェントが回答を待っています</string>
+    <string name="push_error">%1$s でエラーが発生しました</string>
+    <string name="push_error_generic">エージェントでエラーが発生しました</string>
+    <string name="push_test">プッシュ通知は正常に動作しています</string>
+</resources>

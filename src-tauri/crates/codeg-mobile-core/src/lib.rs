@@ -23,6 +23,10 @@
 //! - [`legacy`]: bringing over the computers the previous native apps kept.
 //! - [`proxy`]: the loopback proxy.
 //! - [`device`]: how the phone names itself to a computer.
+//! - [`push`]: native push notifications (the phone's push address, each
+//!   computer's key and subscription).
+//! - [`revoke`]: telling a removed computer to forget the phone, again
+//!   until it hears.
 
 pub mod device;
 pub mod direct;
@@ -31,7 +35,9 @@ pub mod legacy;
 pub mod ops;
 pub mod pair_link;
 pub mod proxy;
+pub mod push;
 pub mod relay;
+pub mod revoke;
 pub mod routes;
 pub mod secrets;
 pub mod srn;

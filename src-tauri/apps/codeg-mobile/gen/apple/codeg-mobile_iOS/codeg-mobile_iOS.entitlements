@@ -13,5 +13,12 @@
 		<string>applinks:us.relay.codeg.app</string>
 		<string>webcredentials:codeg.app</string>
 	</array>
+	<key>aps-environment</key>
+	<string>$(CODEG_APS_ENVIRONMENT)</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>9L8S788XMV.app.codeg.ios</string>
+		<string>9L8S788XMV.app.codeg.ios.shared</string>
+	</array>
 </dict>
 </plist>

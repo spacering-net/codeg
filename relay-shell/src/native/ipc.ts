@@ -170,6 +170,12 @@ export interface Native {
    * none waits.
    */
   takeLink(): Promise<string | null>
+  /**
+   * The computer of the notification the user tapped (the app was opened,
+   * or brought back, with it), once; null when none waits. Its page shows
+   * the conversation when it opens.
+   */
+  takePushOpen(): Promise<string | null>
 }
 
 /** The text of a rejection: plugins reject with `{ message }`. */
@@ -279,6 +285,7 @@ export const tauriNative: Native = {
   srnPair: (hostId) => invoke<SrnPairView>("srn_pair", { hostId }),
   srnOpenLinkSettings: () => invoke<void>("srn_open_link_settings"),
   takeLink: () => invoke<string | null>("app_link_take"),
+  takePushOpen: () => invoke<string | null>("push_open_take"),
 }
 
 /**
@@ -288,4 +295,13 @@ export const tauriNative: Native = {
  */
 export async function listenForLinks(onLink: () => void): Promise<void> {
   await listen("app-link", () => onLink())
+}
+
+/**
+ * Calls `onOpen` whenever a tapped notification waits for this page
+ * (`push_open::receive`): the event says only that, `takePushOpen` hands it
+ * out. Resolves once listening.
+ */
+export async function listenForPushOpens(onOpen: () => void): Promise<void> {
+  await listen("push-open", () => onOpen())
 }

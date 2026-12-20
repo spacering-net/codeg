@@ -66,6 +66,43 @@ pub struct HostRecord {
     /// (`/api/native/group`).
     #[serde(default)]
     pub routes_grouped: bool,
+    /// Its push notifications (`crate::push`).
+    #[serde(default)]
+    pub push: HostPush,
+}
+
+/// A computer's push notifications as this phone keeps track of them (the
+/// key and the handle themselves are in the secret store).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPush {
+    /// The person turned them on (the switch on the computer's page). Stays
+    /// on while the phone does not allow notifications: the computer is
+    /// unsubscribed meanwhile, and subscribed again once they are allowed.
+    #[serde(default)]
+    pub enabled: bool,
+    /// What the computer was last given; None when it holds no subscription
+    /// of this phone (as far as the phone knows).
+    #[serde(default)]
+    pub synced: Option<PushSynced>,
+}
+
+/// The subscription a computer holds, by fingerprints
+/// (`crate::push::fingerprint`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSynced {
+    /// The handle's fingerprint; empty when the computer may hold a
+    /// subscription the phone could not confirm (an unsubscribe that did
+    /// not go through): it is never current.
+    pub handle: String,
+    /// The key's fingerprint (`HostKey::fingerprint`).
+    pub key: String,
+    /// The events and the content setting the computer reported.
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub hide_content: bool,
 }
 
 /// One of a computer's routes.
@@ -363,6 +400,7 @@ impl HostStore {
             route_pref: RoutePref::Auto,
             relay_fill_tried: None,
             routes_grouped: false,
+            push: HostPush::default(),
         };
         self.data.hosts.push(record.clone());
         if let Err(err) = self.save() {
@@ -443,6 +481,30 @@ impl HostStore {
         let record = record.clone();
         self.save()?;
         Ok(record)
+    }
+
+    /// Sets the computer's push state; `Ok(None)` when the computer is gone
+    /// (removed while its push was being synced).
+    pub fn set_push(
+        &mut self,
+        id: &str,
+        push: HostPush,
+    ) -> Result<Option<HostRecord>, HostStoreError> {
+        let Some(record) = self.data.hosts.iter_mut().find(|h| h.id == id) else {
+            return Ok(None);
+        };
+        if record.push == push {
+            return Ok(Some(record.clone()));
+        }
+        let before = std::mem::replace(&mut record.push, push);
+        let record = record.clone();
+        if let Err(err) = self.save() {
+            if let Ok(again) = self.get_mut(id) {
+                again.push = before;
+            }
+            return Err(err);
+        }
+        Ok(Some(record))
     }
 
     /// Notes that the computer was asked for a relay route under
@@ -553,6 +615,12 @@ impl HostStore {
         }
         if kept.relay_fill_tried.is_none() {
             kept.relay_fill_tried = gone.relay_fill_tried.clone();
+        }
+        // Push on for either is on for the computer: the kept record is
+        // subscribed with its own key at the next sync (the other's key goes
+        // with the other's credentials).
+        if gone.push.enabled && !kept.push.enabled {
+            kept.push.enabled = true;
         }
         Ok(Merged {
             kept,
@@ -737,6 +805,7 @@ mod tests {
             route_pref: RoutePref::Auto,
             relay_fill_tried: None,
             routes_grouped: false,
+            push: HostPush::default(),
         }
     }
 
@@ -1005,6 +1074,53 @@ mod tests {
         assert!(!merged.took_direct && merged.took_relay);
         assert_eq!(merged.kept.direct.unwrap().base_url, "http://10.0.0.2:3080");
         assert_eq!(merged.gone.direct.unwrap().base_url, "http://10.0.0.9:3080");
+    }
+
+    #[test]
+    fn keeps_each_computers_push_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let a = hosts.add("A", None, relay("hid"), None).unwrap();
+        assert_eq!(a.push, HostPush::default());
+        let push = HostPush {
+            enabled: true,
+            synced: Some(PushSynced {
+                handle: "h".into(),
+                key: "k".into(),
+                events: vec!["error".into()],
+                hide_content: true,
+            }),
+        };
+        let record = hosts.set_push(&a.id, push.clone()).unwrap().unwrap();
+        assert_eq!(record.push, push);
+        assert_eq!(store(&dir).get(&a.id).unwrap().push, push);
+        // A computer removed meanwhile is no error.
+        assert_eq!(hosts.set_push("gone", push).unwrap(), None);
+        // A list from before push reads with push off.
+        let old = r#"{"hosts":[{"id":"x","name":"Mac","port":41001,"createdAt":1}]}"#;
+        std::fs::write(dir.path().join("old.json"), old).unwrap();
+        let old = HostStore::load(dir.path().join("old.json"));
+        assert_eq!(old.get("x").unwrap().push, HostPush::default());
+    }
+
+    #[test]
+    fn a_merged_computer_has_push_on_when_either_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let lan = hosts
+            .add("Mac", direct("http://10.0.0.2:3080"), None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let relayed = hosts.add("Mac", None, relay("hid"), None).unwrap();
+        let on = HostPush {
+            enabled: true,
+            synced: None,
+        };
+        hosts.set_push(&relayed.id, on).unwrap();
+        let merged = hosts.merge(&lan.id, &relayed.id).unwrap();
+        assert_eq!(merged.kept.id, lan.id);
+        assert!(merged.kept.push.enabled);
+        assert_eq!(merged.kept.push.synced, None);
     }
 
     #[test]
