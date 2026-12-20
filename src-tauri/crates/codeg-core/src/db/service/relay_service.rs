@@ -239,6 +239,8 @@ pub struct NewRelayDevice {
     pub tag: String,
     /// Base64url SHA-256 of the device's reconnect token.
     pub token_hash: String,
+    /// The phone's other device it joins (`relay_device.device_group`).
+    pub device_group: Option<String>,
 }
 
 /// The paired devices, in the order they paired.
@@ -301,11 +303,43 @@ pub async fn insert_relay_device(
         last_relay_id: Set(None),
         inactive_hours: Set(0),
         counted_hour: Set(0),
+        device_group: Set(device.device_group),
     }
     .insert(conn)
     .await
     .map_err(|e| conflict_or(e, "the device is already paired"))?;
     Ok(model)
+}
+
+/// The devices of `group` (one phone's ways in), in the order they paired.
+#[codeg_macros::boxed_async]
+pub async fn relay_devices_in_group(
+    conn: &DatabaseConnection,
+    group: &str,
+) -> Result<Vec<relay_device::Model>, DbError> {
+    Ok(relay_device::Entity::find()
+        .filter(relay_device::Column::DeviceGroup.eq(group))
+        .order_by_asc(relay_device::Column::Id)
+        .all(conn)
+        .await?)
+}
+
+/// Puts a device into `group`. `false` when it is gone.
+#[codeg_macros::boxed_async]
+pub async fn set_relay_device_group(
+    conn: &DatabaseConnection,
+    id: i32,
+    group: &str,
+) -> Result<bool, DbError> {
+    let result = relay_device::Entity::update_many()
+        .set(relay_device::ActiveModel {
+            device_group: Set(Some(group.to_string())),
+            ..Default::default()
+        })
+        .filter(relay_device::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
 }
 
 /// `NotFound` if there is no such device.
@@ -694,6 +728,31 @@ mod tests {
     use super::*;
     use crate::db::test_helpers::fresh_in_memory_db;
 
+    #[tokio::test]
+    async fn a_group_lists_its_members_only() {
+        let db = fresh_in_memory_db().await;
+        let a = insert_relay_device(
+            &db.conn,
+            NewRelayDevice {
+                device_group: Some("g1".into()),
+                ..device(1)
+            },
+        )
+        .await
+        .unwrap();
+        let b = insert_relay_device(&db.conn, device(2)).await.unwrap();
+        assert_eq!(a.device_group.as_deref(), Some("g1"));
+        assert!(set_relay_device_group(&db.conn, b.id, "g1").await.unwrap());
+        assert!(!set_relay_device_group(&db.conn, 999, "g1").await.unwrap());
+        let ids: Vec<i32> = relay_devices_in_group(&db.conn, "g1")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![a.id, b.id]);
+    }
+
     fn device(n: u8) -> NewRelayDevice {
         NewRelayDevice {
             name: format!("Phone {n}"),
@@ -701,6 +760,7 @@ mod tests {
             noise_pk: format!("pk-{n}"),
             tag: format!("tag-{n}"),
             token_hash: format!("hash-{n}"),
+            device_group: None,
         }
     }
 

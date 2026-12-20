@@ -103,6 +103,13 @@ const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// data connection being opened, within its ticket's lifetime).
 const RETIRE_WAIT: Duration = Duration::from_secs(10);
 
+/// A secret handed to a phone's bound pairing has at least this long left;
+/// one closer to expiry is replaced first.
+const BOUND_MIN_LEFT_SECS: i64 = 60;
+/// A bound pairing whose handshake began right before the secret expired
+/// still counts as bound (the arbiter's own grace for such a claim).
+const BOUND_GRACE_SECS: i64 = 30;
+
 pub fn own_link_id(endpoint_id: i32) -> String {
     format!("{OWN_LINK_PREFIX}{endpoint_id}")
 }
@@ -484,6 +491,34 @@ struct State {
     /// The SpaceRing account as last checked: a check that finds it
     /// changed has the driver ask for a token at once.
     last_account: Option<RelaySrnAccount>,
+    /// Pairings handed to one phone already in a device group, by the
+    /// Noise key it pairs with (b64u): it is let in without asking and
+    /// joins its group ([`RelayRuntime::bind_pairing`]).
+    bound_pairings: HashMap<String, BoundPairing>,
+    /// The generation of the secret a "Connect a device" dialog last
+    /// showed. A secret armed only for a bound pairing never was, and lets
+    /// no other device in.
+    pairing_shown: Option<u64>,
+}
+
+/// A pairing handed to one phone ([`RelayRuntime::bind_pairing`]).
+struct BoundPairing {
+    group: String,
+    generation: u64,
+    /// Unix seconds.
+    exp: i64,
+}
+
+/// What a pairing msg1 that proved the secret of some generation may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// The person at this computer is asked.
+    Ask,
+    /// The phone this pairing was handed to: in without asking, into
+    /// `group`.
+    Bound(String),
+    /// The secret was handed to another phone only.
+    Refuse,
 }
 
 /// See the module documentation.
@@ -547,6 +582,8 @@ impl RelayRuntime {
                 retiring: Vec::new(),
                 reconcile_failed: false,
                 last_account: None,
+                bound_pairings: HashMap::new(),
+                pairing_shown: None,
             }),
             config_lock: tokio::sync::Mutex::new(()),
             devices_lock: tokio::sync::Mutex::new(()),
@@ -1173,6 +1210,7 @@ impl RelayRuntime {
             state.identity = Some(identity);
             state.pairing.disarm();
             state.pairing_view = None;
+            state.bound_pairings.clear();
             state.sent_relays.clear();
             drop(state);
             for id in approvals {
@@ -1183,10 +1221,14 @@ impl RelayRuntime {
         let devices = relay_service::list_relay_devices(&self.deps.db)
             .await
             .map_err(db_error)?;
-        for device in devices {
+        for device in &devices {
             relay_service::delete_relay_device(&self.deps.db, device.id)
                 .await
                 .map_err(db_error)?;
+        }
+        // Every device is revoked: so are the other ways in of their phones.
+        for group in devices.iter().filter_map(|d| d.device_group.as_deref()) {
+            self.remove_group_direct(group).await?;
         }
         self.reconcile().await?;
         if pairing_was_open {
@@ -1764,10 +1806,19 @@ impl RelayRuntime {
                     .with_detail("relay_off"),
             );
         }
+        let now = now_secs();
         state
             .pairing_holders
-            .insert(holder.to_string(), now_secs() + PAIR_GATE_MAX_TTL_SECS);
-        if !(state.pairing_open && state.pairing.armed().is_some()) {
+            .insert(holder.to_string(), now + PAIR_GATE_MAX_TTL_SECS);
+        if state.pairing_open && state.pairing.armed().is_some() {
+            // Every dialog shows the same code.
+        } else if bound_secret_armed(&state, now) {
+            // A secret armed for a phone's bound pairing: the relays carry
+            // one gate only, so the dialog shows that one too rather than
+            // replacing it under the phone.
+            state.pairing_open = true;
+            refresh_pairing_view(&mut state, &self.deps.host_name);
+        } else {
             state.pairing_open = true;
             self.arm_new(&mut state);
         }
@@ -1810,8 +1861,13 @@ impl RelayRuntime {
     fn close_pairing(&self, state: &mut State) {
         state.pairing_open = false;
         state.pairing_holders.clear();
-        state.pairing.disarm();
         state.pairing_view = None;
+        if bound_secret_armed(state, now_secs()) {
+            // A phone was handed this secret and is pairing with it: it stays
+            // armed until that pairing is done or the secret expires.
+            return;
+        }
+        state.pairing.disarm();
         for slot in state.slots.values() {
             if let Some(handle) = slot.handle.as_ref() {
                 handle.disarm_pairing();
@@ -1879,6 +1935,158 @@ impl RelayRuntime {
             self.emit_status();
         }
         claim
+    }
+
+    /// Hands a pairing to one phone already in device `group` (its direct
+    /// device asked for a relay route): a link whose pairing, made with the
+    /// Noise key `noise_pk` (b64u), is let in without asking and joins the
+    /// group. The relays carry one gate at a time, so the secret is the one a
+    /// "Connect a device" dialog shows when one is open (the dialog's code
+    /// keeps working); otherwise one is armed for this phone alone, which no
+    /// other device can pair with. Good until the secret expires, and for
+    /// one pairing.
+    pub fn bind_pairing(
+        &self,
+        noise_pk: &str,
+        group: &str,
+    ) -> Result<RelayPairing, AppCommandError> {
+        let mut state = self.state();
+        if !state.enabled || state.identity.is_none() {
+            return Err(
+                AppCommandError::configuration_missing("Relay access is off")
+                    .with_detail("relay_off"),
+            );
+        }
+        let now = now_secs();
+        state.bound_pairings.retain(|_, bound| bound.exp > now);
+        // Long enough for the phone to dial the relays.
+        let fresh = state
+            .pairing
+            .armed()
+            .filter(|(_, _, exp)| *exp > now + BOUND_MIN_LEFT_SECS)
+            .map(|(generation, _, exp)| (generation, exp));
+        let rearmed = fresh.is_none();
+        let (generation, exp) = match fresh {
+            Some(armed) => armed,
+            None => {
+                self.arm_new(&mut state);
+                let Some((generation, _, exp)) = state.pairing.armed() else {
+                    return Err(AppCommandError::io_error(
+                        "No pairing secret could be armed",
+                    ));
+                };
+                (generation, exp)
+            }
+        };
+        let Some(view) = pairing_link_view(&state, &self.deps.host_name) else {
+            if rearmed && !state.pairing_open {
+                // Armed for this phone alone, and of no use to it.
+                self.close_pairing(&mut state);
+            }
+            return Err(AppCommandError::configuration_missing(
+                "No relay that can open the pairing link is online",
+            )
+            .with_detail("no_online_relay"));
+        };
+        state.bound_pairings.insert(
+            noise_pk.to_string(),
+            BoundPairing {
+                group: group.to_string(),
+                generation,
+                exp,
+            },
+        );
+        let shown = state.pairing_open;
+        drop(state);
+        if rearmed && shown {
+            // The open dialogs show the new code.
+            self.emit_status();
+        }
+        Ok(view)
+    }
+
+    /// Whether a pairing that proved the secret of `generation` with the
+    /// Noise key `noise_pk` is the phone it was handed to, a device the
+    /// person is asked about, or neither. Looks only: the bound pairing is
+    /// used up by [`RelayRuntime::take_bound`] once the secret is won.
+    pub(crate) fn pairing_admission(&self, generation: u64, noise_pk: &str) -> Admission {
+        let state = self.state();
+        let now = now_secs();
+        if let Some(bound) = state.bound_pairings.get(noise_pk) {
+            if bound.generation == generation && bound.exp + BOUND_GRACE_SECS >= now {
+                return Admission::Bound(bound.group.clone());
+            }
+        }
+        let handed_out = state
+            .bound_pairings
+            .values()
+            .any(|bound| bound.generation == generation);
+        if handed_out && state.pairing_shown != Some(generation) {
+            Admission::Refuse
+        } else {
+            Admission::Ask
+        }
+    }
+
+    /// The bound pairing of `noise_pk` was used.
+    pub(crate) fn take_bound(&self, noise_pk: &str) {
+        self.state().bound_pairings.remove(noise_pk);
+    }
+
+    /// The phone of device `group` was revoked: the pairings handed to it
+    /// and not used yet go too, and a secret armed for them alone (no
+    /// "Connect a device" dialog open) is disarmed.
+    pub(crate) fn drop_group_grants(&self, group: &str) {
+        let mut state = self.state();
+        let before = state.bound_pairings.len();
+        state.bound_pairings.retain(|_, bound| bound.group != group);
+        if state.bound_pairings.len() == before {
+            return;
+        }
+        if !state.pairing_open && !bound_secret_armed(&state, now_secs()) {
+            self.close_pairing(&mut state);
+        }
+    }
+
+    /// Whether a pairing handed to device `group` is out and not used yet.
+    pub(crate) fn group_has_grant(&self, group: &str) -> bool {
+        let now = now_secs();
+        self.state()
+            .bound_pairings
+            .values()
+            .any(|bound| bound.group == group && bound.exp > now)
+    }
+
+    /// Whether a pairing handed to device `group` still has a phone to join:
+    /// the group lost every member (revoked, or removed as unused) since.
+    pub(crate) async fn group_is_live(&self, group: &str) -> bool {
+        match crate::web::device_groups::members(&self.deps.db, group).await {
+            Ok(members) => !members.direct.is_empty() || !members.relay.is_empty(),
+            Err(err) => {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] device group unreadable: {err}");
+                false
+            }
+        }
+    }
+
+    /// A pairing with the secret of `generation` was refused before
+    /// claiming it. The relay that let it through spent its gate on it, so
+    /// the gate goes back on every online relay while the secret is still
+    /// armed: the phone it was handed to can still pair.
+    pub(crate) fn restore_gate(&self, generation: u64) {
+        let state = self.state();
+        let Some((armed, secret, exp)) = state.pairing.armed() else {
+            return;
+        };
+        if armed != generation || exp <= now_secs() {
+            return;
+        }
+        let gate_hash = secret.gate_hash_b64u();
+        for slot in state.slots.values().filter(|slot| slot.online()) {
+            if let Some(handle) = slot.handle.as_ref() {
+                handle.arm_pairing(gate_hash.clone(), relay_exp(exp));
+            }
+        }
     }
 
     // ─── Approvals ──────────────────────────────────────────────────────
@@ -2041,14 +2249,67 @@ impl RelayRuntime {
         Ok(ids.into_iter().collect())
     }
 
-    /// Forgets a device and ends its tunnels at once.
+    /// Forgets a device and ends its tunnels at once, along with the other
+    /// ways in of its phone (its device group, `web::device_groups`).
     pub async fn remove_device(&self, id: i32) -> Result<(), AppCommandError> {
-        self.mark_removed(id);
-        relay_service::delete_relay_device(&self.deps.db, id)
+        let group = relay_service::get_relay_device(&self.deps.db, id)
+            .await
+            .map_err(db_error)?
+            .and_then(|device| device.device_group);
+        let Some(group) = group else {
+            return self.remove_devices(&[id]).await;
+        };
+        let members = crate::web::device_groups::members(&self.deps.db, &group)
             .await
             .map_err(db_error)?;
+        let mut relay = members.relay;
+        if !relay.contains(&id) {
+            relay.push(id);
+        }
+        self.drop_group_grants(&group);
+        self.remove_devices(&relay).await?;
+        crate::web::device_groups::remove_direct(
+            &self.deps.db,
+            crate::web::direct_devices::DirectDevices::global(),
+            &members.direct,
+        )
+        .await
+        .map_err(db_error)
+    }
+
+    /// Forgets these devices alone and ends their tunnels at once.
+    pub async fn remove_devices(&self, ids: &[i32]) -> Result<(), AppCommandError> {
+        for id in ids {
+            self.mark_removed(*id);
+        }
+        for id in ids {
+            relay_service::delete_relay_device(&self.deps.db, *id)
+                .await
+                .map_err(db_error)?;
+        }
         self.devices_changed().await;
         Ok(())
+    }
+
+    /// The direct-access devices of `group` go: their relay sibling was
+    /// revoked.
+    async fn remove_group_direct(&self, group: &str) -> Result<(), AppCommandError> {
+        let members = crate::web::device_groups::members(&self.deps.db, group)
+            .await
+            .map_err(db_error)?;
+        crate::web::device_groups::remove_direct(
+            &self.deps.db,
+            crate::web::direct_devices::DirectDevices::global(),
+            &members.direct,
+        )
+        .await
+        .map_err(db_error)
+    }
+
+    /// A device joined a group (its phone added its other way in): the
+    /// device lists show the two as one.
+    pub(crate) async fn groups_changed(&self) {
+        self.devices_changed().await;
     }
 
     /// A device row was deleted elsewhere (the cleanup of unused devices):
@@ -2702,16 +2963,36 @@ fn prune_pairing_holders(holders: &mut HashMap<String, i64>, now: i64) {
     holders.retain(|_, expires| *expires > now);
 }
 
+/// The armed secret is unexpired and handed to a phone's bound pairing.
+fn bound_secret_armed(state: &State, now: i64) -> bool {
+    let Some((generation, _, exp)) = state.pairing.armed() else {
+        return false;
+    };
+    exp > now
+        && state
+            .bound_pairings
+            .values()
+            .any(|bound| bound.generation == generation && bound.exp > now)
+}
+
 /// Recomputes the QR link and its alternatives from the armed secret and
 /// the relays online now. `None` while no online relay serves the Shell.
 fn refresh_pairing_view(state: &mut State, host_name: &str) {
     state.pairing_view = pairing_view(state, host_name);
+    if state.pairing_view.is_some() {
+        state.pairing_shown = state.pairing.armed().map(|(generation, _, _)| generation);
+    }
 }
 
 fn pairing_view(state: &State, host_name: &str) -> Option<RelayPairing> {
     if !state.pairing_open {
         return None;
     }
+    pairing_link_view(state, host_name)
+}
+
+/// The armed secret's pairing link, whether or not a dialog shows it.
+fn pairing_link_view(state: &State, host_name: &str) -> Option<RelayPairing> {
     let (_, secret, exp) = state.pairing.armed()?;
     let identity = state.identity.as_ref()?;
     let online: Vec<(String, String, bool)> = ordered_slot_ids(state)
@@ -2855,6 +3136,7 @@ fn device_views(state: &State, push: &HashSet<i32>) -> Vec<RelayDevice> {
                 via_relay_id: via,
                 push: push.contains(&device.id),
                 last_relay_id: device.last_relay_id.clone(),
+                group: device.device_group.clone(),
                 excluded_from: kept
                     .iter()
                     .filter(|(_, ids)| !ids.contains(&device.id))

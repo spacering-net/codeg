@@ -65,7 +65,6 @@
   "verify.waiting": "Esperando al ordenador…",
   "approve.title": "Permite este teléfono en el ordenador",
   "approve.body": "En {name}, elige «Permitir» para este teléfono.",
-  "remove.bodyRelay": "Este teléfono olvida el ordenador. Para retirarle también el acceso, quita este teléfono de los dispositivos del ordenador.",
   "error.hostOffline.title": "{name} está sin conexión",
   "error.hostOffline.body": "El ordenador está apagado o en reposo, o Codeg no se está ejecutando. Vuelve a intentarlo cuando esté disponible.",
   "error.revoked.title": "{name} ha quitado este teléfono",
@@ -104,5 +103,15 @@
   "import.waiting": "Se añadirá en cuanto se pueda conectar",
   "import.adding": "Añadiendo…",
   "import.forget": "Descartar",
-  "import.forgetLabel": "Descartar {name}"
+  "import.forgetLabel": "Descartar {name}",
+  "list.routeBoth": "LAN + relay",
+  "list.routeLanOnly": "Solo LAN",
+  "list.routeRelayOnly": "Solo relay",
+  "list.connectVia": "Conectar por",
+  "list.routeAuto": "Automático",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "Relay",
+  "error.unreachableBoth.body": "Comprueba que el ordenador está encendido, que Codeg está en marcha y que este teléfono tiene conexión.",
+  "error.plaintextPending.title": "La dirección LAN de {name} no está cifrada",
+  "error.plaintextPending.body": "Usa http://, que cualquiera en la misma red puede leer. Úsala de todos modos o conéctate por el relay."
 }

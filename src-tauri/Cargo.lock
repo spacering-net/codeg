@@ -1848,6 +1848,7 @@ dependencies = [
  "codeg-mobile-core",
  "codeg-relay-client",
  "futures-util",
+ "libc",
  "log",
  "reqwest 0.12.28",
  "serde",

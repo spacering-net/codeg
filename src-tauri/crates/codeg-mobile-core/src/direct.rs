@@ -53,6 +53,12 @@ pub enum DirectError {
     RateLimited,
     #[error("direct access is off on the computer")]
     DirectOff,
+    #[error("relay access is off on the computer")]
+    RelayOff,
+    #[error("none of the computer's relays is online")]
+    NoOnlineRelay,
+    #[error("the computer is already asking its user about this phone")]
+    Busy,
 }
 
 impl DirectError {
@@ -72,6 +78,9 @@ impl DirectError {
             Self::LinkExpired => "link_expired",
             Self::RateLimited => "rate_limited",
             Self::DirectOff => "direct_off",
+            Self::RelayOff => "relay_off",
+            Self::NoOnlineRelay => "no_online_relay",
+            Self::Busy => "busy",
         }
     }
 }
@@ -116,12 +125,33 @@ pub fn base_string(base: &Url) -> String {
     base.as_str().trim_end_matches('/').to_string()
 }
 
+/// How long [`probe_client`] waits for the computer to take the connection:
+/// on the same network it does at once, so longer means "not here".
+pub const QUICK_CONNECT: Duration = Duration::from_millis(300);
+
 /// The client the pairing calls use. TLS by rustls with the public roots;
 /// a self-signed computer is refused (certificate pinning comes with the
 /// launcher's fingerprint confirmation).
 pub fn api_client() -> reqwest::Client {
+    api_client_for(&format!("CodegMobile/{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// [`api_client`] that names the phone as `user_agent` (what the computer
+/// lists the phone as, [`crate::device::user_agent`]).
+pub fn api_client_for(user_agent: &str) -> reqwest::Client {
+    client(user_agent, CALL_TIMEOUT)
+}
+
+/// A client for trying the direct route before the relay: it gives up on a
+/// computer that does not take the connection within [`QUICK_CONNECT`].
+pub fn probe_client(user_agent: &str) -> reqwest::Client {
+    client(user_agent, QUICK_CONNECT)
+}
+
+fn client(user_agent: &str, connect_timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
-        .connect_timeout(CALL_TIMEOUT)
+        .user_agent(user_agent)
+        .connect_timeout(connect_timeout)
         .timeout(CALL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         // Phones have no proxy environment; a developer machine running the
@@ -140,9 +170,13 @@ pub struct HostHealth {
     /// zero when it does not say (older than the app).
     #[serde(default)]
     pub native_contract: u32,
+    /// The computer's relay identity, when it has one: the same computer
+    /// as a relay pairing with this `hostId`.
+    #[serde(default)]
+    pub relay_host_id: Option<String>,
 }
 
-fn endpoint(base: &Url, path: &str) -> Result<Url, DirectError> {
+pub(crate) fn endpoint(base: &Url, path: &str) -> Result<Url, DirectError> {
     Url::parse(&format!("{}{path}", base_string(base)))
         .map_err(|err| DirectError::InvalidUrl(err.to_string()))
 }
@@ -192,7 +226,7 @@ fn is_local_host(host: &url::Host<&str>) -> bool {
     }
 }
 
-fn classify(err: reqwest::Error) -> DirectError {
+pub(crate) fn classify(err: reqwest::Error) -> DirectError {
     if is_local_network_denied(&err) {
         return DirectError::LocalNetworkDenied(err.to_string());
     }
@@ -251,9 +285,12 @@ pub async fn probe(
 
 /// The device token and entry the computer made for this phone.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RegisteredDevice {
     pub id: i32,
     pub token: String,
+    #[serde(default)]
+    pub relay_host_id: Option<String>,
 }
 
 /// Adds this phone to the computer's direct-access devices with the shared
@@ -334,6 +371,13 @@ pub struct Paired {
     /// None when the user gave a device token rather than the shared one:
     /// the phone then does not know its entry on the computer.
     pub device_id: Option<i32>,
+}
+
+impl Paired {
+    /// The computer's relay identity, if it has one.
+    pub fn relay_host_id(&self) -> Option<&str> {
+        self.health.relay_host_id.as_deref()
+    }
 }
 
 /// Checks the computer and exchanges `token` for this phone's device token.

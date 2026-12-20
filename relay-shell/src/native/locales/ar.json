@@ -65,7 +65,6 @@
   "verify.waiting": "في انتظار الحاسوب…",
   "approve.title": "اسمح لهذا الهاتف على الحاسوب",
   "approve.body": "على {name}، اختر \"سماح\" لهذا الهاتف.",
-  "remove.bodyRelay": "سينسى هذا الهاتف الحاسوب. لسحب صلاحية الوصول أيضًا، أزل هذا الهاتف من أجهزة الحاسوب.",
   "error.hostOffline.title": "{name} غير متصل",
   "error.hostOffline.body": "الحاسوب مطفأ أو في وضع السكون، أو أن Codeg لا يعمل. حاول مجددًا عند عودته.",
   "error.revoked.title": "أزال {name} هذا الهاتف",
@@ -104,5 +103,15 @@
   "import.waiting": "ستتم إضافته بمجرد إمكانية الوصول إليه",
   "import.adding": "جارٍ الإضافة…",
   "import.forget": "تجاهل",
-  "import.forgetLabel": "تجاهل {name}"
+  "import.forgetLabel": "تجاهل {name}",
+  "list.routeBoth": "الشبكة المحلية + المُرحِّل",
+  "list.routeLanOnly": "الشبكة المحلية فقط",
+  "list.routeRelayOnly": "المُرحِّل فقط",
+  "list.connectVia": "الاتصال عبر",
+  "list.routeAuto": "تلقائي",
+  "list.routeLan": "الشبكة المحلية",
+  "list.routeRelay": "المُرحِّل",
+  "error.unreachableBoth.body": "تأكد من أن الكمبيوتر يعمل وأن Codeg قيد التشغيل، وأن هذا الهاتف متصل بالإنترنت.",
+  "error.plaintextPending.title": "عنوان {name} على الشبكة المحلية غير مشفّر",
+  "error.plaintextPending.body": "يستخدم http://، ويمكن لأي شخص على الشبكة نفسها قراءته. استخدمه على أي حال، أو اتصل عبر المُرحِّل."
 }

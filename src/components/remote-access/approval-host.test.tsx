@@ -196,6 +196,31 @@ describe("RemoteAccessApprovalHost", () => {
     )
   })
 
+  it("asks about a known phone adding its other way in", async () => {
+    relayApi.listDirectApprovals.mockResolvedValue([
+      directApproval("a", { adds: "relay" }),
+    ])
+    const view = mount()
+    expect(await screen.findByTestId("direct-approval-ask")).toHaveTextContent(
+      "Codeg iOS a wants to add relay access"
+    )
+    expect(screen.getByText("Already one of your devices")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    await waitFor(() =>
+      expect(relayApi.decideDirectApproval).toHaveBeenCalledWith("a", true)
+    )
+    view.unmount()
+
+    relayApi.listDirectApprovals.mockResolvedValue([
+      directApproval("b", { adds: "lan" }),
+    ])
+    mount()
+    expect(await screen.findByTestId("direct-approval-ask")).toHaveTextContent(
+      "Codeg iOS b wants to add LAN access"
+    )
+  })
+
   it("follows direct-access requests as they come and go", async () => {
     mount()
     await waitFor(() => expect(relayApi.listDirectApprovals).toHaveBeenCalled())

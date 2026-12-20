@@ -65,7 +65,6 @@
   "verify.waiting": "Warte auf den Computer…",
   "approve.title": "Dieses Telefon auf dem Computer erlauben",
   "approve.body": "Wähle auf {name} „Erlauben“ für dieses Telefon.",
-  "remove.bodyRelay": "Dieses Telefon vergisst den Computer. Um ihm auch den Zugriff zu entziehen, entferne dieses Telefon aus den Geräten des Computers.",
   "error.hostOffline.title": "{name} ist offline",
   "error.hostOffline.body": "Der Computer ist aus oder im Ruhezustand, oder Codeg läuft nicht. Versuche es erneut, wenn er wieder da ist.",
   "error.revoked.title": "{name} hat dieses Telefon entfernt",
@@ -104,5 +103,15 @@
   "import.waiting": "Wird hinzugefügt, sobald er erreichbar ist",
   "import.adding": "Wird hinzugefügt…",
   "import.forget": "Verwerfen",
-  "import.forgetLabel": "{name} verwerfen"
+  "import.forgetLabel": "{name} verwerfen",
+  "list.routeBoth": "LAN + Relay",
+  "list.routeLanOnly": "Nur LAN",
+  "list.routeRelayOnly": "Nur Relay",
+  "list.connectVia": "Verbinden über",
+  "list.routeAuto": "Automatisch",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "Relay",
+  "error.unreachableBoth.body": "Prüfe, ob der Computer eingeschaltet ist, Codeg läuft und dieses Telefon online ist.",
+  "error.plaintextPending.title": "Die LAN-Adresse von {name} ist unverschlüsselt",
+  "error.plaintextPending.body": "Sie nutzt http://, das jeder im selben Netzwerk mitlesen kann. Verwende sie trotzdem oder verbinde dich über das Relay."
 }

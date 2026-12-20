@@ -36,7 +36,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::db::service::relay_service::NewRelayDevice;
 use crate::relay::link::DataSocket;
 use crate::relay::runtime::ports::{LinkHandle, RelayRouter, TunnelControl};
-use crate::relay::runtime::{Candidate, Claim, FirstCtrls, HostContext, RelayRuntime};
+use crate::relay::runtime::{Admission, Candidate, Claim, FirstCtrls, HostContext, RelayRuntime};
 use crate::relay::tunnel::{Tunnel, TunnelOptions};
 
 /// How long the Device has to send msg1 once the data connection is up.
@@ -222,6 +222,27 @@ impl Session {
             refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
             return;
         };
+        let noise_pk = b64u_encode(remote_static);
+        // A secret handed to one phone (`RelayRuntime::bind_pairing`) lets
+        // that phone in without asking, and nobody else at all. Refused
+        // before the claim, so the phone it is meant for can still use it.
+        let bound = match self.runtime.pairing_admission(generation, &noise_pk) {
+            Admission::Ask => None,
+            // Its phone was revoked meanwhile (and the grant with it, unless
+            // the rows went another way, the cleanup of unused devices).
+            Admission::Bound(group) if !self.runtime.group_is_live(&group).await => {
+                self.runtime.take_bound(&noise_pk);
+                self.runtime.restore_gate(generation);
+                refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
+                return;
+            }
+            Admission::Bound(group) => Some(group),
+            Admission::Refuse => {
+                self.runtime.restore_gate(generation);
+                refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
+                return;
+            }
+        };
         match self.runtime.claim_pairing(generation) {
             Claim::Won => {}
             Claim::Superseded => {
@@ -288,16 +309,25 @@ impl Session {
             return;
         };
         tunnel.send_ctrl(Ctrl::PairPending);
-        let sas = sas_code(&handshake_hash);
-        let (approval_id, decision) =
-            self.runtime
-                .raise_approval(&device_name, &user_agent, &self.link_id, &sas);
-        let outcome = await_decision(
-            decision,
-            closed.clone(),
-            Duration::from_secs(PAIR_APPROVAL_TIMEOUT_SECS),
-        )
-        .await;
+        let (approval_id, outcome) = if bound.is_some() {
+            // Its phone was let in already, by the person at this computer
+            // or within its first approval's grace (`web::device_groups`).
+            self.runtime.take_bound(&noise_pk);
+            tracing::info!(target: "codeg_lib::relay", "[RELAY] \"{device_name}\" adds its relay route to a device it already is");
+            (String::new(), Outcome::Allow)
+        } else {
+            let sas = sas_code(&handshake_hash);
+            let (approval_id, decision) =
+                self.runtime
+                    .raise_approval(&device_name, &user_agent, &self.link_id, &sas);
+            let outcome = await_decision(
+                decision,
+                closed.clone(),
+                Duration::from_secs(PAIR_APPROVAL_TIMEOUT_SECS),
+            )
+            .await;
+            (approval_id, outcome)
+        };
         match outcome {
             Outcome::Allow => {}
             Outcome::Deny | Outcome::Timeout => {
@@ -327,9 +357,10 @@ impl Session {
         let device = NewRelayDevice {
             name: device_name,
             user_agent,
-            noise_pk: b64u_encode(remote_static),
+            noise_pk,
             tag: random_tag(),
             token_hash: hello.token_hash,
+            device_group: bound,
         };
         let row = match self.runtime.admit_device(device).await {
             Ok(row) => row,

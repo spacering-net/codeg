@@ -640,9 +640,15 @@ mod tests {
         assert!(ready.contains(WS_READY_CHANNEL), "{ready}");
         assert!(registry.is_online(device.id));
 
-        direct_devices_remove_core(&state.db.conn, registry, AuthKind::DesktopApp, device.id)
-            .await
-            .unwrap();
+        direct_devices_remove_core(
+            &state.db.conn,
+            registry,
+            None,
+            AuthKind::DesktopApp,
+            device.id,
+        )
+        .await
+        .unwrap();
         let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let axum_test::WsMessage::Close(_) = socket.receive_message().await {

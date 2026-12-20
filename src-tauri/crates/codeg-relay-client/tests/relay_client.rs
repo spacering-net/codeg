@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use codeg_relay_client::{
-    begin_pairing, resume, resume_with, BodyStream, CloseReason, Credentials, Error, HttpRequest,
-    HttpResponse, PairOptions, RelayRoute, ResumeOptions, Timings, Tunnel, WsMessage,
+    begin_pairing, resume, resume_with, BodyStream, CloseReason, Credentials, DeviceKey, Error,
+    HttpRequest, HttpResponse, PairOptions, RelayRoute, ResumeOptions, Timings, Tunnel, WsMessage,
 };
 use codeg_relay_proto::{reason, Ctrl, LinkRelay};
 use futures_util::StreamExt;
@@ -143,6 +143,28 @@ async fn pairing_is_approved_with_the_same_code_on_both_sides() {
         tunnel.http(get("/echo", ""), None).await,
         Err(Error::TunnelClosed(_))
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_can_use_a_key_made_beforehand() {
+    let relay = start_relay().await;
+    let mut host = FakeHost::start(&[&relay]).await;
+    let link = host.pairing_link().await;
+    let key = DeviceKey::generate();
+    assert!(!format!("{key:?}").contains(&key.public_b64u()));
+    let options = PairOptions {
+        device_key: Some(key.clone()),
+        ..options(Timings::default())
+    };
+    let pairing = within("the handshake", begin_pairing(&link, options))
+        .await
+        .expect("pairing starts");
+    host.approval().await.allow();
+    let (creds, _tunnel) = within("the approval", pairing.wait_approval())
+        .await
+        .expect("approved");
+    let public = codeg_relay_proto::x25519_public_key(&creds.device_private_key).expect("key");
+    assert_eq!(codeg_relay_proto::b64u_encode(public), key.public_b64u());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

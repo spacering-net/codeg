@@ -6,14 +6,25 @@
  */
 import { invoke } from "@tauri-apps/api/core"
 
+/** Which route opens a computer that has both. */
+export type RoutePreference = "auto" | "direct" | "relay"
+
 export interface HostView {
   id: string
   name: string
-  /** How the app reaches it. */
-  route: "direct" | "relay"
+  /** How the app reaches it: directly (LAN), through a relay, or both. */
+  route: "direct" | "relay" | "both"
+  /** Which route opens it when it has both. */
+  preferred: RoutePreference
   /** The direct address, for the list's second line. */
   address: string | null
+  /** The direct route is plain `http://`. */
   plaintext: boolean
+  /**
+   * The user agreed to that plain `http://` (false for one the app added
+   * by itself, until the user chooses it).
+   */
+  plaintextAccepted: boolean
   lastOpenedAt: number | null
   createdAt: number
   hostVersion: string | null
@@ -46,6 +57,8 @@ export type ScanView =
 
 export interface HostStatus {
   online: boolean
+  /** The route that answered. */
+  via?: "direct" | "relay" | null
   code: string | null
 }
 
@@ -82,6 +95,15 @@ export interface Native {
   open(id: string): Promise<void>
   remove(id: string): Promise<void>
   rename(id: string, name: string): Promise<HostView>
+  /**
+   * Which route opens a computer with both. Choosing a plain `http://` LAN
+   * route the app added by itself needs `acceptPlaintext`.
+   */
+  setRoute(
+    id: string,
+    route: RoutePreference,
+    acceptPlaintext: boolean
+  ): Promise<HostView>
   /**
    * Reads a QR code with the camera, behind this page (made transparent
    * meanwhile, see `Launcher`); null when the scan is cancelled.
@@ -193,6 +215,8 @@ export const tauriNative: Native = {
   open: (id) => invoke<void>("host_open", { id }),
   remove: (id) => invoke<void>("host_remove", { id }),
   rename: (id, name) => invoke<HostView>("host_rename", { id, name }),
+  setRoute: (id, route, acceptPlaintext) =>
+    invoke<HostView>("host_set_route", { id, route, acceptPlaintext }),
   scanCode,
   cancelScan,
   openSettings: () => invoke<void>("plugin:barcode-scanner|open_app_settings"),

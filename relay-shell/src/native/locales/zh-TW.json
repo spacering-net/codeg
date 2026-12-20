@@ -65,7 +65,6 @@
   "verify.waiting": "正在等待電腦…",
   "approve.title": "在電腦上允許這支手機",
   "approve.body": "在 {name} 上為這支手機點「允許」。",
-  "remove.bodyRelay": "這支手機會忘掉這台電腦。若要一併收回它的存取權限，請在電腦的裝置清單裡移除這支手機。",
   "error.hostOffline.title": "{name} 不在線上",
   "error.hostOffline.body": "電腦可能已關機或休眠，或者 Codeg 沒有執行。等它恢復後再試。",
   "error.revoked.title": "{name} 已移除這支手機",
@@ -104,5 +103,15 @@
   "import.waiting": "能連上時會自動加入",
   "import.adding": "正在加入…",
   "import.forget": "忽略",
-  "import.forgetLabel": "忽略 {name}"
+  "import.forgetLabel": "忽略 {name}",
+  "list.routeBoth": "區域網路 + 中繼",
+  "list.routeLanOnly": "僅區域網路",
+  "list.routeRelayOnly": "僅中繼",
+  "list.connectVia": "連線方式",
+  "list.routeAuto": "自動",
+  "list.routeLan": "區域網路",
+  "list.routeRelay": "中繼",
+  "error.unreachableBoth.body": "請確認電腦已開機、Codeg 正在執行，且這支手機已連網。",
+  "error.plaintextPending.title": "{name} 的區域網路位址未加密",
+  "error.plaintextPending.body": "它使用 http://，同一網路中的任何人都看得到內容。你可以仍要使用，或改用中繼連線。"
 }

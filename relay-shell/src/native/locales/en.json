@@ -65,7 +65,6 @@
   "verify.waiting": "Waiting for the computer…",
   "approve.title": "Allow this phone on the computer",
   "approve.body": "On {name}, choose \"Allow\" for this phone.",
-  "remove.bodyRelay": "This phone forgets the computer. To take back its access too, remove this phone from the computer's devices.",
   "error.hostOffline.title": "{name} is offline",
   "error.hostOffline.body": "The computer is off or asleep, or Codeg isn't running. Try again when it's back.",
   "error.revoked.title": "{name} removed this phone",
@@ -104,5 +103,15 @@
   "import.waiting": "Added as soon as it can be reached",
   "import.adding": "Adding…",
   "import.forget": "Forget",
-  "import.forgetLabel": "Forget {name}"
+  "import.forgetLabel": "Forget {name}",
+  "list.routeBoth": "LAN + relay",
+  "list.routeLanOnly": "LAN only",
+  "list.routeRelayOnly": "Relay only",
+  "list.connectVia": "Connect via",
+  "list.routeAuto": "Automatic",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "Relay",
+  "error.unreachableBoth.body": "Check that the computer is on and Codeg is running, and that this phone is online.",
+  "error.plaintextPending.title": "{name}'s LAN address is unencrypted",
+  "error.plaintextPending.body": "It uses http://, which anyone on the same network can read. Use it anyway, or connect through the relay."
 }

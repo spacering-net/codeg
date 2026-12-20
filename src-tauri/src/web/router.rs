@@ -2127,6 +2127,21 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/direct_devices_decide_approval",
             post(handlers::direct_devices::direct_devices_decide_approval),
         )
+        // ─── The Codeg app adding its other way in ───
+        // A phone that came in one way (directly, or through a relay) gets
+        // the other for itself, in the same device group
+        // (`web::device_groups`). `direct-route` is called through a relay,
+        // the one exception to direct access being refused there.
+        .route(
+            "/native/direct-route",
+            post(handlers::native_routes::direct_route),
+        )
+        .route(
+            "/native/relay-route",
+            post(handlers::native_routes::relay_route),
+        )
+        .route("/native/group", post(handlers::native_routes::group))
+        .route("/native/forget", post(handlers::native_routes::forget))
         // ─── Relay access ───
         // Every one is refused when the request itself came in through a
         // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
@@ -3139,7 +3154,7 @@ async fn static_cache_control(
     response
 }
 
-async fn health_check() -> impl IntoResponse {
+async fn health_check(Extension(state): Extension<Arc<AppState>>) -> impl IntoResponse {
     // Include the running version so the upgrade UI can confirm — using only a
     // local signal — that a restart actually landed on the new version (and
     // wasn't auto-rolled-back by the supervisor) without depending on the
@@ -3149,11 +3164,20 @@ async fn health_check() -> impl IntoResponse {
     // `/mobile` page and the Codeg mobile app, which shows the page in its
     // WebView (`apps/codeg-mobile`, `codeg_mobile_core::NATIVE_CONTRACT`).
     // The app refuses a computer that reports none, or a lower one.
-    Json(serde_json::json!({
+    //
+    // `relayHostId`: this computer's relay identity, when it has one, so the
+    // app can tell that a computer it reaches directly is one it also paired
+    // through a relay (`web::device_groups`). Only callers already let in
+    // see it, and it is no secret to them: the relay pairing link has it.
+    let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "nativeContract": NATIVE_CONTRACT,
-    }))
+    });
+    if let Some(host_id) = handlers::direct_devices::relay_host_id(&state) {
+        body["relayHostId"] = serde_json::Value::String(host_id);
+    }
+    Json(body)
 }
 
 /// See `health_check`. Raised together with `codeg_mobile_core::NATIVE_CONTRACT`

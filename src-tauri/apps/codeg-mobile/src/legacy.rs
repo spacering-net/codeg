@@ -18,7 +18,7 @@ use codeg_mobile_core::legacy::{
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::commands::{default_name, device_name, keep_direct, CommandError};
+use crate::commands::{default_name, keep_direct, CommandError};
 use crate::state::MobileState;
 
 pub struct LegacyImports {
@@ -130,7 +130,7 @@ async fn import_one(state: &MobileState, server: PendingServer, token: String) -
             return Attempt::Listed;
         }
     }
-    let paired = match pair_pending(state.api(), &server, &token, &device_name()).await {
+    let paired = match pair_pending(state.api(), &server, &token, state.device_name()).await {
         Ok(paired) => paired,
         Err(err) => {
             log::info!("{} is not imported yet: {err}", server.address);

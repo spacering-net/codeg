@@ -27,6 +27,8 @@ pub struct NewDirectDevice {
     pub user_agent: String,
     /// Base64url SHA-256 of the device token.
     pub token_hash: String,
+    /// The phone's other device it joins (`direct_device.device_group`).
+    pub device_group: Option<String>,
 }
 
 /// A token hash another device already has is refused (`Conflict`).
@@ -57,6 +59,7 @@ pub async fn insert_direct_device(
         last_seen_at: Set(None),
         inactive_hours: Set(0),
         counted_hour: Set(0),
+        device_group: Set(device.device_group),
     }
     .insert(conn)
     .await
@@ -98,6 +101,38 @@ pub async fn get_direct_device(
     id: i32,
 ) -> Result<Option<direct_device::Model>, DbError> {
     Ok(direct_device::Entity::find_by_id(id).one(conn).await?)
+}
+
+/// The devices of `group` (one phone's ways in), in the order they were
+/// added.
+#[codeg_macros::boxed_async]
+pub async fn direct_devices_in_group(
+    conn: &DatabaseConnection,
+    group: &str,
+) -> Result<Vec<direct_device::Model>, DbError> {
+    Ok(direct_device::Entity::find()
+        .filter(direct_device::Column::DeviceGroup.eq(group))
+        .order_by_asc(direct_device::Column::Id)
+        .all(conn)
+        .await?)
+}
+
+/// Puts a device into `group`. `false` when it is gone.
+#[codeg_macros::boxed_async]
+pub async fn set_direct_device_group(
+    conn: &DatabaseConnection,
+    id: i32,
+    group: &str,
+) -> Result<bool, DbError> {
+    let result = direct_device::Entity::update_many()
+        .set(direct_device::ActiveModel {
+            device_group: Set(Some(group.to_string())),
+            ..Default::default()
+        })
+        .filter(direct_device::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
 }
 
 /// Removes a device. `false` when it was not there.
@@ -253,11 +288,45 @@ mod tests {
     use super::*;
     use crate::db::test_helpers::fresh_in_memory_db;
 
+    #[tokio::test]
+    async fn a_group_lists_its_members_only() {
+        let db = fresh_in_memory_db().await;
+        let a = insert_direct_device(
+            &db.conn,
+            NewDirectDevice {
+                device_group: Some("g1".into()),
+                ..device(1)
+            },
+        )
+        .await
+        .unwrap();
+        let b = insert_direct_device(&db.conn, device(2)).await.unwrap();
+        assert_eq!(a.device_group.as_deref(), Some("g1"));
+        assert!(set_direct_device_group(&db.conn, b.id, "g2").await.unwrap());
+        assert!(!set_direct_device_group(&db.conn, 999, "g2").await.unwrap());
+        let ids = |devices: Vec<direct_device::Model>| -> Vec<i32> {
+            devices.into_iter().map(|d| d.id).collect()
+        };
+        assert_eq!(
+            ids(direct_devices_in_group(&db.conn, "g1").await.unwrap()),
+            vec![a.id]
+        );
+        assert_eq!(
+            ids(direct_devices_in_group(&db.conn, "g2").await.unwrap()),
+            vec![b.id]
+        );
+        assert!(direct_devices_in_group(&db.conn, "none")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
     fn device(n: u32) -> NewDirectDevice {
         NewDirectDevice {
             name: format!("Browser {n}"),
             user_agent: "Mozilla/5.0 (Macintosh)".into(),
             token_hash: format!("hash-{n}"),
+            device_group: None,
         }
     }
 

@@ -46,8 +46,8 @@ pub use client::{begin_pairing, resume, resume_with, Pairing};
 pub use error::{CloseReason, Error};
 pub use tunnel::{Tunnel, WebSocket, WsReceiver, WsSender};
 pub use types::{
-    BodyStream, Credentials, HostInfo, HttpRequest, HttpResponse, PairOptions, RelayRoute,
-    ResponseBody, ResumeOptions, Timings, WsMessage, MAX_STREAMS,
+    BodyStream, Credentials, DeviceKey, HostInfo, HttpRequest, HttpResponse, PairOptions,
+    RelayRoute, ResponseBody, ResumeOptions, Timings, WsMessage, MAX_STREAMS,
 };
 
 #[cfg(test)]

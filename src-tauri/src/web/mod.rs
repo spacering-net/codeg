@@ -2,6 +2,7 @@ pub mod auth;
 pub mod browser_bridge;
 pub mod browser_tunnel;
 pub mod compression;
+pub mod device_groups;
 pub mod direct_devices;
 pub mod direct_pairing;
 pub use codeg_core::web::event_bridge;
@@ -831,6 +832,21 @@ pub(crate) fn do_get_web_server_status(state: &WebServerState) -> Option<WebServ
         addresses,
         bind_host: host,
     })
+}
+
+/// The direct-access listener as it is now, `None` while it is off. The
+/// desktop's real [`WebServerState`] is the one Tauri manages (the one in
+/// [`AppState`] only stands in for it there); codeg-server's is in
+/// [`AppState`].
+pub(crate) fn direct_access_info(state: &AppState) -> Option<WebServerInfo> {
+    #[cfg(feature = "tauri-runtime")]
+    if let event_bridge::EventEmitter::Tauri(app) = &state.emitter {
+        use tauri::Manager;
+        if let Some(server) = app.try_state::<WebServerState>() {
+            return do_get_web_server_status(&server);
+        }
+    }
+    do_get_web_server_status(&state.web_server_state)
 }
 
 /// Probe whether the configured port (or `override_port`) is currently

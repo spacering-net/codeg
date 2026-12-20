@@ -309,6 +309,8 @@ impl Host {
             timing: Timing::default(),
         });
         runtime.start().await;
+        // The web routes reach this Host's runtime, not the process's.
+        let _ = state.relay_runtime.set(Arc::downgrade(&runtime));
         // Relay access comes on with the first relay switched on (added).
         Host {
             runtime,
@@ -1053,7 +1055,12 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     assert_eq!(health.status, 200);
     assert_eq!(
         health.json(),
-        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "nativeContract": 1})
+        json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+            "nativeContract": 1,
+            "relayHostId": host.runtime.status().host_id.expect("an identity"),
+        })
     );
     let devices = host.runtime.list_devices().await.expect("devices");
     assert!(devices[0].online, "the request proved the Device");
@@ -1432,6 +1439,280 @@ async fn switching_relay_access_off_closes_tunnels_but_not_direct_access() {
     assert_eq!(page.text(), HELLO);
 }
 
+/// The Host's direct access, listening on a LAN address, over the same app
+/// state as its relay router.
+fn direct_access(host: &Host) -> TestServer {
+    host.state.web_server_state.mark_externally_running(
+        "192.168.1.5".into(),
+        3080,
+        DIRECT_TOKEN.into(),
+    );
+    TestServer::new(build_router(
+        host.state.clone(),
+        DIRECT_TOKEN.to_string(),
+        host.static_dir.path().to_path_buf(),
+        Arc::new(ShutdownSignal::new()),
+    ))
+    .expect("direct router")
+}
+
+/// The groups of the Host's relay devices and direct-access devices.
+/// Waits until the host has no devices of either kind: a removal closes the
+/// tunnels first, then the rows go.
+async fn until_no_devices(host: &Host) {
+    within("the devices go", async {
+        loop {
+            let (relay_groups, direct_groups) = device_groups(host).await;
+            if relay_groups.is_empty() && direct_groups.is_empty() {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+}
+
+async fn device_groups(host: &Host) -> (Vec<Option<String>>, Vec<Option<String>>) {
+    let relay = host
+        .runtime
+        .list_devices()
+        .await
+        .expect("relay devices")
+        .into_iter()
+        .map(|device| device.group)
+        .collect();
+    let direct =
+        codeg_lib::db::service::direct_device_service::list_direct_devices(&host.state.db.conn)
+            .await
+            .expect("direct devices")
+            .into_iter()
+            .map(|device| device.device_group)
+            .collect();
+    (relay, direct)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_paired_through_a_relay_adds_direct_access_and_goes_as_one() {
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let direct = direct_access(&host);
+    let device = Device::new("E2E Phone");
+    let (_paired, mut tunnel) = pair_device(&mut host, &device).await;
+
+    // Through its tunnel, moments after the person let it in: not asked.
+    let route = tunnel
+        .fetch(
+            "POST",
+            "/api/native/direct-route",
+            &[("content-type", "application/json")],
+            Some(EMPTY_JSON),
+        )
+        .await;
+    assert_eq!(
+        route.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&route.body)
+    );
+    let route = route.json();
+    assert_eq!(route["urls"], json!(["http://192.168.1.5:3080"]));
+    let host_id = host.runtime.status().host_id.expect("an identity");
+    assert_eq!(route["relayHostId"], json!(host_id));
+    let token = route["token"].as_str().expect("a device token").to_string();
+    assert!(token.starts_with("cdt_"));
+
+    // The token works over direct access, where health names the identity.
+    let health = direct
+        .post("/api/health")
+        .authorization_bearer(&token)
+        .json(&json!({}))
+        .await;
+    assert_eq!(health.status_code(), 200);
+    assert_eq!(health.json::<Value>()["relayHostId"], json!(host_id));
+
+    // One group, both ways in.
+    let (relay_groups, direct_groups) = device_groups(&host).await;
+    assert_eq!(relay_groups.len(), 1);
+    assert!(relay_groups[0].is_some());
+    assert_eq!(direct_groups, relay_groups);
+
+    // Asking again is the person's call: it waits for them.
+    let again = tunnel.fetch(
+        "POST",
+        "/api/native/direct-route",
+        &[("content-type", "application/json")],
+        Some(EMPTY_JSON),
+    );
+    let deny = async {
+        let request = loop {
+            if let Some(request) = host.state.direct_pairing.list_approvals().pop() {
+                break request;
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let wire = serde_json::to_value(&request).expect("approval request");
+        assert_eq!(wire["adds"], "lan");
+        host.state
+            .direct_pairing
+            .decide(&request.id, false)
+            .await
+            .expect("the person denies it");
+    };
+    let (again, ()) = within("the second direct route", async {
+        tokio::join!(again, deny)
+    })
+    .await;
+    assert_eq!(again.status, 403);
+
+    // Removing the phone's direct-access device takes its relay device too.
+    let id = route["id"].as_i64().expect("device id");
+    direct
+        .post("/api/direct_devices_remove")
+        .authorization_bearer(DIRECT_TOKEN)
+        .json(&json!({ "id": id }))
+        .await
+        .assert_status_ok();
+    let (_, code) = tunnel.until_closed().await;
+    assert_eq!(code, close::GOING_AWAY);
+    until_no_devices(&host).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_access_phone_gets_a_relay_pairing_of_its_own() {
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let direct = direct_access(&host);
+
+    // The phone came in directly, with the shared token.
+    let registered = direct
+        .post("/api/direct_devices_register")
+        .authorization_bearer(DIRECT_TOKEN)
+        .json(&json!({ "name": "E2E Phone" }))
+        .await;
+    registered.assert_status_ok();
+    let registered: Value = registered.json();
+    let host_id = host.runtime.status().host_id.expect("an identity");
+    assert_eq!(registered["relayHostId"], json!(host_id));
+    let token = registered["token"]
+        .as_str()
+        .expect("device token")
+        .to_string();
+
+    // It asks for a relay route for the key it will pair with.
+    let phone = Device::new("E2E Phone");
+    let phone_pk = codeg_relay_proto::x25519_public_key(&phone.static_private).expect("key");
+    let route = direct
+        .post("/api/native/relay-route")
+        .authorization_bearer(&token)
+        .json(&json!({ "noisePk": b64u_encode(phone_pk) }))
+        .await;
+    route.assert_status_ok();
+    let route: Value = route.json();
+    assert_eq!(route["relayHostId"], json!(host_id));
+    let link = PairingLink::decode(route["link"].as_str().expect("a link")).expect("link");
+
+    // Nobody else gets in with it: no dialog ever showed this code.
+    let stranger = Device::new("E2E Stranger");
+    assert!(stranger
+        .begin_pairing(&link, &link.relays[0].url)
+        .await
+        .is_err());
+
+    // The phone pairs without the person being asked, into its group.
+    let Opened { mut tunnel, .. } = phone
+        .begin_pairing(&link, &link.relays[0].url)
+        .await
+        .unwrap_or_else(|code| panic!("the pairing handshake ended with {code}"));
+    assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
+    phone.finish_pairing(&link, &mut tunnel).await;
+    assert!(host.runtime.list_approvals().is_empty());
+    let (relay_groups, direct_groups) = device_groups(&host).await;
+    assert_eq!(relay_groups.len(), 1);
+    assert!(relay_groups[0].is_some());
+    assert_eq!(direct_groups, relay_groups);
+
+    // The phone forgets the computer through its tunnel: both ways go.
+    let forgotten = tunnel
+        .fetch(
+            "POST",
+            "/api/native/forget",
+            &[("content-type", "application/json")],
+            Some(EMPTY_JSON),
+        )
+        .await;
+    assert_eq!(forgotten.status, 200);
+    let (_, code) = tunnel.until_closed().await;
+    assert_eq!(code, close::GOING_AWAY);
+    until_no_devices(&host).await;
+    direct
+        .post("/api/health")
+        .authorization_bearer(&token)
+        .json(&json!({}))
+        .await
+        .assert_status_unauthorized();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_pairing_handed_to_a_phone_keeps_the_open_dialog_s_code() {
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let direct = direct_access(&host);
+    let shown = host.pairing_link();
+
+    let registered: Value = direct
+        .post("/api/direct_devices_register")
+        .authorization_bearer(DIRECT_TOKEN)
+        .json(&json!({ "name": "E2E Phone" }))
+        .await
+        .json();
+    let token = registered["token"]
+        .as_str()
+        .expect("device token")
+        .to_string();
+    let phone = Device::new("E2E Phone");
+    let phone_pk = codeg_relay_proto::x25519_public_key(&phone.static_private).expect("key");
+    let route: Value = direct
+        .post("/api/native/relay-route")
+        .authorization_bearer(&token)
+        .json(&json!({ "noisePk": b64u_encode(phone_pk) }))
+        .await
+        .json();
+    let handed = PairingLink::decode(route["link"].as_str().expect("a link")).expect("link");
+    assert_eq!(
+        handed.secret().expect("secret").gate(),
+        shown.secret().expect("secret").gate(),
+        "the relays carry one gate: the dialog's"
+    );
+
+    // Someone scanning the dialog is still asked about, as ever.
+    let (_paired, _tunnel) = pair_device_with(&mut host, &Device::new("E2E Tablet"), &shown).await;
+}
+
+/// [`pair_device`] with a link already read.
+async fn pair_device_with(
+    host: &mut Host,
+    device: &Device,
+    link: &PairingLink,
+) -> (Paired, DeviceTunnel) {
+    let Opened {
+        mut tunnel, sas, ..
+    } = device
+        .begin_pairing(link, &link.relays[0].url)
+        .await
+        .unwrap_or_else(|code| panic!("the pairing handshake ended with {code}"));
+    assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
+    let approval = host.approval().await;
+    assert_eq!(approval.sas, sas, "both sides show the same code");
+    host.runtime
+        .decide_approval(&approval.id, true)
+        .expect("the person allows the device");
+    let paired = device.finish_pairing(link, &mut tunnel).await;
+    (paired, tunnel)
+}
+
 /// One HTTP request through a `codeg-relay-client` tunnel; the whole body.
 async fn client_fetch(
     tunnel: &codeg_relay_client::Tunnel,
@@ -1512,7 +1793,12 @@ async fn the_relay_client_crate_pairs_fetches_opens_events_and_resumes() {
     let health: Value = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(
         health,
-        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "nativeContract": 1})
+        json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+            "nativeContract": 1,
+            "relayHostId": credentials.host_id,
+        })
     );
     let (status, page) = client_fetch(&tunnel, "GET", "/hello.txt", None).await;
     assert_eq!(status, 200);
@@ -1568,4 +1854,158 @@ async fn the_relay_client_crate_pairs_fetches_opens_events_and_resumes() {
         credentials.relays,
         "the Host's relays.update on resume carries the same list"
     );
+}
+
+/// Registers a direct-access device with the shared token: its id and token.
+async fn register_direct(direct: &TestServer, name: &str) -> (i64, String) {
+    let registered: Value = direct
+        .post("/api/direct_devices_register")
+        .authorization_bearer(DIRECT_TOKEN)
+        .json(&json!({ "name": name }))
+        .await
+        .json();
+    (
+        registered["id"].as_i64().expect("device id"),
+        registered["token"]
+            .as_str()
+            .expect("device token")
+            .to_string(),
+    )
+}
+
+/// A relay pairing for `phone`, asked for with direct device `token`.
+async fn relay_route_for(direct: &TestServer, token: &str, phone: &Device) -> PairingLink {
+    let phone_pk = codeg_relay_proto::x25519_public_key(&phone.static_private).expect("key");
+    let route = direct
+        .post("/api/native/relay-route")
+        .authorization_bearer(token)
+        .json(&json!({ "noisePk": b64u_encode(phone_pk) }))
+        .await;
+    route.assert_status_ok();
+    let route: Value = route.json();
+    PairingLink::decode(route["link"].as_str().expect("a link")).expect("link")
+}
+
+/// Tries to pair `phone` with `link` until the relay or the computer
+/// refuses it: the close code. Panics if it gets as far as the handshake's
+/// answer.
+async fn pairing_refusal(phone: &Device, link: &PairingLink) -> u16 {
+    within("the pairing is refused", async {
+        match knock(&link.relays[0].url, &link.host_id, &pair_hello(link)).await {
+            Err(code) => code,
+            Ok((socket, conn_id)) => {
+                let (initiator, msg1) = phone.pair_msg1(link, &conn_id);
+                match handshake(socket, initiator, msg1).await {
+                    Err(code) => code,
+                    Ok(_) => panic!("the pairing went through"),
+                }
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_pairing_handed_to_a_phone_dies_with_the_phone() {
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let direct = direct_access(&host);
+
+    // Its direct device removed as unused before it paired: the group has
+    // nobody left, and the pairing lets nobody in.
+    let (id, token) = register_direct(&direct, "E2E Phone").await;
+    let phone = Device::new("E2E Phone");
+    let link = relay_route_for(&direct, &token, &phone).await;
+    assert!(
+        codeg_lib::db::service::direct_device_service::delete_direct_device(
+            &host.state.db.conn,
+            id as i32
+        )
+        .await
+        .expect("delete")
+    );
+    assert_eq!(pairing_refusal(&phone, &link).await, close::BAD_CREDENTIAL);
+
+    // Revoked before it paired: the pairing goes with it.
+    let (id, token) = register_direct(&direct, "E2E Phone 2").await;
+    let phone = Device::new("E2E Phone 2");
+    let link = relay_route_for(&direct, &token, &phone).await;
+    direct
+        .post("/api/direct_devices_remove")
+        .authorization_bearer(DIRECT_TOKEN)
+        .json(&json!({ "id": id }))
+        .await
+        .assert_status_ok();
+    assert_eq!(pairing_refusal(&phone, &link).await, close::BAD_CREDENTIAL);
+
+    assert!(host.runtime.list_approvals().is_empty());
+    assert!(host
+        .runtime
+        .list_devices()
+        .await
+        .expect("devices")
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_paired_both_codes_groups_its_two_devices() {
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let direct = direct_access(&host);
+    let device = Device::new("E2E Phone");
+    let (_paired, mut tunnel) = pair_device(&mut host, &device).await;
+    let (_, token) = register_direct(&direct, "E2E Phone").await;
+    assert_eq!(device_groups(&host).await, (vec![None], vec![None]));
+    let headers = [("content-type", "application/json")];
+
+    // A token of no device proves nothing.
+    let wrong = serde_json::to_vec(&json!({ "directToken": "cdt_not-a-device" })).unwrap();
+    let refused = tunnel
+        .fetch("POST", "/api/native/group", &headers, Some(&wrong))
+        .await;
+    assert_eq!(refused.status, 403);
+    assert_eq!(device_groups(&host).await, (vec![None], vec![None]));
+
+    // Its own: one phone. Asking again changes nothing.
+    let body = serde_json::to_vec(&json!({ "directToken": token })).unwrap();
+    for _ in 0..2 {
+        let grouped = tunnel
+            .fetch("POST", "/api/native/group", &headers, Some(&body))
+            .await;
+        assert_eq!(
+            grouped.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&grouped.body)
+        );
+        let (relay_groups, direct_groups) = device_groups(&host).await;
+        assert!(relay_groups[0].is_some());
+        assert_eq!(direct_groups, relay_groups);
+    }
+
+    // Over direct access the call is not for it.
+    direct
+        .post("/api/native/group")
+        .authorization_bearer(&token)
+        .json(&json!({ "directToken": token }))
+        .await
+        .assert_status_forbidden();
+
+    // Removing the relay device takes the direct device too.
+    let devices = host.runtime.list_devices().await.expect("devices");
+    host.runtime
+        .remove_device(devices[0].id)
+        .await
+        .expect("removed");
+    let (_, code) = tunnel.until_closed().await;
+    assert_eq!(code, close::GOING_AWAY);
+    until_no_devices(&host).await;
+    direct
+        .post("/api/health")
+        .authorization_bearer(&token)
+        .json(&json!({}))
+        .await
+        .assert_status_unauthorized();
 }

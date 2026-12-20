@@ -189,6 +189,17 @@ body {
   font-size: 14px;
 }
 
+/* "Connect via" of a computer with both routes: a row of its own. */
+.route-menu {
+  flex-wrap: wrap;
+}
+
+.route-menu .label {
+  flex-basis: 100%;
+  margin-bottom: 0;
+  color: var(--muted-foreground);
+}
+
 .list-foot {
   margin-top: 20px;
 }

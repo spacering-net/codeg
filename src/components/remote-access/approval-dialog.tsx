@@ -114,6 +114,50 @@ export function DevicePane({
  *  it asks from (direct access). */
 export function ApprovalPane({ request }: { request: PendingApproval }) {
   const t = useTranslations("RemoteAccess.approval")
+  if (request.kind === "direct" && request.adds) {
+    // A device already let in asks to add its other way in for its phone.
+    return (
+      <DevicePane
+        className="items-center justify-center gap-2.5 text-center"
+        left={
+          <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+            <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
+              <Smartphone className="size-6" />
+            </span>
+            <span
+              className="max-w-full truncate text-[13px] font-semibold"
+              title={request.userAgent || undefined}
+            >
+              {request.deviceName}
+            </span>
+            <span className="max-w-full truncate text-[11px] text-muted-foreground">
+              {t("addsKnownDevice")}
+            </span>
+          </div>
+        }
+      >
+        <p
+          data-testid="direct-approval-ask"
+          className="text-[15px] font-semibold break-words"
+        >
+          {request.adds === "lan"
+            ? t("addsLanAsk", { device: request.deviceName })
+            : t("addsRelayAsk", { device: request.deviceName })}
+        </p>
+        {request.clientIp && (
+          <p className="text-xs text-muted-foreground">
+            {t.rich("directFrom", {
+              address: request.clientIp,
+              code: (chunks) => (
+                <code className="font-mono text-foreground">{chunks}</code>
+              ),
+            })}
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">{t("addsHint")}</p>
+      </DevicePane>
+    )
+  }
   if (request.kind === "direct") {
     return (
       <DevicePane

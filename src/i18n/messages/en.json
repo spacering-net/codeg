@@ -4727,6 +4727,7 @@
       "removeDevice": {
         "title": "Remove “{name}”?",
         "description": "It's disconnected at once and has to be paired again by QR code to get back in.",
+        "descriptionBoth": "It's disconnected at once, both directly and through the relay, and has to be added again to get back in.",
         "confirm": "Remove"
       },
       "removeRelay": {
@@ -5116,7 +5117,11 @@
       "directAsk": "{device} wants to connect via direct access",
       "directFrom": "From <code>{address}</code>",
       "directHint": "Allow only if you just scanned the code on that device.",
-      "directDevicesFull": "There's no room for another direct-access device. Remove one you no longer use under Devices, then scan again."
+      "directDevicesFull": "There's no room for another direct-access device. Remove one you no longer use under Devices, then scan again.",
+      "addsKnownDevice": "Already one of your devices",
+      "addsLanAsk": "{device} wants to add LAN access",
+      "addsRelayAsk": "{device} wants to add relay access",
+      "addsHint": "It can reach this computer one way already. Allow it to use this way too; removing the device later removes both."
     },
     "srnSignOut": {
       "title": "Sign out of SpaceRing?",

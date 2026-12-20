@@ -10,10 +10,12 @@
 //! them); they reach the app through `/__codeg_native/` on their own origin.
 
 mod commands;
+mod device;
 mod legacy;
 mod native;
 #[cfg(mobile)]
 mod native_store;
+mod routes;
 mod state;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -131,6 +133,7 @@ pub fn run() {
             legacy::legacy_import,
             legacy::legacy_allow_plaintext,
             legacy::legacy_forget,
+            commands::host_set_route,
         ])
         .setup(|app| {
             let state = MobileState::init(app.handle())?;

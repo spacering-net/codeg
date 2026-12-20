@@ -639,6 +639,7 @@ impl Harness {
                 noise_pk: random_b64u(32),
                 tag: random_b64u(16),
                 token_hash: random_b64u(32),
+                device_group: None,
             },
         )
         .await

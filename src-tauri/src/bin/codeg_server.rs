@@ -458,6 +458,7 @@ async fn async_main(
         extensions_switch: extensions_switch.clone(),
         extensions,
         direct_pairing: codeg_lib::web::direct_pairing::DirectPairing::global().clone(),
+        relay_runtime: std::sync::OnceLock::new(),
     });
 
     // Broadcast every turn's end, so each client sees the conversation turn

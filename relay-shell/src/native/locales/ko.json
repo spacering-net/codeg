@@ -65,7 +65,6 @@
   "verify.waiting": "컴퓨터를 기다리는 중…",
   "approve.title": "컴퓨터에서 이 휴대폰 허용",
   "approve.body": "{name}에서 이 휴대폰에 대해 \"허용\"을 선택하세요.",
-  "remove.bodyRelay": "이 휴대폰에서 컴퓨터를 지웁니다. 접근 권한도 회수하려면 컴퓨터의 기기 목록에서 이 휴대폰을 제거하세요.",
   "error.hostOffline.title": "{name}이(가) 오프라인입니다",
   "error.hostOffline.body": "컴퓨터가 꺼져 있거나 절전 중이거나 Codeg가 실행되고 있지 않습니다. 다시 켜진 뒤 시도하세요.",
   "error.revoked.title": "{name}에서 이 휴대폰을 제거했습니다",
@@ -104,5 +103,15 @@
   "import.waiting": "연결할 수 있게 되면 추가됩니다",
   "import.adding": "추가하는 중…",
   "import.forget": "추가 안 함",
-  "import.forgetLabel": "{name} 추가 안 함"
+  "import.forgetLabel": "{name} 추가 안 함",
+  "list.routeBoth": "LAN + 릴레이",
+  "list.routeLanOnly": "LAN만",
+  "list.routeRelayOnly": "릴레이만",
+  "list.connectVia": "연결 방법",
+  "list.routeAuto": "자동",
+  "list.routeLan": "LAN",
+  "list.routeRelay": "릴레이",
+  "error.unreachableBoth.body": "컴퓨터가 켜져 있고 Codeg가 실행 중인지, 이 휴대폰이 온라인 상태인지 확인하세요.",
+  "error.plaintextPending.title": "{name}의 LAN 주소는 암호화되지 않았습니다",
+  "error.plaintextPending.body": "http://를 사용하므로 같은 네트워크의 누구나 내용을 볼 수 있습니다. 그래도 사용하거나 릴레이로 연결하세요."
 }

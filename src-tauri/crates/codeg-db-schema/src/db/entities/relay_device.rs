@@ -40,6 +40,12 @@ pub struct Model {
     pub inactive_hours: i32,
     /// The last hour (since the Unix epoch) counted into `inactive_hours`.
     pub counted_hour: i64,
+    /// The phone this device is one way in of: the Codeg app's direct device
+    /// on the same phone shares it (`m20261220_000001_device_group`).
+    /// Removing one member removes the group. None when the device is
+    /// the only one of its phone.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub device_group: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
