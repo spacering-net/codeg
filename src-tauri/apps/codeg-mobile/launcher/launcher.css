@@ -142,14 +142,18 @@ body {
 
 .host-sub {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   min-width: 0;
   color: var(--muted-foreground);
   font-size: 13px;
 }
 
 .host-address {
+  /* Its own line, so the badges below never squeeze it to "http:/…". */
+  flex: 1 0 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
