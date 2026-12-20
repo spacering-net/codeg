@@ -11,6 +11,13 @@ use tokio::time::Instant;
 
 /// Entries kept per limiter before full (idle) buckets are pruned.
 const PRUNE_AT: usize = 4096;
+/// Hard cap on entries per limiter. Buckets that are still draining cannot
+/// be pruned (that would hand their key a fresh burst), so many new keys in
+/// a short time would otherwise grow the map without bound. At about 100
+/// bytes an entry this is a few MB per limiter.
+const MAX_KEYS: usize = 65_536;
+/// Pruning walks the whole map: at most this often.
+const PRUNE_EVERY: Duration = Duration::from_secs(1);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -61,17 +68,35 @@ struct Bucket {
     at: Instant,
 }
 
-/// One token bucket per key.
+struct Buckets<K> {
+    map: HashMap<K, Bucket>,
+    pruned_at: Option<Instant>,
+}
+
+/// One token bucket per key, at most `cap` keys. While the map is full of
+/// buckets that are still draining, a key it does not hold is refused like
+/// an empty bucket (the keys it holds keep working): under a flood of new
+/// addresses or handles the limiter stays bounded and refuses the newcomers
+/// rather than forgetting who already used their burst.
 pub(crate) struct RateLimiter<K> {
     rate: Rate,
-    buckets: Mutex<HashMap<K, Bucket>>,
+    cap: usize,
+    buckets: Mutex<Buckets<K>>,
 }
 
 impl<K: Hash + Eq + Clone> RateLimiter<K> {
     pub fn new(rate: Rate) -> RateLimiter<K> {
+        RateLimiter::with_cap(rate, MAX_KEYS)
+    }
+
+    fn with_cap(rate: Rate, cap: usize) -> RateLimiter<K> {
         RateLimiter {
             rate,
-            buckets: Mutex::new(HashMap::new()),
+            cap,
+            buckets: Mutex::new(Buckets {
+                map: HashMap::new(),
+                pruned_at: None,
+            }),
         }
     }
 
@@ -92,14 +117,24 @@ impl<K: Hash + Eq + Clone> RateLimiter<K> {
         }
         let rate = self.rate;
         let burst = f64::from(rate.burst);
-        let mut buckets = lock(&self.buckets);
-        if buckets.len() >= PRUNE_AT && !buckets.contains_key(key) {
-            // A bucket that has filled up again is the same as none.
-            buckets.retain(|_, bucket| {
-                bucket.tokens + rate.earned(now.saturating_duration_since(bucket.at)) < burst
-            });
+        let mut guard = lock(&self.buckets);
+        let buckets = &mut *guard;
+        if !buckets.map.contains_key(key) && buckets.map.len() >= PRUNE_AT.min(self.cap) {
+            let due = buckets
+                .pruned_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= PRUNE_EVERY);
+            if due {
+                // A bucket that has filled up again is the same as none.
+                buckets.map.retain(|_, bucket| {
+                    bucket.tokens + rate.earned(now.saturating_duration_since(bucket.at)) < burst
+                });
+                buckets.pruned_at = Some(now);
+            }
+            if buckets.map.len() >= self.cap {
+                return Err(rate.every);
+            }
         }
-        let bucket = buckets.entry(key.clone()).or_insert(Bucket {
+        let bucket = buckets.map.entry(key.clone()).or_insert(Bucket {
             tokens: burst,
             at: now,
         });
@@ -114,7 +149,7 @@ impl<K: Hash + Eq + Clone> RateLimiter<K> {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        lock(&self.buckets).len()
+        lock(&self.buckets).map.len()
     }
 }
 
@@ -217,6 +252,45 @@ mod tests {
             .try_acquire(&u32::MAX, now + Duration::from_secs(2))
             .is_ok());
         assert_eq!(limiter.len(), 1);
+    }
+
+    #[test]
+    fn new_keys_cannot_grow_the_map_past_its_cap() {
+        let now = Instant::now();
+        // The register limit: buckets stay drained for a long time.
+        let limiter = RateLimiter::with_cap(Rate::new(30, Duration::from_secs(60)), 64);
+        for n in 0..10_000u32 {
+            let result = limiter.try_acquire(&n, now + Duration::from_millis(u64::from(n)));
+            assert_eq!(result.is_ok(), n < 64, "key {n}");
+            assert!(limiter.len() <= 64);
+        }
+        // A refused newcomer waits like an empty bucket.
+        assert_eq!(
+            limiter.try_acquire(&99_999, now + Duration::from_secs(11)),
+            Err(Duration::from_secs(60))
+        );
+        // Keys already held keep their buckets: still working, still
+        // limited by what they used.
+        let later = now + Duration::from_secs(12);
+        for _ in 0..29 {
+            assert!(limiter.try_acquire(&7, later).is_ok());
+        }
+        assert!(limiter.try_acquire(&7, later).is_err());
+        // Once buckets have refilled, pruning makes room again.
+        let refilled = now + Duration::from_secs(60 * 31);
+        assert!(limiter.try_acquire(&123_456, refilled).is_ok());
+        assert!(limiter.len() <= 64);
+    }
+
+    #[test]
+    fn the_default_cap_holds_under_a_flood() {
+        let now = Instant::now();
+        let limiter = RateLimiter::new(Rate::new(30, Duration::from_secs(60)));
+        for n in 0..(MAX_KEYS as u32 + 5_000) {
+            let _ = limiter.try_acquire(&n, now);
+        }
+        assert_eq!(limiter.len(), MAX_KEYS);
+        assert!(limiter.try_acquire(&0, now).is_ok());
     }
 
     #[test]
