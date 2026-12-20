@@ -1365,6 +1365,35 @@ const ConversationTabView = memo(function ConversationTabView({
     setExternalId(effectiveConversationId, connSessionId)
   }, [connSessionId, effectiveConversationId, setExternalId])
 
+  const reloadRuntimeDetail = useCallback(() => {
+    if (dbConversationId == null) return
+    // Rebind a draft session if it was recreated after the binding effect ran.
+    if (dbConversationId !== effectiveConversationId) {
+      setDbConversationId(effectiveConversationId, dbConversationId)
+      void refetchDetail(effectiveConversationId, {
+        // A live reply can arrive before its prompt is persisted. Check at
+        // response time so a turn completed during the read is not kept twice.
+        preserveLive: () => {
+          const session = getRuntimeSession(effectiveConversationId)
+          return (
+            connStatusRef.current === "prompting" &&
+            session?.liveMessage != null &&
+            session.syncState === "idle" &&
+            session.localTurns.length === 0 &&
+            session.optimisticTurns.length === 0
+          )
+        },
+      })
+      return
+    }
+    void refetchDetail(effectiveConversationId)
+  }, [
+    dbConversationId,
+    effectiveConversationId,
+    refetchDetail,
+    setDbConversationId,
+  ])
+
   useEffect(() => {
     if (dbConversationId == null) return
     if (reloadSignal === latestReloadSignal.current) return
@@ -1373,8 +1402,8 @@ const ConversationTabView = memo(function ConversationTabView({
       signal: reloadSignal,
       sawLoading: false,
     }
-    refetchDetail(dbConversationId)
-  }, [dbConversationId, reloadSignal, refetchDetail])
+    reloadRuntimeDetail()
+  }, [dbConversationId, reloadSignal, reloadRuntimeDetail])
 
   useEffect(() => {
     const pending = pendingReloadState.current
@@ -2581,8 +2610,8 @@ const ConversationTabView = memo(function ConversationTabView({
     if (acpLoadError) {
       acpActions.clearAcpLoadError(tabId)
     }
-    refetchDetail(dbConversationId)
-  }, [acpActions, acpLoadError, dbConversationId, refetchDetail, tabId])
+    reloadRuntimeDetail()
+  }, [acpActions, acpLoadError, dbConversationId, reloadRuntimeDetail, tabId])
   // Open (or re-activate) the singleton draft tab BEFORE closing the failing
   // tab. closeTab auto-creates a replacement draft when it removes the last
   // tab, and `openNewConversationTab` reads `rawTabsRef.current` which

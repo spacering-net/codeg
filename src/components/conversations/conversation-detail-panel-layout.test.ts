@@ -608,6 +608,23 @@ describe("ConversationDetailPanel session-load failure surface", () => {
     )
   })
 
+  it("reloads the runtime key for both the menu and the error banner", () => {
+    // A persisted draft tab can still subscribe under its virtual key.
+    const start = source.indexOf("const reloadRuntimeDetail = useCallback")
+    expect(start).toBeGreaterThan(-1)
+    const reload = source.slice(start, source.indexOf("const pending =", start))
+    expect(reload).toContain(
+      "setDbConversationId(effectiveConversationId, dbConversationId)"
+    )
+    expect(reload).toContain("refetchDetail(effectiveConversationId, {")
+    expect(reload).not.toContain("refetchDetail(dbConversationId")
+    expect(reload).toContain("reloadRuntimeDetail()")
+    const retry = source.slice(source.indexOf("const handleReloadDetail ="))
+    expect(retry.slice(0, retry.indexOf("}, ["))).toContain(
+      "reloadRuntimeDetail()"
+    )
+  })
+
   it("docks the load error at the composer with the recovery actions", () => {
     // The composer input stays hidden (a send can't reach the dead session)…
     expect(source).toContain(

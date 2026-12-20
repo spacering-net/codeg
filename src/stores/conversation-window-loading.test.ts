@@ -198,6 +198,54 @@ afterEach(() => {
 })
 
 describe("windowed fetch/refetch", () => {
+  it.each([true, false])(
+    "checks the draft stream when the reload lands (finished: %s)",
+    async (finished) => {
+      const draft = -CID
+      const getDraft = () =>
+        useConversationRuntimeStore.getState().byConversationId.get(draft)
+      actions().setDbConversationId(draft, CID)
+      actions().removeConversation(draft)
+      actions().setLiveMessage(
+        draft,
+        {
+          id: "m",
+          role: "assistant",
+          content: [{ type: "text", text: "turn-5" }],
+          startedAt: Date.parse(ts(5)),
+        },
+        true
+      )
+      expect(getDraft()?.syncState).toBe("idle")
+      expect(getDraft()?.dbConversationId).toBeNull()
+      actions().setDbConversationId(draft, CID)
+      // The running prompt may not have reached storage yet.
+      const detail = windowedDetail(
+        0,
+        finished
+          ? {}
+          : {
+              turns: FULL.slice(0, 4),
+              turns_total: 4,
+            }
+      )
+      mockGet.mockResolvedValueOnce(detail)
+      const load = actions().refetchDetail(draft, {
+        preserveLive: () => getDraft()?.liveMessage != null,
+      })
+      expect(getDraft()?.detailLoading).toBe(true)
+      expect(mockGet).toHaveBeenCalledWith(CID, {
+        tailTurns: TAIL_TURNS_DEFAULT,
+      })
+      if (finished) actions().completeTurn(draft)
+      await load
+      expect(session()).toBeUndefined()
+      expect(getDraft()?.detail).toBe(detail)
+      expect(getDraft()?.localTurns).toHaveLength(0)
+      expect(getDraft()?.liveMessage?.id).toBe(finished ? undefined : "m")
+    }
+  )
+
   it("cold fetch requests the default tail window", async () => {
     seed({})
     mockGet.mockResolvedValue(windowedDetail(4))

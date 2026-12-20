@@ -4105,7 +4105,10 @@ export interface RuntimeActions {
    *  place, such as the send after an edited message's rewind. */
   refetchDetail: (
     conversationId: number,
-    options?: { preserveLive?: boolean; dropLiveTurnIds?: string[] }
+    options?: {
+      preserveLive?: boolean | (() => boolean)
+      dropLiveTurnIds?: string[]
+    }
   ) => Promise<void>
   /**
    * Load one page of older history above the current window and prepend it
@@ -5392,7 +5395,10 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
 
   const refetchDetail = (
     conversationId: number,
-    options?: { preserveLive?: boolean; dropLiveTurnIds?: string[] }
+    options?: {
+      preserveLive?: boolean | (() => boolean)
+      dropLiveTurnIds?: string[]
+    }
   ): Promise<void> => {
     // The session key is not always a fetchable DB id: a conversation started
     // as a new-chat draft keeps its virtual (negative) key for the tab's whole
@@ -5413,7 +5419,10 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           type: "FETCH_DETAIL_SUCCESS",
           conversationId,
           detail,
-          preserveLive: options?.preserveLive ?? false,
+          preserveLive:
+            typeof options?.preserveLive === "function"
+              ? options.preserveLive()
+              : (options?.preserveLive ?? false),
           dropLiveTurnIds: options?.dropLiveTurnIds,
         })
       })
