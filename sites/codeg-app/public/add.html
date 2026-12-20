@@ -77,7 +77,8 @@
       var bytes = new Uint8Array(binary.length);
       for (var j = 0; j < binary.length; j++) bytes[j] = binary.charCodeAt(j);
       var d = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      if (!d || d.v !== 1 || typeof d.name !== "string" || typeof d.exp !== "number") return null;
+      if (!d || d.v !== 1 || typeof d.name !== "string" || typeof d.exp !== "number" ||
+        typeof d.code !== "string" || !Array.isArray(d.urls) || d.urls.length === 0) return null;
       var name = d.name.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100);
       return { name: name || "Codeg", exp: d.exp };
     } catch (e) {
