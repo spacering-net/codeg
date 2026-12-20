@@ -2040,12 +2040,18 @@ async fn a_phone_revoked_while_its_handed_pairing_runs_is_not_let_in() {
         .assert_status_ok();
     resume.send(()).expect("resumed");
 
+    // Told it is denied as revoked, and never `pair.ok`.
     let (controls, _) = tunnel.until_closed().await;
     assert_eq!(
         controls,
-        vec![Ctrl::PairDenied {
-            reason: reason::REVOKED.to_string(),
-        }]
+        vec![
+            Ctrl::PairDenied {
+                reason: reason::REVOKED.to_string(),
+            },
+            Ctrl::Bye {
+                reason: reason::REVOKED.to_string(),
+            },
+        ]
     );
     assert!(host.runtime.list_approvals().is_empty());
     until_no_devices(&host).await;
