@@ -60,6 +60,8 @@ pub(crate) struct Gauges {
     pub hosts_online: usize,
     pub conns_pending: usize,
     pub conns_spliced: usize,
+    /// Ids of account pairing tickets held against replay.
+    pub account_tickets: usize,
     /// `(host_tag, spliced + pending)`.
     pub per_host: Vec<(String, usize)>,
     pub draining: bool,
@@ -164,6 +166,12 @@ impl Metrics {
         );
         gauge(
             &mut out,
+            "codeg_relay_account_tickets",
+            "Account pairing ticket ids held against replay (new account pairings are refused at the maximum).",
+            gauges.account_tickets,
+        );
+        gauge(
+            &mut out,
             "codeg_relay_draining",
             "1 while the relay is draining.",
             usize::from(gauges.draining),
@@ -265,6 +273,7 @@ mod tests {
             sockets: 5,
             sockets_max: 4096,
             jwks_age_secs: Some(42),
+            account_tickets: 3,
             ..Gauges::default()
         });
         assert!(text.contains("codeg_relay_host_logins_total{result=\"ok\"} 2\n"));
@@ -278,6 +287,7 @@ mod tests {
         assert!(text.contains("codeg_relay_sockets_max 4096\n"));
         assert!(text.contains("codeg_relay_preauth_sockets 0\n"));
         assert!(text.contains("codeg_relay_jwks_age_seconds 42\n"));
+        assert!(text.contains("codeg_relay_account_tickets 3\n"));
         assert!(!text.contains("codeg_relay_jwks_keys"));
     }
 }

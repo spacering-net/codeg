@@ -817,8 +817,8 @@ mod tests {
             verify_pair_ticket(&relay, &jwks(), ISSUER, NOW),
             Err(TokenError::BadClaims)
         );
-        let ticket = sign_pair_ticket(&ticket(), "k1", &key());
-        assert_eq!(verify(&ticket), Err(TokenError::BadClaims));
+        let signed = sign_pair_ticket(&ticket(), "k1", &key());
+        assert_eq!(verify(&signed), Err(TokenError::BadClaims));
         let mut wrong_aud = ticket();
         wrong_aud.aud = Audience::One("codeg-relay".into());
         assert_eq!(verify_ticket(&wrong_aud), Err(TokenError::BadAudience));

@@ -2,6 +2,9 @@
 //! connection, pairing gate, device list and connections) and the pending
 //! Device connections waiting for the Host's data connection.
 //!
+//! It also holds the ids of the SpaceRing pairing tickets that opened an
+//! account pairing, so each ticket is used once on this relay.
+//!
 //! Nothing here survives a restart. Ending a session drops its gate, device
 //! list and tickets (protocol §3.2). Its spliced connections close at once,
 //! with two exceptions: a drain keeps them until the drain finishes, and an
@@ -15,14 +18,16 @@ use std::time::Duration;
 use axum::extract::ws::WebSocket;
 use codeg_relay_proto::{
     close, ct_eq, gate_matches, token_matches, ConnKind, DeviceEntry, DeviceHello, Limits,
-    RelayToHost,
+    PairTicketClaims, RelayToHost, TOKEN_CLOCK_SKEW_SECS,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use crate::config::ACCOUNT_TICKETS_MAX;
+use crate::jti::JtiLedger;
 use crate::limits::{Slot, TokenBucket};
 use crate::metrics::{host_tag, Gauges};
-use crate::random_b64u;
+use crate::{random_b64u, unix_now};
 
 /// A command for a control connection's task.
 #[derive(Debug)]
@@ -69,11 +74,15 @@ struct HostSlot {
     /// spliced connections, so they end with this session.
     kill: KillTx,
     limits: Limits,
+    /// SRN: the account of the session's token. An `auth.refresh` must keep
+    /// it, so it is the account of the current token too.
     sub: Option<String>,
     /// SRN: the JWKS key id that signed the session's current token.
     kid: Option<String>,
     /// SHA-256 of the login's continuation key.
     cont: Option<[u8; 32]>,
+    /// The Host's `hello` carried the `account` cap.
+    account: bool,
     gate: Option<ArmedGate>,
     /// tag → b64u tokenHash.
     devices: HashMap<String, String>,
@@ -124,7 +133,6 @@ pub(crate) struct HostData {
     pub socket: Slot,
 }
 
-#[derive(Default)]
 struct HubInner {
     hosts: HashMap<String, HostSlot>,
     /// By host id. Never present while the same Host has a slot: a login
@@ -138,11 +146,18 @@ struct HubInner {
     /// Kill switches of sessions that ended while draining with spliced
     /// connections still running; fired when the drain finishes.
     lingering: Vec<KillTx>,
+    /// `jti`s of the pairing tickets that opened account pairings.
+    jtis: JtiLedger,
 }
 
-#[derive(Default)]
 pub(crate) struct Hub {
     inner: Mutex<HubInner>,
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Hub::new(ACCOUNT_TICKETS_MAX)
+    }
 }
 
 /// A freshly authenticated control connection.
@@ -153,6 +168,8 @@ pub(crate) struct NewSession {
     pub kid: Option<String>,
     /// SHA-256 of the continuation key the login carried.
     pub cont: Option<[u8; 32]>,
+    /// The `hello` carried the `account` cap.
+    pub account: bool,
     pub ctl: mpsc::UnboundedSender<CtlCmd>,
 }
 
@@ -198,6 +215,77 @@ pub(crate) enum AdmitError {
     BadGate,
     UnknownDevice,
     OverLimit,
+    /// Account pairing with a Host not logged in with an SRN token.
+    NotSrn,
+    /// Account pairing with a Host that did not send the `account` cap.
+    HostOutdated,
+    /// Account pairing ticket that does not verify, is for another Host or
+    /// account, or was used before.
+    BadTicket,
+    /// The relay has no JWKS it can verify a pairing ticket with (none
+    /// fetched, empty, or too old).
+    TicketsUnavailable,
+    /// As many account pairing tickets held against replay as allowed.
+    TicketsFull,
+}
+
+/// Whether a Host can take an account pairing at all (protocol §5, steps
+/// before the ticket): online with its device list, logged in with an SRN
+/// token and announcing the `account` cap. Returns the session's account.
+fn account_host(slot: Option<&HostSlot>) -> Result<&str, AdmitError> {
+    let slot = slot.filter(|slot| slot.synced).ok_or(AdmitError::Offline)?;
+    let sub = slot.sub.as_deref().ok_or(AdmitError::NotSrn)?;
+    if !slot.account {
+        return Err(AdmitError::HostOutdated);
+    }
+    Ok(sub)
+}
+
+/// The end of every admission: the connection limit, `conn.open` to the
+/// Host, and a pending connection waiting for its data connection.
+fn open_conn(
+    pending: &mut HashMap<String, PendingConn>,
+    host_id: &str,
+    slot: &mut HostSlot,
+    kind: ConnKind,
+    tag: Option<String>,
+    ticket_ttl: Duration,
+) -> Result<Admitted, AdmitError> {
+    if slot.pending.len() + slot.active.len() >= slot.limits.conns as usize {
+        return Err(AdmitError::OverLimit);
+    }
+    let conn_id = random_b64u(16);
+    let ticket = random_b64u(32);
+    let open = RelayToHost::ConnOpen {
+        conn_id: conn_id.clone(),
+        ticket: ticket.clone(),
+        kind,
+        tag,
+    };
+    if slot.ctl.send(CtlCmd::Send(open)).is_err() {
+        return Err(AdmitError::Offline);
+    }
+    let (deliver, data_rx) = oneshot::channel();
+    slot.pending.insert(conn_id.clone());
+    let admitted = Admitted {
+        conn_id: conn_id.clone(),
+        session: slot.session,
+        data_rx,
+        kill: slot.kill.subscribe(),
+        ctl: slot.ctl.clone(),
+        bucket: Arc::clone(&slot.bucket),
+    };
+    pending.insert(
+        conn_id,
+        PendingConn {
+            host_id: host_id.to_owned(),
+            session: slot.session,
+            ticket,
+            expires_at: Instant::now() + ticket_ttl,
+            deliver,
+        },
+    );
+    Ok(admitted)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -285,6 +373,21 @@ impl HubInner {
 }
 
 impl Hub {
+    /// `max_tickets`: [`crate::Tuning::account_tickets_max`].
+    pub fn new(max_tickets: usize) -> Hub {
+        Hub {
+            inner: Mutex::new(HubInner {
+                hosts: HashMap::new(),
+                kept: HashMap::new(),
+                pending: HashMap::new(),
+                spliced: HashSet::new(),
+                next_session: 0,
+                lingering: Vec::new(),
+                jtis: JtiLedger::new(max_tickets),
+            }),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, HubInner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -375,6 +478,7 @@ impl Hub {
                 sub: new.sub,
                 kid: new.kid,
                 cont: new.cont,
+                account: new.account,
                 gate: None,
                 devices: HashMap::new(),
                 synced: false,
@@ -563,6 +667,8 @@ impl Hub {
     /// Checks a Device's first frame against the Host's gate or device list
     /// and the connection limit; on success consumes the gate (pairing),
     /// registers a pending connection and sends the Host `conn.open`.
+    /// Account pairings go through [`Hub::admit_account`] instead, once
+    /// their ticket verified.
     pub fn admit(
         &self,
         host_id: &str,
@@ -598,48 +704,69 @@ impl Hub {
                 }
                 (ConnKind::Resume, Some(tag.clone()))
             }
-            // Account pairings are admitted by the relay's ticket checks
-            // (protocol §5), not yet written.
-            DeviceHello::Account { .. } => return Err(AdmitError::Offline),
+            DeviceHello::Account { .. } => return Err(AdmitError::BadTicket),
         };
-        if slot.pending.len() + slot.active.len() >= slot.limits.conns as usize {
-            return Err(AdmitError::OverLimit);
-        }
-        let conn_id = random_b64u(16);
-        let ticket = random_b64u(32);
-        let open = RelayToHost::ConnOpen {
-            conn_id: conn_id.clone(),
-            ticket: ticket.clone(),
-            kind,
-            tag,
-        };
-        if slot.ctl.send(CtlCmd::Send(open)).is_err() {
-            return Err(AdmitError::Offline);
-        }
+        let admitted = open_conn(&mut inner.pending, host_id, slot, kind, tag, ticket_ttl)?;
         if kind == ConnKind::Pair {
             // A match consumes the gate on this relay.
             slot.gate = None;
         }
-        let (deliver, data_rx) = oneshot::channel();
-        slot.pending.insert(conn_id.clone());
-        let admitted = Admitted {
-            conn_id: conn_id.clone(),
-            session: slot.session,
-            data_rx,
-            kill: slot.kill.subscribe(),
-            ctl: slot.ctl.clone(),
-            bucket: Arc::clone(&slot.bucket),
-        };
-        inner.pending.insert(
-            conn_id,
-            PendingConn {
-                host_id: host_id.to_owned(),
-                session: slot.session,
-                ticket,
-                expires_at: Instant::now() + ticket_ttl,
-                deliver,
-            },
-        );
+        Ok(admitted)
+    }
+
+    /// The checks of an account pairing that come before its ticket: the
+    /// Host is online with its device list, logged in with an SRN token,
+    /// announced the `account` cap, and the relay has room for one more
+    /// ticket id. Cheap, so a Device that would be refused anyway costs no
+    /// signature check.
+    pub fn account_ready(&self, host_id: &str) -> Result<(), AdmitError> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        account_host(inner.hosts.get(host_id))?;
+        if inner.jtis.is_full(unix_now()) {
+            return Err(AdmitError::TicketsFull);
+        }
+        Ok(())
+    }
+
+    /// Admits an account pairing whose ticket verified (protocol §5): the
+    /// Host checks of [`Hub::account_ready`] again (it may have changed
+    /// while the ticket was checked), the ticket names this Host and the
+    /// account of its session's current token, and its `jti` is unused.
+    /// Then, as for a pairing, the connection limit and `conn.open`
+    /// (without `tag`). The `jti` is recorded in the same step, and only
+    /// when `conn.open` went out.
+    pub fn admit_account(
+        &self,
+        host_id: &str,
+        claims: &PairTicketClaims,
+        now_unix: i64,
+        ticket_ttl: Duration,
+    ) -> Result<Admitted, AdmitError> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let sub = account_host(inner.hosts.get(host_id))?;
+        if claims.hid != host_id || claims.sub != sub {
+            return Err(AdmitError::BadTicket);
+        }
+        if inner.jtis.contains(&claims.jti, now_unix) {
+            return Err(AdmitError::BadTicket);
+        }
+        if inner.jtis.is_full(now_unix) {
+            return Err(AdmitError::TicketsFull);
+        }
+        let slot = inner.hosts.get_mut(host_id).ok_or(AdmitError::Offline)?;
+        let admitted = open_conn(
+            &mut inner.pending,
+            host_id,
+            slot,
+            ConnKind::Account,
+            None,
+            ticket_ttl,
+        )?;
+        // Kept as long as the ticket could still verify somewhere.
+        let until = claims.exp.saturating_add(TOKEN_CLOCK_SKEW_SECS);
+        inner.jtis.insert(&claims.jti, until);
         Ok(admitted)
     }
 
@@ -778,7 +905,8 @@ impl Hub {
     }
 
     pub fn gauges(&self) -> Gauges {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        inner.jtis.prune(unix_now());
         let mut per_host: Vec<(String, usize)> = inner
             .hosts
             .iter()
@@ -789,6 +917,7 @@ impl Hub {
             hosts_online: inner.hosts.len(),
             conns_pending: inner.pending.len(),
             conns_spliced: inner.spliced.len(),
+            account_tickets: inner.jtis.held(),
             per_host,
             ..Gauges::default()
         }
@@ -824,6 +953,7 @@ mod tests {
             sub: sub.map(str::to_owned),
             kid: None,
             cont,
+            account: false,
             ctl,
         };
         (new, rx)
@@ -1448,5 +1578,203 @@ mod tests {
         assert_eq!(fired(&kept), None);
         hub.finish_drain();
         assert_eq!(fired(&kept), Some(close::DRAINING));
+    }
+
+    const SUB: &str = "4242";
+
+    /// Registers and syncs a Host logged in with an SRN token of [`SUB`],
+    /// with or without the `account` cap.
+    fn register_srn(
+        hub: &Hub,
+        limits: Limits,
+        account: bool,
+    ) -> (u64, mpsc::UnboundedReceiver<CtlCmd>) {
+        let (mut new, rx) = new_session(limits, Some(SUB), None);
+        new.account = account;
+        let session = hub.register(HOST, new, false).unwrap().session;
+        assert_eq!(
+            hub.sync_devices(HOST, session, Vec::new()),
+            SyncOutcome::Synced
+        );
+        (session, rx)
+    }
+
+    /// Verified ticket claims (the hub never sees the signature).
+    fn ticket(jti: &str, exp: i64) -> PairTicketClaims {
+        PairTicketClaims {
+            iss: "https://spacering.net".into(),
+            aud: codeg_relay_proto::Audience::One("codeg-relay-pair".into()),
+            sub: SUB.into(),
+            hid: HOST.into(),
+            dpk: b64u_encode([9u8; 32]),
+            iat: exp - 300,
+            exp,
+            jti: jti.into(),
+        }
+    }
+
+    #[test]
+    fn account_pairing_opens_without_a_tag() {
+        let hub = Hub::default();
+        let (session, mut rx) = register_srn(&hub, limits(4, 4), true);
+        assert_eq!(hub.account_ready(HOST), Ok(()));
+        let admitted = hub
+            .admit_account(HOST, &ticket("j1", 1000), 900, TTL)
+            .unwrap();
+        assert_eq!(admitted.session, session);
+        match rx.try_recv().unwrap() {
+            CtlCmd::Send(RelayToHost::ConnOpen {
+                conn_id, kind, tag, ..
+            }) => {
+                assert_eq!(conn_id, admitted.conn_id);
+                assert_eq!(kind, ConnKind::Account);
+                assert_eq!(tag, None);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // An account hello never passes the gate path.
+        let hello = DeviceHello::Account {
+            v: 1,
+            ticket: "x".into(),
+        };
+        assert_eq!(
+            hub.admit(HOST, &hello, 0, TTL).err(),
+            Some(AdmitError::BadTicket)
+        );
+    }
+
+    #[test]
+    fn account_pairing_needs_an_srn_host_with_the_cap() {
+        let hub = Hub::default();
+        let claims = ticket("j1", 1000);
+        // Nobody online, then online without a device list.
+        assert_eq!(hub.account_ready(HOST), Err(AdmitError::Offline));
+        let (mut new, _rx) = new_session(limits(4, 4), Some(SUB), None);
+        new.account = true;
+        let session = hub.register(HOST, new, false).unwrap().session;
+        assert_eq!(hub.account_ready(HOST), Err(AdmitError::Offline));
+        assert_eq!(
+            hub.admit_account(HOST, &claims, 900, TTL).err(),
+            Some(AdmitError::Offline)
+        );
+        hub.sync_devices(HOST, session, Vec::new());
+        assert_eq!(hub.account_ready(HOST), Ok(()));
+
+        // Logged in with the access key.
+        let (session, _rx) = register(&hub, limits(4, 4));
+        assert_eq!(hub.account_ready(HOST), Err(AdmitError::NotSrn));
+        assert_eq!(
+            hub.admit_account(HOST, &claims, 900, TTL).err(),
+            Some(AdmitError::NotSrn)
+        );
+        hub.end_session(HOST, session, SessionEnd::Close);
+
+        // An SRN login without the cap.
+        let (_session, _rx) = register_srn(&hub, limits(4, 4), false);
+        assert_eq!(hub.account_ready(HOST), Err(AdmitError::HostOutdated));
+        assert_eq!(
+            hub.admit_account(HOST, &claims, 900, TTL).err(),
+            Some(AdmitError::HostOutdated)
+        );
+    }
+
+    #[test]
+    fn account_tickets_must_name_this_host_and_account_once() {
+        let hub = Hub::default();
+        let (_session, mut rx) = register_srn(&hub, limits(8, 4), true);
+        let mut other_host = ticket("j1", 1000);
+        other_host.hid = "bbbbbbbbbbbbbbbbbbbbbbbbbb".into();
+        assert_eq!(
+            hub.admit_account(HOST, &other_host, 900, TTL).err(),
+            Some(AdmitError::BadTicket)
+        );
+        let mut other_account = ticket("j1", 1000);
+        other_account.sub = "4243".into();
+        assert_eq!(
+            hub.admit_account(HOST, &other_account, 900, TTL).err(),
+            Some(AdmitError::BadTicket)
+        );
+        assert!(rx.try_recv().is_err());
+        // Refusals spent nothing: the id is still good, once.
+        assert!(hub
+            .admit_account(HOST, &ticket("j1", 1000), 900, TTL)
+            .is_ok());
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j1", 1000), 900, TTL).err(),
+            Some(AdmitError::BadTicket)
+        );
+        // Held until the ticket expires past the clock skew allowance.
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j1", 1000), 1059, TTL)
+                .err(),
+            Some(AdmitError::BadTicket)
+        );
+        assert!(hub
+            .admit_account(HOST, &ticket("j1", 1000), 1060, TTL)
+            .is_ok());
+    }
+
+    #[test]
+    fn refused_account_pairings_keep_their_ticket_unspent() {
+        let hub = Hub::default();
+        let (session, _rx) = register_srn(&hub, limits(1, 4), true);
+        let first = hub
+            .admit_account(HOST, &ticket("j1", 1000), 900, TTL)
+            .unwrap();
+        // Account connections count toward `limits.conns` …
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j2", 1000), 900, TTL).err(),
+            Some(AdmitError::OverLimit)
+        );
+        assert!(hub.cancel_pending(HOST, session, &first.conn_id));
+        // … and the refused ticket was not recorded.
+        assert!(hub
+            .admit_account(HOST, &ticket("j2", 1000), 900, TTL)
+            .is_ok());
+
+        // `conn.open` that cannot reach the Host spends nothing either.
+        let hub = Hub::default();
+        let (_session, rx) = register_srn(&hub, limits(4, 4), true);
+        drop(rx);
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j1", 1000), 900, TTL).err(),
+            Some(AdmitError::Offline)
+        );
+        assert_eq!(hub.lock().jtis.held(), 0);
+    }
+
+    #[test]
+    fn a_full_ticket_ledger_refuses_until_entries_expire() {
+        let hub = Hub::new(2);
+        let (_session, _rx) = register_srn(&hub, limits(8, 4), true);
+        let far = unix_now() + 3600;
+        let now = unix_now();
+        assert!(hub
+            .admit_account(HOST, &ticket("j1", far), now, TTL)
+            .is_ok());
+        assert!(hub
+            .admit_account(HOST, &ticket("j2", far + 10), now, TTL)
+            .is_ok());
+        assert_eq!(hub.account_ready(HOST), Err(AdmitError::TicketsFull));
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j3", far), now, TTL).err(),
+            Some(AdmitError::TicketsFull)
+        );
+        // A replay is still a bad ticket, not just "full".
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j1", far), now, TTL).err(),
+            Some(AdmitError::BadTicket)
+        );
+        assert_eq!(hub.gauges().account_tickets, 2);
+        // Once the first ticket can no longer verify, its place frees up.
+        let later = far + TOKEN_CLOCK_SKEW_SECS;
+        assert!(hub
+            .admit_account(HOST, &ticket("j3", far + 3600), later, TTL)
+            .is_ok());
+        assert_eq!(
+            hub.admit_account(HOST, &ticket("j4", far + 3600), later, TTL)
+                .err(),
+            Some(AdmitError::TicketsFull)
+        );
     }
 }
