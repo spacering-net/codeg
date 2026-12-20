@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use codeg_mobile_core::hosts::{HostRecord, HostStore, HostStoreError};
 use codeg_mobile_core::ops::{Op, Operations};
 use codeg_mobile_core::pair_link::DirectInvite;
-use codeg_mobile_core::proxy::{AppInfo, NativeHooks, Proxy, Target, Upstream};
+use codeg_mobile_core::proxy::{AppInfo, NativeHooks, Proxy, StaticCache, Target, Upstream};
 use codeg_mobile_core::relay::RelayConnection;
 use codeg_mobile_core::secrets::{
     direct_token_key, relay_credentials_key, FileSecretStore, SecretStore,
@@ -97,13 +97,17 @@ impl MobileState {
         // before the first release.
         let secrets: Arc<dyn SecretStore> =
             Arc::new(FileSecretStore::new(dir.join("secrets.json")));
-        let proxy = Proxy::new(
+        // The computers' static files: the system may clear the cache
+        // directory when storage runs low, which costs only a download.
+        let cache_dir = app.path().app_cache_dir().unwrap_or_else(|_| dir.join("cache"));
+        let proxy = Proxy::with_cache(
             AppInfo {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 platform: crate::platform().to_string(),
                 launcher_url: crate::LAUNCHER_URL.to_string(),
             },
             Arc::new(Hooks { app: app.clone() }),
+            StaticCache::open(cache_dir.join("static")),
         );
         Ok(Self {
             inner: Arc::new(Inner {
@@ -338,6 +342,8 @@ impl MobileState {
     /// restores finds its origin answering.
     pub async fn start_listeners(&self) {
         let records = self.with_hosts(|hosts| hosts.hosts().to_vec());
+        let known: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+        self.proxy().cache().retain_hosts(&known).await;
         for record in records {
             if let Err(err) = self.serve(&record).await {
                 log::warn!("could not start {}: {}", record.id, err.detail);
@@ -346,7 +352,8 @@ impl MobileState {
     }
 
     /// Back in the foreground: listeners the system took away are bound
-    /// again, and the tunnel in use checks it is still alive.
+    /// again, the tunnel in use checks it is still alive, and the files of
+    /// the computer's new build (if it was updated meanwhile) are fetched.
     pub async fn revive(&self) {
         for (host_id, err) in self.proxy().revive().await {
             log::warn!("could not listen for {host_id} again: {err}");
@@ -354,6 +361,9 @@ impl MobileState {
         if let Some(tunnel) = self.active_tunnel() {
             tunnel.set_presence(true);
             tunnel.ping_now();
+        }
+        if let Some(active) = lock(&self.inner.active).clone() {
+            self.proxy().prewarm(&active);
         }
     }
 
@@ -365,5 +375,8 @@ impl MobileState {
         if let Some(tunnel) = self.active_tunnel() {
             tunnel.set_presence(false);
         }
+        // The system may end the app in the background.
+        let cache = self.proxy().cache().clone();
+        tauri::async_runtime::spawn(async move { cache.flush().await });
     }
 }

@@ -7,13 +7,16 @@
 //! go to the listener, which checks them ([`guard`]) and forwards them to the
 //! computer with this phone's credentials ([`forward`]). Paths under
 //! `/__codeg_native/` are the app's own ([`native`]) and never reach the
-//! computer.
+//! computer. The computers' static files are kept by the proxy itself
+//! ([`StaticCache`]), so a computer behind a slow relay opens from the phone
+//! after the first time.
 //!
 //! The listeners outlive the page: the app starts one for every computer it
 //! knows, and [`Proxy::revive`] rebinds any the system took away while the
 //! app was in the background (iOS reclaims listening sockets of suspended
 //! apps).
 
+mod cache;
 pub mod cookies;
 mod forward;
 pub mod guard;
@@ -32,6 +35,8 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use url::Url;
+
+pub use cache::StaticCache;
 
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// Unsync: a relay tunnel's response body is a `Send` stream only.
@@ -152,6 +157,7 @@ struct Inner {
     app: AppInfo,
     hooks: Arc<dyn NativeHooks>,
     clients: Clients,
+    cache: StaticCache,
     listeners: Mutex<HashMap<String, ListenerHandle>>,
     enter_codes: Mutex<HashMap<String, EnterCode>>,
 }
@@ -172,12 +178,18 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Proxy {
+    /// A proxy whose static file cache is in memory only.
     pub fn new(app: AppInfo, hooks: Arc<dyn NativeHooks>) -> Self {
+        Self::with_cache(app, hooks, StaticCache::memory_only())
+    }
+
+    pub fn with_cache(app: AppInfo, hooks: Arc<dyn NativeHooks>, cache: StaticCache) -> Self {
         Self {
             inner: Arc::new(Inner {
                 app,
                 hooks,
                 clients: Clients::new(),
+                cache,
                 listeners: Mutex::new(HashMap::new()),
                 enter_codes: Mutex::new(HashMap::new()),
             }),
@@ -186,6 +198,30 @@ impl Proxy {
 
     pub fn app(&self) -> &AppInfo {
         &self.inner.app
+    }
+
+    pub fn cache(&self) -> &StaticCache {
+        &self.inner.cache
+    }
+
+    /// In the background: reads the computer's `/mobile` document and, when
+    /// its build is new to the phone, fetches that build's files, so the
+    /// page loads them from the phone when it reloads. Nothing happens for a
+    /// computer without a listener, or one on a plain-HTTP route.
+    pub fn prewarm(&self, host_id: &str) {
+        let Some((target, port)) = lock(&self.inner.listeners).get(host_id).map(|h| {
+            let target = h.shared.target.read().unwrap_or_else(|e| e.into_inner()).clone();
+            (target, h.shared.port)
+        }) else {
+            return;
+        };
+        let fetcher = cache::Fetcher {
+            clients: self.inner.clients.clone(),
+            target,
+            port,
+        };
+        let cache = self.inner.cache.clone();
+        tokio::spawn(async move { cache.prewarm(fetcher).await });
     }
 
     /// Serves `target` on `port`: starts its listener, or points the running
@@ -484,7 +520,7 @@ async fn handle(
     if req.uri().path().starts_with(native::PREFIX) {
         return native::handle(&inner.app, inner.hooks.as_ref(), &target, req).await;
     }
-    forward::forward(&inner.app, &inner.clients, &target, port, req).await
+    forward::forward(&inner.app, &inner.clients, &inner.cache, &target, port, req).await
 }
 
 #[cfg(test)]

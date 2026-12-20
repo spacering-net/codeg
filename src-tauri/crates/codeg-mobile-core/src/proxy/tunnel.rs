@@ -59,7 +59,7 @@ fn request_headers(incoming: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-fn response_headers(headers: &[(String, String)]) -> HeaderMap {
+pub(super) fn response_headers(headers: &[(String, String)]) -> HeaderMap {
     let mut out = HeaderMap::with_capacity(headers.len());
     for (name, value) in headers {
         let Ok(name) = header::HeaderName::from_bytes(name.as_bytes()) else {
@@ -127,7 +127,7 @@ pub(super) async fn forward(
 
 /// What the launcher is told when the page's own document could not be
 /// loaded ([`unreachable`]).
-fn relay_error_code(code: &str) -> &'static str {
+pub(super) fn relay_error_code(code: &str) -> &'static str {
     match code {
         "revoked" => "revoked",
         "host_offline" => "host_offline",

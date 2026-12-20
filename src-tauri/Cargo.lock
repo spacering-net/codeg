@@ -1868,6 +1868,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "codeg-relay-client",
+ "flate2",
  "futures-util",
  "http",
  "http-body-util",

@@ -551,6 +551,7 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
 pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let record = state.host(&id)?;
     state.proxy().stop(&id);
+    state.proxy().cache().remove_host(&id).await;
     state.forget_relay(&id);
     if let Some(route) = &record.direct {
         let token = state.secrets().get(&direct_token_key(&id)).ok().flatten();

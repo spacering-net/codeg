@@ -12,6 +12,9 @@ description = "Codeg mobile app core: the loopback proxy that serves each comput
 base64 = { workspace = true }
 bytes = { version = "1" }
 codeg-relay-client = { workspace = true }
+# Decoding the gzip the static file cache asks computers for (pure Rust
+# miniz_oxide backend: cross-compiles for iOS and Android).
+flate2 = { workspace = true }
 futures-util = { workspace = true }
 http = { workspace = true }
 http-body-util = { version = "0.1" }
