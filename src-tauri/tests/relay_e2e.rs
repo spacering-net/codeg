@@ -39,6 +39,7 @@ use codeg_lib::relay::runtime::ports::{
     SrnPort,
 };
 use codeg_lib::relay::runtime::{RelayRuntime, RuntimeDeps, Timing};
+use codeg_lib::relay::srn::SelectedRegion;
 use codeg_lib::web::event_bridge::{EventEmitter, WebEvent, WebEventBroadcaster};
 use codeg_lib::web::router::build_router;
 use codeg_lib::web::runtime::{build_relay_router, SharedWebRuntime};
@@ -47,7 +48,7 @@ use codeg_relay::{start_local, Config, LocalRelay};
 use codeg_relay_proto::{
     b64u_decode_array, b64u_encode, close, generate_x25519_private_key, host_id_from_pk, prologue,
     reason, sas_code, token_hash, verify_noise_binding, Ctrl, DeviceAccepted, DeviceEntry,
-    DeviceHello, Flags, Frame, HostIdentity, HttpOpen, LinkRelay, Msg1Pair, Msg1Resume, Msg2,
+    DeviceHello, Flags, Frame, HostIdentity, HttpOpen, Jwks, LinkRelay, Msg1Pair, Msg1Resume, Msg2,
     NoiseInitiator, NoiseTransport, Op, PairingLink, RespOpen, WsAccept, WsClose, WsOpen,
     PROTOCOL_VERSION, WS_PATH_EVENTS,
 };
@@ -219,7 +220,11 @@ impl SrnPort for NoSpaceRing {
         Err(signed_out())
     }
 
-    fn set_region_api(&self, _api: Option<String>) {}
+    fn set_region(&self, _region: Option<SelectedRegion>) {}
+
+    async fn relay_jwks(&self) -> Result<Jwks, String> {
+        Err("signed out".into())
+    }
 }
 
 /// The app: the real relay router over the test `AppState`; system
@@ -947,7 +952,11 @@ async fn pair_device(host: &mut Host, device: &Device) -> (Paired, DeviceTunnel)
         .unwrap_or_else(|code| panic!("the pairing handshake ended with {code}"));
     assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
     let approval = host.approval().await;
-    assert_eq!(approval.sas, sas, "both sides show the same code");
+    assert_eq!(
+        approval.sas.as_deref(),
+        Some(sas.as_str()),
+        "both sides show the same code"
+    );
     host.runtime
         .decide_approval(&approval.id, true)
         .expect("the person allows the device");
@@ -1015,7 +1024,11 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     );
     assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
     let approval = host.approval().await;
-    assert_eq!(approval.sas, sas, "both sides show the same code");
+    assert_eq!(
+        approval.sas.as_deref(),
+        Some(sas.as_str()),
+        "both sides show the same code"
+    );
     assert_eq!(approval.device_name, "E2E Phone");
     assert_eq!(approval.user_agent, USER_AGENT);
     assert_eq!(approval.relay_id, link_id);
@@ -1294,7 +1307,7 @@ async fn two_devices_racing_one_pairing_secret_one_wins_and_the_other_gets_4410(
     assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
     let approval = host.approval().await;
     assert_eq!(host.runtime.list_approvals().len(), 1, "one approval only");
-    assert_eq!(approval.sas, sas);
+    assert_eq!(approval.sas.as_deref(), Some(sas.as_str()));
     assert_eq!(approval.device_name, winner.name);
     host.runtime
         .decide_approval(&approval.id, true)
@@ -1705,7 +1718,11 @@ async fn pair_device_with(
         .unwrap_or_else(|code| panic!("the pairing handshake ended with {code}"));
     assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
     let approval = host.approval().await;
-    assert_eq!(approval.sas, sas, "both sides show the same code");
+    assert_eq!(
+        approval.sas.as_deref(),
+        Some(sas.as_str()),
+        "both sides show the same code"
+    );
     host.runtime
         .decide_approval(&approval.id, true)
         .expect("the person allows the device");
@@ -1768,7 +1785,11 @@ async fn the_relay_client_crate_pairs_fetches_opens_events_and_resumes() {
     .expect("the handshake completes");
     assert_eq!(begun.host_name, HOST_NAME);
     let approval = host.approval().await;
-    assert_eq!(approval.sas, begun.sas, "both sides show the same code");
+    assert_eq!(
+        approval.sas.as_deref(),
+        Some(begun.sas.as_str()),
+        "both sides show the same code"
+    );
     assert_eq!(approval.device_name, "E2E Mobile");
     assert_eq!(approval.user_agent, USER_AGENT);
     host.runtime

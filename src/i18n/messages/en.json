@@ -4822,7 +4822,9 @@
         "limits": "Up to {hosts, plural, one {# computer} other {# computers}}, {devices, plural, one {# device} other {# devices}} each",
         "account": "Account",
         "manageAccount": "Manage in System settings",
-        "details": "SpaceRing relay settings"
+        "details": "SpaceRing relay settings",
+        "accountAutoApprove": "Devices signed in to the same SpaceRing account don't need confirmation",
+        "accountAutoApproveHint": "They connect without asking here first. If someone takes over your SpaceRing account, they can fully control this computer."
       },
       "region": {
         "label": "Region",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "Already one of your devices",
       "addsLanAsk": "{device} wants to add LAN access",
       "addsRelayAsk": "{device} wants to add relay access",
-      "addsHint": "It can reach this computer one way already. Allow it to use this way too; removing the device later removes both."
+      "addsHint": "It can reach this computer one way already. Allow it to use this way too; removing the device later removes both.",
+      "accountAsk": "{device} on your SpaceRing account wants to connect to this computer",
+      "accountHint": "Allow only if you just chose this computer on that device."
     },
     "srnSignOut": {
       "title": "Sign out of SpaceRing?",

@@ -4822,7 +4822,9 @@
         "limits": "最多 {hosts} 台电脑，每台最多 {devices} 个设备",
         "account": "账号",
         "manageAccount": "在系统设置中管理",
-        "details": "SpaceRing 中继设置"
+        "details": "SpaceRing 中继设置",
+        "accountAutoApprove": "登录同一 SpaceRing 账号的设备无需确认",
+        "accountAutoApproveHint": "这些设备连接时不再在这里询问。一旦你的 SpaceRing 账号被他人盗用，对方即可完全控制这台电脑。"
       },
       "region": {
         "label": "地域",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "已是你的设备",
       "addsLanAsk": "{device} 想要添加局域网访问",
       "addsRelayAsk": "{device} 想要添加中继访问",
-      "addsHint": "它已经能通过一种方式访问这台电脑。允许后它也能用这种方式；以后移除该设备会同时移除两种方式。"
+      "addsHint": "它已经能通过一种方式访问这台电脑。允许后它也能用这种方式；以后移除该设备会同时移除两种方式。",
+      "accountAsk": "你的 SpaceRing 账号上的 {device} 请求连接这台电脑",
+      "accountHint": "仅当你刚在该设备上选择了这台电脑时才允许。"
     },
     "srnSignOut": {
       "title": "退出 SpaceRing 登录？",

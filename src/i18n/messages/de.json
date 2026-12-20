@@ -4822,7 +4822,9 @@
         "limits": "Bis zu {hosts, plural, one {# Computer} other {# Computer}}, je {devices, plural, one {# Gerät} other {# Geräte}}",
         "account": "Konto",
         "manageAccount": "In den Systemeinstellungen verwalten",
-        "details": "Einstellungen des SpaceRing-Relays"
+        "details": "Einstellungen des SpaceRing-Relays",
+        "accountAutoApprove": "Geräte, die im selben SpaceRing-Konto angemeldet sind, brauchen keine Bestätigung",
+        "accountAutoApproveHint": "Sie verbinden sich, ohne dass hier nachgefragt wird. Übernimmt jemand dein SpaceRing-Konto, kann er diesen Computer vollständig steuern."
       },
       "region": {
         "label": "Region",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "Bereits eines deiner Geräte",
       "addsLanAsk": "{device} möchte LAN-Zugriff hinzufügen",
       "addsRelayAsk": "{device} möchte Relay-Zugriff hinzufügen",
-      "addsHint": "Es erreicht diesen Computer schon auf einem Weg. Erlaube ihm auch diesen; entfernst du das Gerät später, werden beide entfernt."
+      "addsHint": "Es erreicht diesen Computer schon auf einem Weg. Erlaube ihm auch diesen; entfernst du das Gerät später, werden beide entfernt.",
+      "accountAsk": "{device} aus deinem SpaceRing-Konto möchte sich mit diesem Computer verbinden",
+      "accountHint": "Erlaube es nur, wenn du gerade auf diesem Gerät diesen Computer ausgewählt hast."
     },
     "srnSignOut": {
       "title": "Von SpaceRing abmelden?",

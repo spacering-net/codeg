@@ -1,5 +1,6 @@
 //! Relay access commands (`src/lib/remote-access/api.ts`): the switches,
-//! the SpaceRing region, the self-hosted relays, pairing and its approvals,
+//! the SpaceRing region, whether the SpaceRing account's devices pair
+//! without asking, the self-hosted relays, pairing and its approvals,
 //! the paired devices, the host identity. The `_core` functions serve both
 //! the Tauri commands below and the web routes (`web::handlers::relay`),
 //! which a request that came in through a relay never reaches
@@ -42,6 +43,21 @@ pub async fn relay_measure_srn_regions_core(
     runtime: &RelayRuntime,
 ) -> Result<RelayStatus, AppCommandError> {
     runtime.measure_srn_regions().await
+}
+
+/// Whether devices signed in to this computer's SpaceRing account pair
+/// without the person at this computer allowing each.
+pub async fn relay_get_srn_account_auto_approve_core(
+    runtime: &RelayRuntime,
+) -> Result<bool, AppCommandError> {
+    runtime.srn_account_auto_approve().await
+}
+
+pub async fn relay_set_srn_account_auto_approve_core(
+    runtime: &RelayRuntime,
+    enabled: bool,
+) -> Result<bool, AppCommandError> {
+    runtime.set_srn_account_auto_approve(enabled).await
 }
 
 pub async fn relay_add_own_core(
@@ -143,6 +159,16 @@ pub async fn relay_refresh_srn_regions() -> Result<RelayStatus, AppCommandError>
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_measure_srn_regions() -> Result<RelayStatus, AppCommandError> {
     relay_measure_srn_regions_core(&*require_runtime()?).await
+}
+
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn relay_get_srn_account_auto_approve() -> Result<bool, AppCommandError> {
+    relay_get_srn_account_auto_approve_core(&*require_runtime()?).await
+}
+
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn relay_set_srn_account_auto_approve(enabled: bool) -> Result<bool, AppCommandError> {
+    relay_set_srn_account_auto_approve_core(&*require_runtime()?, enabled).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]

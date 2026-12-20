@@ -4822,7 +4822,9 @@
         "limits": "Jusqu’à {hosts, plural, one {# ordinateur} other {# ordinateurs}}, {devices, plural, one {# appareil} other {# appareils}} chacun",
         "account": "Compte",
         "manageAccount": "Gérer dans Système",
-        "details": "Réglages du relais SpaceRing"
+        "details": "Réglages du relais SpaceRing",
+        "accountAutoApprove": "Les appareils connectés au même compte SpaceRing n'ont pas besoin de confirmation",
+        "accountAutoApproveHint": "Ils se connectent sans demande préalable ici. Si quelqu'un prend le contrôle de votre compte SpaceRing, il pourra contrôler entièrement cet ordinateur."
       },
       "region": {
         "label": "Région",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "Déjà un de vos appareils",
       "addsLanAsk": "{device} veut ajouter l'accès LAN",
       "addsRelayAsk": "{device} veut ajouter l'accès par relais",
-      "addsHint": "Il peut déjà joindre cet ordinateur d'une façon. Autorisez-le à utiliser aussi celle-ci ; retirer l'appareil plus tard retire les deux."
+      "addsHint": "Il peut déjà joindre cet ordinateur d'une façon. Autorisez-le à utiliser aussi celle-ci ; retirer l'appareil plus tard retire les deux.",
+      "accountAsk": "{device}, sur votre compte SpaceRing, souhaite se connecter à cet ordinateur",
+      "accountHint": "N'autorisez que si vous venez de choisir cet ordinateur sur cet appareil."
     },
     "srnSignOut": {
       "title": "Se déconnecter de SpaceRing ?",

@@ -4822,7 +4822,9 @@
         "limits": "最大 {hosts} 台のコンピューター、各 {devices} 台までのデバイス",
         "account": "アカウント",
         "manageAccount": "システム設定で管理",
-        "details": "SpaceRing リレーの設定"
+        "details": "SpaceRing リレーの設定",
+        "accountAutoApprove": "同じ SpaceRing アカウントにサインインしているデバイスは確認不要",
+        "accountAutoApproveHint": "ここで確認せずに接続されます。SpaceRing アカウントが乗っ取られると、このコンピューターを完全に操作されるおそれがあります。"
       },
       "region": {
         "label": "リージョン",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "登録済みのデバイス",
       "addsLanAsk": "{device} が LAN アクセスの追加を求めています",
       "addsRelayAsk": "{device} がリレーアクセスの追加を求めています",
-      "addsHint": "すでに一つの方法でこのコンピューターに接続できます。許可するとこの方法も使えます。あとでデバイスを削除すると両方とも削除されます。"
+      "addsHint": "すでに一つの方法でこのコンピューターに接続できます。許可するとこの方法も使えます。あとでデバイスを削除すると両方とも削除されます。",
+      "accountAsk": "SpaceRing アカウントの {device} がこのコンピューターへの接続を求めています",
+      "accountHint": "そのデバイスでたった今このコンピューターを選んだ場合のみ許可してください。"
     },
     "srnSignOut": {
       "title": "SpaceRing からサインアウトしますか？",

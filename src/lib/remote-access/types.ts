@@ -208,8 +208,12 @@ export interface RelayApprovalRequest {
   userAgent: string
   relayId: string
   relayName: string
-  /** Six-digit comparison code, shown on both sides. */
-  sas: string
+  /** How the device asks: `pair` scanned this computer's QR code;
+   *  `account` is signed in to this computer's SpaceRing account and chose
+   *  it from the account's computers (nothing to compare). */
+  source: "pair" | "account"
+  /** Six-digit comparison code, shown on both sides. Only for `pair`. */
+  sas?: string
   /** Unix ms. */
   expiresAt: number
   /** No online relay has room for another device: approving is impossible

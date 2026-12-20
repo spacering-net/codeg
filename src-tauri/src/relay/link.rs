@@ -205,6 +205,11 @@ pub enum LinkEvent {
         kind: ConnKind,
         /// The device tag, for `resume`.
         tag: Option<String>,
+        /// SpaceRing links: the account the relay login is for (the `sub`
+        /// of the token of the login, or of its latest accepted
+        /// `auth.refresh`), which an account pairing's ticket must name.
+        /// `None` on self-hosted relays.
+        account: Option<String>,
     },
     /// The Device side of `conn_id` closed.
     ConnGone {

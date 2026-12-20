@@ -31,6 +31,25 @@ pub struct RelayRegisterRequest {
     pub sig: String,
 }
 
+/// `POST /api/client/v1/relay/token`'s body. `noise_pk` and `noise_sig` are
+/// this host's Noise static key and its binding to the host's Ed25519
+/// identity (the `noiseSig` of protocol §9.2, over
+/// `"codeg-relay/noise\n" || noise_pk`): SpaceRing checks the signature
+/// against the registered `host_pk` and lists both to the account's mobile
+/// apps, which pair with this host through the relay from that list.
+/// `region` is the selected relay region's id, left out when none is
+/// selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelayTokenRequest {
+    pub host_id: String,
+    /// The host's X25519 public key, base64url without padding.
+    pub noise_pk: String,
+    /// Base64url without padding.
+    pub noise_sig: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
 /// What a registration did on SpaceRing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

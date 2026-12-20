@@ -4822,7 +4822,9 @@
         "limits": "最多 {hosts} 台電腦，每台最多 {devices} 個裝置",
         "account": "帳號",
         "manageAccount": "在系統設定中管理",
-        "details": "SpaceRing 中繼設定"
+        "details": "SpaceRing 中繼設定",
+        "accountAutoApprove": "登入同一 SpaceRing 帳號的裝置不需確認",
+        "accountAutoApproveHint": "這些裝置連線時不再於此詢問。一旦你的 SpaceRing 帳號遭他人盜用，對方即可完全控制這台電腦。"
       },
       "region": {
         "label": "地區",
@@ -5121,7 +5123,9 @@
       "addsKnownDevice": "已是你的裝置",
       "addsLanAsk": "{device} 想要新增區域網路存取",
       "addsRelayAsk": "{device} 想要新增中繼存取",
-      "addsHint": "它已經能透過一種方式存取這台電腦。允許後它也能用這種方式；之後移除該裝置會同時移除兩種方式。"
+      "addsHint": "它已經能透過一種方式存取這台電腦。允許後它也能用這種方式；之後移除該裝置會同時移除兩種方式。",
+      "accountAsk": "你的 SpaceRing 帳號上的 {device} 要求連線到這台電腦",
+      "accountHint": "只有在你剛用該裝置選擇這台電腦時才允許。"
     },
     "srnSignOut": {
       "title": "要登出 SpaceRing 嗎？",

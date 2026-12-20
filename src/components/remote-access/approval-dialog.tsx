@@ -6,6 +6,10 @@
  * the encrypted handshake; matching them is what tells the person the device
  * on the other end is theirs and not someone in between.
  *
+ * A device signed in to this computer's SpaceRing account that chose this
+ * computer from the account's list has nothing to compare either: SpaceRing
+ * vouched for it. The person is told it comes from their account.
+ *
  * Also the question for a device that scanned the direct-access QR code: it
  * presented the one-time code from it, so there is nothing to compare; the
  * person is told its name and the address it came from instead.
@@ -199,25 +203,42 @@ export function ApprovalPane({ request }: { request: PendingApproval }) {
       </DevicePane>
     )
   }
+  const deviceCard = (
+    <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+      <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
+        <Smartphone className="size-6" />
+      </span>
+      <span
+        className="max-w-full truncate text-[13px] font-semibold"
+        title={request.userAgent || undefined}
+      >
+        {request.deviceName}
+      </span>
+      <span className="max-w-full truncate text-[11px] text-muted-foreground">
+        {t("via", { relay: request.relayName })}
+      </span>
+    </div>
+  )
+  if (request.source === "account" || !request.sas) {
+    return (
+      <DevicePane
+        className="items-center justify-center gap-2.5 text-center"
+        left={deviceCard}
+      >
+        <p
+          data-testid="relay-approval-account"
+          className="text-[15px] font-semibold break-words"
+        >
+          {t("accountAsk", { device: request.deviceName })}
+        </p>
+        <p className="text-xs text-muted-foreground">{t("accountHint")}</p>
+      </DevicePane>
+    )
+  }
   return (
     <DevicePane
       className="items-center justify-center gap-2.5 text-center"
-      left={
-        <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
-          <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
-            <Smartphone className="size-6" />
-          </span>
-          <span
-            className="max-w-full truncate text-[13px] font-semibold"
-            title={request.userAgent || undefined}
-          >
-            {request.deviceName}
-          </span>
-          <span className="max-w-full truncate text-[11px] text-muted-foreground">
-            {t("via", { relay: request.relayName })}
-          </span>
-        </div>
-      }
+      left={deviceCard}
     >
       <p className="text-[13px] font-medium">{t("checkCode")}</p>
       <span
