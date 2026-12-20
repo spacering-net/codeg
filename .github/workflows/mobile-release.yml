@@ -132,6 +132,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default also asks for `tools`, which current SDK
+          # repositories no longer carry (sdkmanager fails on it). The
+          # runner's preinstalled NDK and platforms are used as they are.
+          packages: platform-tools
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

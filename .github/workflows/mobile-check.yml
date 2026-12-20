@@ -66,6 +66,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default also asks for `tools`, which current SDK
+          # repositories no longer carry (sdkmanager fails on it). The
+          # runner's preinstalled NDK and platforms are used as they are.
+          packages: platform-tools
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -139,6 +144,11 @@ jobs:
 
       - name: cargo clippy (iOS)
         working-directory: src-tauri
+        env:
+          # The plugins' Swift packages are compiled for this version (as
+          # `tauri ios build` does from tauri.conf.json); unset, the build
+          # assumes iOS 13 and rejects the newer APIs the plugins use.
+          IPHONEOS_DEPLOYMENT_TARGET: "17.4"
         run: cargo clippy --locked -p codeg-mobile -p tauri-plugin-codeg-native -p tauri-plugin-codeg-secrets --target aarch64-apple-ios -- -D warnings
 
       - name: App unit tests and clippy (host)
