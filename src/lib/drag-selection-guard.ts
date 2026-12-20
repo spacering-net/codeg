@@ -23,13 +23,15 @@ export function acquireDragSelectionGuard(): void {
   if (holders === 1) document.body.classList.add("select-none")
 }
 
-export function releaseDragSelectionGuard(): void {
+export function releaseDragSelectionGuard({
+  preserveSelection = false,
+} = {}): void {
   if (typeof document === "undefined") return
   if (holders === 0) return
   holders -= 1
   if (holders > 0) return
   document.body.classList.remove("select-none")
-  window.getSelection()?.removeAllRanges()
+  if (!preserveSelection) window.getSelection()?.removeAllRanges()
 }
 
 /** Test seam: drop every outstanding hold and the body class with it. */

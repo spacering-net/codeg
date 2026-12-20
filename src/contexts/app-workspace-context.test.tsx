@@ -1,5 +1,6 @@
 import { act, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { beginSessionDrag, resetSessionDragForTests } from "@/lib/session-drag"
 import { AppWorkspaceProvider } from "@/contexts/app-workspace-context"
 import {
   resetAppWorkspaceStore,
@@ -283,6 +284,41 @@ describe("AppWorkspaceProvider conversation://changed sync", () => {
     emit({ kind: "deleted", id: 999 })
     expect(screen.getByTestId("ids")).toHaveTextContent("2")
     expect(screen.getByTestId("count")).toHaveTextContent("1")
+  })
+
+  it("cancels the drag when a child deletion arrives before the sidebar commits", async () => {
+    await mountProvider()
+    const source = document.body.appendChild(document.createElement("span"))
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(source)
+    try {
+      beginSessionDrag({
+        conversation: makeSummary({ id: 5, parent_id: 1 }),
+        press: {
+          button: 0,
+          pointerId: 1,
+          clientX: 10,
+          clientY: 10,
+          currentTarget: source,
+        },
+        label: "Subsession",
+      })
+      const move = new MouseEvent("pointermove", {
+        clientX: 50,
+        clientY: 50,
+        buttons: 1,
+      })
+      Object.defineProperty(move, "pointerId", { value: 1 })
+      window.dispatchEvent(move)
+      expect(document.body).toHaveClass("select-none")
+
+      emit({ kind: "deleted", id: 5 })
+      expect(source.isConnected).toBe(true)
+      expect(document.body).not.toHaveClass("select-none")
+    } finally {
+      resetSessionDragForTests()
+      hit.mockRestore()
+      source.remove()
+    }
   })
 
   it("does not resurrect a row when a stale upsert lands after a delete", async () => {
