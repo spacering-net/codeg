@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "Die Datei konnte nicht gespeichert werden: {message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "Sitzungen",

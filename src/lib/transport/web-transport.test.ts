@@ -13,6 +13,22 @@ const pendingExchange = vi.hoisted(() => ({
   current: null as Promise<void> | null,
 }))
 
+// The mobile app's event stream: the handler the transport subscribed.
+const nativeEvents = vi.hoisted(() => ({
+  handler: null as ((event: "resumed" | "tunnel-ready") => void) | null,
+}))
+
+vi.mock("../native-shell", () => ({
+  subscribeNativeEvents: (
+    handler: (event: "resumed" | "tunnel-ready") => void
+  ) => {
+    nativeEvents.handler = handler
+    return () => {
+      nativeEvents.handler = null
+    }
+  },
+}))
+
 vi.mock("./web-auth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./web-auth")>()),
   pendingDeviceTokenExchange: () => pendingExchange.current,
@@ -356,6 +372,56 @@ describe("WebTransport connection state machine", () => {
     const callsSoFar = fetchMock.mock.calls.length
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetchMock.mock.calls.length).toBe(callsSoFar)
+  })
+})
+
+describe("WebTransport inside the mobile app", () => {
+  beforeEach(() => {
+    ;(window as unknown as Record<string, unknown>).__CODEG_MOBILE__ = {
+      shell: 1,
+      platform: "ios",
+      version: "2.0.0",
+    }
+  })
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__CODEG_MOBILE__
+    nativeEvents.handler = null
+  })
+
+  it("reconnects at once when the app is back, rather than after its backoff", async () => {
+    const { t, ws } = connectReady()
+    expect(nativeEvents.handler).not.toBeNull()
+    // An open socket stays.
+    nativeEvents.handler?.("resumed")
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    ws.drop()
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    fetchMock.mockResolvedValue(ok200())
+    nativeEvents.handler?.("tunnel-ready")
+    // The health probe goes out now, not on the backoff timer.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const ws2 = lastWs()
+    expect(ws2).not.toBe(ws)
+    ws2.open()
+    ws2.ready()
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    t.destroy()
+    expect(nativeEvents.handler).toBeNull()
+  })
+
+  it("leaves a session-expired dialog alone", async () => {
+    const { t, ws } = connectReady()
+    fetchMock.mockResolvedValue(resp401())
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(t.getConnectionSnapshot()).toBe("unauthorized")
+    const calls = fetchMock.mock.calls.length
+    nativeEvents.handler?.("resumed")
+    expect(fetchMock.mock.calls.length).toBe(calls)
+    expect(t.getConnectionSnapshot()).toBe("unauthorized")
+    t.destroy()
   })
 })
 

@@ -236,7 +236,7 @@ function MobileShellLayout() {
   const tasksWide = !compact && shownTab === "tasks"
 
   return (
-    <div className="fixed inset-0 flex flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground">
+    <div className="fixed inset-0 flex flex-col overflow-hidden bg-background pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] text-foreground">
       <div className="relative flex min-h-0 flex-1">
         {layout === "wide" ? (
           <MobileTabRail
@@ -295,7 +295,7 @@ function MobileShellLayout() {
             {hostMounted ? (
               <Layer
                 shown={onConversation}
-                className="pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]"
+                className="pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
               >
                 <MobileConversationHost
                   view={view}
@@ -307,7 +307,7 @@ function MobileShellLayout() {
             {view && !onConversation ? (
               <Layer
                 shown
-                className="pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]"
+                className="pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
               >
                 <MobilePushedScreen view={view} />
               </Layer>

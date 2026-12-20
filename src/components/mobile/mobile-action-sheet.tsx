@@ -81,7 +81,7 @@ export function MobileActionSheet({
     >
       <DrawerContent
         showCloseButton={false}
-        className="max-h-[80vh] p-0 pb-[env(safe-area-inset-bottom)] md:mx-auto md:max-w-lg"
+        className="max-h-[80vh] p-0 pb-[var(--safe-bottom)] md:mx-auto md:max-w-lg"
       >
         <div className="shrink-0 border-b border-border/60 px-4 pt-4 pb-3">
           <DrawerTitle className="truncate text-base font-semibold">

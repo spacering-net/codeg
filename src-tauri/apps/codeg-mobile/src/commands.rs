@@ -544,13 +544,15 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
     navigate(state.app(), &url)
 }
 
-/// Removes a computer: stops its listener, asks it to forget this phone
-/// (best effort, direct access only: it may be off; a relay computer lists
-/// the phone until it is removed there), and deletes what the phone kept.
+/// Removes a computer: asks it to forget this phone (best effort, direct
+/// access only: it may be off; a relay computer lists the phone until it is
+/// removed there), deletes what the phone kept, and clears what its pages
+/// kept in the WebView before its listener stops (the WebView goes through
+/// a page of the listener, and back to the launcher).
 #[tauri::command]
 pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let record = state.host(&id)?;
-    state.proxy().stop(&id);
+    let forget = state.proxy().forget_page(&id);
     state.forget_relay(&id);
     if let Some(route) = &record.direct {
         let token = state.secrets().get(&direct_token_key(&id)).ok().flatten();
@@ -578,6 +580,7 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
             .map_err(CommandError::storage)?;
     }
     state.with_hosts(|hosts| hosts.remove(&id))?;
+    crate::native::clear_page_storage(state.app(), state.proxy(), &id, forget).await;
     Ok(())
 }
 

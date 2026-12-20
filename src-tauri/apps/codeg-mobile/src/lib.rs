@@ -10,10 +10,10 @@
 //! them); they reach the app through `/__codeg_native/` on their own origin.
 
 mod commands;
+mod native;
 mod state;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_opener::OpenerExt;
 
 use state::MobileState;
 
@@ -50,14 +50,33 @@ fn native_marker_script() -> String {
 
 /// Where the WebView may go: the launcher and the computers' listeners.
 /// Anything else is a link out of the app and opens in the system browser.
+///
+/// iOS asks about every frame's navigations, not only the page's, and a
+/// link that opens a new window (`target=_blank`, `window.open`) as one of
+/// them; Android about the page's. So the frames a page makes itself stay
+/// too: empty ones and `srcdoc` (`about:`), and documents it makes
+/// (`data:`, whose origin is opaque, with no IPC and no cookies, and
+/// `blob:` URLs of an origin that stays).
 fn stays_in_app(url: &url::Url, ports: &[u16]) -> bool {
+    if is_launcher(url) {
+        return true;
+    }
     match (url.scheme(), url.host_str()) {
-        ("tauri", Some("localhost")) => true,
-        ("http", Some("tauri.localhost")) => true,
         ("http", Some("127.0.0.1")) => url.port().is_some_and(|port| ports.contains(&port)),
-        ("about", _) => url.as_str() == "about:blank",
+        ("about", _) => matches!(url.as_str(), "about:blank" | "about:srcdoc"),
+        ("data", _) => true,
+        ("blob", _) => url::Url::parse(url.path())
+            .is_ok_and(|inner| inner.scheme() != "blob" && stays_in_app(&inner, ports)),
         _ => false,
     }
+}
+
+/// Whether `url` is the launcher (any of its pages).
+pub(crate) fn is_launcher(url: &url::Url) -> bool {
+    matches!(
+        (url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("http", Some("tauri.localhost"))
+    )
 }
 
 fn create_main_window(app: &tauri::AppHandle, state: MobileState) -> tauri::Result<()> {
@@ -69,13 +88,7 @@ fn create_main_window(app: &tauri::AppHandle, state: MobileState) -> tauri::Resu
                 return true;
             }
             if matches!(url.scheme(), "http" | "https" | "mailto" | "tel") {
-                let opener = opener.clone();
-                let url = url.to_string();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(err) = opener.opener().open_url(&url, None::<&str>) {
-                        log::warn!("could not open {url}: {err}");
-                    }
-                });
+                native::open_outside(&opener, url.as_str());
             }
             false
         });
@@ -95,7 +108,10 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init());
     #[cfg(mobile)]
-    let app = app.plugin(tauri_plugin_barcode_scanner::init());
+    let app = app
+        .plugin(tauri_plugin_barcode_scanner::init())
+        .plugin(tauri_plugin_haptics::init())
+        .plugin(tauri_plugin_codeg_native::init());
     let app = app
         .invoke_handler(tauri::generate_handler![
             commands::launcher_state,
@@ -159,6 +175,9 @@ mod tests {
             "http://tauri.localhost/",
             "http://127.0.0.1:41001/mobile",
             "about:blank",
+            "about:srcdoc",
+            "blob:http://127.0.0.1:41001/0b6c1f9e-4a4e-4c55-9a52-0f1e2d3c4b5a",
+            "data:text/html,<p>hi</p>",
         ];
         for url in inside {
             assert!(stays_in_app(&url.parse().unwrap(), &ports), "{url}");
@@ -170,6 +189,12 @@ mod tests {
             "http://localhost:41001/",
             "tauri://evil/",
             "mailto:a@b.c",
+            "about:config",
+            "blob:http://127.0.0.1:41003/0b6c1f9e",
+            "blob:https://github.com/0b6c1f9e",
+            "blob:blob:http://127.0.0.1:41001/x",
+            "javascript:alert(1)",
+            "file:///etc/hosts",
         ];
         for url in outside {
             assert!(!stays_in_app(&url.parse().unwrap(), &ports), "{url}");

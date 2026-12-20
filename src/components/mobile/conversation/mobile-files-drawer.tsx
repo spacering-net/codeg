@@ -94,7 +94,7 @@ export function MobileFilesDrawer({
         showCloseButton={false}
         className={cn(
           SIDE_PANEL_CONTENT_CLASS,
-          "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+          "pt-[var(--safe-top)] pb-[var(--safe-bottom)]"
         )}
       >
         {open ? (

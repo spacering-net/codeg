@@ -34,7 +34,7 @@ export const MOBILE_TAB_ICON_SIZE: Record<MobileTab, string> = {
 /** How far a tab root's list must keep its last row above the bar's top
  *  edge: the bar floats over the list, which scrolls on under it. */
 export const MOBILE_TAB_BAR_INSET =
-  "calc(3.875rem + max(env(safe-area-inset-bottom), 0.625rem) + 1rem)"
+  "calc(3.875rem + max(var(--safe-bottom), 0.625rem) + 1rem)"
 
 /** The frosted glass both pieces of the bar are made of. */
 const MOBILE_TAB_GLASS =
@@ -73,7 +73,7 @@ export function MobileTabBar({
     <nav
       aria-label={t("tabBar")}
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(env(safe-area-inset-bottom),0.625rem)]",
+        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(var(--safe-bottom),0.625rem)]",
         centered && "mx-auto max-w-[30rem]"
       )}
     >

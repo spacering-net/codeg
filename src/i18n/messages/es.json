@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "No se pudo guardar el archivo: {message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "Sesiones",

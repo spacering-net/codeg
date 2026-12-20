@@ -15065,6 +15065,9 @@
       }
     }
   },
+  "NativeShell": {
+    "saveFailed": "Impossible d’enregistrer le fichier : {message}"
+  },
   "Mobile": {
     "tabs": {
       "conversations": "Sessions",

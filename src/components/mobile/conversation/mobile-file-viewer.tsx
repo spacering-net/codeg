@@ -54,7 +54,7 @@ export function MobileFileViewer({ open }: { open: boolean }) {
   const { activeFileTab } = useWorkspaceFileTabs()
   if (!open) return null
   return (
-    <section className="absolute inset-0 z-10 flex flex-col bg-background pb-[max(env(safe-area-inset-bottom),var(--kb-inset,0px))]">
+    <section className="absolute inset-0 z-10 flex flex-col bg-background pb-[max(var(--safe-bottom),var(--kb-inset,0px))]">
       <MobileTopBar
         title={activeFileTab?.title ?? ""}
         // Through history, so the entry above goes with the pane.

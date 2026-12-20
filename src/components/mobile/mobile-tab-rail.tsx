@@ -33,7 +33,7 @@ export function MobileTabRail({
   return (
     <nav
       aria-label={t("tabBar")}
-      className="flex w-20 shrink-0 flex-col items-center gap-3 border-e border-border/60 bg-muted/30 pt-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]"
+      className="flex w-20 shrink-0 flex-col items-center gap-3 border-e border-border/60 bg-muted/30 pt-3 pb-[max(var(--safe-bottom),0.75rem)]"
     >
       <button
         type="button"

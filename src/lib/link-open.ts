@@ -3,6 +3,7 @@
 
 import { getActiveRemoteConnectionId, isDesktop } from "@/lib/transport"
 import { openUrl } from "@/lib/platform"
+import { openExternalNatively } from "@/lib/native-shell"
 
 /**
  * True when `window.open` actually opens something — i.e. a real browser.
@@ -39,6 +40,8 @@ export function isWebOpenerEnvironment(): boolean {
  * the current page.
  */
 export function dispatchOsHandlerUrl(url: string): void {
+  // The Codeg mobile app hands `mailto:` to the phone's mail app itself.
+  if (openExternalNatively(url)) return
   const anchor = document.createElement("a")
   anchor.href = url
   anchor.rel = "noreferrer noopener"
@@ -55,6 +58,9 @@ export function dispatchOsHandlerUrl(url: string): void {
  * click's own call stack — see `openLinkWithSafety` in link-safety.tsx.
  */
 export function openExternalTab(url: string): void {
+  // Inside the Codeg mobile app: the phone's browser, rather than the
+  // app's one WebView (which would leave the page, or open nothing).
+  if (openExternalNatively(url)) return
   // `noreferrer` (which implies `noopener`) matters for AI-authored links: the
   // opened page gets no `window.opener` handle back into the app and no
   // Referer. It also makes `window.open` return null even on success (HTML

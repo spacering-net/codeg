@@ -1,0 +1,139 @@
+//! The Codeg mobile app's own native pieces, called from the app's Rust
+//! (never from a computer's page, which has no IPC):
+//!
+//! - the system's share sheet and save dialog for a file in the app's cache
+//!   ([`CodegNative::share`], [`CodegNative::save`]);
+//! - the status bar's style for the page's theme ([`CodegNative::set_theme`]);
+//! - what the system's bars cover ([`CodegNative::insets`], Android: its
+//!   WebView gives no `env(safe-area-inset-*)` under edge-to-edge bars);
+//! - Android's back key: back in the computer's page while it can go back,
+//!   then to the launcher; on the launcher, the app goes to the background
+//!   rather than closing. The launcher takes the key itself while it has
+//!   something to go back from (its `back` listener, `addPluginListener`).
+
+#![cfg(mobile)]
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+use tauri::{Manager, Runtime};
+
+pub use tauri::plugin::mobile::PluginInvokeError;
+
+#[cfg(target_os = "android")]
+const PLUGIN_IDENTIFIER: &str = "app.codeg.nativeshell";
+
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_codeg_native);
+
+pub struct CodegNative<R: Runtime>(PluginHandle<R>);
+
+#[derive(Serialize)]
+struct FileArgs<'a> {
+    path: &'a str,
+    name: &'a str,
+    mime: &'a str,
+}
+
+#[derive(Deserialize)]
+struct Done {
+    done: bool,
+}
+
+#[derive(Serialize)]
+struct ThemeArgs {
+    dark: bool,
+}
+
+/// What the system's bars and cutouts cover, in CSS pixels.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct Insets {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+impl<R: Runtime> CodegNative<R> {
+    /// The system's share sheet for the file at `path`. Whether the person
+    /// shared it (Android cannot tell: `true` once the sheet is up).
+    pub async fn share(
+        &self,
+        path: &Path,
+        name: &str,
+        mime: &str,
+    ) -> Result<bool, PluginInvokeError> {
+        self.file_command("share", path, name, mime).await
+    }
+
+    /// The system's dialog for saving the file at `path` where the person
+    /// chooses. `false` when they cancelled.
+    pub async fn save(
+        &self,
+        path: &Path,
+        name: &str,
+        mime: &str,
+    ) -> Result<bool, PluginInvokeError> {
+        self.file_command("save", path, name, mime).await
+    }
+
+    async fn file_command(
+        &self,
+        command: &str,
+        path: &Path,
+        name: &str,
+        mime: &str,
+    ) -> Result<bool, PluginInvokeError> {
+        let path = path.to_string_lossy();
+        let done: Done = self
+            .0
+            .run_mobile_plugin_async(
+                command,
+                FileArgs {
+                    path: &path,
+                    name,
+                    mime,
+                },
+            )
+            .await?;
+        Ok(done.done)
+    }
+
+    /// Light status bar content on a dark page, dark on a light one.
+    pub async fn set_theme(&self, dark: bool) -> Result<(), PluginInvokeError> {
+        // Answers nothing worth reading.
+        let _: serde::de::IgnoredAny = self
+            .0
+            .run_mobile_plugin_async("setTheme", ThemeArgs { dark })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn insets(&self) -> Result<Insets, PluginInvokeError> {
+        self.0.run_mobile_plugin_async("insets", ()).await
+    }
+}
+
+pub trait CodegNativeExt<R: Runtime> {
+    fn codeg_native(&self) -> &CodegNative<R>;
+}
+
+impl<R: Runtime, T: Manager<R>> CodegNativeExt<R> for T {
+    fn codeg_native(&self) -> &CodegNative<R> {
+        self.state::<CodegNative<R>>().inner()
+    }
+}
+
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("codeg-native")
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            let handle = api.register_android_plugin(PLUGIN_IDENTIFIER, "CodegNativePlugin")?;
+            #[cfg(target_os = "ios")]
+            let handle = api.register_ios_plugin(init_plugin_codeg_native)?;
+            app.manage(CodegNative(handle));
+            Ok(())
+        })
+        .build()
+}

@@ -154,7 +154,7 @@ export function ConversationsFilterSheet({
     >
       <DrawerContent
         showCloseButton={false}
-        className="max-h-[85vh] p-0 pb-[env(safe-area-inset-bottom)] md:mx-auto md:max-w-lg"
+        className="max-h-[85vh] p-0 pb-[var(--safe-bottom)] md:mx-auto md:max-w-lg"
       >
         <div className="px-4 pt-4 pb-1">
           <DrawerTitle className="text-base font-semibold">

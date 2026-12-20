@@ -1681,6 +1681,16 @@
    和这条 :root 同一个元素 ⇒ 深色主题、强调色主题自动跟随。要把主题挪到子树上，这两行得跟着挪。
    color-mix 不是新依赖——Tailwind v4 的 `/40` 透明度修饰符本身就是 color-mix。 */
 :root {
+  /* 手机界面（src/components/mobile）的安全区：取系统给的 env(safe-area-inset-*)
+     与 Codeg 移动 App 报的系统栏遮挡（--native-safe-*，lib/native-shell.ts；Android
+     全面屏下 WebView 不一定给 env）中较大者。两者都给时是同一个值，不会叠加。 */
+  --safe-top: max(env(safe-area-inset-top), var(--native-safe-top, 0px));
+  --safe-right: max(env(safe-area-inset-right), var(--native-safe-right, 0px));
+  --safe-bottom: max(
+    env(safe-area-inset-bottom),
+    var(--native-safe-bottom, 0px)
+  );
+  --safe-left: max(env(safe-area-inset-left), var(--native-safe-left, 0px));
   --resize-handle-hover: color-mix(
     in srgb,
     var(--foreground) 40%,

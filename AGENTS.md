@@ -49,8 +49,8 @@ cargo clippy $APP --no-default-features --features codeg/server-bin --lib --bins
 cargo test -p codeg-acp --features codeg-acp/test-utils
 
 # 其余拆出的库与程序包（crates/codeg-{base,protocol,db-schema,history,macros,extension}、apps/*，CI 的 crates 格）
-cargo test --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --features codeg-history/test-utils,codeg-extension/test-utils
-cargo clippy --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --all-targets --features codeg-history/test-utils,codeg-extension/test-utils -- -D warnings
+cargo test --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --features codeg-history/test-utils,codeg-extension/test-utils
+cargo clippy --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --all-targets --features codeg-history/test-utils,codeg-extension/test-utils -- -D warnings
 cargo check -p codeg-mcp                       # 单个包：codeg-mcp / codeg-cli / codeg-computer-helper / codeg-history / codeg-extension …
 cargo clippy -p codeg-mcp --all-targets -- -D warnings
 bash scripts/check-crate-boundaries.sh         # 依赖方向（见下文）与服务器构建不含 tauri

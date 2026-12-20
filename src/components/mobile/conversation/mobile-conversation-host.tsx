@@ -30,6 +30,7 @@ import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
 import { MobileConversationTopBar } from "./mobile-conversation-top-bar"
 import { MobileFilesColumn } from "./mobile-files-drawer"
+import { useConversationHaptics } from "./use-conversation-haptics"
 
 /** How many conversations stay open (connected, scrolled where they were)
  *  behind the one on screen. */
@@ -399,6 +400,7 @@ export function MobileConversationHost({
   const firstLeaf = leafIds(groupLayout)[0] ?? ""
   const shownTab = shownTabOf(target, targetKey, tabs, visitDraft)
   const onConversation = shown && !covered
+  useConversationHaptics(shown ? (shownTab?.id ?? null) : null)
   // Room to pin "files & changes" beside the conversation: the screen's own
   // width (a list beside it, put away or not), never on a phone.
   const compact = useMobileLayout() === "compact"
