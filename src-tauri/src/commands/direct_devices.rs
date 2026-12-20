@@ -858,13 +858,20 @@ mod tests {
                 pair_request(&code),
             );
             tokio::pin!(waiting);
-            // Runs until it waits for the answer.
-            for _ in 0..100 {
+            // Runs until it waits for the answer. The database work before
+            // that runs on other threads, so wait by time, not by a count of
+            // yields (a slow CI runner needs more of them).
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
                 assert!(futures::poll!(waiting.as_mut()).is_pending());
                 if !pairing.list_approvals().is_empty() {
                     break;
                 }
-                tokio::task::yield_now().await;
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the pairing never asked for approval"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
             let listed = pairing.list_approvals();
             assert_eq!(listed.len(), 1);
