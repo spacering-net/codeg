@@ -41,7 +41,7 @@ export function TaskTimeFilter({
         aria-label={`${t("timeFilter")}: ${t(TIME_LABEL_KEYS[value])}`}
         title={t("timeFilter")}
         className={cn(
-          "h-8 w-auto min-w-0 shrink-0 gap-1.5 rounded-full border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none ws-msg-chip hover:bg-muted",
+          "h-8 w-auto min-w-0 shrink-0 gap-1.5 rounded-4xl border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none ws-msg-chip hover:bg-muted",
           compact && "h-7 gap-1 px-2 text-xs data-[size=sm]:h-7"
         )}
       >

@@ -334,17 +334,13 @@ describe("MessageRow", () => {
       container.querySelectorAll<HTMLElement>("[data-pa-card-message]")
     )
     expect(held.className.split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        "rounded-[1.375rem]",
-        "rounded-tl-[0.375rem]",
-        "rounded-bl-[0.375rem]",
-      ])
+      expect.arrayContaining(["rounded-3xl", "rounded-tl-sm", "rounded-bl-sm"])
     )
     expect(held.className.split(/\s+/)).not.toContain("rounded-xl")
-    expect(closing.className).toContain("rounded-tl-[0.375rem]")
-    expect(closing.className).not.toContain("rounded-bl-[0.375rem]")
+    expect(closing.className).toContain("rounded-tl-sm")
+    expect(closing.className).not.toContain("rounded-bl-sm")
     // A card on a card keeps its own.
-    expect(inside.className).not.toContain("rounded-[1.375rem]")
+    expect(inside.className).not.toContain("rounded-3xl")
   })
 
   it("puts a mark beside the bubble's foot, toward the middle of the list", () => {
@@ -779,7 +775,7 @@ describe("the bubbles", () => {
     expect(pieces[2].textContent).toBe("Done:")
     // Only the last piece closes the run round: the bubbles before a card
     // hold together with it.
-    expect(pieces[0].className).toContain("rounded-es-[0.375rem]")
+    expect(pieces[0].className).toContain("rounded-es-sm")
   })
 
   it("draws a reply that is one card as the card, no bubble round it", () => {
@@ -1420,17 +1416,13 @@ describe("the bubbles", () => {
 
   it("holds a side's run together at its corners, and closes it round", () => {
     expect(bubbleCorners("start", false)).toBe(
-      "rounded-[1.375rem] rounded-ss-[0.375rem] rounded-es-[0.375rem]"
+      "rounded-3xl rounded-ss-sm rounded-es-sm"
     )
-    expect(bubbleCorners("start", true)).toBe(
-      "rounded-[1.375rem] rounded-ss-[0.375rem]"
-    )
+    expect(bubbleCorners("start", true)).toBe("rounded-3xl rounded-ss-sm")
     expect(bubbleCorners("end", false)).toBe(
-      "rounded-[1.375rem] rounded-se-[0.375rem] rounded-ee-[0.375rem]"
+      "rounded-3xl rounded-se-sm rounded-ee-sm"
     )
-    expect(bubbleCorners("end", true)).toBe(
-      "rounded-[1.375rem] rounded-se-[0.375rem]"
-    )
+    expect(bubbleCorners("end", true)).toBe("rounded-3xl rounded-se-sm")
     // Each kind of bubble draws them: two of the owner's, then a reply and
     // the news after it on the other side.
     const items = buildMessageItems([

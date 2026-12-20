@@ -126,7 +126,7 @@ export function StateChip({
   return (
     <span
       className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-[0.6875rem] font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center gap-1 rounded-4xl px-2 text-[0.6875rem] font-medium whitespace-nowrap",
         dispatchTone(state),
         className
       )}

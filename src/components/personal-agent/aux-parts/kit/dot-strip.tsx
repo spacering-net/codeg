@@ -44,7 +44,7 @@ export function DotStrip({
           title={d.title}
           data-pa-dot={d.failed ? "failed" : d.count > 0 ? "some" : "none"}
           className={cn(
-            "h-4 min-w-0 flex-1 rounded-[0.25rem]",
+            "h-4 min-w-0 flex-1 rounded",
             // A failure first: a day can see one with nothing handed out
             // (work from the day before failing).
             d.failed

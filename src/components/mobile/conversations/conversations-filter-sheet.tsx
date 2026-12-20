@@ -180,7 +180,7 @@ export function ConversationsFilterSheet({
                       aria-pressed={on}
                       onClick={() => toggleTag(tag.id)}
                       className={cn(
-                        "h-8 max-w-full truncate rounded-full border px-3 text-[0.84375rem]",
+                        "h-8 max-w-full truncate rounded-4xl border px-3 text-[0.84375rem]",
                         on
                           ? "border-foreground bg-foreground text-background"
                           : "border-border text-muted-foreground"

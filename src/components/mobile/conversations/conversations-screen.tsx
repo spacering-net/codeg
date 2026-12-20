@@ -74,7 +74,7 @@ const GUTTER = MOBILE_GUTTER
 
 /** A round button under "Recent". */
 const MORE_BUTTON =
-  "inline-flex h-8 items-center gap-1.5 rounded-full bg-muted px-3.5 text-[0.8125rem] font-medium text-muted-foreground active:bg-muted/70"
+  "inline-flex h-8 items-center gap-1.5 rounded-4xl bg-muted px-3.5 text-[0.8125rem] font-medium text-muted-foreground active:bg-muted/70"
 
 /** A section's heading: its name over its rows, on the gutter, on a 1.25rem
  *  line its marks sit centred on (the pin, the chevron). Each holds to the

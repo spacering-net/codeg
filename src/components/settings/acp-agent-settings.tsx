@@ -9266,7 +9266,7 @@ export function AcpAgentSettings() {
                       }
                       disabled={selectedIsSaving || selectedGrokSaving}
                       className={cn(
-                        "relative inline-flex h-5 w-9 items-center rounded-full transition-colors",
+                        "relative inline-flex h-5 w-9 items-center rounded-4xl transition-colors",
                         selectedDraft.enabled
                           ? "bg-primary"
                           : "bg-muted-foreground/30",
@@ -9301,7 +9301,7 @@ export function AcpAgentSettings() {
                     >
                       <span
                         className={cn(
-                          "inline-block h-4 w-4 rounded-full bg-background shadow-sm transition-transform",
+                          "inline-block h-4 w-4 rounded-4xl bg-background shadow-sm transition-transform",
                           selectedDraft.enabled
                             ? "translate-x-4 rtl:-translate-x-4"
                             : "translate-x-0.5 rtl:-translate-x-0.5"
@@ -12986,7 +12986,7 @@ base_url = "https://api.openai.com/v1"`}
                                   }
                                   aria-pressed={active}
                                   className={cn(
-                                    "rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors",
+                                    "rounded-4xl border px-2 py-0.5 font-mono text-2xs transition-colors",
                                     active
                                       ? "border-primary/40 bg-primary/10 text-foreground"
                                       : "border-border text-muted-foreground hover:bg-muted"

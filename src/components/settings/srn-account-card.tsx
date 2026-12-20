@@ -263,7 +263,7 @@ function ManageOnComputer() {
       className={cn(CARD, "flex items-start gap-3 p-4")}
       data-testid="srn-account-card"
     >
-      <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-muted text-muted-foreground">
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
         <Laptop className="size-[18px]" aria-hidden="true" />
       </span>
       <div className="min-w-0 space-y-0.5">

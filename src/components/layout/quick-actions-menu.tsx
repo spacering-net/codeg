@@ -88,7 +88,7 @@ import { WorkspaceFolderDialog } from "./workspace-folder-dialog"
 /** A count at a row's end: the sidebar's chip, in the tint of what it
  *  counts. */
 const COUNT_CLASS =
-  "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[0.625rem] leading-none font-medium"
+  "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl px-1 font-mono text-[0.625rem] leading-none font-medium"
 
 export function useQuickActions() {
   const tRemote = useTranslations("RemoteWorkspace")

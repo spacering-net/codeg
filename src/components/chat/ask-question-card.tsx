@@ -558,7 +558,7 @@ export function AskQuestionCard({
                         {done ? (
                           <Check className="size-3.5 shrink-0 text-primary" />
                         ) : (
-                          <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-current text-3xs leading-none">
+                          <span className="flex size-4 shrink-0 items-center justify-center rounded-4xl border border-current text-3xs leading-none">
                             {i + 1}
                           </span>
                         )}

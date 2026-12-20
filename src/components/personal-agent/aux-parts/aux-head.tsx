@@ -258,7 +258,7 @@ export function HeadName({
           "w-full min-w-0 border border-input bg-background text-center font-semibold outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50",
           hero
             ? "h-11 max-w-xs rounded-xl px-3 text-2xl leading-9 tracking-tight"
-            : "h-8 max-w-60 rounded-full px-3 text-base leading-6"
+            : "h-8 max-w-60 rounded-4xl px-3 text-base leading-6"
         )}
       />
     )
@@ -292,7 +292,7 @@ export function HeadName({
           "max-w-full min-w-0 truncate font-semibold transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50",
           hero
             ? "h-11 rounded-xl px-3 text-2xl leading-9 tracking-tight hover:bg-muted/70"
-            : "h-8 rounded-full px-3 text-base leading-6"
+            : "h-8 rounded-4xl px-3 text-base leading-6"
         )}
       >
         {shown}

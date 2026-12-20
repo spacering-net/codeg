@@ -118,7 +118,7 @@ import {
 // row is a `group`); font-mono renders the shortcut glyphs cleanly.
 const SHORTCUT_BADGE_CLASS = cn(
   "ml-auto inline-flex h-[0.9375rem] shrink-0 items-center justify-center",
-  "rounded-[0.3125rem] bg-primary/10 px-[0.25rem]",
+  "rounded-[calc(var(--radius)*0.5)] bg-primary/10 px-[0.25rem]",
   "font-mono text-[0.625rem] font-medium leading-none text-primary",
   "opacity-0 transition-opacity duration-150",
   "group-hover:opacity-100 group-focus-visible:opacity-100"
@@ -177,7 +177,7 @@ function SidebarNavButton({
       title={label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group flex h-8 w-full items-center gap-[0.4375rem] rounded-full pl-[0.4375rem] pr-1.5",
+        "group flex h-8 w-full items-center gap-[0.4375rem] rounded-4xl pl-[0.4375rem] pr-1.5",
         "text-[0.875rem] text-sidebar-foreground outline-none",
         "transition-colors duration-150 hover:bg-sidebar-accent",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
@@ -609,7 +609,7 @@ export function Sidebar() {
         data-island={isMobile ? undefined : ""}
       >
         {/* Fixed actions above the scrollable list. `shrink-0` keeps them pinned —
-          they never scroll with the conversation list. Rows are `rounded-full`
+          they never scroll with the conversation list. Rows are `rounded-4xl`
           like the conversation pills, and the icon/text geometry matches the
           folder header: a 0.875rem icon + 0.875rem label at a 0.4375rem gap, with
           the row's pl-[0.4375rem] (atop the container's px-1.5) placing the icon
@@ -651,7 +651,7 @@ export function Sidebar() {
               }}
               trailing={
                 unseenFailures > 0 ? (
-                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-destructive/15 px-1 font-mono text-[0.625rem] font-medium leading-none text-destructive">
+                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl bg-destructive/15 px-1 font-mono text-[0.625rem] font-medium leading-none text-destructive">
                     {unseenFailures}
                   </span>
                 ) : null
@@ -671,7 +671,7 @@ export function Sidebar() {
                 attentionCount > 0 ? (
                   // Attention (not failure): tasks waiting on the user — primary
                   // tint like the shortcut chips, not destructive.
-                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-primary/10 px-1 font-mono text-[0.625rem] font-medium leading-none text-primary">
+                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl bg-primary/10 px-1 font-mono text-[0.625rem] font-medium leading-none text-primary">
                     {attentionCount}
                   </span>
                 ) : null

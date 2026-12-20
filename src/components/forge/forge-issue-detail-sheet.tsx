@@ -483,7 +483,7 @@ function CommentThread({
           variant="ghost"
           disabled={loading}
           onClick={() => void load(nextPage)}
-          className="h-7 self-center rounded-full px-3 text-[0.6875rem] font-medium text-muted-foreground"
+          className="h-7 self-center rounded-4xl px-3 text-[0.6875rem] font-medium text-muted-foreground"
         >
           {loading ? t("commentsLoading") : t("commentsMore")}
         </Button>
@@ -1491,7 +1491,7 @@ function CheckRow({ check }: { check: ForgeCheck }) {
       {/* A red job the pipeline is allowed to fail on is a different fact from
           one that blocks the change; without this they read as the same red. */}
       {check.allow_failure ? (
-        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
+        <span className="shrink-0 rounded-4xl bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground">
           {t("checkAllowFailure")}
         </span>
       ) : null}
@@ -1653,7 +1653,7 @@ function ChangedFiles({
           variant="ghost"
           disabled={loading}
           onClick={() => void load(nextPage)}
-          className="h-7 self-center rounded-full px-3 text-[0.6875rem] font-medium text-muted-foreground"
+          className="h-7 self-center rounded-4xl px-3 text-[0.6875rem] font-medium text-muted-foreground"
         >
           {loading ? t("commentsLoading") : t("filesMore")}
         </Button>
@@ -1855,7 +1855,7 @@ function TabPane({
 function CountBadge({ value }: { value: number | null }) {
   if (value == null) return null
   return (
-    <span className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums">
+    <span className="rounded-4xl bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums">
       {value}
     </span>
   )

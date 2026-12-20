@@ -58,7 +58,7 @@ const CRUMB_CLASS =
  *  are made to fill it. */
 const ACTIONS_CLASS = cn(
   "flex min-w-0 flex-col gap-2 p-3.5",
-  "[&>[data-slot=button]]:h-9 [&>[data-slot=button]]:w-full [&>[data-slot=button]]:rounded-full [&>[data-slot=button]]:text-sm"
+  "[&>[data-slot=button]]:h-9 [&>[data-slot=button]]:w-full [&>[data-slot=button]]:rounded-4xl [&>[data-slot=button]]:text-sm"
 )
 
 /** How many rows the facts card will have, from what the list knew: the
@@ -359,7 +359,7 @@ export function DiscoverDetail({
                         <Skeleton
                           key={index}
                           data-testid="discover-action-loading"
-                          className="h-9 w-full rounded-full"
+                          className="h-9 w-full rounded-4xl"
                         />
                       ))
                     ) : null}

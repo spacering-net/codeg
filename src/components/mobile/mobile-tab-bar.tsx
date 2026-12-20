@@ -79,7 +79,7 @@ export function MobileTabBar({
     >
       <ul
         className={cn(
-          "grid h-[3.875rem] min-w-0 flex-1 grid-cols-4 rounded-full p-1",
+          "grid h-[3.875rem] min-w-0 flex-1 grid-cols-4 rounded-[calc(var(--radius)*3.1)] p-1",
           MOBILE_TAB_GLASS
         )}
       >
@@ -94,7 +94,7 @@ export function MobileTabBar({
                 aria-current={selected ? "page" : undefined}
                 title={iconsOnly ? t(`tabs.${tab}`) : undefined}
                 className={cn(
-                  "flex h-full w-full flex-col items-center justify-center gap-px rounded-full text-[0.65625rem] transition-transform active:scale-[0.96]",
+                  "flex h-full w-full flex-col items-center justify-center gap-px rounded-[calc(var(--radius)*2.7)] text-[0.65625rem] transition-transform active:scale-[0.96]",
                   selected
                     ? "bg-foreground/[0.08] font-semibold text-foreground"
                     : "font-medium text-muted-foreground"
@@ -119,7 +119,7 @@ export function MobileTabBar({
         onClick={onNew}
         aria-label={t("newConversation")}
         className={cn(
-          "flex size-[3.875rem] shrink-0 items-center justify-center rounded-full text-foreground transition-transform active:scale-[0.96]",
+          "flex size-[3.875rem] shrink-0 items-center justify-center rounded-[calc(var(--radius)*3.1)] text-foreground transition-transform active:scale-[0.96]",
           MOBILE_TAB_GLASS
         )}
       >
@@ -144,7 +144,7 @@ export function MobileTabBadge({
     )
   }
   return (
-    <span className="absolute -end-2.5 -top-1 min-w-4 rounded-full bg-destructive px-1 text-center text-[0.625rem] leading-4 font-semibold text-white ring-2 ring-background">
+    <span className="absolute -end-2.5 -top-1 min-w-4 rounded-4xl bg-destructive px-1 text-center text-[0.625rem] leading-4 font-semibold text-white ring-2 ring-background">
       {value > 99 ? "99+" : value}
     </span>
   )

@@ -627,7 +627,7 @@ function EditDefinitionButton({
       disabled={!editable}
       aria-describedby={describedBy}
       onClick={() => openEditEditor(slots, server.key, group.fingerprint)}
-      className="h-7 rounded-full text-foreground max-md:h-10"
+      className="h-7 rounded-4xl text-foreground max-md:h-10"
     >
       <PencilLine aria-hidden="true" />
       {server.groups.length > 1
@@ -859,7 +859,7 @@ function SourceEditMenu({
     disabled: !groupEditable(group, changeable),
     onSelect: () => openEditEditor(slots, server.key, group.fingerprint),
   }))
-  const buttonClass = "rounded-full max-md:h-10"
+  const buttonClass = "rounded-4xl max-md:h-10"
   if (edits.length + (manage ? 1 : 0) === 0) return null
   if (edits.length === 0 && manage) {
     return (
@@ -1067,7 +1067,7 @@ function HarnessPart({
                 variant="ghost"
                 size="sm"
                 onClick={onView}
-                className="rounded-full max-md:h-10"
+                className="rounded-4xl max-md:h-10"
               >
                 <ExternalLink aria-hidden="true" />
                 {t("view")}
@@ -1085,7 +1085,7 @@ function HarnessPart({
                 size="sm"
                 variant={mark.updateAvailable ? "default" : "secondary"}
                 onClick={() => harness.update?.(server.key)}
-                className="rounded-full max-md:h-10"
+                className="rounded-4xl max-md:h-10"
               >
                 <ArrowUpCircle aria-hidden="true" />
                 {t("update")}
@@ -1232,7 +1232,7 @@ export function McpServerDetail({
                 size="sm"
                 disabled={!editable}
                 onClick={() => openRenameDialog(slots, server.key)}
-                className="rounded-full max-md:h-10"
+                className="rounded-4xl max-md:h-10"
               >
                 <PencilLine aria-hidden="true" />
                 {t("detail.rename")}
@@ -1246,7 +1246,7 @@ export function McpServerDetail({
                   variant="destructive"
                   size="sm"
                   onClick={() => uninstall(server.key)}
-                  className="rounded-full max-md:h-10"
+                  className="rounded-4xl max-md:h-10"
                 >
                   <PackageMinus aria-hidden="true" />
                   {t("harness.uninstall")}
@@ -1258,7 +1258,7 @@ export function McpServerDetail({
                   size="sm"
                   disabled={!editable}
                   onClick={() => openRemoveDialog(slots, server.key)}
-                  className="rounded-full max-md:h-10"
+                  className="rounded-4xl max-md:h-10"
                 >
                   <Trash2 aria-hidden="true" />
                   {t("detail.remove")}

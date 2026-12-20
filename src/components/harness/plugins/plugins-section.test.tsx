@@ -93,7 +93,7 @@ function installed(hosts: Record<string, unknown>[]) {
 
 /** The trust mark shown in a line (not its screen reader's copy). */
 const markIn = (line: HTMLElement, text: string) =>
-  within(line).findByText(text, { selector: "span.rounded-full" })
+  within(line).findByText(text, { selector: "span.rounded-4xl" })
 
 /** The line of one agent: the list item its name is in. */
 async function hostLine(agent: string) {

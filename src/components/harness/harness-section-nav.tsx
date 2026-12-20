@@ -95,7 +95,7 @@ export function HarnessSectionNav() {
               // bottom edge.
               "relative inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium whitespace-nowrap outline-none transition-colors",
               "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-              "after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:transition-colors",
+              "after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-4xl after:transition-colors",
               selected
                 ? "text-foreground after:bg-primary"
                 : "text-muted-foreground after:bg-transparent hover:text-foreground"

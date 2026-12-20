@@ -19,7 +19,7 @@ import {
 /** The chrome buttons' metrics in a phone header (`WorkbenchChromeActionsProps`):
  *  the look of its back button (`MOBILE_ICON_BUTTON`). */
 export const MOBILE_CHROME_BUTTON =
-  "size-10 shrink-0 rounded-full text-foreground hover:bg-muted active:bg-muted dark:hover:bg-muted"
+  "size-10 shrink-0 rounded-4xl text-foreground hover:bg-muted active:bg-muted dark:hover:bg-muted"
 export const MOBILE_CHROME_ICON = MOBILE_ICON
 
 /**

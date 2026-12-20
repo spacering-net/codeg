@@ -108,7 +108,7 @@ function RunSquares({ runs }: { runs: RoutineRun[] }) {
             title={words}
             data-pa-routine-run={run.outcome}
             className={cn(
-              "inline-flex size-[1.125rem] items-center justify-center rounded-[0.3125rem]",
+              "inline-flex size-[1.125rem] items-center justify-center rounded-[calc(var(--radius)*0.5)]",
               RUN_SQUARE[run.outcome]
             )}
           >

@@ -15,7 +15,7 @@
  * pill, which is the shape's other half.
  */
 export const ICON_BTN =
-  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-primary/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+  "flex h-7 w-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground transition-colors hover:bg-primary/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
 
 /**
  * A control INSIDE the address field: the agent share control on its left, the
@@ -26,9 +26,9 @@ export const ICON_BTN =
  * for the things it puts in the address bar.
  */
 export const FIELD_BTN =
-  "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-primary/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+  "flex h-6 w-6 shrink-0 items-center justify-center rounded-4xl text-muted-foreground transition-colors hover:bg-primary/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
 
 /** `FIELD_BTN`'s pill half: a control inside the field that carries a word as
  *  well as a glyph. */
 export const FIELD_PILL =
-  "flex h-6 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs font-medium transition-colors"
+  "flex h-6 shrink-0 items-center gap-1 rounded-4xl px-1.5 text-xs font-medium transition-colors"

@@ -156,7 +156,7 @@ export function SessionDetailsTab() {
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 pb-10 text-center">
           <span
             aria-hidden="true"
-            className="flex size-11 items-center justify-center rounded-full bg-muted text-muted-foreground"
+            className="flex size-11 items-center justify-center rounded-4xl bg-muted text-muted-foreground"
           >
             <PanelRightDashed className="size-5" />
           </span>

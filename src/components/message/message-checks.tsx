@@ -471,7 +471,7 @@ function CheckMark({
           type="button"
           data-check-mark={check.state === "done" ? check.verdict : check.state}
           className={cn(
-            "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[0.6875rem] leading-tight transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "inline-flex max-w-full items-center gap-1 rounded-4xl border px-2 py-0.5 text-[0.6875rem] leading-tight transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             tone
           )}
         >

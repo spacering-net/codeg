@@ -407,7 +407,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
         // Standalone: rounded pill, intrinsic width (scroll).
         embedded
           ? "browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
-          : "rounded-full shrink-0",
+          : "rounded-4xl shrink-0",
         isTouchSorting && "z-50 opacity-90 shadow-md ring-1 ring-primary/25"
       )}
     >
@@ -444,7 +444,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
                       : "isolate browser-tab-hover text-muted-foreground hover:text-foreground",
                   ]
                 : [
-                    "shrink-0 rounded-full px-3 hover:bg-primary/8",
+                    "shrink-0 rounded-4xl px-3 hover:bg-primary/8",
                     active
                       ? "bg-primary/10 text-foreground"
                       : "text-muted-foreground",
@@ -472,7 +472,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
               type="button"
               className={cn(
                 // Round, like the strip's own "+" and maximize buttons.
-                "rounded-full hover:bg-foreground/10",
+                "rounded-4xl hover:bg-foreground/10",
                 // Embedded: an absolute overlay pinned to the right edge, so it
                 // claims no row space — the label runs the full width and fades
                 // under it (browser-tab-label) instead of stopping short of an

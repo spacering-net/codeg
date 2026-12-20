@@ -124,7 +124,7 @@ export function BotHero({
       </p>
       {look ? (
         <p
-          className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs leading-5 text-muted-foreground"
+          className="mt-3 inline-flex items-center gap-1.5 rounded-4xl border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs leading-5 text-muted-foreground"
           data-pa-bot-page-look={look}
         >
           <span
@@ -139,7 +139,7 @@ export function BotHero({
           type="button"
           size="lg"
           onClick={showConversation}
-          className="group/chat mt-8 h-11 w-full max-w-xs rounded-full text-[0.9375rem]"
+          className="group/chat mt-8 h-11 w-full max-w-xs rounded-4xl text-[0.9375rem]"
           data-pa-bot-page-chat
         >
           <MessageCircle aria-hidden />

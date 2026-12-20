@@ -545,7 +545,7 @@ export const DirectoryBrowser = forwardRef<
               <span
                 aria-hidden
                 className={cn(
-                  "flex size-4 shrink-0 items-center justify-center rounded-[0.25rem] border",
+                  "flex size-4 shrink-0 items-center justify-center rounded border",
                   isChecked
                     ? "border-primary bg-primary text-primary-foreground"
                     : "border-border"

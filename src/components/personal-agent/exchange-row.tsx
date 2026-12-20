@@ -94,7 +94,7 @@ function Line({
       data-pa-exchange-line={out ? "out" : "in"}
       onClick={() => onOpen(row)}
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground",
+        "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-4xl px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground",
         word && "line-through decoration-muted-foreground/50"
       )}
     >
@@ -148,7 +148,7 @@ export function ExchangeRow({ item }: { item: ExchangeItem }) {
             type="button"
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-4xl px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
           >
             <span className="inline-flex min-w-0 items-center gap-1">
               {t.rich("exchanged", {

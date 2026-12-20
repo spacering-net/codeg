@@ -760,14 +760,14 @@ function BranchSelector({
     // card border + 4px), flush with each commit's leading push glyph. The
     // All branches view shows just the "Branch" label; a clear button appears
     // for HEAD or a named branch to return to All branches.
-    <div className="-ml-1 flex min-w-0 shrink items-center rounded-full transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
+    <div className="-ml-1 flex min-w-0 shrink items-center rounded-4xl transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
       <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
             size="sm"
             className={cn(
-              "h-8 max-w-[12rem] min-w-0 shrink justify-start gap-1.5 rounded-full pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
+              "h-8 max-w-[12rem] min-w-0 shrink justify-start gap-1.5 rounded-4xl pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
               // Selected: the trailing chevron is gone (replaced by the sibling
               // ✕ button), so drop the trailing padding to pr-0.5. The ✕ button's
               // own ~5px of internal padding then leaves a tight ~7px gap from the
@@ -1023,14 +1023,14 @@ function AuthorFilter({
     // control as one pill, mirroring the bottom status-bar branch selector.
     // pl-1 pr-2 matches the branch trigger so the user glyph sits the same 5px
     // inside its pill (13px guide), keeping both selectors' glyphs on one column.
-    <div className="flex min-w-0 shrink items-center rounded-full transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
+    <div className="flex min-w-0 shrink items-center rounded-4xl transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
             size="sm"
             className={cn(
-              "h-8 max-w-[9rem] min-w-0 shrink justify-start gap-1.5 rounded-full pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
+              "h-8 max-w-[9rem] min-w-0 shrink justify-start gap-1.5 rounded-4xl pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
               // Selected: chevron gone (replaced by the sibling ✕), so drop the
               // trailing padding to pr-0.5 — matches the branch trigger so the ✕
               // sits the same tight ~7px gap from the author name.
@@ -2161,7 +2161,7 @@ export function GitLogTab() {
           <div className="space-y-4">
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="flex gap-2.5">
-                <Skeleton className="size-6 shrink-0 rounded-full" />
+                <Skeleton className="size-6 shrink-0 rounded-4xl" />
                 <div className="flex-1 space-y-1.5">
                   <Skeleton className="h-3.5 w-3/4" />
                   <Skeleton className="h-2.5 w-1/2" />

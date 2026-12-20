@@ -358,7 +358,7 @@ const OPEN_BUTTONS = "plus ext capsule send"
 
 /** The "Space to use" pill after a suggested reply. */
 const SUGGESTION_PILL =
-  "rounded-full border border-muted-foreground/40 px-2 text-xs leading-[1.125rem] whitespace-nowrap"
+  "rounded-4xl border border-muted-foreground/40 px-2 text-xs leading-[1.125rem] whitespace-nowrap"
 
 /**
  * The predicted follow-up prompt over the empty editor, in the placeholder's
@@ -2706,7 +2706,7 @@ export function MessageInput({
                     attachments={attach}
                     // The assistant's "+": round, on a wash of the text colour.
                     triggerClassName={cn(
-                      "rounded-full border-0 text-foreground hover:text-foreground",
+                      "rounded-4xl border-0 text-foreground hover:text-foreground",
                       COMPOSER_PLUS_FILL
                     )}
                     shortcuts={menuShortcuts}

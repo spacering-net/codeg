@@ -261,7 +261,7 @@ export function ComposerContextUsage({
                     {formatContextWindowPercent(contextPercent)}
                   </span>
                 </div>
-                <div className="relative h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className="relative h-1.5 overflow-hidden rounded-4xl bg-muted">
                   <div
                     className="absolute inset-y-0 left-0 bg-foreground/70"
                     style={{ width: `${contextPercent ?? 0}%` }}

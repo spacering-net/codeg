@@ -76,7 +76,7 @@ function ManageOnComputer({ mode }: { mode: "embedded" | "elsewhere" }) {
       role="note"
       className="grid min-h-16 grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-x-3 rounded-xl border bg-card px-4 py-3"
     >
-      <span className="grid size-9 place-items-center rounded-[10px] bg-muted text-muted-foreground">
+      <span className="grid size-9 place-items-center rounded-lg bg-muted text-muted-foreground">
         <Laptop className="size-[18px]" aria-hidden="true" />
       </span>
       <div className="min-w-0">

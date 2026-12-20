@@ -137,7 +137,7 @@ export function ForgeLabelChip({
       style={swatch}
       title={label.name}
       className={cn(
-        "shrink-0 rounded-full font-normal",
+        "shrink-0 rounded-4xl font-normal",
         swatch == null ? "text-muted-foreground" : "forge-label border",
         className
       )}
@@ -160,7 +160,7 @@ export function ForgeLabelChip({
  * read as a different control.
  */
 export const ROW_ACTION =
-  "h-7 shrink-0 gap-1.5 rounded-full px-3 text-xs font-medium"
+  "h-7 shrink-0 gap-1.5 rounded-4xl px-3 text-xs font-medium"
 
 /** Both actions' glyph. Spelled out on the icon rather than folded into
  *  `ROW_ACTION`: `Button`'s own `[&_svg:not([class*='size-'])]:size-4` carries

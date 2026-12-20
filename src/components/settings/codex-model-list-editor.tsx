@@ -853,7 +853,7 @@ function CodexModelRow({
         onClick={onMakeDefault}
         disabled={readOnly}
         className={cn(
-          "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-amber-500 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
+          "flex size-6 shrink-0 items-center justify-center rounded-4xl text-muted-foreground outline-none transition-colors hover:text-amber-500 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
           isDefault && "text-amber-500"
         )}
       >
@@ -874,7 +874,7 @@ function CodexModelRow({
       ) : null}
       <span className="flex-1" />
       {badge ? (
-        <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-2xs text-amber-600 dark:text-amber-400">
+        <span className="shrink-0 rounded-4xl bg-amber-500/10 px-1.5 text-2xs text-amber-600 dark:text-amber-400">
           {badge}
         </span>
       ) : null}

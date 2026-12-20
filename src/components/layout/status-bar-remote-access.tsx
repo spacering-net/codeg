@@ -220,7 +220,7 @@ function Dot({ tone }: { tone: StatusTone }) {
 /** The 32px icon box every popover row and the header share (16px glyph),
  *  with an optional status dot on its corner. */
 const ICON_BOX =
-  "relative grid size-8 shrink-0 place-items-center rounded-[9px] [&>svg:not([class*='size-'])]:size-4"
+  "relative grid size-8 shrink-0 place-items-center rounded-[calc(var(--radius)*0.9)] [&>svg:not([class*='size-'])]:size-4"
 
 /** The padding of every block of the popover: header, sections, footer. */
 const BLOCK = "px-3.5 py-3"
@@ -851,7 +851,7 @@ export function StatusBarRemoteAccess() {
           <>
             <span className="truncate">{t("srnRelay")}</span>
             {isOff ? (
-              <span className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-muted px-2 text-[11px] font-medium text-muted-foreground">
+              <span className="inline-flex h-[18px] shrink-0 items-center rounded-4xl bg-muted px-2 text-[11px] font-medium text-muted-foreground">
                 {t("recommended")}
               </span>
             ) : null}
@@ -1052,7 +1052,7 @@ export function StatusBarRemoteAccess() {
             <div className="px-3.5 pb-3">
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs leading-[18px] text-amber-700 dark:text-amber-400"
+                className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs leading-[18px] text-amber-700 dark:text-amber-400"
               >
                 <TriangleAlert
                   className="mt-0.5 size-3.5 shrink-0"

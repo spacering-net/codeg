@@ -106,7 +106,7 @@ function Step({
   return (
     <li className="flex gap-3">
       <span
-        className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground tabular-nums"
+        className="flex size-5 shrink-0 items-center justify-center rounded-4xl bg-muted text-[11px] font-medium text-muted-foreground tabular-nums"
         aria-hidden
       >
         {n}

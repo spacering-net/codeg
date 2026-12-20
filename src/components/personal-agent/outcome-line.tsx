@@ -89,7 +89,7 @@ export function ToneChip({
   return (
     <span
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[0.6875rem] font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center rounded-4xl px-2 text-[0.6875rem] font-medium whitespace-nowrap",
         CHIP[tone],
         className
       )}

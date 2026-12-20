@@ -142,7 +142,7 @@ export const ActivityHeader = memo(function ActivityHeader({
       // A block, not inline: no line box around it adds room under it, so
       // what follows starts at its bottom edge.
       className={cn(
-        "activity-capsule flex h-8 w-fit max-w-full min-w-0 select-none items-center gap-2 rounded-full bg-activity-capsule px-4 text-xs transition-colors",
+        "activity-capsule flex h-8 w-fit max-w-full min-w-0 select-none items-center gap-2 rounded-4xl bg-activity-capsule px-4 text-xs transition-colors",
         toggle && "group/row cursor-pointer hover:bg-activity-capsule-hover"
       )}
       onClick={onHeaderClick}

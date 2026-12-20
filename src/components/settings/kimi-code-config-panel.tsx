@@ -1154,7 +1154,7 @@ export function KimiCodeConfigPanel({
                           onClick={() => toggleEffort(effort)}
                           aria-pressed={active}
                           className={cn(
-                            "rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors",
+                            "rounded-4xl border px-2 py-0.5 font-mono text-2xs transition-colors",
                             active
                               ? "border-primary/40 bg-primary/10 text-foreground"
                               : "border-border text-muted-foreground hover:bg-muted"

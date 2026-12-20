@@ -275,7 +275,7 @@ function SheetBody({
                         openWork(work)
                       }}
                       className={cn(
-                        "inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-xs",
+                        "inline-flex max-w-full items-center gap-1.5 rounded-4xl px-2.5 py-1 text-xs",
                         INSET_SURFACE,
                         openable && INSET_HOVER
                       )}

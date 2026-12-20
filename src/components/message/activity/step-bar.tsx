@@ -51,7 +51,7 @@ export function StepBar({
           key={index}
           aria-hidden="true"
           className={cn(
-            "h-1.5 w-2.5 rounded-full",
+            "h-1.5 w-2.5 rounded-4xl",
             mark === "failed" ? "bg-tone-danger" : "bg-activity-ring"
           )}
         />
@@ -59,7 +59,7 @@ export function StepBar({
       {live ? (
         <span
           aria-hidden="true"
-          className="h-1.5 w-2.5 rounded-full border border-dashed border-activity-ring"
+          className="h-1.5 w-2.5 rounded-4xl border border-dashed border-activity-ring"
         />
       ) : null}
     </span>

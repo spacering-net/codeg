@@ -72,7 +72,7 @@ export function DiscoverMark({
   return (
     <span
       className={cn(
-        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border whitespace-nowrap [&>svg]:shrink-0",
+        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-4xl border whitespace-nowrap [&>svg]:shrink-0",
         size === "md"
           ? "h-6 px-2.5 text-xs [&>svg]:size-3.5"
           : "h-5 px-2 text-2xs [&>svg]:size-3",
@@ -171,7 +171,7 @@ function Chip({
   return (
     <span
       className={cn(
-        "inline-flex h-6 max-w-full min-w-0 shrink-0 items-center rounded-full px-2.5 text-xs whitespace-nowrap",
+        "inline-flex h-6 max-w-full min-w-0 shrink-0 items-center rounded-4xl px-2.5 text-xs whitespace-nowrap",
         filled
           ? "bg-muted text-foreground/80"
           : "border border-border text-muted-foreground"

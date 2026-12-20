@@ -993,11 +993,11 @@ export function FactsPanel({ item, head, sayRights = false }: FactsPanelProps) {
           {t("facts")}
         </h3>
         <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
-          <span className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-xs">
+          <span className="inline-flex h-6 items-center rounded-4xl bg-muted px-2.5 text-xs">
             {labels.kind(item.kind)}
           </span>
           {showsRuntime(item) && (
-            <span className="inline-flex h-6 min-w-0 items-center rounded-full border px-2.5 text-xs">
+            <span className="inline-flex h-6 min-w-0 items-center rounded-4xl border px-2.5 text-xs">
               <bdi className="truncate">{labels.runtime(item.runtime)}</bdi>
             </span>
           )}
@@ -1057,8 +1057,8 @@ export function FactsSkeleton({
       <div className="flex items-center justify-between gap-3 border-b pb-2.5">
         <Skeleton className="h-4 w-12" />
         <div className="flex gap-1.5">
-          <Skeleton className="h-6 w-12 rounded-full" />
-          {runtime && <Skeleton className="h-6 w-14 rounded-full" />}
+          <Skeleton className="h-6 w-12 rounded-4xl" />
+          {runtime && <Skeleton className="h-6 w-14 rounded-4xl" />}
         </div>
       </div>
       <div className="divide-y">

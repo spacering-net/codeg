@@ -527,7 +527,7 @@ function ActionCard({
             chip={
               followupIntent ? (
                 <span
-                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-sky-500/15 px-2 text-[0.6875rem] font-medium text-sky-700 dark:text-sky-300"
+                  className="inline-flex h-5 shrink-0 items-center rounded-4xl bg-sky-500/15 px-2 text-[0.6875rem] font-medium text-sky-700 dark:text-sky-300"
                   data-pa-intent={followupIntent}
                 >
                   {t(`intent.${followupIntent}` as "intent.revise")}

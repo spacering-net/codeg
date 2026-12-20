@@ -42,7 +42,7 @@ const WINDOWS_PER_ACCOUNT = 2
  * as the SRN entry at the bar's leading end is.
  */
 export const STATUS_BAR_CAPSULE =
-  "flex h-6 items-center gap-1.5 rounded-full px-2 transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
+  "flex h-6 items-center gap-1.5 rounded-4xl px-2 transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
 
 /**
  * The status bar's limits entry (plan §9.2), beside "N conversations". With

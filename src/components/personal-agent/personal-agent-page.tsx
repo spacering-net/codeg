@@ -293,7 +293,7 @@ export function PersonalAgentPageTitle() {
                       ? t("bots.roster.opening", { name: title })
                       : t("bots.roster.switch")
                   }
-                  className="flex min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 py-0.5 ps-1 pe-2 text-[0.8125rem] font-semibold transition-colors hover:bg-foreground/10 aria-expanded:bg-foreground/10"
+                  className="flex min-w-0 items-center gap-1.5 rounded-4xl border border-border/70 bg-background/60 py-0.5 ps-1 pe-2 text-[0.8125rem] font-semibold transition-colors hover:bg-foreground/10 aria-expanded:bg-foreground/10"
                 >
                   <BotAvatar
                     avatar={agent.avatar}

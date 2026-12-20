@@ -44,7 +44,7 @@ function ContextMeter({
       {threshold > 0 && threshold < 100 ? (
         <span
           aria-hidden
-          className="absolute -top-1 h-3.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground/50 ring-2 ring-card rtl:translate-x-1/2"
+          className="absolute -top-1 h-3.5 w-0.5 -translate-x-1/2 rounded-4xl bg-foreground/50 ring-2 ring-card rtl:translate-x-1/2"
           style={{ insetInlineStart: `${threshold}%` }}
         />
       ) : null}

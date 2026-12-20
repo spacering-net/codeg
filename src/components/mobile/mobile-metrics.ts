@@ -23,7 +23,7 @@ export const MOBILE_HEADER_ROW = "h-13 px-1"
  *  0.25rem and this 0.75rem). */
 export const MOBILE_HEADER_TITLE_START = "ps-3"
 export const MOBILE_ICON_BUTTON =
-  "relative inline-flex size-10 shrink-0 items-center justify-center rounded-full text-foreground hover:bg-muted active:bg-muted"
+  "relative inline-flex size-10 shrink-0 items-center justify-center rounded-4xl text-foreground hover:bg-muted active:bg-muted"
 export const MOBILE_ICON = "size-5"
 /** The back arrow (`ArrowLeft`), turned round in a right-to-left
  *  layout. */

@@ -286,14 +286,14 @@ export function StatusBarUpdate() {
             <StepRail current={activeStep} />
             {state.status === "downloading" && (
               <>
-                <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                <div className="h-1.5 rounded-4xl bg-muted overflow-hidden">
                   {downloadPercent !== null ? (
                     <div
-                      className="h-full rounded-full bg-primary transition-all duration-300"
+                      className="h-full rounded-4xl bg-primary transition-all duration-300"
                       style={{ width: `${downloadPercent}%` }}
                     />
                   ) : (
-                    <div className="h-full w-1/3 rounded-full bg-primary animate-pulse" />
+                    <div className="h-full w-1/3 rounded-4xl bg-primary animate-pulse" />
                   )}
                 </div>
                 <div className="text-2xs text-muted-foreground">
@@ -303,8 +303,8 @@ export function StatusBarUpdate() {
               </>
             )}
             {state.status === "installing" && (
-              <div className="h-1.5 rounded-full bg-muted overflow-hidden">
-                <div className="h-full w-1/3 rounded-full bg-primary animate-pulse" />
+              <div className="h-1.5 rounded-4xl bg-muted overflow-hidden">
+                <div className="h-full w-1/3 rounded-4xl bg-primary animate-pulse" />
               </div>
             )}
             {restarting && (

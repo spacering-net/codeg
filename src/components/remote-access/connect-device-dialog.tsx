@@ -190,7 +190,7 @@ function CopyButton({
 /** The 196px white frame the QR code sits in. */
 function QrFrame({ children }: { children?: ReactNode }) {
   return (
-    <div className="relative size-[196px] rounded-[14px] bg-white p-2.5 ring-1 ring-border">
+    <div className="relative size-[196px] rounded-xl bg-white p-2.5 ring-1 ring-border">
       {children}
     </div>
   )
@@ -223,7 +223,7 @@ function QrCode({
 
 /** Stands where the QR code will be, while it is being made. */
 function QrPlaceholder() {
-  return <div className="size-[196px] animate-pulse rounded-[14px] bg-muted" />
+  return <div className="size-[196px] animate-pulse rounded-xl bg-muted" />
 }
 
 interface Step {
@@ -257,7 +257,7 @@ function Stepper({ steps, current }: { steps: Step[]; current: number }) {
           >
             <span
               className={cn(
-                "grid size-[23px] shrink-0 place-items-center rounded-full border bg-background text-[11px] font-semibold text-muted-foreground",
+                "grid size-[23px] shrink-0 place-items-center rounded-4xl border bg-background text-[11px] font-semibold text-muted-foreground",
                 now && "border-primary bg-primary text-primary-foreground",
                 done && "border-emerald-500 bg-emerald-500 text-white"
               )}
@@ -292,7 +292,7 @@ function Unavailable({
   children?: ReactNode
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-muted p-3.5 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-3 rounded-lg bg-muted p-3.5 text-xs text-muted-foreground">
       <span className="shrink-0 [&_svg]:size-[18px]">{icon ?? <Info />}</span>
       <div className="grid min-w-0 flex-1 gap-0.5">
         <p className="text-[13px] font-semibold text-foreground">{title}</p>
@@ -647,7 +647,7 @@ function RelayTabBody({
         left={
           <QrCode value={link} label={t("qrPairingLabel")}>
             {expired && (
-              <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-[14px] bg-white/95 p-3 text-center text-xs text-neutral-900">
+              <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-xl bg-white/95 p-3 text-center text-xs text-neutral-900">
                 <span>{t("expired")}</span>
                 <Button
                   type="button"
@@ -1051,7 +1051,7 @@ function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
   const tokenHidden = Boolean(info) && !token
 
   const loopbackWarning = loopbackOnly && (
-    <div className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+    <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
       <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
       <span>{t("directLoopback", { address })}</span>
     </div>
@@ -1109,7 +1109,7 @@ function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
             link ? (
               <QrCode value={link} label={t("qrDirectPairingLabel")}>
                 {expired && (
-                  <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-[14px] bg-white/95 p-3 text-center text-xs text-neutral-900">
+                  <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-xl bg-white/95 p-3 text-center text-xs text-neutral-900">
                     <span>{t("expired")}</span>
                     <Button
                       type="button"
@@ -1309,7 +1309,7 @@ function Added({
         </DialogDescription>
       </DialogHeader>
       <div className="grid justify-items-center pt-2 pb-1">
-        <span className="grid size-14 place-items-center rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+        <span className="grid size-14 place-items-center rounded-[calc(var(--radius)*2.8)] bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
           <Check className="size-6" />
         </span>
       </div>

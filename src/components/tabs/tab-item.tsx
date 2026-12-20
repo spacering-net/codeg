@@ -274,7 +274,7 @@ export const TabItem = memo(function TabItem({
         // pill, intrinsic size + horizontal scroll (mobile).
         embedded
           ? "browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
-          : "rounded-full shrink-0",
+          : "rounded-4xl shrink-0",
         !isCoarsePointer &&
           (embedded
             ? "active:z-50"
@@ -322,7 +322,7 @@ export const TabItem = memo(function TabItem({
                       : "isolate browser-tab-hover text-muted-foreground hover:text-foreground",
                   ]
                 : [
-                    "shrink-0 rounded-full px-3 hover:bg-primary/8",
+                    "shrink-0 rounded-4xl px-3 hover:bg-primary/8",
                     isActive
                       ? "bg-primary/10 text-foreground"
                       : "text-muted-foreground",

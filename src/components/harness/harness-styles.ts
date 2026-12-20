@@ -21,9 +21,9 @@ export const HARNESS_TOOLBAR_CLASS = cn(
 
 /** A toolbar's segmented switch (views, packs), and each of its options. */
 export const HARNESS_SEGMENTS_CLASS =
-  "no-scrollbar flex h-8 min-w-0 shrink-0 items-center gap-0.5 overflow-x-auto rounded-full bg-muted/70 p-0.5 ws-msg-chip max-md:h-10"
+  "no-scrollbar flex h-8 min-w-0 shrink-0 items-center gap-0.5 overflow-x-auto rounded-4xl bg-muted/70 p-0.5 ws-msg-chip max-md:h-10"
 export const HARNESS_SEGMENT_CLASS = cn(
-  "h-7 shrink-0 rounded-full px-3 text-[0.8125rem] font-medium whitespace-nowrap max-md:h-9",
+  "h-7 shrink-0 rounded-4xl px-3 text-[0.8125rem] font-medium whitespace-nowrap max-md:h-9",
   "text-muted-foreground outline-none transition-colors hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
   "data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm",
@@ -37,7 +37,7 @@ export const HARNESS_SEARCH_CLASS =
 /** A toolbar's filter: a filled pill, so it reads as a control at rest. The
  *  heights name the select's own size too, which outranks a bare `h-*`. */
 export const HARNESS_FILTER_CLASS = cn(
-  "h-8 gap-1.5 rounded-full border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none max-md:h-10",
+  "h-8 gap-1.5 rounded-4xl border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none max-md:h-10",
   "data-[size=default]:h-8 max-md:data-[size=default]:h-10",
   "hover:bg-muted dark:bg-muted/70 dark:hover:bg-muted data-[state=open]:bg-muted"
 )

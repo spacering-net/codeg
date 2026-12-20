@@ -66,8 +66,7 @@ export function formatSas(sas: string): string {
 }
 
 /** The frame both device dialogs share ("Add device" and this one). */
-export const DEVICE_DIALOG_CLASS =
-  "gap-4 rounded-[18px] p-[22px] sm:max-w-[600px]"
+export const DEVICE_DIALOG_CLASS = "gap-4 rounded-2xl p-[22px] sm:max-w-[600px]"
 
 /** The bar across the bottom of a device dialog: status on the left,
  *  actions on the right. */
@@ -120,8 +119,8 @@ export function ApprovalPane({ request }: { request: PendingApproval }) {
       <DevicePane
         className="items-center justify-center gap-2.5 text-center"
         left={
-          <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-[14px] bg-muted p-3 text-center">
-            <span className="mb-1 grid size-[52px] place-items-center rounded-[14px] bg-background text-muted-foreground">
+          <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+            <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
               <Smartphone className="size-6" />
             </span>
             <span
@@ -160,8 +159,8 @@ export function ApprovalPane({ request }: { request: PendingApproval }) {
     <DevicePane
       className="items-center justify-center gap-2.5 text-center"
       left={
-        <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-[14px] bg-muted p-3 text-center">
-          <span className="mb-1 grid size-[52px] place-items-center rounded-[14px] bg-background text-muted-foreground">
+        <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+          <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
             <Smartphone className="size-6" />
           </span>
           <span
@@ -179,7 +178,7 @@ export function ApprovalPane({ request }: { request: PendingApproval }) {
       <p className="text-[13px] font-medium">{t("checkCode")}</p>
       <span
         data-testid="relay-approval-sas"
-        className="w-full rounded-[14px] bg-muted p-3.5 font-mono text-[34px] font-semibold tracking-[6px] tabular-nums"
+        className="w-full rounded-xl bg-muted p-3.5 font-mono text-[34px] font-semibold tracking-[6px] tabular-nums"
       >
         {formatSas(request.sas)}
       </span>
@@ -255,13 +254,13 @@ export function ApprovalNotices({
     <div className="grid gap-2">
       <div
         data-testid="relay-approval-scope"
-        className="flex items-start gap-2 rounded-[10px] bg-muted px-2.5 py-2 text-xs text-muted-foreground"
+        className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2 text-xs text-muted-foreground"
       >
         <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
         <span>{t("fullControl")}</span>
       </div>
       {request.kind === "relay" && request.noCapacity && (
-        <div className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+        <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
           <span>{t("noCapacity")}</span>
         </div>

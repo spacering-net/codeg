@@ -585,7 +585,7 @@ export function PersonalAgentComposer({
       : t("placeholder", { name: agentName })
 
   const buttonBase =
-    "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-4xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
 
   return (
     <div className="shrink-0 pt-1 pb-4">
@@ -622,7 +622,7 @@ export function PersonalAgentComposer({
                 // `border-0`: the button's transparent border would clip
                 // the fill a pixel short of the send button's on each side.
                 triggerClassName={cn(
-                  "size-8 rounded-full border-0 text-foreground hover:text-foreground [&_svg]:size-4",
+                  "size-8 rounded-4xl border-0 text-foreground hover:text-foreground [&_svg]:size-4",
                   COMPOSER_PLUS_FILL
                 )}
               />
@@ -719,7 +719,7 @@ export function PersonalAgentComposer({
             </div>
           </ComposerFrame>
           {attach.isDragActive ? (
-            <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-[1.25rem] border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
+            <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-[calc(var(--radius)*2)] border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
               {tInput("dropFilesToAttach")}
             </div>
           ) : null}

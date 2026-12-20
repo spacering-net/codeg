@@ -477,7 +477,7 @@ export function DeepSeekModelListEditor({
           </p>
         </div>
         {catalog && !catalog.configured && !catalog.error && (
-          <span className="shrink-0 rounded-full border px-2 py-0.5 text-2xs text-muted-foreground">
+          <span className="shrink-0 rounded-4xl border px-2 py-0.5 text-2xs text-muted-foreground">
             {t("inheritedBadge")}
           </span>
         )}

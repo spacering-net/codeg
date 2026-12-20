@@ -724,7 +724,7 @@ describe("the settings view", () => {
     ).toBeTruthy()
     // The navigation's rows are pills.
     for (const b of document.querySelectorAll("[data-pa-nav]")) {
-      expect(b.className).toContain("rounded-full")
+      expect(b.className).toContain("rounded-4xl")
     }
     fireEvent.click(back)
     expect(usePersonalAgentUi.getState().settings).toBeNull()
