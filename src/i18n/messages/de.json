@@ -6213,6 +6213,9 @@
     "nativeExpired": "Die Push-Registrierung dieses Telefons ist abgelaufen. Die App erneuert sie, wenn sie diesen Computer das nächste Mal öffnet.",
     "nativePermissionDenied": "Benachrichtigungen für Codeg sind in den Systemeinstellungen ausgeschaltet. Schalte sie dort ein, dann läuft Push von selbst wieder.",
     "nativeUnsupported": "Dieses Telefon hat keinen Push-Dienst von Google; Codeg kann dich daher nur benachrichtigen, solange die App geöffnet ist.",
+    "nativeNoToken": "Der Push-Dienst des Telefons hat noch nicht geantwortet. Versuche es gleich noch einmal.",
+    "nativeRateLimited": "Der Push-Dienst von Codeg bittet um etwas Geduld. Versuche es in einer Minute erneut.",
+    "nativeGatewayFailed": "Der Push-Dienst von Codeg war nicht erreichbar. Versuche es später erneut.",
     "nativeLimitations": "Pushes erreichen das Telefon über den Push-Dienst von Codeg und Apple oder Google. Sie enthalten nur verschlüsselte Inhalte, die nur dieses Telefon lesen kann."
   },
   "LiveFeedback": {

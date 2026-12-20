@@ -6213,6 +6213,9 @@
     "nativeExpired": "This phone's push registration has expired. The app renews it the next time it opens this computer.",
     "nativePermissionDenied": "Notifications for Codeg are turned off in the system settings. Turn them on there and push resumes by itself.",
     "nativeUnsupported": "This phone has no Google push service, so Codeg can alert you only while the app is open.",
+    "nativeNoToken": "The phone's push service hasn't answered yet. Try again in a moment.",
+    "nativeRateLimited": "Codeg's push service asks to wait. Try again in a minute.",
+    "nativeGatewayFailed": "Codeg's push service couldn't be reached. Try again later.",
     "nativeLimitations": "Pushes reach the phone through Codeg's push service and Apple or Google. They carry only encrypted contents that only this phone can read."
   },
   "LiveFeedback": {

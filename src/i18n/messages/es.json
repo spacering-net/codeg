@@ -6213,6 +6213,9 @@
     "nativeExpired": "El registro push de este teléfono ha caducado. La app lo renueva la próxima vez que abra este ordenador.",
     "nativePermissionDenied": "Las notificaciones de Codeg están desactivadas en los ajustes del sistema. Actívalas allí y las notificaciones push se reanudarán solas.",
     "nativeUnsupported": "Este teléfono no tiene el servicio push de Google, así que Codeg solo puede avisarte mientras la app está abierta.",
+    "nativeNoToken": "El servicio de notificaciones del teléfono aún no ha respondido. Inténtalo de nuevo en un momento.",
+    "nativeRateLimited": "El servicio de notificaciones de Codeg pide esperar. Inténtalo de nuevo en un minuto.",
+    "nativeGatewayFailed": "No se pudo conectar con el servicio de notificaciones de Codeg. Inténtalo más tarde.",
     "nativeLimitations": "Las notificaciones push llegan al teléfono a través del servicio push de Codeg y de Apple o Google. Solo llevan contenido cifrado que únicamente este teléfono puede leer."
   },
   "LiveFeedback": {

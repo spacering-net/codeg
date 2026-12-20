@@ -6213,6 +6213,9 @@
     "nativeExpired": "이 휴대폰의 푸시 등록이 만료되었습니다. 앱이 다음에 이 컴퓨터를 열 때 자동으로 갱신합니다.",
     "nativePermissionDenied": "시스템 설정에서 Codeg 알림이 꺼져 있습니다. 거기서 켜면 푸시가 자동으로 다시 시작됩니다.",
     "nativeUnsupported": "이 휴대폰에는 Google 푸시 서비스가 없어 Codeg는 앱이 열려 있을 때만 알릴 수 있습니다.",
+    "nativeNoToken": "휴대폰의 푸시 서비스가 아직 응답하지 않았습니다. 잠시 후 다시 시도하세요.",
+    "nativeRateLimited": "Codeg 푸시 서비스가 잠시 기다려 달라고 합니다. 1분 후 다시 시도하세요.",
+    "nativeGatewayFailed": "Codeg 푸시 서비스에 연결할 수 없습니다. 나중에 다시 시도하세요.",
     "nativeLimitations": "푸시는 Codeg 푸시 서비스와 Apple 또는 Google을 거쳐 휴대폰에 도착합니다. 내용은 암호화되어 이 휴대폰만 읽을 수 있습니다."
   },
   "LiveFeedback": {

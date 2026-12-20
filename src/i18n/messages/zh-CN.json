@@ -6213,6 +6213,9 @@
     "nativeExpired": "这部手机的推送注册已过期。App 下次打开这台电脑时会自动续上。",
     "nativePermissionDenied": "系统设置里已关闭 Codeg 的通知。在那里重新打开后，推送会自动恢复。",
     "nativeUnsupported": "这部手机没有 Google 推送服务，Codeg 只能在 App 打开时提醒你。",
+    "nativeNoToken": "手机的推送服务还没有响应，请稍后再试。",
+    "nativeRateLimited": "Codeg 推送服务要求稍等，请一分钟后再试。",
+    "nativeGatewayFailed": "无法连接 Codeg 推送服务，请稍后再试。",
     "nativeLimitations": "推送经 Codeg 推送服务和 Apple 或 Google 送达手机，内容全程加密，只有这部手机能解开。"
   },
   "LiveFeedback": {

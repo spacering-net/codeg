@@ -136,6 +136,26 @@ function standingFailure(
   return { at: error.at, message: error.message }
 }
 
+/** The message keys for the app's refusals (`{"error": code}`). */
+const NATIVE_ERROR_KEYS = {
+  permission_denied: "nativePermissionDenied",
+  unsupported: "nativeUnsupported",
+  no_token: "nativeNoToken",
+  rate_limited: "nativeRateLimited",
+  bad_token: "nativeGatewayFailed",
+  gateway: "nativeGatewayFailed",
+} as const
+
+/** The message key for the app's refusal, or null for a code with none (it
+ *  is shown as it came). */
+export function nativeFailureKey(
+  reason: string
+): (typeof NATIVE_ERROR_KEYS)[keyof typeof NATIVE_ERROR_KEYS] | null {
+  return Object.prototype.hasOwnProperty.call(NATIVE_ERROR_KEYS, reason)
+    ? NATIVE_ERROR_KEYS[reason as keyof typeof NATIVE_ERROR_KEYS]
+    : null
+}
+
 export function RelayPushSettingsSection() {
   const t = useTranslations("RelayPushSettings")
   const locale = useLocale()
@@ -244,11 +264,15 @@ export function RelayPushSettingsSection() {
             setLoadError(null)
           })
           .catch((err: unknown) => {
+            let description: string
+            if (err instanceof NativePushError) {
+              const key = nativeFailureKey(err.reason)
+              description = key ? t(key) : err.reason
+            } else {
+              description = toErrorMessage(err)
+            }
             toast.error(enabled ? t("enableFailed") : t("disableFailed"), {
-              description:
-                err instanceof NativePushError
-                  ? err.reason
-                  : toErrorMessage(err),
+              description,
             })
           })
           .then(() => fetchNativePush())

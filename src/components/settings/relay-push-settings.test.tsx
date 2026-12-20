@@ -491,10 +491,28 @@ describe("RelayPushSettingsSection in the Codeg app", () => {
 
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(M.enableFailed, {
-        description: "permission_denied",
+        description: M.nativePermissionDenied,
       })
     )
     expect(masterSwitch()).not.toBeChecked()
+  })
+
+  it.each([
+    ["no_token", M.nativeNoToken],
+    ["rate_limited", M.nativeRateLimited],
+    ["gateway", M.nativeGatewayFailed],
+    // A code the page has no words for is shown as it came.
+    ["storage", "storage"],
+  ])("words the app's %s refusal", async (code, description) => {
+    appAnswer = { status: 503, body: { error: code } }
+    renderSection()
+    await waitFor(() => expect(masterSwitch()).toBeEnabled())
+
+    fireEvent.click(masterSwitch())
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(M.enableFailed, { description })
+    )
   })
 
   it("tells an expired subscription the app renews", async () => {

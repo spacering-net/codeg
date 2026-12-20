@@ -23,6 +23,7 @@ import {
   setNativePush,
   shareFileNatively,
   subscribeNativeEvents,
+  subscribeNativeOpenConversation,
 } from "./native-shell"
 
 const w = window as unknown as Record<string, unknown>
@@ -65,19 +66,19 @@ function callsTo(fetchMock: Mock, path: string) {
 
 class FakeEventSource {
   static instances: FakeEventSource[] = []
-  listeners = new Map<string, () => void>()
+  listeners = new Map<string, (event: { data?: string }) => void>()
   closed = false
   constructor(public url: string) {
     FakeEventSource.instances.push(this)
   }
-  addEventListener(name: string, cb: () => void) {
+  addEventListener(name: string, cb: (event: { data?: string }) => void) {
     this.listeners.set(name, cb)
   }
   close() {
     this.closed = true
   }
-  emit(name: string) {
-    this.listeners.get(name)?.()
+  emit(name: string, data?: string) {
+    this.listeners.get(name)?.({ data })
   }
 }
 
@@ -229,6 +230,49 @@ describe("in the mobile app", () => {
     expect(source.closed).toBe(false)
     offB()
     expect(source.closed).toBe(true)
+  })
+
+  it("hands a tapped notification's conversation to its subscribers", async () => {
+    stubApp(["events"])
+    const open = vi.fn()
+    const off = subscribeNativeOpenConversation(open)
+    await loadNativeShellInfo()
+    await Promise.resolve()
+    expect(FakeEventSource.instances).toHaveLength(1)
+    const source = FakeEventSource.instances[0]
+    source.emit("open-conversation", '{"conversationId":42}')
+    // Not a conversation: dropped.
+    source.emit("open-conversation", '{"conversationId":"42"}')
+    source.emit("open-conversation", '{"conversationId":0}')
+    source.emit("open-conversation", "not json")
+    source.emit("open-conversation")
+    expect(open.mock.calls).toEqual([[42]])
+    off()
+    expect(source.closed).toBe(true)
+  })
+
+  it("keeps a tap that came before anyone listened for it, once", async () => {
+    stubApp(["events"])
+    // The stream is opened for another subscriber first.
+    const offEvents = subscribeNativeEvents(() => {})
+    await loadNativeShellInfo()
+    await Promise.resolve()
+    FakeEventSource.instances[0].emit(
+      "open-conversation",
+      '{"conversationId":7}'
+    )
+    const open = vi.fn()
+    const off = subscribeNativeOpenConversation(open)
+    expect(open.mock.calls).toEqual([[7]])
+    const later = vi.fn()
+    const offLater = subscribeNativeOpenConversation(later)
+    expect(later).not.toHaveBeenCalled()
+    // One stream for both kinds of subscriber.
+    await Promise.resolve()
+    expect(FakeEventSource.instances).toHaveLength(1)
+    offEvents()
+    off()
+    offLater()
   })
 
   it("opens no event stream for an app that sends none", async () => {

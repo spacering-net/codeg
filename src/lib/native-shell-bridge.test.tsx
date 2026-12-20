@@ -7,6 +7,9 @@ const h = vi.hoisted(() => ({
   ),
   apply: vi.fn(),
   events: null as ((event: string) => void) | null,
+  open: null as ((conversationId: number) => void) | null,
+  openConversation: vi.fn(() => Promise.resolve()),
+  resumeCarried: vi.fn(),
 }))
 vi.mock("@/lib/native-shell", () => ({
   reportNativeTheme: h.theme,
@@ -18,10 +21,21 @@ vi.mock("@/lib/native-shell", () => ({
       h.events = null
     }
   },
+  subscribeNativeOpenConversation: (handler: (id: number) => void) => {
+    h.open = handler
+    return () => {
+      h.open = null
+    }
+  },
+}))
+vi.mock("@/lib/relay/open-conversation", () => ({
+  openConversationFromShell: h.openConversation,
+  resumeCarriedConversation: h.resumeCarried,
 }))
 
 import {
   followInsetsNatively,
+  followNotificationTaps,
   followThemeNatively,
 } from "./native-shell-bridge"
 
@@ -78,5 +92,16 @@ describe("the app's insets", () => {
     window.dispatchEvent(new Event("resize"))
     await vi.advanceTimersByTimeAsync(200)
     expect(h.insets).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe("a tapped push notification", () => {
+  it("opens its conversation, after one the home page carried over", () => {
+    const stop = followNotificationTaps()
+    expect(h.resumeCarried).toHaveBeenCalledTimes(1)
+    h.open?.(42)
+    expect(h.openConversation.mock.calls).toEqual([[42]])
+    stop()
+    expect(h.open).toBeNull()
   })
 })

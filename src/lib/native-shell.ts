@@ -87,6 +87,8 @@ export function resetNativeShellForTests(): void {
   eventSource?.close()
   eventSource = null
   eventHandlers.clear()
+  openHandlers.clear()
+  pendingOpen = null
 }
 
 /**
@@ -414,9 +416,34 @@ const EVENT_NAMES: readonly NativeShellEvent[] = ["resumed", "tunnel-ready"]
 
 let eventSource: EventSource | null = null
 const eventHandlers = new Set<(event: NativeShellEvent) => void>()
+const openHandlers = new Set<(conversationId: number) => void>()
+/** A tapped notification's conversation that came before anything listened
+ *  for it (the stream opened for another subscriber first): the app hands
+ *  each tap over once. */
+let pendingOpen: number | null = null
+
+function listening(): boolean {
+  return eventHandlers.size > 0 || openHandlers.size > 0
+}
+
+/** The conversation of an `open-conversation` event (`{"conversationId"}`),
+ *  or null for anything else. */
+function conversationIdOf(data: unknown): number | null {
+  if (typeof data !== "string") return null
+  try {
+    const value: unknown = JSON.parse(data)
+    if (typeof value !== "object" || value === null) return null
+    const id = (value as { conversationId?: unknown }).conversationId
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0
+      ? id
+      : null
+  } catch {
+    return null
+  }
+}
 
 function openEvents(): void {
-  if (eventSource || eventHandlers.size === 0) return
+  if (eventSource || !listening()) return
   // The WebView opens a dropped stream again by itself, with the id of the
   // last event, and the app replays what came meanwhile.
   const source = new EventSource(`${NATIVE_PATH}/events`)
@@ -431,7 +458,28 @@ function openEvents(): void {
       }
     })
   }
+  source.addEventListener("open-conversation", (event) => {
+    const conversationId = conversationIdOf((event as MessageEvent).data)
+    if (conversationId === null) return
+    if (openHandlers.size === 0) {
+      pendingOpen = conversationId
+      return
+    }
+    for (const handler of [...openHandlers]) {
+      try {
+        handler(conversationId)
+      } catch (err) {
+        console.error("[native] an open handler threw:", err)
+      }
+    }
+  })
   eventSource = source
+}
+
+function closeEventsIfUnused(): void {
+  if (listening()) return
+  eventSource?.close()
+  eventSource = null
 }
 
 /**
@@ -451,9 +499,33 @@ export function subscribeNativeEvents(
   return () => {
     live = false
     eventHandlers.delete(handler)
-    if (eventHandlers.size === 0) {
-      eventSource?.close()
-      eventSource = null
-    }
+    closeEventsIfUnused()
+  }
+}
+
+/**
+ * Calls `handler` with the conversation of each push notification tapped
+ * for this computer (`open-conversation`; the app brings this computer's
+ * page up first), and at once with one that came before. Nothing outside
+ * the app or with an app that sends no events. Returns the unsubscribe.
+ */
+export function subscribeNativeOpenConversation(
+  handler: (conversationId: number) => void
+): () => void {
+  if (!isNativeShell()) return () => {}
+  openHandlers.add(handler)
+  if (pendingOpen !== null) {
+    const conversationId = pendingOpen
+    pendingOpen = null
+    handler(conversationId)
+  }
+  let live = true
+  void hasNativeFeature("events").then((offered) => {
+    if (offered && live) openEvents()
+  })
+  return () => {
+    live = false
+    openHandlers.delete(handler)
+    closeEventsIfUnused()
   }
 }

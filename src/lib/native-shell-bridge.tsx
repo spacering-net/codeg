@@ -2,9 +2,10 @@
 
 // The page's standing link to the Codeg mobile app around it, mounted once
 // for the whole app. Outside the app it does nothing. With what the app
-// offers (`lib/native-shell.ts`): downloads go to the app's share sheet or
-// save dialog, the system's bars follow the page's theme, and on a phone
-// whose WebView gives no safe-area insets the app's take their place.
+// offers (`lib/native-shell.ts`): a tapped push notification opens its
+// conversation, downloads go to the app's share sheet or save dialog, the
+// system's bars follow the page's theme, and on a phone whose WebView gives
+// no safe-area insets the app's take their place.
 
 import { useEffect, useRef } from "react"
 import { useTranslations } from "next-intl"
@@ -18,7 +19,12 @@ import {
   loadNativeShellInfo,
   reportNativeTheme,
   subscribeNativeEvents,
+  subscribeNativeOpenConversation,
 } from "@/lib/native-shell"
+import {
+  openConversationFromShell,
+  resumeCarriedConversation,
+} from "@/lib/relay/open-conversation"
 import { isNativeShell } from "@/lib/transport/detect"
 
 /** Waits this long after the last resize (a rotation) before asking again. */
@@ -72,6 +78,18 @@ export function followInsetsNatively(): () => void {
   }
 }
 
+/**
+ * Opens the conversation of each push notification tapped for this
+ * computer, the way a tap forwarded by the relay Shell is opened; a tap the
+ * home page carried over to this document first. Returns the undo.
+ */
+export function followNotificationTaps(): () => void {
+  resumeCarriedConversation()
+  return subscribeNativeOpenConversation((conversationId) => {
+    void openConversationFromShell(conversationId)
+  })
+}
+
 export function NativeShellBridge(): null {
   const t = useTranslations("NativeShell")
   // Read when a save fails, so a language change needs no reinstall.
@@ -83,7 +101,9 @@ export function NativeShellBridge(): null {
   useEffect(() => {
     if (!isNativeShell()) return
     let live = true
-    const stops: (() => void)[] = []
+    // At once, before anything else opens the app's event stream: the app
+    // hands a tap over once (one that came first is kept for this).
+    const stops: (() => void)[] = [followNotificationTaps()]
     void loadNativeShellInfo().then((info) => {
       if (!live || !info) return
       const offers = (feature: string) => info.features.includes(feature)

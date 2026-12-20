@@ -6213,6 +6213,9 @@
     "nativeExpired": "這支手機的推播註冊已過期。App 下次開啟這台電腦時會自動續上。",
     "nativePermissionDenied": "系統設定中已關閉 Codeg 的通知。在那裡重新開啟後，推播會自動恢復。",
     "nativeUnsupported": "這支手機沒有 Google 推播服務，Codeg 只能在 App 開啟時提醒你。",
+    "nativeNoToken": "手機的推播服務還沒有回應，請稍後再試。",
+    "nativeRateLimited": "Codeg 推播服務要求稍候，請一分鐘後再試。",
+    "nativeGatewayFailed": "無法連線到 Codeg 推播服務，請稍後再試。",
     "nativeLimitations": "推播經由 Codeg 推播服務及 Apple 或 Google 送達手機，內容全程加密，只有這支手機能解開。"
   },
   "LiveFeedback": {
