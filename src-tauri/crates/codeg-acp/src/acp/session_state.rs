@@ -701,6 +701,16 @@ pub struct SessionState {
     /// Backend-only.
     pub antigravity_answered_interactions: BTreeSet<String>,
 
+    /// Call ids of `agy acp` `ask_question` elicitations whose synthesized
+    /// answered card has already been emitted via `handle_elicitation_request`.
+    /// `agy acp` follows its RPC reply with trailing `tool_call_update` frames
+    /// (`in_progress` and `completed`, with `rawOutput: null`) that would
+    /// regress the card status or overwrite its trimmed input/output, so live
+    /// updates for ids in this set are dropped until a terminal update
+    /// (`Completed | Failed`), a fresh wire `SessionUpdate::ToolCall` for the
+    /// same id, or turn end clears the id. Backend-only.
+    pub antigravity_answered_elicitations: BTreeSet<String>,
+
     /// Whether the adapter on this connection is antigravity-acp, so that its
     /// `interaction_<hex>` questions are bridged into the question card
     /// (`connection.rs::try_bridge_antigravity_ask`). Always true for the
@@ -1147,6 +1157,7 @@ impl SessionState {
             feedback_tool_available: false,
             result_tool_available: false,
             antigravity_answered_interactions: BTreeSet::new(),
+            antigravity_answered_elicitations: BTreeSet::new(),
             antigravity_interactions: agent_type == AgentType::Antigravity,
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
@@ -1853,6 +1864,7 @@ impl SessionState {
                 self.live_message = None;
                 self.active_tool_calls.clear();
                 self.qoder_ask_replies.clear();
+                self.antigravity_answered_elicitations.clear();
                 self.permission_matched_calls.clear();
                 // The turn's user prompt is no longer "in flight" — the
                 // assistant reply is done and the transcript is the source of
@@ -2396,6 +2408,7 @@ impl SessionState {
         self.live_message = None;
         self.active_tool_calls.clear();
         self.qoder_ask_replies.clear();
+        self.antigravity_answered_elicitations.clear();
         self.permission_matched_calls.clear();
         true
     }

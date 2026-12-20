@@ -827,8 +827,15 @@ pub enum ElicitationFieldKind {
 /// [`build_elicitation_response`] needs that [`QuestionSpec`] (a shared wire
 /// type the card renders) must not carry.
 pub struct ElicitationField {
-    /// MiniMax requires custom text under its separate companion property.
+    /// Separate companion property carrying custom "Other" text when the peer
+    /// reads free-text answers outside the main field (MiniMax `<id>__other`,
+    /// Antigravity `q<n>_other`).
     pub other_field_id: Option<String>,
+    /// Omit a `MultiSelect` main key when only "Other" text was supplied
+    /// (empty option array). Enabled only for Antigravity `q<n>` fields paired
+    /// with a `q<n>_other` companion so MiniMax and all other peers keep
+    /// emitting `[]`.
+    pub omit_empty_multi_select: bool,
     /// Schema property name — the key the accepted content is sent under.
     pub id: String,
     pub kind: ElicitationFieldKind,
@@ -1011,6 +1018,11 @@ pub enum ElicitationPeer {
     /// Every step with options gets a free-text `<id>__other` companion (see
     /// [`minimax_other_fields`]) that the typed-in answer must be written to.
     MiniMax,
+    /// Antigravity CLI (`agy acp`), whose `ask_question` arrives as flattened
+    /// `q<n>` choice fields paired with plain-string `q<n>_other` free-text
+    /// companions (see [`antigravity_other_fields`]). `title` is the question
+    /// and no header is sent; each choice's `const` is its 1-based option id.
+    Antigravity,
 }
 
 impl ElicitationPeer {
@@ -1234,6 +1246,57 @@ fn minimax_other_fields(
                     result.insert(id.clone(), candidate.clone());
                     break;
                 }
+            }
+        }
+    }
+    result
+}
+
+/// Parse an `agy acp` question key (`q1`, `q2`, ..., `q10`) into its 1-based
+/// numeric index. Rejects `q0`, leading zeros (`q01`), non-numeric suffixes,
+/// and `usize` overflow.
+fn antigravity_question_index(id: &str) -> Option<usize> {
+    let digits = id.strip_prefix('q')?;
+    if digits.is_empty()
+        || digits.starts_with('0')
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    digits.parse::<usize>().ok()
+}
+
+/// `agy acp` pairs each choice question `q<n>` with a plain-string `q<n>_other`
+/// free-text companion. Matched strictly by key shape and schema shape (no
+/// English title/description heuristics) so unrelated `foo_other`, standalone
+/// `q1_other`, plain-text `q1`, and choice-typed `q1_other` stay untouched.
+fn antigravity_other_fields(
+    properties: &BTreeMap<String, ElicitationPropertySchema>,
+) -> BTreeMap<String, String> {
+    let mut result = BTreeMap::new();
+    for (id, property) in properties {
+        if antigravity_question_index(id).is_none() {
+            continue;
+        }
+        let is_choice = match property {
+            ElicitationPropertySchema::String(s) => {
+                !string_prop_choices(s).is_empty()
+                    || s.one_of.is_some()
+                    || s.enum_values.is_some()
+            }
+            ElicitationPropertySchema::Array(_) => true,
+            _ => false,
+        };
+        if !is_choice {
+            continue;
+        }
+        let candidate = format!("{id}_other");
+        if let Some(ElicitationPropertySchema::String(other)) = properties.get(&candidate) {
+            if string_prop_choices(other).is_empty()
+                && other.one_of.is_none()
+                && other.enum_values.is_none()
+            {
+                result.insert(id.clone(), candidate);
             }
         }
     }
@@ -1548,16 +1611,29 @@ fn parse_form_questions(
     } else {
         BTreeMap::new()
     };
+    let antigravity_companions = if peer == ElicitationPeer::Antigravity {
+        antigravity_other_fields(&form.requested_schema.properties)
+    } else {
+        BTreeMap::new()
+    };
+    // `properties` is a BTreeMap (lexicographical: q1, q10, q2, ...). Sort
+    // numerically for Antigravity so q1..q4 stay ahead of q5..q10.
+    let ordered_properties: Vec<(&String, &ElicitationPropertySchema)> =
+        if peer == ElicitationPeer::Antigravity {
+            let mut entries: Vec<(&String, &ElicitationPropertySchema)> =
+                form.requested_schema.properties.iter().collect();
+            entries.sort_by_key(|(id, _)| {
+                let idx = antigravity_question_index(id);
+                (idx.is_none(), idx.unwrap_or(usize::MAX), id.as_str())
+            });
+            entries
+        } else {
+            form.requested_schema.properties.iter().collect()
+        };
     let mut specs = Vec::new();
     let mut fields = Vec::new();
     let mut message_fallback_needs_header = None;
-    for (id, prop) in &form.requested_schema.properties {
-        if specs.len() == MAX_QUESTIONS {
-            tracing::warn!(target: "codeg_lib::acp::question", 
-                "[codex elicitation] dropping question(s) past the max of {MAX_QUESTIONS}"
-            );
-            break;
-        }
+    for (id, prop) in ordered_properties {
         // Skip synthetic free-text "Other" companion fields — codex's
         // name-based `<id>__other[N]` shape, codex's own `_meta.codex` marker
         // in either generation (codex peers only: on anything else those keys
@@ -1566,14 +1642,25 @@ fn parse_form_questions(
         // deliberately un-namespaced so every bridge is recognized alike).
         // The card always offers its own "Other" input, so a companion would
         // render as a duplicate question.
+        // Checked before the `MAX_QUESTIONS` cap so a 4th question's companion
+        // does not trigger a false truncation warning.
         if (peer != ElicitationPeer::MiniMax && is_other_companion(id))
             || minimax_companions.values().any(|companion| companion == id)
+            || antigravity_companions
+                .values()
+                .any(|companion| companion == id)
             || (peer_is_codex && codex_companion_role(raw, id).is_some())
             || is_custom_answer_property(raw, id)
             || (peer == ElicitationPeer::OpenCode
                 && is_opencode_custom_companion(&form.requested_schema.properties, id))
         {
             continue;
+        }
+        if specs.len() == MAX_QUESTIONS {
+            tracing::warn!(target: "codeg_lib::acp::question",
+                "[codex elicitation] dropping question(s) past the max of {MAX_QUESTIONS}"
+            );
+            break;
         }
         let (title, description, kind, multi_select, choices) = match prop {
             ElicitationPropertySchema::String(s) => (
@@ -1639,9 +1726,10 @@ fn parse_form_questions(
         // no header at all. So the chip is synthesized from the question —
         // MiniMax's contract keeps the question self-contained and lets a UI
         // hide the description.
-        let is_minimax = peer == ElicitationPeer::MiniMax;
+        let title_is_question_without_header =
+            matches!(peer, ElicitationPeer::MiniMax | ElicitationPeer::Antigravity);
         let no_header = None;
-        let (question_text, header_text) = if is_minimax {
+        let (question_text, header_text) = if title_is_question_without_header {
             (&title, &no_header)
         } else if is_codex_112_form {
             (&title, &description)
@@ -1649,7 +1737,7 @@ fn parse_form_questions(
             (&description, &title)
         };
         if codex_shape.is_none()
-            && !is_minimax
+            && !title_is_question_without_header
             && description.as_deref().is_none_or(|d| d.trim().is_empty())
         {
             // Defer until companion/unsupported fields have been skipped and
@@ -1675,11 +1763,8 @@ fn parse_form_questions(
         let mut value_by_label = std::collections::HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for c in &choices {
-            if options.len() == MAX_OPTIONS {
-                break;
-            }
             let label = c.label.trim();
-            if label.is_empty() || !seen.insert(label.to_string()) {
+            if label.is_empty() || seen.contains(label) {
                 continue;
             }
             // codex-acp ≥1.12.0's injected "None of the above" choice — the
@@ -1687,6 +1772,13 @@ fn parse_form_questions(
             if drop_synthetic_other && is_codex_synthetic_other_choice(raw, id, label, &c.value) {
                 continue;
             }
+            if options.len() == MAX_OPTIONS {
+                tracing::warn!(target: "codeg_lib::acp::question",
+                    "[elicitation] dropping option(s) past the max of {MAX_OPTIONS} for field {id}"
+                );
+                break;
+            }
+            seen.insert(label.to_string());
             let label: String = label.chars().take(MAX_QUESTION_TEXT_CHARS).collect();
             value_by_label.insert(label.clone(), c.value.clone());
             options.push(QuestionOption {
@@ -1713,8 +1805,13 @@ fn parse_form_questions(
             is_secret: is_secret_property(raw, id),
             allow_other: true,
         });
+        let antigravity_other = antigravity_companions.get(id);
         fields.push(ElicitationField {
-            other_field_id: minimax_companions.get(id).cloned(),
+            other_field_id: minimax_companions
+                .get(id)
+                .or(antigravity_other)
+                .cloned(),
+            omit_empty_multi_select: antigravity_other.is_some(),
             id: id.clone(),
             kind,
             value_by_label,
@@ -1777,7 +1874,10 @@ fn parse_bool_answer(v: &str) -> Option<bool> {
 /// from the `<id>__other` companion and drops a main-field string that matches
 /// none of its option ids. So a field carrying
 /// [`ElicitationField::other_field_id`] sends its chosen options under the main
-/// id and the user's own text under the companion.
+/// id and the user's own text under the companion. For multi-select fields,
+/// empty option arrays are still written as `[]` unless
+/// [`ElicitationField::omit_empty_multi_select`] is set (Antigravity `q<n>`
+/// fields paired with `q<n>_other`).
 pub fn build_elicitation_response(
     questions: &ElicitationQuestions,
     outcome: &QuestionOutcome,
@@ -1828,7 +1928,12 @@ pub fn build_elicitation_response(
                 Some(v) => ElicitationContentValue::String(v),
                 None => continue,
             },
-            ElicitationFieldKind::MultiSelect => ElicitationContentValue::StringArray(mapped),
+            ElicitationFieldKind::MultiSelect => {
+                if mapped.is_empty() && field.omit_empty_multi_select {
+                    continue;
+                }
+                ElicitationContentValue::StringArray(mapped)
+            }
             ElicitationFieldKind::Boolean => {
                 match mapped.first().and_then(|v| parse_bool_answer(v)) {
                     Some(b) => ElicitationContentValue::Boolean(b),
@@ -2373,6 +2478,16 @@ mod tests {
             .unwrap(),
             json!({"action":"accept","content":{"delivery__other_":"Custom route"}})
         );
+        // MiniMax multi-select Other-only preserves the empty main-field array.
+        assert!(!q.fields[2].omit_empty_multi_select);
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &outcome(&[("tags", vec!["Handmade only"])])
+            ))
+            .unwrap(),
+            json!({"action":"accept","content":{"tags":[],"tags__other":"Handmade only"}})
+        );
         assert_eq!(
             serde_json::to_value(build_elicitation_response(
                 &q,
@@ -2406,6 +2521,516 @@ mod tests {
         assert_eq!(
             serde_json::to_value(build_elicitation_response(&q, &outcome)).unwrap(),
             json!({"action":"accept","content":{"name":"Ada"}})
+        );
+    }
+
+    fn capture_tracing_warnings<F: FnOnce() -> R, R>(f: F) -> (R, Vec<String>) {
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+        use tracing::{Event, Metadata, Subscriber};
+
+        struct MsgVisitor(String);
+        impl Visit for MsgVisitor {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        struct WarnCapture(Arc<Mutex<Vec<String>>>);
+        impl Subscriber for WarnCapture {
+            fn enabled(&self, meta: &Metadata<'_>) -> bool {
+                *meta.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &Event<'_>) {
+                if *event.metadata().level() <= tracing::Level::WARN {
+                    let mut v = MsgVisitor(String::new());
+                    event.record(&mut v);
+                    self.0.lock().unwrap().push(v.0);
+                }
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sub = WarnCapture(Arc::clone(&captured));
+        let out = tracing::subscriber::with_default(sub, f);
+        let warns = captured.lock().unwrap().clone();
+        (out, warns)
+    }
+
+    /// Live `agy acp` 1.6.1 `ask_question` wire shape: flattened sessionId /
+    /// toolCallId, boilerplate message, single-select `oneOf` with
+    /// `(Recommended)` label, multi-select `items.anyOf`, and plain-string
+    /// `q<n>_other` companions.
+    #[test]
+    fn antigravity_question_form_and_all_response_mappings() {
+        let raw = json!({
+            "mode": "form",
+            "sessionId": "ses-agy-1",
+            "toolCallId": "tc-ask-1",
+            "message": "The agent has 2 questions.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Which deployment strategy?",
+                        "description": "Select one option or enter a custom answer below.",
+                        "oneOf": [
+                            {"const": "1", "title": "(Recommended) Alpha"},
+                            {"const": "2", "title": "Beta"}
+                        ]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other (optional)",
+                        "description": "Custom answer for question 1"
+                    },
+                    "q2": {
+                        "type": "array",
+                        "title": "Which regions?",
+                        "items": {
+                            "anyOf": [
+                                {"const": "1", "title": "US"},
+                                {"const": "2", "title": "EU"},
+                                {"const": "3", "title": "APAC"}
+                            ]
+                        }
+                    },
+                    "q2_other": {
+                        "type": "string",
+                        "title": "Other (optional)",
+                        "description": "Custom answer for question 2"
+                    }
+                }
+            }
+        });
+        let q = expect_questions(
+            classify_elicitation(&raw, ElicitationPeer::Antigravity).unwrap(),
+        );
+        assert_eq!(q.tool_call_id.as_deref(), Some("tc-ask-1"));
+        assert_eq!(q.specs.len(), 2);
+        assert_eq!(q.specs[0].id, "q1");
+        assert_eq!(q.specs[0].question, "Which deployment strategy?");
+        assert_eq!(
+            q.specs[0].header,
+            synthesize_header("Which deployment strategy?")
+        );
+        assert_eq!(q.specs[0].options[0].label, "(Recommended) Alpha");
+        assert_eq!(q.fields[0].other_field_id.as_deref(), Some("q1_other"));
+        assert_eq!(q.specs[1].id, "q2");
+        assert!(q.specs[1].multi_select);
+        assert_eq!(q.fields[1].other_field_id.as_deref(), Some("q2_other"));
+        assert!(q.fields[1].omit_empty_multi_select);
+
+        let outcome = |answers: &[(&str, Vec<&str>)]| QuestionOutcome {
+            declined: false,
+            answers: answers
+                .iter()
+                .map(|(id, selected)| {
+                    let spec = q.specs.iter().find(|s| s.id == *id).unwrap();
+                    QuestionAnsweredItem {
+                        question: spec.question.clone(),
+                        header: spec.header.clone(),
+                        multi_select: spec.multi_select,
+                        selected: selected.iter().map(|s| s.to_string()).collect(),
+                    }
+                })
+                .collect(),
+        };
+
+        // 1. Single-select option only
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &outcome(&[("q1", vec!["(Recommended) Alpha"])])
+            ))
+            .unwrap(),
+            json!({"action": "accept", "content": {"q1": "1"}})
+        );
+        // 2. Single-select Other only
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &outcome(&[("q1", vec!["Custom"])])
+            ))
+            .unwrap(),
+            json!({"action": "accept", "content": {"q1_other": "Custom"}})
+        );
+        // 3. Multi-select options only
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &outcome(&[("q2", vec!["US", "APAC"])])
+            ))
+            .unwrap(),
+            json!({"action": "accept", "content": {"q2": ["1", "3"]}})
+        );
+        // 4. Multi-select options + Other
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &outcome(&[("q2", vec!["EU", "Extra"])])
+            ))
+            .unwrap(),
+            json!({"action": "accept", "content": {"q2": ["2"], "q2_other": "Extra"}})
+        );
+        // 5. Multi-select Other only (must omit "q2")
+        let multi_other_only = serde_json::to_value(build_elicitation_response(
+            &q,
+            &outcome(&[("q2", vec!["Only custom"])]),
+        ))
+        .unwrap();
+        assert_eq!(
+            multi_other_only,
+            json!({"action": "accept", "content": {"q2_other": "Only custom"}})
+        );
+        assert!(multi_other_only["content"].get("q2").is_none());
+        // 6. Decline
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &QuestionOutcome {
+                    answers: vec![],
+                    declined: true,
+                }
+            ))
+            .unwrap(),
+            json!({"action": "decline"})
+        );
+        // 7. Empty non-declined answer
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &q,
+                &QuestionOutcome {
+                    answers: vec![],
+                    declined: false,
+                }
+            ))
+            .unwrap(),
+            json!({"action": "decline"})
+        );
+    }
+
+    #[test]
+    fn antigravity_single_question_does_not_overwrite_title_with_boilerplate_message() {
+        let raw = json!({
+            "mode": "form",
+            "sessionId": "ses-agy-1",
+            "toolCallId": "tc-single",
+            "message": "The agent has 1 question.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Proceed with migration?",
+                        "oneOf": [
+                            {"const": "1", "title": "Yes"},
+                            {"const": "2", "title": "No"}
+                        ]
+                    },
+                    "q1_other": {"type": "string", "title": "Other"}
+                }
+            }
+        });
+        let q = expect_questions(
+            classify_elicitation(&raw, ElicitationPeer::Antigravity).unwrap(),
+        );
+        assert_eq!(q.specs.len(), 1);
+        assert_eq!(q.specs[0].question, "Proceed with migration?");
+        assert_ne!(q.specs[0].question, "The agent has 1 question.");
+    }
+
+    #[test]
+    fn antigravity_numeric_ordering_companion_cap_and_edge_cases() {
+        // q1..q10 must sort numerically so q1..q4 are kept (not q1, q10, q2, q3).
+        let mut props = serde_json::Map::new();
+        for i in [1, 2, 3, 4, 5, 10] {
+            props.insert(
+                format!("q{i}"),
+                json!({
+                    "type": "string",
+                    "title": format!("Question {i}?"),
+                    "oneOf": [{"const": "1", "title": "A"}, {"const": "2", "title": "B"}]
+                }),
+            );
+            props.insert(
+                format!("q{i}_other"),
+                json!({"type": "string", "title": "Other"}),
+            );
+        }
+        let raw_10 = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Many",
+            "requestedSchema": {"type": "object", "properties": props}
+        });
+        let (res, warns) = capture_tracing_warnings(|| {
+            classify_elicitation(&raw_10, ElicitationPeer::Antigravity).unwrap()
+        });
+        let q = expect_questions(res);
+        let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["q1", "q2", "q3", "q4"]);
+        assert!(warns.iter().any(|w| w.contains("dropping question(s)")));
+
+        // Exactly 4 questions + q4_other must keep all 4 with NO false truncation warning.
+        let mut props_4 = serde_json::Map::new();
+        for i in 1..=4 {
+            props_4.insert(
+                format!("q{i}"),
+                json!({
+                    "type": "string",
+                    "title": format!("Question {i}?"),
+                    "oneOf": [{"const": "1", "title": "A"}]
+                }),
+            );
+            props_4.insert(
+                format!("q{i}_other"),
+                json!({"type": "string", "title": "Other"}),
+            );
+        }
+        let raw_4 = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Four",
+            "requestedSchema": {"type": "object", "properties": props_4}
+        });
+        let (res_4, warns_4) = capture_tracing_warnings(|| {
+            classify_elicitation(&raw_4, ElicitationPeer::Antigravity).unwrap()
+        });
+        let q4 = expect_questions(res_4);
+        assert_eq!(q4.specs.len(), 4);
+        assert_eq!(q4.fields[3].other_field_id.as_deref(), Some("q4_other"));
+        assert!(
+            warns_4.is_empty(),
+            "unexpected warnings on 4 questions + companions: {warns_4:?}"
+        );
+
+        // >4 options clamped to 4 with warning; duplicate/whitespace labels deduped first.
+        let raw_opts = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Opts",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Many options?",
+                        "oneOf": [
+                            {"const": "1", "title": " One "},
+                            {"const": "1d", "title": "One"},
+                            {"const": "   ", "title": "   "},
+                            {"const": "2", "title": "Two"},
+                            {"const": "3", "title": "Three"},
+                            {"const": "4", "title": "Four"},
+                            {"const": "5", "title": "Five"}
+                        ]
+                    },
+                    "q1_other": {"type": "string", "title": "Other"}
+                }
+            }
+        });
+        let (res_opts, warns_opts) = capture_tracing_warnings(|| {
+            classify_elicitation(&raw_opts, ElicitationPeer::Antigravity).unwrap()
+        });
+        let qo = expect_questions(res_opts);
+        let labels: Vec<&str> = qo.specs[0].options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["One", "Two", "Three", "Four"]);
+        assert!(
+            warns_opts.iter().any(|w| w.contains("dropping option(s)")),
+            "{warns_opts:?}"
+        );
+
+        // 0-option plain string q1 keeps other_field_id: None and does not swallow q1_other.
+        let raw_free_text = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Edge",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {"type": "string", "title": "Free text?"},
+                    "q1_other": {"type": "string", "title": "Not a companion"},
+                    "q2_other": {"type": "string", "title": "Standalone"}
+                }
+            }
+        });
+        let qe = expect_questions(
+            classify_elicitation(&raw_free_text, ElicitationPeer::Antigravity).unwrap(),
+        );
+        assert_eq!(qe.specs.len(), 3);
+        assert!(qe.specs[0].options.is_empty());
+        assert!(qe.fields[0].other_field_id.is_none());
+        let edge_ids: Vec<&str> = qe.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(edge_ids, vec!["q1", "q1_other", "q2_other"]);
+
+        // Non-q<n> fields (foo + foo_other) are never stripped; 1-option choice works.
+        let raw_non_q = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "NonQ",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "foo": {
+                        "type": "string",
+                        "title": "Non-q field?",
+                        "oneOf": [{"const": "a", "title": "A"}]
+                    },
+                    "foo_other": {"type": "string", "title": "Real foo_other"}
+                }
+            }
+        });
+        let qn = expect_questions(
+            classify_elicitation(&raw_non_q, ElicitationPeer::Antigravity).unwrap(),
+        );
+        assert_eq!(qn.specs.len(), 2);
+        assert_eq!(qn.specs[0].options.len(), 1);
+        assert!(qn.fields[0].other_field_id.is_none());
+        let nq_ids: Vec<&str> = qn.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(nq_ids, vec!["foo", "foo_other"]);
+        // Other peer leaves Antigravity q<n>_other untouched.
+        let raw_other_peer = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Other",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Pick",
+                        "description": "Pick one?",
+                        "oneOf": [{"const": "1", "title": "One"}]
+                    },
+                    "q1_other": {"type": "string", "title": "Other"}
+                }
+            }
+        });
+        let other = expect_questions(
+            classify_elicitation(&raw_other_peer, ElicitationPeer::Other).unwrap(),
+        );
+        assert_eq!(other.specs.len(), 2);
+        assert_eq!(other.specs[0].question, "Pick one?");
+
+        // Plain multi-select fields without an Antigravity q<n>_other companion
+        // keep omit_empty_multi_select == false and preserve `[]` on empty selections.
+        let raw_plain_multi = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "PlainMulti",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "tags": {
+                        "type": "array",
+                        "title": "Pick tags?",
+                        "items": {"anyOf": [{"const": "a", "title": "A"}, {"const": "b", "title": "B"}]}
+                    }
+                }
+            }
+        });
+        for peer in [ElicitationPeer::Antigravity, ElicitationPeer::Other] {
+            let qp = expect_questions(classify_elicitation(&raw_plain_multi, peer).unwrap());
+            assert!(!qp.fields[0].omit_empty_multi_select);
+            assert_eq!(
+                serde_json::to_value(build_elicitation_response(
+                    &qp,
+                    &QuestionOutcome {
+                        declined: false,
+                        answers: vec![QuestionAnsweredItem {
+                            question: qp.specs[0].question.clone(),
+                            header: qp.specs[0].header.clone(),
+                            multi_select: true,
+                            selected: vec![],
+                        }],
+                    }
+                ))
+                .unwrap(),
+                json!({"action": "accept", "content": {"tags": []}})
+            );
+        }
+        assert!(other.fields[0].other_field_id.is_none());
+
+        // Choice-typed q1_other is NOT treated as a companion.
+        let raw_choice_other = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Choice other",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Pick",
+                        "oneOf": [{"const": "1", "title": "One"}]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Choice not companion",
+                        "oneOf": [{"const": "x", "title": "X"}]
+                    }
+                }
+            }
+        });
+        let qco = expect_questions(
+            classify_elicitation(&raw_choice_other, ElicitationPeer::Antigravity).unwrap(),
+        );
+        assert_eq!(qco.specs.len(), 2);
+        assert!(qco.fields[0].other_field_id.is_none());
+    }
+
+    #[test]
+    fn codex_synthetic_other_does_not_trigger_false_option_truncation_warning() {
+        let raw = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Codex",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Pick one?",
+                        "description": "Choice",
+                        "oneOf": [
+                            {"const": "A", "title": "A"},
+                            {"const": "B", "title": "B"},
+                            {"const": "C", "title": "C"},
+                            {"const": "D", "title": "D"},
+                            {
+                                "const": CODEX_SYNTHETIC_OTHER_LABEL,
+                                "title": CODEX_SYNTHETIC_OTHER_LABEL,
+                                "description": CODEX_SYNTHETIC_OTHER_DESCRIPTION
+                            }
+                        ],
+                        "_meta": {"codex": {"isOther": true}}
+                    }
+                }
+            }
+        });
+        let (res, warns) = capture_tracing_warnings(|| {
+            classify_elicitation(
+                &raw,
+                ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
+            )
+            .unwrap()
+        });
+        let q = expect_questions(res);
+        assert_eq!(q.specs[0].options.len(), 4);
+        assert!(
+            warns.is_empty(),
+            "synthetic None-of-the-above must not log truncation warning: {warns:?}"
         );
     }
 
