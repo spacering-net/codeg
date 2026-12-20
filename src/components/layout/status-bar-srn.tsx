@@ -1006,7 +1006,7 @@ function QuickActionsCapsule() {
             type="button"
             aria-label={label}
             title={label}
-            className="flex h-6 min-w-0 items-center rounded-full text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
+            className="flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
           >
             <span
               data-srn-box=""
@@ -1101,7 +1101,7 @@ function AccountCapsule({ compact }: { compact: boolean }) {
             title={label}
             data-srn-status={state.status}
             className={cn(
-              "flex h-6 min-w-0 items-center rounded-full text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground",
+              "flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground",
               withName && "pe-2"
             )}
           >

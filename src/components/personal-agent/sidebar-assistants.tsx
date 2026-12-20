@@ -199,7 +199,7 @@ export function AssistantsSectionBadge() {
     return (
       <span
         data-pa-sidebar-badge
-        className="inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-primary px-1 font-mono text-[0.625rem] leading-none font-medium text-primary-foreground"
+        className="inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl bg-primary px-1 font-mono text-[0.625rem] leading-none font-medium text-primary-foreground"
         aria-label={t("personalAgentUnreadBots", { count: unreadBots })}
       >
         {unreadBots > 99 ? "99+" : unreadBots}

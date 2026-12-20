@@ -169,6 +169,7 @@ const SCRIPT = `
     var storedZoom = parseInt(localStorage.getItem("${STORAGE_KEY_ZOOM_LEVEL}") || "", 10);
     var zoom = VALID_ZOOMS.indexOf(storedZoom) >= 0 ? storedZoom : 100;
     document.documentElement.style.fontSize = (16 * zoom / 100) + "px";
+    document.documentElement.style.setProperty("--ui-zoom", String(zoom / 100));
 
     // 聊天区域动画开关：仅显式关闭（"0"）时打属性，缺省保持开启。
     if (localStorage.getItem("${STORAGE_KEY_CHAT_ANIMATIONS}") === "0") {

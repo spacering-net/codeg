@@ -1078,28 +1078,24 @@ describe("an assistant's card: a list", () => {
     // tight on the speaker's side at the top and the foot.
     const [held, heldInner] = boxes({ side: "start", tail: false })
     expect(held).toEqual(
-      expect.arrayContaining([
-        "rounded-[1.375rem]",
-        "rounded-tl-[0.375rem]",
-        "rounded-bl-[0.375rem]",
-      ])
+      expect.arrayContaining(["rounded-3xl", "rounded-tl-sm", "rounded-bl-sm"])
     )
     expect(held).not.toContain("rounded-xl")
-    expect(heldInner).not.toContain("rounded-[1.375rem]")
+    expect(heldInner).not.toContain("rounded-3xl")
     // The last of the run: round at its foot.
     const [closing] = boxes({ side: "start", tail: true })
-    expect(closing).toContain("rounded-tl-[0.375rem]")
-    expect(closing).not.toContain("rounded-bl-[0.375rem]")
+    expect(closing).toContain("rounded-tl-sm")
+    expect(closing).not.toContain("rounded-bl-sm")
     // Right to left, the speaker's side is the right — in a left-to-right
     // frame too, as the bubble over it is.
     const [rtl] = boxes({ side: "start", tail: false }, true)
     expect(rtl).toEqual(
-      expect.arrayContaining(["rounded-tr-[0.375rem]", "rounded-br-[0.375rem]"])
+      expect.arrayContaining(["rounded-tr-sm", "rounded-br-sm"])
     )
-    expect(rtl).not.toContain("rounded-tl-[0.375rem]")
+    expect(rtl).not.toContain("rounded-tl-sm")
     // Out of a message: its own corners.
     const [alone] = boxes(null)
-    expect(alone).not.toContain("rounded-[1.375rem]")
+    expect(alone).not.toContain("rounded-3xl")
   })
 
   it("draws a line and the button that opens its thing as a row, not loose under it", () => {

@@ -147,7 +147,7 @@ export const ConversationCardNode = memo(function ConversationCardNode({
               // the same line box or their baselines disagree by the difference.
               // It used to say `leading-none py-px` to keep from setting the
               // row's height — the row states its own height now, so it can't.
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 font-mono text-[10px] font-medium text-primary"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-4xl bg-primary/10 px-1.5 font-mono text-[10px] font-medium text-primary"
               title={t("childCount", {
                 count: conversation.child_count,
               })}

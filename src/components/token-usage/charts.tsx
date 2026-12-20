@@ -298,7 +298,7 @@ export function TrendChart({
               <span className="flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="size-2 rounded-[2px]"
+                  className="size-2 rounded-xs"
                   style={{ backgroundColor: ACCENT }}
                 />
                 {cacheLabel}
@@ -311,7 +311,7 @@ export function TrendChart({
               <span className="flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="size-2 rounded-[2px]"
+                  className="size-2 rounded-xs"
                   style={{ backgroundColor: INK }}
                 />
                 {freshLabel}
@@ -491,12 +491,12 @@ export function RankedBars({
             </div>
             <div
               className={cn(
-                "mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted/70",
+                "mt-1 h-1.5 w-full overflow-hidden rounded-4xl bg-muted/70",
                 showRank && "ms-7 w-auto"
               )}
             >
               <div
-                className="h-full rounded-full"
+                className="h-full rounded-4xl"
                 style={{
                   width: `${Math.max(pct, d.value > 0 ? 1.5 : 0)}%`,
                   backgroundColor: fill,
@@ -669,7 +669,7 @@ export function ActivityHeatmap({
                     aria-label={formatAria(weekday, hour, value)}
                     onMouseEnter={(e) => onEnterCell(e, weekday, hour, value)}
                     className={cn(
-                      "h-full w-full rounded-[2px]",
+                      "h-full w-full rounded-xs",
                       step === null &&
                         "bg-muted/40 ring-1 ring-inset ring-border/50"
                     )}
@@ -701,11 +701,11 @@ export function ActivityHeatmap({
       {grid}
       <div className="flex shrink-0 items-center justify-end gap-1.5 text-[0.625rem] text-muted-foreground">
         <span>{legendLess}</span>
-        <span className="size-2.5 rounded-[2px] bg-muted/40 ring-1 ring-inset ring-border/50" />
+        <span className="size-2.5 rounded-xs bg-muted/40 ring-1 ring-inset ring-border/50" />
         {RAMP_VARS.map((v) => (
           <span
             key={v}
-            className="size-2.5 rounded-[2px]"
+            className="size-2.5 rounded-xs"
             style={{ backgroundColor: v }}
           />
         ))}
@@ -718,7 +718,7 @@ export function ActivityHeatmap({
               re-renders on pointer moves. */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute rounded-[3px] ring-2 ring-foreground/35"
+            className="pointer-events-none absolute rounded-[calc(var(--radius)*0.3)] ring-2 ring-foreground/35"
             style={{
               left: hover.x - 1,
               top: hover.y - 1,

@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils"
 // existing chip family rather than a new widget.
 const POSITION_CHIP_CLASS = cn(
   "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center",
-  "rounded-[0.3125rem] bg-primary/10 px-[0.25rem]",
+  "rounded-[calc(var(--radius)*0.5)] bg-primary/10 px-[0.25rem]",
   "font-mono text-[0.625rem] font-medium leading-none tabular-nums text-primary"
 )
 
@@ -27,7 +27,7 @@ const POSITION_CHIP_CLASS = cn(
 // — Radix's roving focus explicitly ignores modified arrows, so the two never
 // collide. `size-3.5` (not h-/w-) opts out of the menu's `svg → size-4` rule.
 const MOVE_BUTTON_CLASS = cn(
-  "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[0.375rem]",
+  "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm",
   "text-muted-foreground outline-none",
   "transition-colors duration-150 hover:bg-foreground/10 hover:text-foreground",
   "disabled:pointer-events-none disabled:opacity-25"

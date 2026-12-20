@@ -50,7 +50,7 @@ export function CollapsedOverlayChip({
         aria-expanded={false}
         onClick={onClick}
         className={cn(
-          "group/chip pointer-events-auto flex items-center rounded-s-none rounded-e-full border-y border-e",
+          "group/chip pointer-events-auto flex items-center rounded-s-none rounded-e-4xl border-y border-e",
           "bg-secondary/70 text-secondary-foreground opacity-60 shadow-md transition-[background-color,opacity] duration-150 hover:bg-secondary hover:opacity-100 focus-visible:opacity-100",
           "cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50"
         )}

@@ -59,8 +59,8 @@ export function ProgressLine({
           aria-hidden="true"
           className="flex min-w-0 flex-1 items-center gap-3"
         >
-          <Skeleton className="h-1.5 w-10 shrink-0 rounded-full bg-foreground/10 motion-reduce:animate-none" />
-          <Skeleton className="h-2 w-full max-w-60 rounded-full bg-foreground/10 motion-reduce:animate-none" />
+          <Skeleton className="h-1.5 w-10 shrink-0 rounded-4xl bg-foreground/10 motion-reduce:animate-none" />
+          <Skeleton className="h-2 w-full max-w-60 rounded-4xl bg-foreground/10 motion-reduce:animate-none" />
         </div>
       ) : (
         <span className="flex-1" />

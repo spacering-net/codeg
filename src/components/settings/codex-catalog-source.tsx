@@ -264,13 +264,13 @@ export function CodexSourceSwitch({
       onValueChange={(next) => onChange(next as "builtin" | "provider")}
       disabled={disabled}
       aria-label={t("title")}
-      className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-muted p-0.5"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-4xl bg-muted p-0.5"
     >
       {(["builtin", "provider"] as const).map((option) => (
         <RadioGroupPrimitive.Item
           key={option}
           value={option}
-          className="h-7 rounded-full px-3 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:hover:text-muted-foreground data-[state=checked]:bg-background data-[state=checked]:text-foreground data-[state=checked]:shadow-sm"
+          className="h-7 rounded-4xl px-3 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:hover:text-muted-foreground data-[state=checked]:bg-background data-[state=checked]:text-foreground data-[state=checked]:shadow-sm"
         >
           {t(option)}
         </RadioGroupPrimitive.Item>

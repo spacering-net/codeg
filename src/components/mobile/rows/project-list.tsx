@@ -27,7 +27,7 @@ export function ProjectIcon({
     <span
       style={tint}
       className={cn(
-        "flex size-[1.875rem] shrink-0 items-center justify-center rounded-[0.5625rem] bg-muted",
+        "flex size-[1.875rem] shrink-0 items-center justify-center rounded-[calc(var(--radius)*0.9)] bg-muted",
         tint ? "folder-title-tint" : "text-muted-foreground",
         className
       )}

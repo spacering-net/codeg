@@ -60,9 +60,9 @@ export function StatusBarTasks() {
                   <span className="truncate flex-1">{task.label}</span>
                 </div>
                 {task.status === "running" && task.progress != null && (
-                  <div className="h-1 rounded-full bg-muted ml-5">
+                  <div className="h-1 rounded-4xl bg-muted ml-5">
                     <div
-                      className="h-full rounded-full bg-blue-500 transition-all"
+                      className="h-full rounded-4xl bg-blue-500 transition-all"
                       style={{ width: `${task.progress}%` }}
                     />
                   </div>

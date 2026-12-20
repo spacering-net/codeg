@@ -299,12 +299,12 @@ export function PlanCard({ item }: { item: NoticeItem }) {
           </div>
           {plan.total > 0 ? (
             <div
-              className="h-1 overflow-hidden rounded-full bg-muted"
+              className="h-1 overflow-hidden rounded-4xl bg-muted"
               aria-hidden
             >
               <div
                 className={cn(
-                  "h-full rounded-full transition-[width]",
+                  "h-full rounded-4xl transition-[width]",
                   plan.state === "stuck"
                     ? "bg-orange-500"
                     : plan.state === "done"

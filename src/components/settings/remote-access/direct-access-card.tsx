@@ -250,7 +250,7 @@ function TokenField({
   const [revealed, setRevealed] = useState(false)
 
   return (
-    <div className="flex h-[30px] w-60 items-center gap-0.5 rounded-full border border-input bg-background pr-1 pl-3">
+    <div className="flex h-[30px] w-60 items-center gap-0.5 rounded-4xl border border-input bg-background pr-1 pl-3">
       <input
         type={revealed ? "text" : "password"}
         aria-label={t("tokenLabel")}

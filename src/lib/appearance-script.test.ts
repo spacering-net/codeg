@@ -154,6 +154,10 @@ describe("APPEARANCE_INIT_SCRIPT — custom theme tokens", () => {
 
     expect(document.documentElement.getAttribute("data-theme")).toBe("blue")
     expect(document.documentElement.style.fontSize).toBe("20px")
+    // 画布板单位靠它把外观圆角里的缩放除掉（globals.css .canvas-board-units）。
+    expect(document.documentElement.style.getPropertyValue("--ui-zoom")).toBe(
+      "1.25"
+    )
     // 主题损坏不该连累后面的 CSS 注入 —— 两段各自包了 try/catch。
     expect(document.getElementById(CUSTOM_CSS_ELEMENT_ID)?.textContent).toBe(
       ".x{color:red}"

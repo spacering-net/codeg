@@ -80,12 +80,12 @@ export function PatternListInput({
       {values.map((value) => (
         <span
           key={value}
-          className="inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-muted pl-2 pr-1 text-xs font-medium"
+          className="inline-flex h-6 max-w-full items-center gap-1 rounded-4xl bg-muted pl-2 pr-1 text-xs font-medium"
         >
           <span className="truncate font-mono">{value}</span>
           <button
             type="button"
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+            className="inline-flex size-4 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
             aria-label={removeLabel(value)}
             onClick={(e) => {
               e.stopPropagation()

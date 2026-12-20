@@ -177,7 +177,7 @@ function useShownPage(): { route: MobilePageRoute; ext: string | null } | null {
 
 function Tag({ children }: { children: ReactNode }) {
   return (
-    <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
+    <span className="shrink-0 rounded-4xl bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
       {children}
     </span>
   )
@@ -332,7 +332,7 @@ export function MobileSettingsScreen() {
               label={tSidebar("automations")}
               trailing={
                 unseenFailures > 0 ? (
-                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive/15 px-1.5 text-2xs font-medium text-destructive">
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-4xl bg-destructive/15 px-1.5 text-2xs font-medium text-destructive">
                     {unseenFailures}
                   </span>
                 ) : null

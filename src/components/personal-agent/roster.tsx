@@ -1271,7 +1271,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
           "relative flex w-full items-center text-start transition-colors",
           page
             ? "gap-3 rounded-2xl px-3 py-2.5 select-none [-webkit-touch-callout:none]"
-            : "gap-2.5 rounded-full px-2 py-1.5",
+            : "gap-2.5 rounded-4xl px-2 py-1.5",
           isCurrent
             ? "bg-accent text-accent-foreground"
             : page
@@ -1286,7 +1286,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
             aria-hidden
             data-pa-roster-slot={line}
             className={cn(
-              "pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-primary",
+              "pointer-events-none absolute inset-x-2 h-0.5 rounded-4xl bg-primary",
               // On the row's own edge: the 1px between rows is too thin to
               // hold it, and past the row's top it would be clipped (the row
               // folds inside an overflow-hidden box, `motion-rows`).
@@ -1464,7 +1464,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
         )}
         <div className="relative mt-3 flex max-w-full items-center gap-1.5">
           <span className="truncate text-xl font-bold">{name}</span>
-          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[0.6875rem] font-semibold text-muted-foreground">
+          <span className="shrink-0 rounded-4xl bg-muted px-1.5 py-0.5 text-[0.6875rem] font-semibold text-muted-foreground">
             {tr("primary")}
           </span>
         </div>
@@ -1512,7 +1512,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
     >
       <span
         aria-hidden
-        className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-muted/60 text-muted-foreground transition-colors group-hover/add:bg-background group-hover/add:text-foreground"
+        className="flex size-7 shrink-0 items-center justify-center rounded-4xl border border-dashed border-border bg-muted/60 text-muted-foreground transition-colors group-hover/add:bg-background group-hover/add:text-foreground"
       >
         <Plus className="size-4" />
       </span>
@@ -1644,7 +1644,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
             // A new one's brain is the primary's: none before it is set up.
             disabled={readOnly || !groups.primary}
             onClick={() => dialogs.add()}
-            className="w-full min-w-0 justify-center rounded-full text-foreground/80 hover:text-foreground"
+            className="w-full min-w-0 justify-center rounded-4xl text-foreground/80 hover:text-foreground"
             data-pa-roster-add
           >
             <Plus aria-hidden />

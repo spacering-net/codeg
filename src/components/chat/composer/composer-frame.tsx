@@ -76,7 +76,7 @@ export const COMPOSER_TEXT_LINE =
 export const COMPOSER_TEXT_OPEN =
   "[&_.codeg-composer-scroll]:px-1 [&_.codeg-composer-scroll]:py-0"
 /** 2rem buttons, 0.5rem of padding and a 1px border: half of one line. */
-export const COMPOSER_PILL_ROUND = "rounded-[calc(1.5rem+1px)]"
+export const COMPOSER_PILL_ROUND = "rounded-[calc(var(--radius)*2.5)]"
 
 export interface ComposerFrameShape {
   /** `grid-template-areas` */

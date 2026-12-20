@@ -766,7 +766,7 @@ function CustomAgentIcon({ agentType, className }: AgentIconProps) {
         // `<img>` never executes script in an SVG, so an untrusted mark is
         // safe here in a way an inline `<svg>` would not be.
         className={cn(
-          "inline-block shrink-0 rounded-[0.2em] object-contain",
+          "inline-block shrink-0 rounded-[calc(var(--radius)*0.3)] object-contain",
           className
         )}
       />

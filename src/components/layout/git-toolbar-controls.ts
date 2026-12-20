@@ -10,4 +10,4 @@
  * push its rim out to the header's 8px guide).
  */
 export const GIT_TOOLBAR_ICON_BUTTON_CLASS =
-  "size-8 shrink-0 rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10"
+  "size-8 shrink-0 rounded-4xl text-muted-foreground hover:bg-foreground/10 hover:text-foreground dark:hover:bg-foreground/10"

@@ -78,7 +78,7 @@ export function TaskList({
             )}
           >
             {t("listColTask")}
-            <span className="rounded-full bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
+            <span className="rounded-4xl bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
               {tasks.length}
             </span>
           </div>

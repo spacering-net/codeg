@@ -187,7 +187,7 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
   // conversation time / shortcut badges (which fill to their own right edge),
   // breaking the shared 0.75rem right alignment.
   const actionButtonClassName = cn(
-    "flex h-6 w-6 items-center justify-end rounded-[0.375rem]",
+    "flex h-6 w-6 items-center justify-end rounded-sm",
     "cursor-pointer text-muted-foreground/90 outline-none",
     "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100",
     "[@media(hover:none)]:opacity-100",

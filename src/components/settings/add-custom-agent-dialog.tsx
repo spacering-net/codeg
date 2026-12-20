@@ -219,7 +219,7 @@ function RegistryEntryIcon({ iconUrl }: { iconUrl: string | null }) {
       alt=""
       aria-hidden
       onError={() => setFailed(true)}
-      className="h-4 w-4 mt-0.5 shrink-0 rounded-[3px] object-contain dark:invert"
+      className="h-4 w-4 mt-0.5 shrink-0 rounded-[calc(var(--radius)*0.3)] object-contain dark:invert"
     />
   )
 }
@@ -718,7 +718,7 @@ export function AddCustomAgentDialog({
                             type="button"
                             aria-label={t("customAgentIconClear")}
                             title={t("customAgentIconClear")}
-                            className="absolute -right-1.5 -top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full border bg-background text-muted-foreground hover:text-foreground"
+                            className="absolute -right-1.5 -top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-4xl border bg-background text-muted-foreground hover:text-foreground"
                             onClick={() => setManualIcon(null)}
                           >
                             <X className="h-2.5 w-2.5" />

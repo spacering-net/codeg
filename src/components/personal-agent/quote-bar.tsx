@@ -119,8 +119,8 @@ export function QuoteBar({
     return (
       <div className={cn("flex min-w-0", className)} aria-hidden>
         <span className={cn(block, "h-[2.5625rem] gap-1.5")}>
-          <span className="h-2 w-16 rounded-full bg-foreground/10 motion-safe:animate-pulse" />
-          <span className="h-2 w-40 max-w-full rounded-full bg-foreground/10 motion-safe:animate-pulse" />
+          <span className="h-2 w-16 rounded-4xl bg-foreground/10 motion-safe:animate-pulse" />
+          <span className="h-2 w-40 max-w-full rounded-4xl bg-foreground/10 motion-safe:animate-pulse" />
         </span>
       </div>
     )
@@ -180,7 +180,7 @@ function DismissButton({ onDismiss }: { onDismiss: () => void }) {
   return (
     <button
       type="button"
-      className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+      className="inline-flex size-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
       onClick={onDismiss}
       title={t("dismiss")}
       aria-label={t("dismiss")}

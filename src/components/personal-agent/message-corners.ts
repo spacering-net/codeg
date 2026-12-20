@@ -26,10 +26,9 @@ import { cn } from "@/lib/utils"
  */
 export function bubbleCorners(side: "start" | "end", tail: boolean): string {
   return cn(
-    "rounded-[1.375rem]",
-    side === "start" ? "rounded-ss-[0.375rem]" : "rounded-se-[0.375rem]",
-    !tail &&
-      (side === "start" ? "rounded-es-[0.375rem]" : "rounded-ee-[0.375rem]")
+    "rounded-3xl",
+    side === "start" ? "rounded-ss-sm" : "rounded-se-sm",
+    !tail && (side === "start" ? "rounded-es-sm" : "rounded-ee-sm")
   )
 }
 
@@ -59,9 +58,9 @@ function cardCorners(
 ): string {
   const left = (side === "start") !== rtl
   return cn(
-    "rounded-[1.375rem]",
-    left ? "rounded-tl-[0.375rem]" : "rounded-tr-[0.375rem]",
-    !tail && (left ? "rounded-bl-[0.375rem]" : "rounded-br-[0.375rem]")
+    "rounded-3xl",
+    left ? "rounded-tl-sm" : "rounded-tr-sm",
+    !tail && (left ? "rounded-bl-sm" : "rounded-br-sm")
   )
 }
 

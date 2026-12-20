@@ -236,7 +236,7 @@ export function TasksAuxTab() {
           tab keeps its commit field, then the two actions (up in the island's
           header on the desktop). */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-2 pr-2">
-        <InputGroup className="h-7 min-w-0 flex-1 rounded-full">
+        <InputGroup className="h-7 min-w-0 flex-1 rounded-4xl">
           <InputGroupAddon align="inline-start">
             <Search className="size-3.5" aria-hidden />
           </InputGroupAddon>
@@ -354,7 +354,7 @@ export function TasksAuxTab() {
                     />
                     <span
                       className={cn(
-                        "h-3.5 w-[3px] shrink-0 rounded-full",
+                        "h-3.5 w-[3px] shrink-0 rounded-4xl",
                         SECTION_TONE[column]
                       )}
                       aria-hidden="true"
@@ -364,7 +364,7 @@ export function TasksAuxTab() {
                     </span>
                     <span
                       className={cn(
-                        "rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none tabular-nums",
+                        "rounded-4xl px-1.5 py-0.5 text-[0.625rem] leading-none tabular-nums",
                         column === "attention"
                           ? "bg-amber-500/15 font-semibold text-amber-600 dark:text-amber-400"
                           : "bg-muted/70 font-medium text-muted-foreground"

@@ -44,7 +44,7 @@ export function VerdictChip({ verdict }: { verdict: CheckVerdict | null }) {
     <span
       data-pa-verdict={verdict ?? "unverified"}
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[0.6875rem] font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center rounded-4xl px-2 text-[0.6875rem] font-medium whitespace-nowrap",
         verdictTone(verdict)
       )}
     >
@@ -90,7 +90,7 @@ export function HandoffSummary({
         <p className="col-span-2 flex">
           <span
             data-pa-handoff-pending
-            className="inline-flex h-5 items-center rounded-full bg-amber-500/15 px-2 font-medium text-amber-700 dark:text-amber-300"
+            className="inline-flex h-5 items-center rounded-4xl bg-amber-500/15 px-2 font-medium text-amber-700 dark:text-amber-300"
           >
             {t("handoffPending")}
           </span>

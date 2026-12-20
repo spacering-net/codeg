@@ -288,7 +288,7 @@ function RowIconAction({
           size="icon-xs"
           variant={variant}
           className={cn(
-            "rounded-full",
+            "rounded-4xl",
             variant === "ghost" && "text-muted-foreground hover:text-foreground"
           )}
           aria-label={item.label}

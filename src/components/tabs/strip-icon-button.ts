@@ -14,4 +14,4 @@
  * and below, putting its centre back on that midline.
  */
 export const STRIP_ICON_BTN =
-  "flex h-7 w-7 shrink-0 items-center justify-center self-start rounded-full text-muted-foreground backdrop-blur-sm transition-colors hover:bg-foreground/10 hover:text-foreground"
+  "flex h-7 w-7 shrink-0 items-center justify-center self-start rounded-4xl text-muted-foreground backdrop-blur-sm transition-colors hover:bg-foreground/10 hover:text-foreground"

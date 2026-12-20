@@ -116,7 +116,7 @@ export function GroupSplitHandle({
         className={
           gap
             ? cn(
-                "shrink-0 rounded-full transition-colors duration-150 ease-out",
+                "shrink-0 rounded-4xl transition-colors duration-150 ease-out",
                 verticalLine ? "h-8 w-1" : "h-1 w-8",
                 dragging
                   ? "bg-[var(--gap-drag)]"

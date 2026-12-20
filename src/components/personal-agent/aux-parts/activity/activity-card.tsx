@@ -198,7 +198,7 @@ function StatePanel({ state }: { state: CardState }) {
         // Round as the buttons under it: a box of one line a pill (its
         // radius half its 34px), a taller one as round at its corners;
         // its words 14px in, clear of the curve.
-        "flex min-w-0 flex-col gap-1.5 rounded-[1.0625rem] px-3.5 py-2",
+        "flex min-w-0 flex-col gap-1.5 rounded-[calc(var(--radius)*1.7)] px-3.5 py-2",
         LINE,
         tone.panel
       )}
@@ -534,7 +534,7 @@ export interface ActivityCardProps extends Omit<
 /** The buttons on a card's row: round, 24px tall as its "More", their
  *  words alone (their icons are their lines' in a "More"). */
 const ROW_BUTTONS = cn(
-  "[&_[data-variant]]:h-6 [&_[data-variant]]:rounded-full [&_[data-variant]]:px-2.5",
+  "[&_[data-variant]]:h-6 [&_[data-variant]]:rounded-4xl [&_[data-variant]]:px-2.5",
   // Its leading icon; a trailing chevron (a menu of times) kept.
   "[&_[data-variant]>svg:first-child]:hidden",
   // A way in or a quiet one outlined too: every button on the row a pill.

@@ -103,7 +103,7 @@ export function Pill({
   return (
     <span
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center rounded-4xl px-2 text-[11px] font-medium whitespace-nowrap",
         variant === "muted" && "bg-muted text-muted-foreground",
         variant === "outline" && "border text-muted-foreground",
         variant === "warn" && cn("bg-amber-500/15", WARN_TEXT)
@@ -125,7 +125,7 @@ export function IconBox({
   return (
     <span
       className={cn(
-        "relative grid size-9 shrink-0 place-items-center rounded-[10px] bg-muted text-muted-foreground",
+        "relative grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground",
         className
       )}
     >

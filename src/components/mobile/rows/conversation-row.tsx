@@ -221,14 +221,14 @@ function StatePill({ state }: { state: RowState }) {
   const t = useTranslations("Mobile.row")
   if (state.kind === "needs") {
     return (
-      <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-[0.71875rem] leading-4 font-semibold text-amber-700 dark:text-amber-400">
+      <span className="shrink-0 rounded-4xl bg-amber-500/15 px-1.5 text-[0.71875rem] leading-4 font-semibold text-amber-700 dark:text-amber-400">
         {t(`needs.${state.block}`)}
       </span>
     )
   }
   if (state.kind === "cancelled") {
     return (
-      <span className="shrink-0 rounded-full bg-destructive/12 px-1.5 text-[0.71875rem] leading-4 font-semibold text-destructive">
+      <span className="shrink-0 rounded-4xl bg-destructive/12 px-1.5 text-[0.71875rem] leading-4 font-semibold text-destructive">
         {t("cancelled")}
       </span>
     )
@@ -380,7 +380,7 @@ function MobileConversationRowImpl({
             turns to the page's colour with a hairline edge. */}
         <span
           className={cn(
-            "relative flex size-9 shrink-0 items-center justify-center rounded-[0.625rem] transition-colors",
+            "relative flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
             selected
               ? "bg-background ring-1 ring-border/70"
               : "bg-muted group-hover/row:bg-background group-hover/row:ring-1 group-hover/row:ring-border/70 group-active/row:bg-background group-active/row:ring-1 group-active/row:ring-border/70"

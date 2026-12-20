@@ -113,7 +113,7 @@ export function StatusCard({
       >
         <span
           className={cn(
-            "grid size-9 place-items-center rounded-[10px]",
+            "grid size-9 place-items-center rounded-lg",
             ICON_TONE.off
           )}
         >
@@ -256,7 +256,7 @@ export function StatusCard({
     >
       <span
         className={cn(
-          "grid size-9 place-items-center rounded-[10px]",
+          "grid size-9 place-items-center rounded-lg",
           ICON_TONE[tone]
         )}
       >

@@ -47,6 +47,9 @@
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
   --radius: 0.625rem;
+  /* 画布板内把 --radius 重定义成「板单位」，要拿外观里的真实值得换个名字转手（同名自引用会失效）。
+     --ui-zoom 是缩放档位的无单位倍数，由外观脚本写在 <html> 上。 */
+  --app-radius: var(--radius);
 
   /* Workspace 背景图片：面板半透明度与磨砂强度。仅当 <html data-workspace-bg="on">
      时下方 .ws-surface* 规则才消费它们；未启用背景图时这些变量存在但无副作用。
@@ -1229,7 +1232,13 @@
      2. 缩放档位（80%–150%）会改 html 的 font-size，而 --radius 是 rem 单位。加减法
         混用 rem 与固定 px，缩放时圆角比例会漂；乘法式让圆角随缩放等比放大。
      在默认 --radius: 0.625rem、100% 缩放下两种写法逐像素相同（6/8/10/14/18/22/26px），
-     所以这次迁移在默认配置上零视觉差异。 */
+     所以这次迁移在默认配置上零视觉差异。
+     xs 和不带尺寸的 `rounded` 也要接上：Tailwind 默认把它们写死成 2px / 4px，滑块拉到 0
+     时它们还是圆的。`rounded` 的取值键就叫 --radius，见下方单独的 reference 块。
+     胶囊/圆形控件一律用 rounded-4xl（shadcn Button/Badge 同款）而不是 rounded-full：
+     默认下 ≤52px 高的元素逐像素同样是胶囊，滑块拉到 0 时变方角。rounded-full 只留给
+     「圆就是含义」的几何圆：状态点、头像、转圈、单选点、光晕。 */
+  --radius-xs: calc(var(--radius) * 0.2);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -1237,6 +1246,13 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* 不带尺寸的 `rounded`（及 rounded-t / rounded-l…）取的是主题键 --radius 本身，与
+   :root 上的运行时变量 --radius 同名。必须 `reference`：只给工具类内联取值、不往 :root
+   输出变量，否则会生成 `--radius: calc(var(--radius) * 0.4)` 自引用，整个圆角体系失效。 */
+@theme inline reference {
+  --radius: calc(var(--radius) * 0.4);
 }
 
 /* 比 text-xs(12px) 更小的两档字号。缩放档位（80%–150%）改的是 html 的 font-size，
@@ -1371,7 +1387,7 @@
    inline-code 是行内元素，跨行折断时默认(slice)会把底色/ring/圆角当一个盒切开、断处露豁口，clone
    让每段行片各自成完整圆角 pill。属性选择器(unlayered)压过 streamdown 的 layered rounded/px-1.5。 */
 [data-streamdown="inline-code"] {
-  border-radius: 9999px;
+  border-radius: var(--radius-4xl);
   padding-inline: 0.5rem;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
@@ -2317,7 +2333,7 @@
    圆角；复制工具条是 table-wrapper 的兄弟、不在此容器内，故不被裁（无需搬动）。底色透明：
    2.7 给它加了不透明的 bg-background，会把开图时 thead/tbody 的半透明染色垫成实底。 */
 [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]) {
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background-color: transparent;
 }
@@ -3689,7 +3705,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   justify-content: center;
   width: 20px;
   height: 18px;
-  border-radius: 3px;
+  border-radius: calc(var(--radius) * 0.3);
   border: none;
   cursor: pointer;
   font-size: 13px;
@@ -3953,11 +3969,11 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   font-size: 0.85em;
   background: var(--muted);
   padding: 0.1em 0.3em;
-  border-radius: 0.25rem;
+  border-radius: calc(var(--radius) * 0.4);
 }
 .codeg-composer .ProseMirror pre {
   background: var(--muted);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   padding: 0.6rem 0.75rem;
   overflow-x: auto;
 }
@@ -4169,7 +4185,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
      0.125rem=2px、0.5rem=8px。 */
   inset: 0.125rem 0.125rem 0.5rem 0.125rem;
   z-index: -1;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   background-color: color-mix(in oklab, var(--background) 60%, transparent);
   opacity: 0;
   transition: opacity 150ms ease;
@@ -4496,7 +4512,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   );
   --xy-selection-border-default: 1px solid
     color-mix(in oklab, var(--primary) 45%, transparent);
-  --xy-node-border-radius: 0.75rem;
+  --xy-node-border-radius: calc(var(--radius) * 1.2);
   background-color: var(--background);
 }
 /* Board units.
@@ -4547,7 +4563,9 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   --text-lg: 18px;
   --text-xl: 20px;
   --text-2xl: 24px;
-  --radius: 10px;
+  /* 圆角跟外观滑块走，但同样要去掉缩放档位：--app-radius 是 rem（随缩放放大），
+     除以 --ui-zoom 还原成 100% 下的长度。 */
+  --radius: calc(var(--app-radius) / var(--ui-zoom, 1));
 }
 [data-workspace-bg="on"] .canvas-surface {
   background-color: transparent;
@@ -4566,7 +4584,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    the note in `canvas-dock`. Do not re-add `position`/`margin` here; two owners
    of one layout decision is how it got broken the first time. */
 .canvas-surface .canvas-minimap {
-  border-radius: 0.75rem;
+  border-radius: calc(var(--radius) * 1.2);
   border: 1px solid var(--border);
   overflow: hidden;
   transition: opacity 120ms ease;
@@ -5563,7 +5581,7 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   position: absolute;
   inset-block: 0;
   width: 40%;
-  border-radius: 9999px;
+  border-radius: var(--radius-4xl);
   background-color: var(--pa-face, var(--primary));
   animation: pa-switch-bar 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }

@@ -561,7 +561,7 @@ export function TasksPage({
               uses. Filters as you type (it is local, there is no request to
               debounce), and both views at once. A whole row to itself on a
               phone, where sharing one would leave too little to read back. */}
-          <InputGroup className="h-8 w-full rounded-full sm:w-56">
+          <InputGroup className="h-8 w-full rounded-4xl sm:w-56">
             <InputGroupAddon align="inline-start">
               <Search className="size-3.5" aria-hidden />
             </InputGroupAddon>
@@ -601,7 +601,7 @@ export function TasksPage({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-8 gap-1.5 rounded-full bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
+                className="h-8 gap-1.5 rounded-4xl bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
               >
                 <Funnel
                   className="size-3.5 text-muted-foreground"
@@ -609,7 +609,7 @@ export function TasksPage({
                 />
                 {t("filter")}
                 {activeFilters > 0 ? (
-                  <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-primary tabular-nums">
+                  <span className="rounded-4xl bg-primary/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-primary tabular-nums">
                     {activeFilters}
                   </span>
                 ) : null}
@@ -676,7 +676,7 @@ export function TasksPage({
                     ? t("statusFilterAll")
                     : t(COLUMN_LABEL_KEYS[statusFilter])
                 }`}
-                className="h-8 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none ws-msg-chip hover:bg-muted"
+                className="h-8 w-auto min-w-0 gap-1.5 rounded-4xl border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none ws-msg-chip hover:bg-muted"
               >
                 <Tag
                   className="size-3.5 text-muted-foreground"
@@ -702,7 +702,7 @@ export function TasksPage({
           <Button
             type="button"
             size="sm"
-            className="h-8 gap-1 rounded-full px-3.5 text-[0.8125rem]"
+            className="h-8 gap-1 rounded-4xl px-3.5 text-[0.8125rem]"
             onClick={() => openNewTask()}
           >
             <Plus className="size-4" aria-hidden="true" />
@@ -789,7 +789,7 @@ export function TasksPage({
                         Same tones as before. */}
                     <span
                       className={cn(
-                        "h-3.5 w-[3px] shrink-0 rounded-full",
+                        "h-3.5 w-[3px] shrink-0 rounded-4xl",
                         col === "todo" && "bg-muted-foreground/50",
                         col === "inProgress" && "bg-primary",
                         col === "attention" && "bg-amber-500",
@@ -803,11 +803,11 @@ export function TasksPage({
                     {/* The count is a pill in the toolbar's muted-pill
                         language, so the two header rows read as one block. */}
                     {col === "attention" && colTasks.length > 0 ? (
-                      <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-none text-amber-600 tabular-nums dark:text-amber-400">
+                      <span className="rounded-4xl bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-none text-amber-600 tabular-nums dark:text-amber-400">
                         {colTasks.length}
                       </span>
                     ) : (
-                      <span className="rounded-full bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-muted-foreground tabular-nums">
+                      <span className="rounded-4xl bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-muted-foreground tabular-nums">
                         {colTasks.length}
                       </span>
                     )}

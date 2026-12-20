@@ -41,7 +41,7 @@ export interface FilterOption {
 }
 
 const TRIGGER_CLASS = cn(
-  "h-8 max-w-[15rem] gap-1.5 rounded-full border-transparent bg-muted/70 px-3",
+  "h-8 max-w-[15rem] gap-1.5 rounded-4xl border-transparent bg-muted/70 px-3",
   "text-[0.8125rem] font-medium shadow-none hover:bg-muted"
 )
 const TRIGGER_ACTIVE_CLASS = "bg-primary/10 text-primary hover:bg-primary/15"
@@ -311,7 +311,7 @@ export function SegmentedFilter<T extends string>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className="inline-flex h-8 items-center gap-0.5 rounded-full bg-muted/70 p-0.5"
+      className="inline-flex h-8 items-center gap-0.5 rounded-4xl bg-muted/70 p-0.5"
     >
       {options.map((o) => (
         <button
@@ -320,7 +320,7 @@ export function SegmentedFilter<T extends string>({
           onClick={() => onChange(o.value)}
           aria-pressed={value === o.value}
           className={cn(
-            "h-7 rounded-full px-2.5 text-[0.8125rem] font-medium outline-none transition-colors",
+            "h-7 rounded-4xl px-2.5 text-[0.8125rem] font-medium outline-none transition-colors",
             "focus-visible:ring-2 focus-visible:ring-ring",
             value === o.value
               ? "bg-background text-foreground shadow-sm"

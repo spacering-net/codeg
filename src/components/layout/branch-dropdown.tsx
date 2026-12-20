@@ -707,7 +707,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
           <button
             type="button"
             title={t("noBranch")}
-            className="flex h-6 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/10 hover:text-foreground"
+            className="flex h-6 min-w-0 items-center gap-1.5 rounded-4xl px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/10 hover:text-foreground"
           >
             <GitFork className="size-3 shrink-0" />
             <span className="max-w-[10rem] truncate">{t("noBranch")}</span>

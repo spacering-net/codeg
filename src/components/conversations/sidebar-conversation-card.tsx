@@ -456,7 +456,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                 <div
                   className={cn(
                     "group relative flex h-[1.9375rem] w-full items-center",
-                    "rounded-full text-sidebar-foreground",
+                    "rounded-4xl text-sidebar-foreground",
                     "transition-colors duration-[120ms]",
                     // `sidebar-row-selected`: re-skinned on the desktop
                     // canvas (globals.css), the drawer keeps the tint.
@@ -471,7 +471,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     onDoubleClick={handleDblClick}
                     className={cn(
                       "relative flex h-full min-w-0 flex-1 items-center gap-[0.625rem] text-left outline-none",
-                      "rounded-full",
+                      "rounded-4xl",
                       "pr-[0.25rem]"
                     )}
                     // Rail-axis-relative left padding (was a fixed `pl-7`): at depth 0
@@ -775,7 +775,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             title={isPinned ? t("unpin") : t("pin")}
                             aria-label={isPinned ? t("unpin") : t("pin")}
                             className={cn(
-                              "flex h-6 w-6 shrink-0 items-center justify-end rounded-[0.375rem]",
+                              "flex h-6 w-6 shrink-0 items-center justify-end rounded-sm",
                               "cursor-pointer outline-none transition-colors duration-150",
                               "text-muted-foreground/90 hover:text-sidebar-foreground"
                             )}
@@ -802,7 +802,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             isCompleted ? t("reopen") : t("markCompleted")
                           }
                           className={cn(
-                            "flex h-6 w-6 shrink-0 items-center justify-end rounded-[0.375rem]",
+                            "flex h-6 w-6 shrink-0 items-center justify-end rounded-sm",
                             "cursor-pointer outline-none transition-colors duration-150",
                             "text-muted-foreground/90 hover:text-sidebar-foreground"
                           )}

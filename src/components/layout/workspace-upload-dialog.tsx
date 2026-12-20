@@ -901,7 +901,7 @@ export function WorkspaceUploadDialog({
                 aria-valuemin={0}
                 aria-valuemax={100}
                 dir="ltr"
-                className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                className="h-2 w-full overflow-hidden rounded-4xl bg-muted"
               >
                 <div
                   className={cn(
@@ -956,7 +956,7 @@ export function WorkspaceUploadDialog({
                           <div className="mt-1 flex items-center gap-2">
                             <div
                               dir="ltr"
-                              className="h-1 flex-1 overflow-hidden rounded-full bg-muted"
+                              className="h-1 flex-1 overflow-hidden rounded-4xl bg-muted"
                             >
                               <div
                                 className={cn(

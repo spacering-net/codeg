@@ -629,7 +629,7 @@ function MobileAuxTabTrigger({
       aria-label={label}
       disabled={disabledReason != null}
       className={cn(
-        segment && "rounded-full",
+        segment && "rounded-4xl",
         inScrollingRow &&
           (segment
             ? "shrink-0"

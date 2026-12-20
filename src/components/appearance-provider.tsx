@@ -116,6 +116,15 @@ import {
   scheduleAppearanceMirror,
 } from "@/lib/appearance-sync"
 
+/** 缩放档位落到 <html>：rem 基准字号，外加无单位的 --ui-zoom，给要「去掉缩放」的地方
+ *  用（画布板单位里的圆角，见 globals.css .canvas-board-units）。首帧由
+ *  appearance-script 做同样两件事。 */
+function applyZoomToRoot(zoom: number) {
+  const root = document.documentElement
+  root.style.fontSize = `${(16 * zoom) / 100}px`
+  root.style.setProperty("--ui-zoom", String(zoom / 100))
+}
+
 function syncTrafficLightPosition(zoom: number) {
   if (!isTauriRuntime()) return
   import("@/lib/tauri").then((t) =>
@@ -615,7 +624,7 @@ export function AppearanceProvider({
     if (zoomLevelRef.current === zoom) return
     zoomLevelRef.current = zoom
     setZoomLevelState(zoom)
-    document.documentElement.style.fontSize = `${(16 * zoom) / 100}px`
+    applyZoomToRoot(zoom)
     syncTrafficLightPosition(zoom)
     persist(STORAGE_KEY_ZOOM_LEVEL, String(zoom))
   }, [])
@@ -1137,7 +1146,7 @@ export function AppearanceProvider({
           // next local step continues from there and the no-op guard is honest.
           zoomLevelRef.current = zoom
           setZoomLevelState(zoom)
-          document.documentElement.style.fontSize = `${(16 * zoom) / 100}px`
+          applyZoomToRoot(zoom)
           syncTrafficLightPosition(zoom)
         }
       }

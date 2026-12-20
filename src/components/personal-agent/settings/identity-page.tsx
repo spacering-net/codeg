@@ -423,7 +423,7 @@ export function IdentityPage({
               type="submit"
               size="lg"
               disabled={busy}
-              className="group/start h-11 w-full rounded-full text-[0.9375rem]"
+              className="group/start h-11 w-full rounded-4xl text-[0.9375rem]"
               data-pa-setup-start
             >
               {saving ? (

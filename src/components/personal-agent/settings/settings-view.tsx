@@ -111,7 +111,7 @@ export function SettingsView() {
     <Button
       variant="ghost"
       size="sm"
-      className="h-8 w-fit max-w-full shrink-0 gap-2 rounded-full ps-2.5 pe-3.5 font-normal text-muted-foreground hover:text-foreground"
+      className="h-8 w-fit max-w-full shrink-0 gap-2 rounded-4xl ps-2.5 pe-3.5 font-normal text-muted-foreground hover:text-foreground"
       onClick={showConversation}
       data-pa-settings-back
     >
@@ -152,7 +152,7 @@ export function SettingsView() {
                     aria-current={on ? "page" : undefined}
                     onClick={() => openSettings(p)}
                     className={cn(
-                      "flex h-9 w-full items-center gap-2.5 rounded-full px-2.5 text-start text-sm transition-colors",
+                      "flex h-9 w-full items-center gap-2.5 rounded-4xl px-2.5 text-start text-sm transition-colors",
                       on
                         ? "bg-accent font-medium text-accent-foreground"
                         : "text-foreground/80 hover:bg-muted hover:text-foreground"
@@ -187,7 +187,7 @@ export function SettingsView() {
               >
                 <SelectTrigger
                   aria-label={t("viewTitle")}
-                  className="h-9 w-full rounded-full bg-background text-sm"
+                  className="h-9 w-full rounded-4xl bg-background text-sm"
                 >
                   <SelectValue />
                 </SelectTrigger>

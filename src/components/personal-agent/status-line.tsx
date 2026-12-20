@@ -294,7 +294,7 @@ export function StatusLine({
       <div
         data-pa-status-pill
         data-pa-status-ended={lingering ? view.look : undefined}
-        className="inline-flex max-w-full items-center gap-0.5 rounded-full px-1 py-0.5 transition-colors hover:bg-muted"
+        className="inline-flex max-w-full items-center gap-0.5 rounded-4xl px-1 py-0.5 transition-colors hover:bg-muted"
       >
         <button
           type="button"
@@ -309,7 +309,7 @@ export function StatusLine({
                   ? t("fold")
                   : t("steps")
           }
-          className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-0.5 text-start text-xs text-muted-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 max-w-full items-center gap-1.5 rounded-4xl px-0.5 text-start text-xs text-muted-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         >
           {live ? (
             <BotAvatar

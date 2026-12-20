@@ -558,7 +558,7 @@ describe("the roster", () => {
     expect(nav.querySelector(".size-24")).toBeNull()
     const primary = nav.querySelector<HTMLElement>("[data-pa-roster-bot='1']")!
     const row = nav.querySelector<HTMLElement>("[data-pa-roster-bot='2']")!
-    for (const cls of ["w-full", "gap-2.5", "px-2", "py-1.5", "rounded-full"]) {
+    for (const cls of ["w-full", "gap-2.5", "px-2", "py-1.5", "rounded-4xl"]) {
       expect(primary.className).toContain(cls)
       expect(row.className).toContain(cls)
     }
@@ -1154,7 +1154,7 @@ describe("the status line", () => {
     vi.useRealTimers()
     // One round pill, no chevron, the stop button inside it.
     const pill = document.querySelector("[data-pa-status-pill]")!
-    expect(pill.className).toContain("rounded-full")
+    expect(pill.className).toContain("rounded-4xl")
     expect(pill.querySelector("svg[class*='chevron']")).toBeNull()
     const stop = screen.getByRole("button", { name: "Stop the reply" })
     expect(pill.contains(stop)).toBe(true)

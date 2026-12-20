@@ -34,7 +34,7 @@ import { SkillPreview } from "./skill-preview"
 import { useSkillsLabels } from "./use-skills-labels"
 
 const SEGMENT_CLASS = cn(
-  "h-7 rounded-full px-3 text-xs font-medium whitespace-nowrap",
+  "h-7 rounded-4xl px-3 text-xs font-medium whitespace-nowrap",
   "text-muted-foreground outline-none transition-colors hover:text-foreground max-md:h-9",
   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
   "data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm"
@@ -265,7 +265,7 @@ export function SkillEditorDialog({
                 }))
               }
             }}
-            className="flex items-center gap-0.5 rounded-full bg-muted/70 p-0.5 ws-msg-chip"
+            className="flex items-center gap-0.5 rounded-4xl bg-muted/70 p-0.5 ws-msg-chip"
           >
             <ToggleGroup.Item value="edit" className={SEGMENT_CLASS}>
               {t("edit")}

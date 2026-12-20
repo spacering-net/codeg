@@ -187,7 +187,11 @@ describe("board units", () => {
     expect(body).toMatch(/--text-xs:\s*\d+px/)
     expect(body).toMatch(/--text-sm:\s*\d+px/)
     expect(body).toMatch(/--text-base:\s*\d+px/)
-    expect(body).toMatch(/--radius:\s*\d+px/)
+    // `--radius` follows the Appearance slider (`--app-radius`) with the zoom
+    // divided back out, so it stays a 100%-zoom length like the rest.
+    expect(body).toMatch(
+      /--radius:\s*calc\(var\(--app-radius\)\s*\/\s*var\(--ui-zoom/
+    )
     // The two INHERITED metrics, which no variable covers.
     expect(body).toMatch(/font-size:\s*16px/)
     expect(body).toMatch(/line-height:\s*1\.5(?!\w)/)

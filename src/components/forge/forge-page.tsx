@@ -207,17 +207,17 @@ const STATE_OPTIONS = [
 
 /** The pill treatment the workbench toolbars share (see the Tasks page). */
 const PILL =
-  "h-8 gap-1.5 rounded-full bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
+  "h-8 gap-1.5 rounded-4xl bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
 
 /** The same pill a size down, for the aux panel's sidebar-width copy of the
  *  page: two filters to a line there instead of one. */
 const PILL_COMPACT =
-  "h-7 gap-1 rounded-full bg-muted/70 px-2.5 text-xs font-medium ws-msg-chip hover:bg-muted"
+  "h-7 gap-1 rounded-4xl bg-muted/70 px-2.5 text-xs font-medium ws-msg-chip hover:bg-muted"
 
 /** A select trigger in the pill row, at either size. */
 function pillSelectClass(compact: boolean): string {
   return cn(
-    "w-auto rounded-full border-transparent font-medium shadow-none hover:bg-muted",
+    "w-auto rounded-4xl border-transparent font-medium shadow-none hover:bg-muted",
     compact ? "h-7 gap-1 px-2.5 text-xs" : "h-8 gap-1.5 px-3 text-[0.8125rem]"
   )
 }
@@ -1855,7 +1855,7 @@ export function ForgePage({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="h-8 shrink-0 gap-1.5 rounded-full px-3 text-[0.8125rem] font-medium"
+                className="h-8 shrink-0 gap-1.5 rounded-4xl px-3 text-[0.8125rem] font-medium"
                 onClick={() => setNewIssueOpen(true)}
               >
                 <Plus className="size-3.5" aria-hidden />
@@ -1916,7 +1916,7 @@ export function ForgePage({
           {supportsSearch(remote?.provider, tab) ? (
             <InputGroup
               className={cn(
-                "w-full rounded-full",
+                "w-full rounded-4xl",
                 embedded ? "h-7" : "h-8 sm:w-64"
               )}
             >
@@ -2342,7 +2342,7 @@ function SelectionBar({
         <Button
           type="button"
           size="sm"
-          className="h-7 gap-1.5 rounded-full px-3 text-xs"
+          className="h-7 gap-1.5 rounded-4xl px-3 text-xs"
           disabled={tooFew}
           onClick={onCombine}
         >
@@ -2595,7 +2595,7 @@ function TabCount({
       // point; the title is what says WHICH twelve.
       title={t(countKey, { count: value })}
       className={cn(
-        "rounded-full bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums transition-opacity",
+        "rounded-4xl bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums transition-opacity",
         pending && "opacity-40"
       )}
     >
@@ -2665,7 +2665,7 @@ function RepoBar({
   return (
     // One chip of the same family as the filter pills below (`ws-msg-chip` is
     // what keeps it in step once a workspace background is on).
-    <div className="ws-msg-chip flex h-8 min-w-0 items-center gap-1 rounded-full bg-muted/50 px-0.5 py-0.5">
+    <div className="ws-msg-chip flex h-8 min-w-0 items-center gap-1 rounded-4xl bg-muted/50 px-0.5 py-0.5">
       <FolderSelect
         folders={folders}
         value={folderId}
@@ -2679,7 +2679,7 @@ function RepoBar({
           <Separator orientation="vertical" className="!h-4" />
           <button
             type="button"
-            className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full px-2 font-mono text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-7 min-w-0 items-center gap-1 rounded-4xl px-2 font-mono text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
             onClick={() => {
               void openUrl(repoWebUrl(remote)).catch(() => {
@@ -2741,7 +2741,7 @@ function LabelFilter({
           />
           {t("labelsFilter")}
           {active ? (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
+            <span className="rounded-4xl bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
               {selected.length}
             </span>
           ) : null}
@@ -2953,7 +2953,7 @@ function ListFooter({
             <SelectTrigger
               size="sm"
               aria-label={t("pageSize")}
-              className="h-7 w-auto gap-1 rounded-full px-2.5 text-xs"
+              className="h-7 w-auto gap-1 rounded-4xl px-2.5 text-xs"
             >
               <SelectValue />
             </SelectTrigger>
@@ -3012,7 +3012,7 @@ function ListSkeleton({ rows }: { rows: number }) {
             />
             <Skeleton className="h-3 w-28" />
           </div>
-          <Skeleton className="h-7 w-16 shrink-0 self-center rounded-full" />
+          <Skeleton className="h-7 w-16 shrink-0 self-center rounded-4xl" />
         </div>
       ))}
     </div>
@@ -3032,7 +3032,7 @@ function FooterPlaceholder() {
       data-testid="forge-footer"
       className="flex shrink-0 items-center justify-center border-t border-border/60 px-4 py-2"
     >
-      <Skeleton className="h-8 w-56 rounded-full" />
+      <Skeleton className="h-8 w-56 rounded-4xl" />
     </div>
   )
 }

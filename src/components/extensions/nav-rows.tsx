@@ -197,7 +197,7 @@ export interface ExtensionNavBadgeProps {
 /** The sidebar's count chip, without its tint (the page header actions'
  *  badge uses it too). */
 export const NAV_BADGE_CLASS =
-  "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[0.625rem] font-medium leading-none"
+  "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl px-1 font-mono text-[0.625rem] font-medium leading-none"
 
 /** `attention`: the To-dos count's primary tint; `error`: the Automations
  *  failures' red. */

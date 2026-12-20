@@ -576,7 +576,7 @@ function VirtualizedMessageThreadImpl<T>({
               type="button"
               onClick={isLoadingOlder ? undefined : onLoadOlder}
               disabled={isLoadingOlder}
-              className="mx-auto flex items-center gap-2 rounded-full border border-border bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted disabled:cursor-default disabled:hover:bg-muted/40"
+              className="mx-auto flex items-center gap-2 rounded-4xl border border-border bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted disabled:cursor-default disabled:hover:bg-muted/40"
             >
               {isLoadingOlder ? (
                 <>

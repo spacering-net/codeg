@@ -567,17 +567,17 @@ export function ModelPickerDialog({
                   </span>
                 )}
                 {item.badge === "new" && (
-                  <span className="shrink-0 rounded-full bg-primary/10 px-1.5 text-2xs text-primary">
+                  <span className="shrink-0 rounded-4xl bg-primary/10 px-1.5 text-2xs text-primary">
                     {t("badgeNew")}
                   </span>
                 )}
                 {item.badge === "gone" && (
-                  <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-2xs text-amber-600 dark:text-amber-400">
+                  <span className="shrink-0 rounded-4xl bg-amber-500/10 px-1.5 text-2xs text-amber-600 dark:text-amber-400">
                     {t("badgeGone")}
                   </span>
                 )}
                 {item.badge === "unlisted" && (
-                  <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-2xs text-amber-600 dark:text-amber-400">
+                  <span className="shrink-0 rounded-4xl bg-amber-500/10 px-1.5 text-2xs text-amber-600 dark:text-amber-400">
                     {t("badgeUnlisted")}
                   </span>
                 )}
@@ -802,13 +802,13 @@ export function ModelIdListField({
           {ids.map((id) => (
             <span
               key={id}
-              className="inline-flex h-6 max-w-full items-center gap-1 rounded-full border bg-muted/40 ps-2.5 pe-1.5 font-mono text-2xs"
+              className="inline-flex h-6 max-w-full items-center gap-1 rounded-4xl border bg-muted/40 ps-2.5 pe-1.5 font-mono text-2xs"
             >
               <span className="truncate">{id}</span>
               {!readOnly && (
                 <button
                   type="button"
-                  className="rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded-4xl text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={t("remove", { id })}
                   onClick={() => onChange(ids.filter((other) => other !== id))}
                 >

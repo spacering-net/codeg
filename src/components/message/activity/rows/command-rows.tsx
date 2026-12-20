@@ -228,7 +228,7 @@ function CommandLabel({
         </>
       )}
       {scriptMeta?.label ? (
-        <span className="shrink-0 self-center rounded-full bg-muted px-1.5 text-3xs leading-4 text-activity-muted-strong ws-msg-chip">
+        <span className="shrink-0 self-center rounded-4xl bg-muted px-1.5 text-3xs leading-4 text-activity-muted-strong ws-msg-chip">
           {scriptMeta.label}
         </span>
       ) : null}
@@ -238,7 +238,7 @@ function CommandLabel({
         </span>
       ) : null}
       {step.tool.background ? (
-        <span className="shrink-0 self-center rounded-full bg-muted px-1.5 font-mono text-3xs leading-4 text-activity-muted-strong ws-msg-chip">
+        <span className="shrink-0 self-center rounded-4xl bg-muted px-1.5 font-mono text-3xs leading-4 text-activity-muted-strong ws-msg-chip">
           {step.tool.background.taskId
             ? t("row.background", { id: step.tool.background.taskId })
             : t("row.backgroundShort")}

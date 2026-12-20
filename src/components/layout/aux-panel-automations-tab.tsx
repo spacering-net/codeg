@@ -196,7 +196,7 @@ export function AutomationsAuxTab() {
             type="button"
             variant="ghost"
             size="sm"
-            className="h-7 gap-1 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="h-7 gap-1 rounded-4xl px-2 text-xs text-muted-foreground hover:text-foreground"
             onClick={() => setSelectedId(null)}
           >
             <ArrowLeft className="size-3.5 rtl:rotate-180" aria-hidden />

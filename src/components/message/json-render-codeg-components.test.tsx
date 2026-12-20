@@ -480,7 +480,7 @@ describe("json-render's catalog drawn with Codeg's components", () => {
     expect(box).toHaveClass("bg-muted", "rounded-xl")
     expect(box.style.width).toBe("8rem")
     expect(box.style.height).toBe("1.25rem")
-    expect(dot).toHaveClass("rounded-full")
+    expect(dot).toHaveClass("rounded-4xl")
   })
 
   it("Spinner: Codeg's spinner in the spec's size, its label beside it", () => {

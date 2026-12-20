@@ -461,7 +461,7 @@ export function SystemNetworkSettings() {
             <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
             <Button
               variant="ghost"
-              className="size-5 rounded-full"
+              className="size-5 rounded-4xl"
               onClick={() => openUrl("https://github.com/spacering-net/codeg")}
             >
               <GithubMarkIcon className="size-5" />
@@ -593,14 +593,14 @@ export function SystemNetworkSettings() {
                     </span>
                   )}
                 </div>
-                <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                <div className="h-1.5 rounded-4xl bg-muted overflow-hidden">
                   {downloadDeterminate ? (
                     <div
-                      className="h-full rounded-full bg-primary transition-all duration-300"
+                      className="h-full rounded-4xl bg-primary transition-all duration-300"
                       style={{ width: `${downloadPercent}%` }}
                     />
                   ) : (
-                    <div className="h-full w-1/3 rounded-full bg-primary animate-pulse" />
+                    <div className="h-full w-1/3 rounded-4xl bg-primary animate-pulse" />
                   )}
                 </div>
               </div>

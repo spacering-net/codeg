@@ -84,7 +84,7 @@ import type { ConversationDraftData } from "./nodes/conversation-detail-node"
  */
 
 const DOCK_BUTTON_SHAPE =
-  "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors"
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-4xl transition-colors"
 
 const DOCK_BUTTON = `${DOCK_BUTTON_SHAPE} text-muted-foreground hover:bg-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40`
 
@@ -255,7 +255,7 @@ export function CanvasViewportPanel() {
         )}
         <div
           ref={pillRef}
-          className="flex items-center gap-0.5 rounded-full border border-border bg-background/95 p-1 shadow-lg supports-backdrop-filter:backdrop-blur-sm"
+          className="flex items-center gap-0.5 rounded-4xl border border-border bg-background/95 p-1 shadow-lg supports-backdrop-filter:backdrop-blur-sm"
           role="toolbar"
           aria-label={t("viewportControls")}
         >
@@ -283,7 +283,7 @@ export function CanvasViewportPanel() {
               the neighbouring buttons sideways as the board moves. */}
           <button
             type="button"
-            className="inline-flex h-8 w-12 shrink-0 items-center justify-center rounded-full font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+            className="inline-flex h-8 w-12 shrink-0 items-center justify-center rounded-4xl font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
             onClick={() => void zoomTo(1, { duration: ZOOM_STEP_DURATION_MS })}
             aria-label={t("resetZoom")}
             title={t("resetZoom")}
@@ -778,7 +778,7 @@ export function CanvasDock({
           // the selection, and a narrow window must fold it rather than push it
           // off the edge.
           "flex flex-wrap items-center justify-center gap-0.5",
-          "rounded-full border border-border bg-background/95 p-1 shadow-lg supports-backdrop-filter:backdrop-blur-sm"
+          "rounded-4xl border border-border bg-background/95 p-1 shadow-lg supports-backdrop-filter:backdrop-blur-sm"
         )}
         // The strip is CENTRED, so half of whatever it grows to reaches toward
         // the corner the viewport panel sits in. Folding early is the price of

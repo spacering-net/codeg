@@ -61,7 +61,7 @@ export function CardLine({
           <button
             type="button"
             data-pa-card-line-open
-            className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-expanded:bg-foreground/5 aria-expanded:text-foreground"
+            className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-4xl px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-expanded:bg-foreground/5 aria-expanded:text-foreground"
           >
             {icon}
             <span className="min-w-0 truncate">{label}</span>

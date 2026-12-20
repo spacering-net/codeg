@@ -219,7 +219,7 @@ function PlanProgress({ entries }: { entries: readonly PlanEntryInfo[] }) {
           key={index}
           data-plan-segment={entry.status}
           className={cn(
-            "h-1 min-w-0 flex-1 rounded-full",
+            "h-1 min-w-0 flex-1 rounded-4xl",
             entry.status === "completed"
               ? "bg-emerald-500"
               : entry.status === "in_progress"

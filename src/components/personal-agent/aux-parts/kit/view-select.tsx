@@ -59,7 +59,7 @@ export function ViewSelect<V extends string>({
           <button
             type="button"
             aria-label={`${menuLabel}: ${title}`}
-            className="col-start-2 flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-muted/60 px-3 text-start transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-muted"
+            className="col-start-2 flex h-8 min-w-0 items-center gap-1.5 rounded-4xl bg-muted/60 px-3 text-start transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-muted"
           >
             <span className="min-w-0 truncate text-[0.9375rem] font-semibold text-foreground">
               {title}
@@ -101,7 +101,7 @@ export function ViewSelect<V extends string>({
         <Button
           size="icon-xs"
           variant="secondary"
-          className="col-start-3 shrink-0 justify-self-start rounded-full text-muted-foreground"
+          className="col-start-3 shrink-0 justify-self-start rounded-4xl text-muted-foreground"
           aria-label={clearLabel}
           title={clearLabel}
           onClick={() => onChange(first.value)}

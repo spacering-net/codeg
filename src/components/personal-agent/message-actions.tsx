@@ -112,7 +112,7 @@ function stopReply(botId: number | null): Promise<void> {
 /** Only the icon's colour answers a hover — no fill behind it. A 20px
  *  target inside the bar's 22px. */
 const BUTTON =
-  "inline-flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+  "inline-flex size-5 items-center justify-center rounded-4xl text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 
 /** Stop the turn writing this reply (the status line has one too, for a
  *  turn that has not written yet — drawn there as a hollow square that turns
@@ -172,7 +172,7 @@ export function MessageActions({
       className={cn(
         // A small bar of its own over what is below: the popover surface,
         // a hairline and a soft shadow.
-        "flex h-6 items-center gap-0.5 rounded-full border border-border/70 bg-popover px-1 text-[0.6875rem] whitespace-nowrap text-muted-foreground shadow-xs",
+        "flex h-6 items-center gap-0.5 rounded-4xl border border-border/70 bg-popover px-1 text-[0.6875rem] whitespace-nowrap text-muted-foreground shadow-xs",
         side === "end" && "flex-row-reverse"
       )}
     >
