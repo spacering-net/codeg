@@ -1,0 +1,381 @@
+name: Push gateway release
+
+# codeg-push (the push gateway behind push.codeg.app) is versioned and
+# released on its own: `apps/codeg-push`'s Cargo.toml carries its version
+# (not the product version the rest of the workspace shares), and a
+# `push-v<version>` tag publishes it. Codeg's own release.yml (tags
+# `v*.*.*`) never builds it.
+#
+# Produces: Linux x64 and arm64 binaries (tar.gz + sha256) on a GitHub Release
+# named `codeg-push v<version>`, and the multi-arch image
+# ghcr.io/<owner>/codeg-push:<version> (+ `latest` for a stable version).
+# The release is never marked as the repository's latest: Codeg's updater and
+# install scripts read `releases/latest`, which must stay a Codeg release.
+# Nothing here uses a credential but GITHUB_TOKEN: the APNs key, the FCM
+# service account and the handle keys live on the nodes only.
+on:
+  push:
+    tags:
+      - "push-v*"
+  # Rehearsal: builds and starts everything a tag would, at the version in
+  # Cargo.toml, but creates no release and pushes no image.
+  workflow_dispatch:
+
+env:
+  RUST_BACKTRACE: short
+
+concurrency:
+  group: push-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: meta
+        name: Tag must equal the version in apps/codeg-push/Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `--no-deps` reads the manifests only: no registry, no lockfile.
+          VERSION=$(cargo metadata --manifest-path src-tauri/Cargo.toml \
+            --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "codeg-push") | .version')
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Cannot read a version for codeg-push (got '${VERSION}')"
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="push-v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "${TAG}" != "push-v${VERSION}" ]]; then
+              echo "Tag ${TAG} does not match codeg-push's version ${VERSION} (apps/codeg-push/Cargo.toml)"
+              exit 1
+            fi
+          fi
+          # A pre-release version (`0.2.0-rc.1`) is published as a
+          # pre-release and never moves the image's `latest` tag.
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Tag commit must be on the default branch
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
+          git fetch origin "${DEFAULT_BRANCH}"
+          TAG_COMMIT=$(git rev-list -n 1 "${TAG}")
+          if ! git merge-base --is-ancestor "${TAG_COMMIT}" "origin/${DEFAULT_BRANCH}"; then
+            echo "Tag ${TAG} is not on ${DEFAULT_BRANCH}"
+            exit 1
+          fi
+
+  build:
+    needs: meta
+    name: Binary ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "Linux x64"
+            target: "x86_64-unknown-linux-gnu"
+            artifact: "codeg-push-linux-x64"
+          # Cross-compiled on the x64 runner, as relay-release.yml does. The
+          # gateway has no system library dependencies (TLS is rustls with
+          # ring), so the cross C compiler is all it needs.
+          - name: "Linux arm64"
+            target: "aarch64-unknown-linux-gnu"
+            artifact: "codeg-push-linux-arm64"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: push-${{ matrix.target }}
+
+      - name: Install Linux arm64 cross compiler
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc-ar" >> "$GITHUB_ENV"
+
+      - name: Build codeg-push
+        working-directory: src-tauri
+        run: cargo build --release --locked --target ${{ matrix.target }} -p codeg-push
+
+      - name: Smoke test (x64)
+        # The arm64 binary is started in the Docker job, under QEMU. No APNs
+        # or FCM credentials exist here: the gateway runs with handle keys
+        # only, registers a token, and answers 503 for sends.
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin="src-tauri/target/${{ matrix.target }}/release/codeg-push"
+          keys="$RUNNER_TEMP/handle-keys.json"
+          "$bin" gen-handle-key > "$keys"
+          jq -e '.current == 1 and (.keys["1"] | length) == 44' "$keys" > /dev/null
+          # Rotation keeps the old key and makes the new one current.
+          "$bin" gen-handle-key --rotate "$keys" \
+            | jq -e '.current == 2 and (.keys | length) == 2' > /dev/null
+          "$bin" serve --listen 127.0.0.1:18080 --metrics-listen 127.0.0.1:19091 \
+            --handle-keys "$keys" > "$RUNNER_TEMP/push.log" 2>&1 &
+          pid=$!
+          ok=""
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          status="$(curl -fsS http://127.0.0.1:18080/status || true)"
+          handle="$(curl -fsS -X POST http://127.0.0.1:18080/v1/register \
+            -H 'content-type: application/json' \
+            -d '{"platform":"fcm","token":"smoke-test-fid"}' || true)"
+          # The image's health check is the binary itself.
+          health=0
+          "$bin" healthcheck --url http://127.0.0.1:18080/healthz || health=$?
+          # /metrics only exists on --metrics-listen.
+          public_metrics="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/metrics || true)"
+          metrics="$(curl -fsS http://127.0.0.1:19091/metrics || true)"
+          kill -TERM "$pid" || true
+          wait "$pid" || true
+          cat "$RUNNER_TEMP/push.log"
+          if [ -z "$ok" ]; then echo "FATAL: the gateway did not answer /healthz"; exit 1; fi
+          echo "/status: ${status}"
+          jq -e --arg v "$VERSION" '.status == "ok" and .version == $v and .apns.auth == "disabled"' <<< "$status"
+          jq -e '.handle | startswith("h1.")' <<< "$handle"
+          if [ "$health" != 0 ]; then echo "FATAL: codeg-push healthcheck exited ${health}"; exit 1; fi
+          if [ "$public_metrics" != 404 ]; then echo "FATAL: public /metrics answered ${public_metrics}"; exit 1; fi
+          grep -F 'push_register_total{platform="fcm",outcome="ok"} 1' <<< "$metrics"
+          # Nothing the phone sent reaches the log.
+          if grep -F 'smoke-test-fid' "$RUNNER_TEMP/push.log"; then echo "FATAL: the token was logged"; exit 1; fi
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/${{ matrix.artifact }}"
+          cp "src-tauri/target/${{ matrix.target }}/release/codeg-push" "dist/${{ matrix.artifact }}/"
+          cp LICENSE "dist/${{ matrix.artifact }}/"
+          tar -C dist -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+          ( cd dist && sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256" )
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}.tar.gz
+            dist/${{ matrix.artifact }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    needs:
+      - meta
+      - build
+    name: Docker image
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/codeg-push
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: codeg-push-linux-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Prepare the build context
+        # The Dockerfile's `push` target packages these instead of compiling
+        # (PUSH_BIN_STAGE=push-prebuilt): dist/push/<TARGETARCH>/codeg-push.
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in x64:amd64 arm64:arm64; do
+            from="${pair%%:*}"
+            to="${pair##*:}"
+            ( cd artifacts && sha256sum -c "codeg-push-linux-${from}.tar.gz.sha256" )
+            mkdir -p "dist/push/${to}"
+            tar -xzf "artifacts/codeg-push-linux-${from}.tar.gz" -C "$RUNNER_TEMP"
+            cp "$RUNNER_TEMP/codeg-push-linux-${from}/codeg-push" "dist/push/${to}/codeg-push"
+            chmod +x "dist/push/${to}/codeg-push"
+          done
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Each architecture's image is built, loaded and started before anything
+      # is pushed: it must run as UID/GID 10002 (never root), read its
+      # secrets from a read-only mount, and answer with this version.
+      - name: Build and start the image per architecture
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          secrets="$RUNNER_TEMP/push-secrets"
+          mkdir -p "$secrets"
+          for arch in amd64 arm64; do
+            image="codeg-push-smoke:${arch}"
+            name="codeg-push-smoke-${arch}"
+            docker buildx build --platform "linux/${arch}" --load \
+              --target push --build-arg PUSH_BIN_STAGE=push-prebuilt \
+              -t "$image" .
+            # The node layout: a directory only UID 10002 can enter, files
+            # only it can read, mounted read-only.
+            sudo rm -rf "$secrets"
+            mkdir -p "$secrets"
+            docker run --rm --platform "linux/${arch}" "$image" gen-handle-key \
+              > "$secrets/handle-keys.json"
+            sudo chown -R 10002:10002 "$secrets"
+            sudo chmod 0400 "$secrets/handle-keys.json"
+            sudo chmod 0500 "$secrets"
+            docker run -d --name "$name" --platform "linux/${arch}" \
+              --read-only \
+              -v "$secrets:/secrets:ro" \
+              -p 127.0.0.1:18080:8080 "$image" \
+              serve --listen 0.0.0.0:8080 --trust-proxy \
+              --handle-keys /secrets/handle-keys.json
+            ok=""
+            for _ in $(seq 1 60); do
+              if status="$(curl -fsS http://127.0.0.1:18080/status)"; then ok=1; break; fi
+              sleep 2
+            done
+            # The image's HEALTHCHECK command works inside the container.
+            health=0
+            docker exec "$name" codeg-push healthcheck || health=$?
+            ids="$(docker exec "$name" id -u):$(docker exec "$name" id -g)"
+            logs="$(docker logs "$name" 2>&1 || true)"
+            docker rm -f "$name" > /dev/null
+            echo "$logs"
+            if [ -z "$ok" ]; then echo "FATAL: the ${arch} image did not answer /status"; exit 1; fi
+            echo "${arch} /status: ${status}"
+            jq -e --arg v "$VERSION" '.status == "ok" and .version == $v' <<< "$status"
+            if [ "$health" != 0 ]; then echo "FATAL: healthcheck in the ${arch} image exited ${health}"; exit 1; fi
+            if [ "$ids" != "10002:10002" ]; then echo "FATAL: the ${arch} image runs as ${ids}"; exit 1; fi
+          done
+          sudo rm -rf "$secrets"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'workflow_dispatch'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # `latest` is the newest stable gateway; a pre-release goes out under
+      # its own version only (build-push-action skips the empty line).
+      - name: Build and push the multi-arch image
+        if: github.event_name != 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: push
+          build-args: |
+            PUSH_BIN_STAGE=push-prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Ties the ghcr.io package to this repository (its page links here
+          # and it inherits the repository's access permissions).
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=codeg-push
+            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
+          tags: |
+            ${{ env.IMAGE }}:${{ needs.meta.outputs.version }}
+            ${{ needs.meta.outputs.prerelease != 'true' && format('{0}:latest', env.IMAGE) || '' }}
+
+  release:
+    needs:
+      - meta
+      - build
+      - docker
+    if: github.event_name != 'workflow_dispatch'
+    name: GitHub Release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: codeg-push-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release (or refresh its assets on a re-run)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/codeg-push
+        run: |
+          set -euo pipefail
+          {
+            git log -1 --format=%B "${TAG}"
+            echo
+            echo "Docker image: \`${IMAGE}:${VERSION}\`"
+            echo
+            echo "Deploying: [sites/relay-nodes/push/README.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/sites/relay-nodes/push/README.md)"
+          } > "$RUNNER_TEMP/notes.md"
+          assets=(dist/*.tar.gz dist/*.tar.gz.sha256)
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+          else
+            flags=(--verify-tag --title "codeg-push v${VERSION}" --notes-file "$RUNNER_TEMP/notes.md" --latest=false)
+            if [[ "${PRERELEASE}" == "true" ]]; then flags+=(--prerelease); fi
+            gh release create "${TAG}" "${flags[@]}" "${assets[@]}"
+          fi

@@ -25,3 +25,9 @@ Android's App Links cannot match the fragment (before Android 15), so claiming
 the relay's subdomains would take every visit of the relay's page away from the
 browser. On Android the app claims only `https://codeg.app/add` (direct-access
 invitations, `sites/codeg-app`); relay pairing codes are scanned in the app.
+
+## The push gateway
+
+`push/` holds what the nodes need to run `codeg-push` (`push.codeg.app`) next
+to the relay: the compose file, the Caddy sites and the operator's guide
+([push/README.md](push/README.md)).

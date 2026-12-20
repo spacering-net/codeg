@@ -1,13 +1,17 @@
-# Two images from one file:
+# Three images from one file:
 #   docker build .                  -> codeg-server (the last stage, the default)
 #   docker build --target relay .   -> codeg-relay, the relay server
+#   docker build --target push .    -> codeg-push, the push gateway
 # BuildKit (the default builder) builds only the stages the chosen target
-# needs, so neither image pays for the other's.
+# needs, so no image pays for another's.
 
 # Where the relay image takes its binary from: `relay-build` compiles it here;
 # the relay release workflow passes `relay-prebuilt` to package the binaries
 # it has already built for each architecture instead of compiling under QEMU.
 ARG RELAY_BIN_STAGE=relay-build
+# The same for the push gateway image (push-release.yml passes
+# `push-prebuilt`).
+ARG PUSH_BIN_STAGE=push-build
 
 # Relay stage 1: build only `codeg-relay`. It depends on no other codeg
 # package (its Shell is committed under apps/codeg-relay/shell/, so no node
@@ -58,6 +62,52 @@ ENTRYPOINT ["codeg-relay"]
 # `--public-url` has no default: pass the whole command, e.g.
 #   serve --listen 0.0.0.0:8080 --data-dir /data --public-url https://relay.example.com
 CMD ["serve", "--listen", "0.0.0.0:8080", "--data-dir", "/data"]
+
+# Push gateway stage 1: build only `codeg-push`. It depends on no other
+# codeg package, but cargo needs the whole workspace to resolve it.
+FROM rust:slim-bookworm AS push-build
+WORKDIR /app/src-tauri
+COPY src-tauri/ ./
+RUN cargo build --release --locked -p codeg-push \
+ && mkdir -p /out \
+ && cp target/release/codeg-push /out/codeg-push
+
+# Push gateway stage 1, prebuilt variant: `dist/push/<arch>/codeg-push` from
+# the build context (see PUSH_BIN_STAGE above).
+FROM scratch AS push-prebuilt
+ARG TARGETARCH
+COPY dist/push/${TARGETARCH}/codeg-push /out/codeg-push
+
+FROM ${PUSH_BIN_STAGE} AS push-bin
+
+# Push gateway stage 2: runtime. TLS is terminated in front of it (the
+# node's Caddy); its own outbound HTTPS (APNs, FCM, Google OAuth) carries
+# its root certificates in the binary, ca-certificates is only a fallback.
+# Runs as its own unprivileged user, never root: the secrets (the APNs key,
+# the FCM service account, the handle keys) are mounted read-only and
+# readable by UID 10002 only. It keeps no state: no /data, no volume.
+FROM debian:bookworm-slim AS push
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10002 codeg-push \
+ && useradd --system --uid 10002 --gid codeg-push --home-dir /nonexistent \
+      --no-create-home --shell /usr/sbin/nologin codeg-push
+COPY --from=push-bin /out/codeg-push /usr/local/bin/codeg-push
+USER codeg-push
+EXPOSE 8080
+# SIGTERM: stop taking requests, finish the ones in flight (at most 10 s).
+STOPSIGNAL SIGTERM
+# No curl in the image: the binary fetches its own /healthz (on the default
+# port below; pass `healthcheck --url ...` when listening elsewhere).
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD ["codeg-push", "healthcheck"]
+ENTRYPOINT ["codeg-push"]
+# The credentials have no defaults: pass the whole command, e.g.
+#   serve --listen 0.0.0.0:8080 --trust-proxy --handle-keys /secrets/handle-keys.json \
+#     --apns-key-file /secrets/apns.p8 --apns-key-id ... --apns-team-id ... \
+#     --fcm-credentials /secrets/fcm.json
+CMD ["serve", "--listen", "0.0.0.0:8080", "--handle-keys", "/secrets/handle-keys.json"]
 
 # Stage 1: Build Next.js static export
 FROM node:24-alpine AS frontend
