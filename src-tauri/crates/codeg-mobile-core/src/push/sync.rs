@@ -11,6 +11,14 @@
 //! app comes back ([`PushSync::sync_all`]'s `first`), which catches a
 //! subscription the computer dropped (the gateway reported the handle dead,
 //! a restored database).
+//!
+//! What the phone means to do is noted before a computer is asked, and what
+//! it did once the computer answered: a computer that may hold a
+//! subscription keeps a `synced` mark (an unconfirmed one, which is never
+//! current, when there was none) until it says it holds none. A save that
+//! fails, or an app stopped halfway, so leaves the next sync something to
+//! finish: it never leaves a computer sending to a phone that thinks it is
+//! not, nor makes a new key for a computer that was turned off.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -265,15 +273,18 @@ impl PushSync {
             return Ok(None);
         }
         let link = hosts.link(&record).await?;
-        let outcome = self.bring_in_line(&record, &goal, &link).await;
+        let outcome = self.bring_in_line(hosts, &record, &goal, &link).await;
         hosts.release(&record);
         let (push, status) = outcome?;
         hosts.save_push(id, push)?;
         Ok(status)
     }
 
+    /// Asks the computer for `goal`; the push state to keep once it said
+    /// yes (the caller keeps it).
     async fn bring_in_line(
         &self,
+        hosts: &dyn PushHosts,
         record: &HostRecord,
         goal: &Goal,
         link: &Link,
@@ -298,6 +309,18 @@ impl PushSync {
                 let status = if current && status.is_live_native() {
                     status
                 } else {
+                    if record.push.synced.is_none() {
+                        // Noted before the computer holds anything: should
+                        // its answer not be kept, the next sync still knows
+                        // to ask it.
+                        hosts.save_push(
+                            &record.id,
+                            HostPush {
+                                enabled: record.push.enabled,
+                                synced: Some(PushSynced::default()),
+                            },
+                        )?;
+                    }
                     let subscription = NativeSubscription {
                         handle: &registration.handle,
                         platform: token.platform(),
@@ -320,6 +343,8 @@ impl PushSync {
             }
             Goal::Unsubscribed => {
                 let status = computer::unsubscribe(link).await?;
+                // The key goes before the mark: a mark left behind only
+                // asks the computer again.
                 if !record.push.enabled {
                     self.remove_key(&record.id)?;
                 }
@@ -338,8 +363,10 @@ impl PushSync {
     /// key). The computer's `PushStatus`.
     ///
     /// Turning on needs notifications allowed and the phone's address
-    /// (the caller asks for the permission first). Turning off stays off
-    /// even when the computer cannot be told: it is told at a later sync.
+    /// (the caller asks for the permission first); when it fails, push
+    /// stays off (a subscription the computer may have taken meanwhile is
+    /// removed at a later sync). Turning off stays off even when the
+    /// computer cannot be told: it is told at a later sync.
     pub async fn set_enabled(
         &self,
         hosts: &dyn PushHosts,
@@ -352,6 +379,8 @@ impl PushSync {
         let record = hosts
             .record(id)
             .ok_or_else(|| HostStoreError::NotFound(id.to_string()))?;
+        // Until the computer says otherwise, it may hold a subscription.
+        let mark = Some(record.push.synced.clone().unwrap_or_default());
         if enabled {
             let token = match (device.permission, &device.token) {
                 (Permission::Granted, Some(token)) => token.clone(),
@@ -361,50 +390,62 @@ impl PushSync {
                     return Err(PushError::PermissionDenied)
                 }
             };
+            let on = HostPush {
+                enabled: true,
+                synced: mark.clone(),
+            };
+            hosts.save_push(id, on.clone())?;
             let on = HostRecord {
-                push: HostPush {
-                    enabled: true,
-                    ..record.push.clone()
-                },
+                push: on,
                 ..record.clone()
             };
-            let link = hosts.link(&record).await?;
-            let outcome = self
-                .bring_in_line(&on, &Goal::Subscribed(token), &link)
-                .await;
-            hosts.release(&record);
-            let (push, status) = outcome?;
-            hosts.save_push(id, push)?;
-            return status.ok_or_else(|| PushError::Gateway("no answer".into()));
+            let outcome = match hosts.link(&record).await {
+                Ok(link) => {
+                    let outcome = self
+                        .bring_in_line(hosts, &on, &Goal::Subscribed(token), &link)
+                        .await;
+                    hosts.release(&record);
+                    outcome
+                }
+                Err(err) => Err(err),
+            };
+            let saved = match outcome {
+                Ok((push, status)) => hosts
+                    .save_push(id, push)
+                    .map_err(PushError::from)
+                    .and_then(|()| status.ok_or_else(|| PushError::Gateway("no answer".into()))),
+                Err(err) => Err(err),
+            };
+            if saved.is_err() {
+                // Back to what it was, the mark kept.
+                let back = HostPush {
+                    enabled: record.push.enabled,
+                    synced: mark,
+                };
+                if let Err(err) = hosts.save_push(id, back) {
+                    tracing::warn!(
+                        target: "codeg_mobile::push",
+                        "could not note that push for {id} stays off: {err}"
+                    );
+                }
+            }
+            return saved;
         }
-        let outcome = match hosts.link(&record).await {
-            Ok(link) => {
-                let outcome = computer::unsubscribe(&link).await;
-                hosts.release(&record);
-                outcome
-            }
-            Err(err) => Err(err),
-        };
-        match outcome {
-            Ok(status) => {
-                self.remove_key(id)?;
-                hosts.save_push(id, HostPush::default())?;
-                Ok(status)
-            }
-            Err(err) => {
-                // Off for good; the computer may still hold a subscription,
-                // which the next sync removes.
-                let synced = record.push.synced.clone().unwrap_or_default();
-                hosts.save_push(
-                    id,
-                    HostPush {
-                        enabled: false,
-                        synced: Some(synced),
-                    },
-                )?;
-                Err(err)
-            }
-        }
+        // Off here first; the mark stays until the computer has let go.
+        hosts.save_push(
+            id,
+            HostPush {
+                enabled: false,
+                synced: mark,
+            },
+        )?;
+        let link = hosts.link(&record).await?;
+        let outcome = computer::unsubscribe(&link).await;
+        hosts.release(&record);
+        let status = outcome?;
+        self.remove_key(id)?;
+        hosts.save_push(id, HostPush::default())?;
+        Ok(status)
     }
 
     /// The record `id` is about to go (two records of one computer become

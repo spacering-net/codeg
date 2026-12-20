@@ -176,6 +176,14 @@ struct Hosts {
     base: Mutex<Url>,
     client: reqwest::Client,
     released: AtomicUsize,
+    /// The save that fails (0: the next one), once.
+    failing_save: Mutex<Option<usize>>,
+}
+
+impl Hosts {
+    fn fail_save(&self, nth: usize) {
+        *lock(&self.failing_save) = Some(nth);
+    }
 }
 
 impl PushHosts for Hosts {
@@ -184,6 +192,17 @@ impl PushHosts for Hosts {
     }
 
     fn save_push(&self, id: &str, push: HostPush) -> Result<(), HostStoreError> {
+        {
+            let mut failing = lock(&self.failing_save);
+            match *failing {
+                Some(0) => {
+                    *failing = None;
+                    return Err(HostStoreError::Io(std::io::Error::other("disk full")));
+                }
+                Some(n) => *failing = Some(n - 1),
+                None => {}
+            }
+        }
         lock(&self.store).set_push(id, push).map(|_| ())
     }
 
@@ -240,6 +259,7 @@ async fn world() -> World {
             base: Mutex::new(computer_url.clone()),
             client,
             released: AtomicUsize::new(0),
+            failing_save: Mutex::new(None),
         },
         computer_url,
         id: record.id,
@@ -261,6 +281,10 @@ impl World {
 
     fn subscribes(&self) -> usize {
         self.computer.subscribes.load(Ordering::SeqCst)
+    }
+
+    fn unsubscribes(&self) -> usize {
+        self.computer.unsubscribes.load(Ordering::SeqCst)
     }
 
     async fn sync_all(&self, device: &DeviceState) {
@@ -500,4 +524,104 @@ async fn keys_follow_the_computer_list() {
     w.sync.retain_keys(&["b".to_string()]).unwrap();
     assert_eq!(w.sync.stored_key("a"), None);
     assert!(w.sync.stored_key("b").is_some());
+}
+
+#[tokio::test]
+async fn turning_on_that_cannot_be_kept_ends_off_everywhere() {
+    let w = world().await;
+    let phone = allowed("aa01");
+
+    // Not even the intent could be kept: no one is asked.
+    w.hosts.fail_save(0);
+    let err = w
+        .sync
+        .set_enabled(&w.hosts, &w.id, true, &phone)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "storage");
+    assert_eq!((w.registrations(), w.subscribes()), (0, 0));
+    assert_eq!(w.record().push, HostPush::default());
+
+    // The computer subscribed, but its answer could not be kept: push is
+    // off here, marked as maybe held there, and the next sync takes it back.
+    w.hosts.fail_save(1);
+    let err = w
+        .sync
+        .set_enabled(&w.hosts, &w.id, true, &phone)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "storage");
+    assert!(w.computer.held().is_some());
+    let record = w.record();
+    assert!(!record.push.enabled);
+    assert!(record.push.synced.is_some());
+    assert!(w.sync.needs_sync(&record, &phone));
+    w.sync_all(&phone).await;
+    assert_eq!(w.computer.held(), None);
+    assert_eq!(w.record().push, HostPush::default());
+    assert_eq!(w.sync.stored_key(&w.id), None);
+    assert_eq!(w.subscribes(), 1);
+}
+
+#[tokio::test]
+async fn turning_off_that_cannot_be_kept_ends_off_everywhere() {
+    let w = world().await;
+    let phone = allowed("aa01");
+    w.sync
+        .set_enabled(&w.hosts, &w.id, true, &phone)
+        .await
+        .unwrap();
+    let on = w.record().push;
+
+    // Not even the intent could be kept: nothing changes anywhere.
+    w.hosts.fail_save(0);
+    w.sync
+        .set_enabled(&w.hosts, &w.id, false, &phone)
+        .await
+        .unwrap_err();
+    assert!(w.computer.held().is_some());
+    assert_eq!(w.record().push, on);
+    assert_eq!(w.unsubscribes(), 0);
+
+    // Unsubscribed and the key forgotten, but the end could not be noted:
+    // the mark stays, and the next sync asks the computer again instead of
+    // making a new key and subscribing.
+    w.hosts.fail_save(1);
+    w.sync
+        .set_enabled(&w.hosts, &w.id, false, &phone)
+        .await
+        .unwrap_err();
+    assert_eq!(w.computer.held(), None);
+    assert_eq!(w.sync.stored_key(&w.id), None);
+    let record = w.record();
+    assert!(!record.push.enabled);
+    assert!(record.push.synced.is_some());
+    w.sync_all(&phone).await;
+    assert_eq!(w.unsubscribes(), 2);
+    assert_eq!((w.registrations(), w.subscribes()), (1, 1));
+    assert_eq!(w.sync.stored_key(&w.id), None);
+    assert_eq!(w.record().push, HostPush::default());
+}
+
+#[tokio::test]
+async fn a_subscription_whose_answer_was_lost_is_still_taken_back() {
+    let w = world().await;
+    let phone = allowed("aa01");
+    w.sync
+        .set_enabled(&w.hosts, &w.id, true, &phone)
+        .await
+        .unwrap();
+    // Turned off in the system's settings, then allowed again: subscribed
+    // by the sync, whose answer could not be kept.
+    w.sync_all(&denied()).await;
+    assert_eq!(w.record().push.synced, None);
+    w.hosts.fail_save(1);
+    w.sync_all(&phone).await;
+    assert!(w.computer.held().is_some());
+    assert_eq!(w.record().push.synced, Some(PushSynced::default()));
+
+    // Turned off in the system's settings again: the computer is told.
+    w.sync_all(&denied()).await;
+    assert_eq!(w.computer.held(), None);
+    assert_eq!(w.record().push.synced, None);
 }

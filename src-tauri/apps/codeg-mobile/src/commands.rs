@@ -18,7 +18,6 @@ use std::time::Duration;
 use codeg_mobile_core::direct::{self, DirectError};
 use codeg_mobile_core::hosts::{DirectRoute, HostRecord, HostStoreError, RouteKind, RoutePref};
 use codeg_mobile_core::pair_link::{self, Scanned};
-use codeg_mobile_core::revoke::{DirectRevoke, PendingRevoke};
 use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_key, SecretError};
 use serde::Serialize;
 use tauri::State;
@@ -642,7 +641,9 @@ pub async fn host_set_route(
 /// knows its direct device, else through the relay tunnel. A computer that
 /// does not hear it is asked again later (`codeg_mobile_core::revoke`), as
 /// its push notifications would otherwise go on coming. The computer's push
-/// key goes at once: what it still sends cannot be read here.
+/// key goes at once: what it still sends cannot be read here. When either
+/// cannot be kept or done, the removal is refused and the computer stays
+/// listed with its credentials, for the user to try again.
 #[tauri::command]
 pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let record = state.host(&id)?;
@@ -684,12 +685,10 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
             }
         }
     }
-    if !told {
-        queue_revoke(&state, &record);
-    }
-    if let Err(err) = state.push().remove_key(&id) {
-        log::warn!("could not remove the computer's push key: {err}");
-    }
+    state
+        .revocations()
+        .prepare_removal(&record, told, state.push())
+        .map_err(CommandError::storage)?;
     state.forget_relay(&id);
     for key in host_keys(&id) {
         state
@@ -701,33 +700,6 @@ pub async fn host_remove(state: State<'_, MobileState>, id: String) -> Result<()
     crate::native::clear_page_storage(state.app(), state.proxy(), &id, forget).await;
     state.proxy().cache().remove_host(&id).await;
     Ok(())
-}
-
-/// Keeps what tells a removed computer to forget this phone, for asking
-/// again later.
-fn queue_revoke(state: &MobileState, record: &HostRecord) {
-    let secret = |key: String| state.secrets().get(&key).ok().flatten();
-    let direct = record.direct.as_ref().and_then(|route| {
-        Some(DirectRevoke {
-            base_url: route.base_url.clone(),
-            device_id: route.device_id?,
-            token: secret(direct_token_key(&record.id))?,
-        })
-    });
-    let relay = record
-        .relay
-        .as_ref()
-        .and_then(|_| secret(relay_credentials_key(&record.id)))
-        .and_then(|json| serde_json::from_str(&json).ok());
-    let pending = PendingRevoke {
-        host_id: record.id.clone(),
-        added_at: codeg_mobile_core::now_ms(),
-        direct,
-        relay,
-    };
-    if let Err(err) = state.revocations().add(pending) {
-        log::warn!("could not keep the removed computer to ask again: {err}");
-    }
 }
 
 #[tauri::command]

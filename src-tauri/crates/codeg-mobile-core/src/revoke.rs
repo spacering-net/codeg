@@ -9,6 +9,12 @@
 //! until the computer hears it. After [`KEEP_FOR_MS`] the entry is dropped:
 //! the computer removes a device that has not been seen for that long by
 //! itself.
+//!
+//! A computer leaves the list only once that is settled
+//! ([`Revocations::prepare_removal`]): its entry queued (unless it heard)
+//! and its push key forgotten. When either cannot be done, the removal is
+//! refused, the computer and its credentials kept, and it can be tried
+//! again.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +22,9 @@ use std::time::Duration;
 use codeg_relay_client::{Credentials, Error as RelayError};
 use serde::{Deserialize, Serialize};
 
-use crate::secrets::{SecretError, SecretStore};
+use crate::hosts::HostRecord;
+use crate::push::PushSync;
+use crate::secrets::{direct_token_key, relay_credentials_key, SecretError, SecretStore};
 
 /// Where the queue is kept (with the credentials it holds).
 pub const PENDING_SECRET: &str = "revoke.pending";
@@ -61,6 +69,53 @@ pub struct DirectRevoke {
 }
 
 impl PendingRevoke {
+    /// What asks `record`'s computer to forget the phone, from the
+    /// credentials kept for it; an error when they cannot be read.
+    /// Credentials that are there but unreadable could never be used: they
+    /// are left out.
+    pub fn of(
+        record: &HostRecord,
+        secrets: &dyn SecretStore,
+        now: i64,
+    ) -> Result<Self, SecretError> {
+        let direct = match &record.direct {
+            Some(route) => match route.device_id {
+                Some(device_id) => {
+                    secrets
+                        .get(&direct_token_key(&record.id))?
+                        .map(|token| DirectRevoke {
+                            base_url: route.base_url.clone(),
+                            device_id,
+                            token,
+                        })
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let relay = match &record.relay {
+            Some(_) => secrets
+                .get(&relay_credentials_key(&record.id))?
+                .and_then(|json| {
+                    serde_json::from_str(&json)
+                        .inspect_err(|err| {
+                            tracing::warn!(
+                                target: "codeg_mobile::revoke",
+                                "a removed computer's relay credentials are unreadable: {err}"
+                            )
+                        })
+                        .ok()
+                }),
+            None => None,
+        };
+        Ok(Self {
+            host_id: record.id.clone(),
+            added_at: now,
+            direct,
+            relay,
+        })
+    }
+
     /// Nothing to ask the computer with.
     pub fn is_empty(&self) -> bool {
         self.direct.is_none() && self.relay.is_none()
@@ -101,24 +156,19 @@ impl Revocations {
         }
     }
 
-    fn load(&self) -> Queue {
-        match self.secrets.get(PENDING_SECRET) {
-            Ok(Some(text)) => serde_json::from_str(&text).unwrap_or_else(|err| {
+    /// The queue; an error when it cannot be read (it is then not written
+    /// either: what it holds would be lost). A damaged one is started over.
+    fn load(&self) -> Result<Queue, SecretError> {
+        Ok(match self.secrets.get(PENDING_SECRET)? {
+            Some(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
                 tracing::warn!(
                     target: "codeg_mobile::revoke",
                     "the queue of computers to tell is unreadable: {err}"
                 );
                 Queue::default()
             }),
-            Ok(None) => Queue::default(),
-            Err(err) => {
-                tracing::warn!(
-                    target: "codeg_mobile::revoke",
-                    "could not read the queue of computers to tell: {err}"
-                );
-                Queue::default()
-            }
-        }
+            None => Queue::default(),
+        })
     }
 
     fn save(&self, queue: &Queue) -> Result<(), SecretError> {
@@ -129,22 +179,56 @@ impl Revocations {
         self.secrets.set(PENDING_SECRET, &text)
     }
 
-    /// Queues `revoke` (replacing an older entry for the same computer).
-    pub fn add(&self, revoke: PendingRevoke) -> Result<(), SecretError> {
+    /// Queues `revoke`, in place of an older entry for the same computer
+    /// (whose credentials stay where `revoke` has none: a removal tried
+    /// again after some of them were deleted).
+    pub fn add(&self, mut revoke: PendingRevoke) -> Result<(), SecretError> {
         if revoke.is_empty() {
             return Ok(());
         }
         let _guard = lock(&self.queue);
-        let mut queue = self.load();
+        let mut queue = self.load()?;
+        if let Some(old) = queue.pending.iter().find(|p| p.host_id == revoke.host_id) {
+            if revoke.direct.is_none() {
+                revoke.direct = old.direct.clone();
+            }
+            if revoke.relay.is_none() {
+                revoke.relay = old.relay.clone();
+            }
+        }
         queue.pending.retain(|p| p.host_id != revoke.host_id);
         queue.pending.push(revoke);
         self.save(&queue)
     }
 
-    /// The computers still to be told, by id.
+    /// What has to be settled before `record` leaves the computer list:
+    /// unless its computer heard the removal (`told`), what asks it again
+    /// is queued; and its push key is forgotten, so that what it still
+    /// sends cannot be read. On an error the computer is to stay listed,
+    /// with its credentials, for the removal to be tried again: removing it
+    /// then could lose the only way to tell it, or leave its pushes
+    /// readable.
+    pub fn prepare_removal(
+        &self,
+        record: &HostRecord,
+        told: bool,
+        push: &PushSync,
+    ) -> Result<(), SecretError> {
+        if !told {
+            let revoke = PendingRevoke::of(record, self.secrets.as_ref(), crate::now_ms())?;
+            self.add(revoke)?;
+        }
+        push.remove_key(&record.id)
+    }
+
+    /// The computers still to be told, by id (none when the queue cannot
+    /// be read).
     pub fn pending(&self) -> Vec<String> {
         let _guard = lock(&self.queue);
-        self.load().pending.into_iter().map(|p| p.host_id).collect()
+        match self.load() {
+            Ok(queue) => queue.pending.into_iter().map(|p| p.host_id).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Asks every queued computer again, one after another; those that
@@ -156,7 +240,16 @@ impl Revocations {
         };
         let queued = {
             let _guard = lock(&self.queue);
-            self.load().pending
+            match self.load() {
+                Ok(queue) => queue.pending,
+                Err(err) => {
+                    tracing::warn!(
+                        target: "codeg_mobile::revoke",
+                        "could not read the queue of computers to tell: {err}"
+                    );
+                    return 0;
+                }
+            }
         };
         if queued.is_empty() {
             return 0;
@@ -170,15 +263,17 @@ impl Revocations {
         }
         let _guard = lock(&self.queue);
         // Read again: entries may have been added meanwhile.
-        let mut queue = self.load();
-        queue.pending.retain(|p| !done.contains(p));
-        if let Err(err) = self.save(&queue) {
+        let saved = self.load().and_then(|mut queue| {
+            queue.pending.retain(|p| !done.contains(p));
+            self.save(&queue).map(|()| queue.pending.len())
+        });
+        saved.unwrap_or_else(|err| {
             tracing::warn!(
                 target: "codeg_mobile::revoke",
                 "could not update the queue of computers to tell: {err}"
             );
-        }
-        queue.pending.len()
+            queued.len() - done.len()
+        })
     }
 
     /// Asks the computer to forget the phone; whether it heard.
@@ -355,6 +450,121 @@ mod tests {
             .unwrap();
         assert_eq!(revocations.retry().await, 1);
         assert_eq!(revocations.pending(), ["new"]);
+    }
+
+    /// A secret store whose reads or writes of some keys fail.
+    struct Flaky {
+        inner: FileSecretStore,
+        failing_reads: Mutex<Vec<String>>,
+        failing_writes: Mutex<Vec<String>>,
+    }
+
+    impl Flaky {
+        fn fails(list: &Mutex<Vec<String>>, key: &str) -> Result<(), SecretError> {
+            if lock(list).iter().any(|k| k == key) {
+                return Err(SecretError::Storage(format!("{key}: locked")));
+            }
+            Ok(())
+        }
+
+        fn heal(&self) {
+            lock(&self.failing_reads).clear();
+            lock(&self.failing_writes).clear();
+        }
+    }
+
+    impl SecretStore for Flaky {
+        fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            Self::fails(&self.failing_reads, key)?;
+            self.inner.get(key)
+        }
+
+        fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+            Self::fails(&self.failing_writes, key)?;
+            self.inner.set(key, value)
+        }
+
+        fn remove(&self, key: &str) -> Result<(), SecretError> {
+            Self::fails(&self.failing_writes, key)?;
+            self.inner.remove(key)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removal_is_refused_until_it_is_settled() {
+        use crate::hosts::{DirectRoute, HostStore};
+        use crate::push::keys::KEYS_SECRET;
+
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(Flaky {
+            inner: FileSecretStore::new(dir.path().join("secrets.json")),
+            failing_reads: Mutex::new(Vec::new()),
+            failing_writes: Mutex::new(Vec::new()),
+        });
+        let revocations = Revocations::new(secrets.clone(), crate::direct::api_client());
+        let push = PushSync::new(
+            secrets.clone(),
+            crate::direct::api_client(),
+            url::Url::parse("http://127.0.0.1:9").unwrap(),
+        );
+        let mut store = HostStore::load(dir.path().join("hosts.json"));
+        let record = store
+            .add(
+                "Mac",
+                Some(DirectRoute {
+                    base_url: "http://127.0.0.1:9".into(),
+                    device_id: Some(7),
+                    relay_host_id: None,
+                    consent_pending: false,
+                }),
+                None,
+                None,
+            )
+            .unwrap();
+        let token_key = direct_token_key(&record.id);
+        secrets.set(&token_key, "cdt_phone").unwrap();
+        push.key_for(&record.id, "Mac").unwrap();
+
+        // The token cannot be read, the queue not written, the key not
+        // forgotten: refused each time, the key still there.
+        for (reads, writes) in [
+            (vec![token_key.clone()], vec![]),
+            (vec![], vec![PENDING_SECRET.to_string()]),
+            (vec![], vec![KEYS_SECRET.to_string()]),
+        ] {
+            *lock(&secrets.failing_reads) = reads;
+            *lock(&secrets.failing_writes) = writes;
+            assert!(revocations.prepare_removal(&record, false, &push).is_err());
+            assert!(push.stored_key(&record.id).is_some());
+            secrets.heal();
+        }
+
+        // Tried again: queued with the token, the key gone.
+        revocations.prepare_removal(&record, false, &push).unwrap();
+        assert_eq!(revocations.pending(), std::slice::from_ref(&record.id));
+        assert_eq!(push.stored_key(&record.id), None);
+        // Once more after the token was deleted (a removal cut short
+        // after it): the queued token stays.
+        secrets.remove(&token_key).unwrap();
+        revocations.prepare_removal(&record, false, &push).unwrap();
+        let queued: Queue =
+            serde_json::from_str(&secrets.get(PENDING_SECRET).unwrap().unwrap()).unwrap();
+        assert_eq!(queued.pending.len(), 1);
+        assert_eq!(
+            queued.pending[0].direct.as_ref().unwrap().token,
+            "cdt_phone"
+        );
+
+        // A queue that cannot be read is neither replaced nor emptied.
+        *lock(&secrets.failing_reads) = vec![PENDING_SECRET.to_string()];
+        let other = PendingRevoke {
+            host_id: "other".into(),
+            ..queued.pending[0].clone()
+        };
+        assert!(revocations.add(other).is_err());
+        assert_eq!(revocations.retry().await, 0);
+        secrets.heal();
+        assert_eq!(revocations.pending(), std::slice::from_ref(&record.id));
     }
 
     #[test]
