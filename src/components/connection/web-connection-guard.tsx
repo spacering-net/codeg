@@ -19,7 +19,9 @@ import {
   reconnectWebNow,
   subscribeWebConnection,
 } from "@/lib/transport/web-connection-store"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { openNativeSwitcher } from "@/lib/native-shell"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
+import { isNativeShell } from "@/lib/transport/detect"
 import { redirectToCodegLogin } from "@/lib/transport/web-auth"
 
 // Debounce before the "reconnecting" dialog is shown. Server restarts, brief
@@ -97,8 +99,17 @@ export function WebConnectionGuard() {
   // Inside the relay Shell there is no login page: the Host's bridge signs
   // every request in for this device. A refusal there is the Host turning the
   // device away, which only reloading (or pairing again) can answer.
+  // The mobile app signs the page in the same way (with the device's token
+  // or through the relay), and offers its other computers as a way out.
+  const native = isNativeShell()
   const relayRefused =
-    (showUnauthorized || showProxyUnauthorized) && isRelayEmbedded()
+    (showUnauthorized || showProxyUnauthorized) &&
+    (isReachedThroughRelay() || native)
+  const switchComputer = native ? (
+    <Button variant="outline" onClick={() => void openNativeSwitcher()}>
+      {t("switchComputer")}
+    </Button>
+  ) : null
 
   if (!open) return null
 
@@ -139,9 +150,12 @@ export function WebConnectionGuard() {
         </AlertDialogHeader>
         <AlertDialogFooter>
           {relayRefused ? (
-            <Button onClick={() => window.location.reload()}>
-              {t("reloadPage")}
-            </Button>
+            <>
+              {switchComputer}
+              <Button onClick={() => window.location.reload()}>
+                {t("reloadPage")}
+              </Button>
+            </>
           ) : showProxyUnauthorized ? (
             <>
               <Button variant="outline" onClick={() => redirectToCodegLogin()}>
@@ -156,9 +170,12 @@ export function WebConnectionGuard() {
               {t("goToLogin")}
             </Button>
           ) : (
-            <Button onClick={() => reconnectWebNow()}>
-              {t("reconnectNow")}
-            </Button>
+            <>
+              {switchComputer}
+              <Button onClick={() => reconnectWebNow()}>
+                {t("reconnectNow")}
+              </Button>
+            </>
           )}
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -33,7 +33,7 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import { hasRemoteAccessUi } from "@/lib/remote-access/use-remote-access"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -162,7 +162,7 @@ export function settingsNavItemsFor(options: {
  *  {@link settingsNavItemsFor}). */
 export function showsRemoteAccessNav(): boolean {
   if (typeof window === "undefined") return false
-  return hasRemoteAccessUi() || isRelayEmbedded()
+  return hasRemoteAccessUi() || isReachedThroughRelay()
 }
 
 function normalizePath(path: string): string {

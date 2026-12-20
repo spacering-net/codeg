@@ -57,6 +57,10 @@ const eslintConfig = defineConfig([
     // The relay Shell bundle (scripts/build-relay-shell.mjs), committed for
     // the same reason: `codeg-relay` embeds it with `include_dir!`.
     "src-tauri/apps/codeg-relay/shell/**",
+    // The mobile app's launcher, built by the same script from
+    // relay-shell/src/native, and its generated Xcode and Gradle projects.
+    "src-tauri/apps/codeg-mobile/launcher/**",
+    "src-tauri/apps/codeg-mobile/gen/**",
   ]),
   eslintConfigPrettier,
   eslintPluginPrettierRecommended,

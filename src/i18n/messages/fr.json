@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "{device} ajouté",
-      "addedDescription": "La prochaine fois, ouvrez-le directement sur le téléphone (astuce : « Ajouter à l’écran d’accueil » dans le navigateur). Vous pouvez le retirer à tout moment dans Paramètres → Accès à distance → Appareils.",
+      "addedDescription": "Désormais, ouvrez-le sur le téléphone : dans l'app Codeg, ou dans le navigateur depuis lequel il a été ajouté (astuce : « Sur l'écran d'accueil »). Vous pouvez le retirer à tout moment dans Réglages → Accès à distance → Appareils.",
       "addAnother": "En ajouter un autre",
       "finish": "Terminé",
       "qrPairingLabel": "Code QR pour associer un appareil",
       "qrAddressLabel": "Code QR de l’adresse d’accès direct",
-      "needsAccessToken": "une confirmation avec le jeton d’accès est nécessaire"
+      "needsAccessToken": "une confirmation avec le jeton d’accès est nécessaire",
+      "directScanSteps": {
+        "scan": {
+          "title": "Scanner avec l'app Codeg",
+          "detail": "Dans l'app sur votre téléphone, ajoutez un ordinateur et scannez ce code"
+        },
+        "allow": {
+          "title": "Autoriser ici",
+          "detail": "Le nom de l'appareil s'affiche ici ; cliquez sur Autoriser"
+        },
+        "done": {
+          "title": "Terminé",
+          "detail": "Il se connecte désormais tout seul, sans jeton d'accès"
+        }
+      },
+      "addManually": "Ajouter manuellement",
+      "scanInstead": "Scanner avec l'app",
+      "qrDirectPairingLabel": "Code QR pour ajouter un appareil avec l'app Codeg"
     },
     "approval": {
       "title": "Ajouter cet appareil ?",
@@ -5094,7 +5111,12 @@
       "via": "Via {relay}",
       "matchHint": "Cliquez sur Autoriser seulement s’ils sont identiques",
       "fullControl": "Cet appareil pourra contrôler entièrement cet ordinateur. Le retirer plus tard ne fait que lui couper l’accès ; cela n’annule pas les modifications qu’il a déjà faites.",
-      "answerFailed": "Votre réponse n’a pas pu être transmise. Réessayez."
+      "answerFailed": "Votre réponse n’a pas pu être transmise. Réessayez.",
+      "viaDirect": "Accès direct",
+      "directAsk": "{device} souhaite se connecter par accès direct",
+      "directFrom": "Depuis <code>{address}</code>",
+      "directHint": "N'autorisez que si vous venez de scanner le code sur cet appareil.",
+      "directDevicesFull": "Il n'y a plus de place pour un autre appareil en accès direct. Retirez-en un que vous n'utilisez plus dans Appareils, puis scannez à nouveau."
     },
     "srnSignOut": {
       "title": "Se déconnecter de SpaceRing ?",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "Connexion perdue",
     "reconnectingDescription": "Tentative de reconnexion au serveur. Cela se rétablit généralement tout seul en quelques secondes.",
     "reconnectNow": "Se reconnecter maintenant",
+    "switchComputer": "Changer d'ordinateur",
     "sessionExpiredTitle": "Session expirée",
     "sessionExpiredDescription": "Votre session n'est plus valide. Veuillez vous reconnecter pour continuer.",
     "proxySignInTitle": "Connexion expirée",
@@ -15113,6 +15136,8 @@
       "current": "Actuelle",
       "addMachine": "Ajouter une autre machine",
       "addMachineHint": "Passez d’un ordinateur à l’autre depuis ici",
+      "switchMachine": "Changer d'ordinateur",
+      "switchMachineHint": "Ouvrez un autre de vos ordinateurs, ou ajoutez-en un",
       "comingSoon": "Bientôt",
       "workbench": "Atelier",
       "extensions": "Extensions",

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "launcher",
+  "description": "The launcher, the app's own page. No capability names a remote URL: the computers' pages get no IPC.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

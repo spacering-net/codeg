@@ -65,7 +65,12 @@ pub const RELAY_FORBIDDEN_ROUTES: &[&str] = &[
     // Direct access's devices: adding one would hand out a token that
     // outlives this device's removal, and listing or removing them is the
     // business of the person at this computer and the browsers themselves.
+    // The prefix covers pairing by code too (the dialog's hold on the code,
+    // the answers to the devices that scanned it).
     "/api/direct_devices_*",
+    // The Codeg app's direct-access pairing (no token, the scanned code is
+    // the credential): only ever over direct access itself.
+    "/api/direct/pair",
     // Command-line access: turning it on opens a loopback listener and
     // publishes a token for it; its status names where that token is.
     "/api/cli_access_*",
@@ -191,6 +196,11 @@ mod tests {
             "direct_devices_register",
             "direct_devices_remove",
             "direct_devices_remove_all",
+            "direct_devices_pairing_start",
+            "direct_devices_pairing_cancel",
+            "direct_devices_list_approvals",
+            "direct_devices_decide_approval",
+            "direct/pair",
         ] {
             assert!(is_relay_forbidden(&format!("/api/{name}")), "{name}");
         }
@@ -352,6 +362,9 @@ mod tests {
             "/api/direct_devices_register",
             "/api/direct_devices_remove",
             "/api/direct_devices_remove_all",
+            "/api/direct_devices_pairing_start",
+            "/api/direct_devices_decide_approval",
+            "/api/direct/pair",
         ] {
             let refused = server
                 .post(path)
@@ -360,6 +373,17 @@ mod tests {
                 .await;
             assert_eq!(refused.status_code(), StatusCode::FORBIDDEN, "{path}");
         }
+        // The app's pairing takes no token, and through a relay it is
+        // refused either way, its probe included.
+        for path in ["/api/direct/pair", "/api/direct/pair/", "/api/Direct/Pair"] {
+            let refused = server.get(path).await;
+            assert_eq!(refused.status_code(), StatusCode::FORBIDDEN, "{path}");
+        }
+        let refused = server
+            .post("/api/direct/pair")
+            .json(&json!({ "code": "x", "name": "Codeg iOS" }))
+            .await;
+        assert_eq!(refused.status_code(), StatusCode::FORBIDDEN);
 
         // Refused before authentication: a request without the token learns
         // nothing more than one with it.

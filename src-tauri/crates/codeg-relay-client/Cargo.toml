@@ -1,0 +1,30 @@
+[package]
+name = "codeg-relay-client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg relay protocol v1, Device side: pairing, resume and the end-to-end encrypted tunnel (HTTP and WebSockets to the Host)"
+
+[dependencies]
+bytes = { version = "1" }
+codeg-relay-proto = { workspace = true }
+futures-util = { workspace = true }
+rand = { workspace = true }
+# TLS without the platform's certificate store (it must run on iOS and
+# Android): rustls with the ring provider and the webpki root set.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tracing = { workspace = true }
+url = { workspace = true }
+webpki-roots = { version = "1" }
+
+[dev-dependencies]
+codeg-relay = { path = "../../apps/codeg-relay" }
+codeg-relay-proto = { workspace = true, features = ["test-utils"] }
+tokio = { workspace = true, features = ["time", "test-util"] }

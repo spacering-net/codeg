@@ -247,6 +247,40 @@ export interface DirectDevice {
   current: boolean
 }
 
+/** A dialog's hold on direct-access pairing (`direct_devices_pairing_start`). */
+export interface DirectPairingLease {
+  /** The armed code's generation; rises with every code armed. */
+  generation: number
+  /** The code, when this call armed it (the caller did not show the armed
+   *  one). `null` when the caller already shows it: the backend keeps only
+   *  its hash. */
+  code: string | null
+  /** Unix ms. A new code is armed after use or expiry while a dialog holds
+   *  pairing open, and announced by `DIRECT_PAIRING_CODE_EVENT`. */
+  expiresAt: number
+  /** What the phone is to call this computer. */
+  name: string
+}
+
+/** Payload of `DIRECT_PAIRING_CODE_EVENT`. */
+export interface DirectPairingCode {
+  generation: number
+  code: string
+  /** Unix ms. */
+  expiresAt: number
+}
+
+/** A device that scanned the direct-access code and waits for an answer. */
+export interface DirectApprovalRequest {
+  id: string
+  deviceName: string
+  userAgent: string
+  /** The address the request came from; empty when unknown. */
+  clientIp: string
+  /** Unix ms. */
+  expiresAt: number
+}
+
 export interface DirectDevicesRemoved {
   /** The calling browser was one of them: it has to enter the access token
    *  again. */
@@ -262,6 +296,14 @@ export const RELAY_DEVICES_CHANGED_EVENT = "relay://devices-changed"
 export const RELAY_APPROVAL_REQUESTED_EVENT = "relay://approval-requested"
 /** Payload `{ id: string }`: decided, timed out or the device left. */
 export const RELAY_APPROVAL_RESOLVED_EVENT = "relay://approval-resolved"
+/** Payload `DirectPairingCode`: a fresh direct-access pairing code. */
+export const DIRECT_PAIRING_CODE_EVENT = "direct-pairing://code"
+/** Payload `DirectApprovalRequest`. */
+export const DIRECT_APPROVAL_REQUESTED_EVENT =
+  "direct-pairing://approval-requested"
+/** Payload `{ id: string }`: decided, timed out or the device left. */
+export const DIRECT_APPROVAL_RESOLVED_EVENT =
+  "direct-pairing://approval-resolved"
 /** Payload `DirectAccessClients`. */
 export const DIRECT_ACCESS_CLIENTS_CHANGED_EVENT =
   "web-service://clients-changed"

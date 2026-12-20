@@ -90,6 +90,7 @@ vi.mock("@/lib/remote-access/use-remote-access", () => ({
 }))
 vi.mock("@/lib/relay/embedded", () => ({
   isRelayEmbedded: () => env.embedded,
+  isReachedThroughRelay: () => env.embedded,
 }))
 vi.mock("@/lib/transport", () => ({
   isDesktop: () => env.desktop,

@@ -1,0 +1,406 @@
+// @vitest-environment jsdom
+
+import { describe, expect, it, vi } from "vitest"
+
+import { LOCALES } from "../i18n/index.ts"
+import { NATIVE_MESSAGES, nativeTranslator, type NativeKey } from "./i18n.ts"
+import type {
+  CommandError,
+  HostView,
+  LauncherState,
+  Native,
+  ScanView,
+} from "./ipc.ts"
+import { Launcher, errorCopy, looksLikeLink } from "./launcher.ts"
+
+const t = nativeTranslator("en")
+
+function host(id: string, extra: Partial<HostView> = {}): HostView {
+  return {
+    id,
+    name: `Mac ${id}`,
+    route: "direct",
+    address: `http://10.0.0.${id.length}:3080`,
+    plaintext: true,
+    lastOpenedAt: null,
+    createdAt: 1,
+    hostVersion: "0.57.0",
+    ...extra,
+  }
+}
+
+function state(
+  hosts: HostView[],
+  lastOpened: string | null = null
+): LauncherState {
+  return { hosts, lastOpened, version: "2.0.0", platform: "ios" }
+}
+
+function fakeNative(initial: LauncherState): Native & {
+  current: LauncherState
+} {
+  const native = {
+    current: initial,
+    state: vi.fn(async () => native.current),
+    addDirect: vi.fn(),
+    scan: vi.fn(),
+    pair: vi.fn(),
+    cancel: vi.fn(async () => {}),
+    status: vi.fn(async () => ({ online: true, code: null })),
+    open: vi.fn(async () => {}),
+    remove: vi.fn(async () => {}),
+    rename: vi.fn(),
+    scanCode: vi.fn(async () => null),
+    openSettings: vi.fn(async () => {}),
+  }
+  return native
+}
+
+function setup(native: Native, search = "") {
+  const root = document.createElement("div")
+  document.body.replaceChildren(root)
+  const replaceUrl = vi.fn()
+  const launcher = new Launcher(root, native, t, { search, replaceUrl })
+  return { root, launcher, replaceUrl }
+}
+
+function button(root: HTMLElement, label: string): HTMLButtonElement {
+  const found = [...root.querySelectorAll("button")].find(
+    (b) => b.textContent === label
+  )
+  if (!found) throw new Error(`no button "${label}" in ${root.textContent}`)
+  return found
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+function rejection(code: string, detail = ""): CommandError {
+  return { code, detail }
+}
+
+describe("launcher dictionaries", () => {
+  const reference = Object.keys(NATIVE_MESSAGES.en).sort()
+  const vars = (text: string) =>
+    [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
+
+  it.each(LOCALES)("%s has exactly the English keys and {vars}", (locale) => {
+    expect(Object.keys(NATIVE_MESSAGES[locale]).sort()).toEqual(reference)
+    for (const key of reference as NativeKey[]) {
+      const text = NATIVE_MESSAGES[locale][key]
+      expect(text.trim()).not.toBe("")
+      expect(vars(text)).toEqual(vars(NATIVE_MESSAGES.en[key]))
+    }
+  })
+
+  it("has copy for every error the app reports", () => {
+    for (const code of [
+      "unreachable",
+      "certificate",
+      "unauthorized",
+      "devices_full",
+      "host_too_old",
+      "not_codeg",
+      "invalid_url",
+      "host_offline",
+      "revoked",
+      "denied",
+      "approval_timeout",
+      "link_expired",
+      "pairing_used",
+      "invalid_link",
+      "scan_invalid",
+      "scan_unrecognized",
+      "rate_limited",
+      "direct_off",
+      "camera_denied",
+    ]) {
+      expect(errorCopy(code).title).not.toBe("error.generic.title")
+    }
+    expect(errorCopy("storage").title).toBe("error.generic.title")
+  })
+
+  it("tells pairing links from addresses", () => {
+    expect(looksLikeLink("https://relay.codeg.app/#pair=abc")).toBe(true)
+    expect(looksLikeLink("https://codeg.app/add#d=abc")).toBe(true)
+    expect(looksLikeLink("192.168.1.5:3080")).toBe(false)
+  })
+})
+
+describe("Launcher", () => {
+  const names = (root: HTMLElement) =>
+    [...root.querySelectorAll(".host-name")].map((n) => n.textContent)
+
+  it("opens the computer used last on a cold start, from the list", async () => {
+    const native = fakeNative(state([host("a"), host("b")], "b"))
+    vi.mocked(native.open).mockReturnValue(new Promise(() => {}))
+    const { launcher, replaceUrl, root } = setup(native)
+    await launcher.start()
+    expect(native.open).toHaveBeenCalledWith("b")
+    // Going back from the computer lands on the list.
+    expect(replaceUrl).toHaveBeenCalledWith("?from=b")
+    // The list stays, the row being opened shows it, the other is tappable.
+    expect(names(root)).toEqual(["Mac a", "Mac b"])
+    const busy = root.querySelectorAll(".host-busy")
+    expect(busy).toHaveLength(1)
+    expect(busy[0].textContent).toContain("Mac b")
+    // The computer being opened is not asked separately.
+    expect(native.status).toHaveBeenCalledTimes(1)
+    expect(native.status).toHaveBeenCalledWith("a")
+  })
+
+  it("opens the only computer even if none was opened before", async () => {
+    const native = fakeNative(state([host("a")]))
+    const { launcher } = setup(native)
+    await launcher.start()
+    expect(native.open).toHaveBeenCalledWith("a")
+  })
+
+  it("shows the list when coming back from a computer", async () => {
+    const native = fakeNative(
+      state([host("a"), host("b", { plaintext: false })], "a")
+    )
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    expect(native.open).not.toHaveBeenCalled()
+    expect(names(root)).toEqual(["Mac a", "Mac b"])
+    expect(root.querySelectorAll(".badge:not(.badge-quiet)")).toHaveLength(1)
+    expect(root.querySelector(".badge-quiet")!.textContent).toBe(
+      t("list.lastUsed")
+    )
+    expect(root.querySelectorAll(".status-online")).toHaveLength(2)
+  })
+
+  it("marks the computers that do not answer", async () => {
+    const native = fakeNative(state([host("a"), host("b")]))
+    vi.mocked(native.status).mockImplementation(async (id) =>
+      id === "a"
+        ? { online: true, code: null }
+        : { online: false, code: "unreachable" }
+    )
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    const dots = [...root.querySelectorAll(".status-dot")].map(
+      (d) => d.className
+    )
+    expect(dots).toEqual([
+      "status-dot status-online",
+      "status-dot status-offline",
+    ])
+  })
+
+  it("shows the error the computer's page came back with on its row", async () => {
+    const native = fakeNative(state([host("a"), host("b")]))
+    const { launcher, root } = setup(native, "?from=b&error=unreachable")
+    await launcher.start()
+    const error = root.querySelector(".host-error")!
+    expect(error.closest(".host")!.textContent).toContain("Mac b")
+    expect(error.textContent).toContain(
+      t("error.unreachable.title", { name: "Mac b" })
+    )
+  })
+
+  it("stops opening a computer on cancel", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    let reject: (err: unknown) => void = () => {}
+    vi.mocked(native.open).mockReturnValueOnce(
+      new Promise((_, r) => {
+        reject = r
+      })
+    )
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.cancel")).click()
+    expect(native.cancel).toHaveBeenCalled()
+    expect(root.querySelector(".host-busy")).toBeNull()
+    reject(rejection("cancelled"))
+    await flush()
+    expect(root.querySelector(".host-error")).toBeNull()
+  })
+
+  it("keeps what was typed when adding fails", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.addDirect).mockRejectedValueOnce(rejection("unauthorized"))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addManual")).click()
+    const inputs = root.querySelectorAll("input")
+    inputs[0].value = "https://codeg.example.com"
+    inputs[1].value = "wrong"
+    root.querySelector("form")!.requestSubmit()
+    await flush()
+    const again = root.querySelectorAll("input")
+    expect(again[0].value).toBe("https://codeg.example.com")
+    expect(again[1].value).toBe("wrong")
+    expect(root.querySelector("[role=alert]")!.textContent).toContain(
+      t("error.unauthorized.title", { name: "https://codeg.example.com" })
+    )
+  })
+
+  it("asks before keeping a plain http computer", async () => {
+    const native = fakeNative(state([]))
+    const added = host("new")
+    vi.mocked(native.addDirect)
+      .mockRejectedValueOnce(rejection("plaintext_not_accepted"))
+      .mockImplementationOnce(async () => {
+        native.current = state([added])
+        return added
+      })
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addManual")).click()
+    const inputs = root.querySelectorAll("input")
+    inputs[0].value = "10.0.0.2:3080"
+    inputs[1].value = "secret"
+    root.querySelector("form")!.requestSubmit()
+    await flush()
+    expect(native.addDirect).toHaveBeenLastCalledWith({
+      address: "10.0.0.2:3080",
+      token: "secret",
+      name: null,
+      acceptPlaintext: false,
+    })
+    expect(root.textContent).toContain(t("plaintext.title"))
+    button(root, t("plaintext.accept")).click()
+    await flush()
+    expect(native.addDirect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ acceptPlaintext: true })
+    )
+    expect(native.open).toHaveBeenCalledWith("new")
+  })
+
+  it("offers adding by address only where there is no camera", async () => {
+    const native = fakeNative({ ...state([]), platform: "macos" })
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.add"))
+    expect(root.textContent).not.toContain(t("list.scan"))
+  })
+
+  it("adds a relay computer by its scanned code", async () => {
+    const native = fakeNative(state([]))
+    const added = host("r", { route: "relay", address: null })
+    vi.mocked(native.scanCode).mockResolvedValueOnce("https://x/#pair=abc")
+    vi.mocked(native.scan).mockResolvedValueOnce({
+      kind: "relay",
+      hostName: "Studio",
+      sas: "482913",
+    } satisfies ScanView)
+    let approve: (host: HostView) => void = () => {}
+    vi.mocked(native.pair).mockReturnValueOnce(
+      new Promise((resolve) => {
+        approve = resolve
+      })
+    )
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.scan")).click()
+    await flush()
+    expect(native.scan).toHaveBeenCalledWith("https://x/#pair=abc")
+    expect(root.querySelector(".sas")!.textContent).toBe("482913")
+    expect(native.pair).toHaveBeenCalledWith(false)
+    native.current = state([added])
+    approve(added)
+    await flush()
+    expect(native.open).toHaveBeenCalledWith("r")
+    expect(root.textContent).toContain(t("list.relay"))
+  })
+
+  it("adds a direct computer from a pasted invitation, asking about http", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.scan).mockResolvedValueOnce({
+      kind: "direct",
+      hostName: "Studio",
+      address: "http://10.0.0.9:3080",
+      plaintext: true,
+    } satisfies ScanView)
+    vi.mocked(native.pair).mockReturnValueOnce(new Promise(() => {}))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addManual")).click()
+    root.querySelectorAll("input")[0].value = "https://codeg.app/add#d=abc"
+    root.querySelector("form")!.requestSubmit()
+    await flush()
+    expect(native.scan).toHaveBeenCalledWith("https://codeg.app/add#d=abc")
+    expect(native.addDirect).not.toHaveBeenCalled()
+    expect(root.textContent).toContain(t("plaintext.title"))
+    button(root, t("plaintext.accept")).click()
+    await flush()
+    expect(native.pair).toHaveBeenCalledWith(true)
+    expect(root.textContent).toContain(t("approve.title"))
+    button(root, t("list.cancel")).click()
+    expect(native.cancel).toHaveBeenCalled()
+  })
+
+  it("does not open a computer added just before a cancel", async () => {
+    const native = fakeNative(state([]))
+    const added = host("new")
+    vi.mocked(native.addDirect).mockResolvedValueOnce(added)
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    // The list is still being read when the user cancels.
+    let listed: (s: LauncherState) => void = () => {}
+    vi.mocked(native.state).mockReturnValueOnce(
+      new Promise((resolve) => {
+        listed = resolve
+      })
+    )
+    button(root, t("list.addManual")).click()
+    const inputs = root.querySelectorAll("input")
+    inputs[0].value = "https://codeg.example.com"
+    inputs[1].value = "secret"
+    root.querySelector("form")!.requestSubmit()
+    await flush()
+    button(root, t("list.cancel")).click()
+    listed(state([added]))
+    await flush()
+    expect(native.open).not.toHaveBeenCalled()
+  })
+
+  it("sends a phone without camera access to the settings", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.scanCode).mockRejectedValueOnce(rejection("camera_denied"))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.scan")).click()
+    await flush()
+    expect(root.textContent).toContain(t("error.cameraDenied.title"))
+    button(root, t("error.openSettings")).click()
+    expect(native.openSettings).toHaveBeenCalled()
+  })
+
+  it("says why a computer could not be opened and offers to try again", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    vi.mocked(native.open)
+      .mockRejectedValueOnce(rejection("unauthorized", "401"))
+      .mockResolvedValueOnce(undefined)
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    await flush()
+    expect(root.querySelector(".host-error")!.textContent).toContain(
+      t("error.unauthorized.title", { name: "Mac a" })
+    )
+    // A phone the computer no longer accepts can be removed from here.
+    button(root, t("error.remove"))
+    button(root, t("error.retry")).click()
+    await flush()
+    expect(native.open).toHaveBeenCalledTimes(2)
+  })
+
+  it("removes a computer after confirming", async () => {
+    const native = fakeNative(state([host("a"), host("b")]))
+    vi.mocked(native.remove).mockImplementationOnce(async () => {
+      native.current = state([host("b")])
+    })
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    root.querySelector<HTMLButtonElement>(".host-more")!.click()
+    button(root, t("list.remove")).click()
+    expect(root.textContent).toContain(t("remove.title", { name: "Mac a" }))
+    button(root, t("remove.confirm")).click()
+    await flush()
+    expect(native.remove).toHaveBeenCalledWith("a")
+    expect(names(root)).toEqual(["Mac b"])
+  })
+})

@@ -14,6 +14,8 @@
 // know is ignored (this file ignores unknown types, and so did every earlier
 // version of it).
 
+import { isNativeRelayRoute } from "@/lib/transport/detect"
+
 /** The name of the app's iframe; its suffix is the contract version. */
 export const RELAY_APP_FRAME_NAME = "codeg-relay-app/1"
 
@@ -48,6 +50,18 @@ export function isRelayEmbedded(): boolean {
     // such a parent is not a Shell.
     return false
   }
+}
+
+/**
+ * Whether this page reaches its computer through a relay: inside the relay
+ * Shell, or in the mobile app over the relay. Either way the Host's bridge
+ * signs the device in and refuses what relayed callers may not do (the
+ * account, remote access settings), and the page's own address is not one
+ * the computer can be reached at. Only the transport differs: what goes
+ * through the Shell's frame asks {@link isRelayEmbedded}.
+ */
+export function isReachedThroughRelay(): boolean {
+  return isRelayEmbedded() || isNativeRelayRoute()
 }
 
 export type AppToShellMessage =

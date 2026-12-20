@@ -8,6 +8,13 @@
 //! it for a device token right away. Listing and removing are open to a
 //! device too, so a phone can tidy up; removing every device while holding
 //! one removes that one as well.
+//!
+//! A device can also be added by scanning the "Add device" dialog's code
+//! (`web::direct_pairing`): the Codeg app presents it at `POST
+//! /api/direct/pair` ([`direct_pair_core`]) and is added once the person at
+//! this computer allows it (`direct_devices_decide_approval`).
+
+use std::net::IpAddr;
 
 #[cfg(feature = "tauri-runtime")]
 use tauri::State;
@@ -15,13 +22,18 @@ use tauri::State;
 use sea_orm::DatabaseConnection;
 use serde::Serialize;
 
-use crate::app_error::AppCommandError;
+use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::db::service::direct_device_service::{self, NewDirectDevice, DIRECT_DEVICES_MAX};
 #[cfg(feature = "tauri-runtime")]
 use crate::db::AppDatabase;
 use crate::web::auth::{AuthKind, SHARED_TOKEN_REQUIRED_DETAIL};
 use crate::web::direct_devices::{new_device_token, token_hash, DirectDevices};
+use crate::web::direct_pairing::{
+    CodeRejection, Decision, DirectApprovalRequest, DirectPairing, DirectPairingLease,
+};
+use crate::web::event_bridge::EventEmitter;
 use crate::web::relay_guard::RELAY_FORBIDDEN_DETAIL;
+use crate::web::shutdown::ShutdownSignal;
 
 /// The detail of the 409 when [`DIRECT_DEVICES_MAX`] devices are there.
 pub const DIRECT_DEVICES_FULL_DETAIL: &str = "direct_devices_full";
@@ -88,6 +100,18 @@ fn refuse_relay(caller: AuthKind) -> Result<(), AppCommandError> {
     Ok(())
 }
 
+/// Refuses a direct-access device's own token: only the shared token (or
+/// the person at this computer) adds devices.
+fn refuse_device(caller: AuthKind) -> Result<(), AppCommandError> {
+    if caller.is_device() {
+        return Err(AppCommandError::permission_denied(
+            "Only the access token can add a direct-access device",
+        )
+        .with_detail(SHARED_TOKEN_REQUIRED_DETAIL));
+    }
+    Ok(())
+}
+
 // ─── Shared ─────────────────────────────────────────────────────────────
 
 pub async fn direct_devices_list_core(
@@ -127,15 +151,30 @@ pub async fn direct_devices_register_core(
         )
         .with_detail(SHARED_TOKEN_REQUIRED_DETAIL));
     }
+    add_device(db, registry, name, user_agent).await
+}
+
+fn devices_full() -> AppCommandError {
+    AppCommandError::already_exists(format!(
+        "At most {DIRECT_DEVICES_MAX} direct-access devices; remove some first"
+    ))
+    .with_detail(DIRECT_DEVICES_FULL_DETAIL)
+}
+
+/// Adds a device and hands back its token: what registering with the shared
+/// token and an allowed pairing both come to.
+async fn add_device(
+    db: &DatabaseConnection,
+    registry: &DirectDevices,
+    name: Option<&str>,
+    user_agent: &str,
+) -> Result<RegisteredDirectDevice, AppCommandError> {
     let name = label(name.unwrap_or_default(), MAX_NAME_CHARS, DEFAULT_NAME);
     let user_agent = label(user_agent, MAX_USER_AGENT_CHARS, "");
 
     let _registering = registry.registering().await;
     if direct_device_service::count_direct_devices(db).await? >= DIRECT_DEVICES_MAX {
-        return Err(AppCommandError::already_exists(format!(
-            "At most {DIRECT_DEVICES_MAX} direct-access devices; remove some first"
-        ))
-        .with_detail(DIRECT_DEVICES_FULL_DETAIL));
+        return Err(devices_full());
     }
     let token = new_device_token();
     let device = direct_device_service::insert_direct_device(
@@ -184,6 +223,182 @@ pub async fn direct_devices_remove_all_core(
     })
 }
 
+// ─── Pairing by scanning a code ─────────────────────────────────────────
+
+/// Holds pairing open for `holder` (one per open "Add device" dialog) or
+/// renews its lease; `known` is the generation of the code the dialog shows.
+/// See [`DirectPairing::start`].
+pub fn direct_devices_pairing_start_core(
+    pairing: &DirectPairing,
+    emitter: &EventEmitter,
+    caller: AuthKind,
+    holder: &str,
+    known: Option<u64>,
+) -> Result<DirectPairingLease, AppCommandError> {
+    refuse_relay(caller)?;
+    // Its code lets a device in: a device does not add devices (else it
+    // could also keep the code turning over and the approvals queue full).
+    refuse_device(caller)?;
+    pairing.set_emitter(emitter);
+    pairing.start(holder, known, &crate::relay::host_name())
+}
+
+pub fn direct_devices_pairing_cancel_core(
+    pairing: &DirectPairing,
+    caller: AuthKind,
+    holder: &str,
+) -> Result<(), AppCommandError> {
+    refuse_relay(caller)?;
+    pairing.cancel(holder);
+    Ok(())
+}
+
+pub fn direct_devices_list_approvals_core(
+    pairing: &DirectPairing,
+    caller: AuthKind,
+) -> Result<Vec<DirectApprovalRequest>, AppCommandError> {
+    refuse_relay(caller)?;
+    Ok(pairing.list_approvals())
+}
+
+/// The person's answer to a device that scanned the code. Like registering,
+/// only the shared token (or the person at this computer) may: a device
+/// letting another one in would keep a way in after its own removal.
+/// Allowing answers once the device is added: `direct_devices_full` when
+/// there is no room for it, `not_found` when it no longer waits.
+pub async fn direct_devices_decide_approval_core(
+    pairing: &DirectPairing,
+    emitter: &EventEmitter,
+    caller: AuthKind,
+    id: &str,
+    allow: bool,
+) -> Result<(), AppCommandError> {
+    refuse_relay(caller)?;
+    refuse_device(caller)?;
+    pairing.set_emitter(emitter);
+    pairing.decide(id, allow).await
+}
+
+/// How a pairing request ended without a device; each is an HTTP answer of
+/// `POST /api/direct/pair` (`web::handlers::direct_devices`).
+#[derive(Debug, thiserror::Error)]
+pub enum DirectPairError {
+    #[error("too many failed attempts")]
+    RateLimited,
+    #[error("unknown, used or expired pairing code")]
+    Expired,
+    #[error("no room for another direct-access device")]
+    DevicesFull,
+    #[error("denied")]
+    Denied,
+    #[error("not answered in time")]
+    Timeout,
+    #[error("direct access is off")]
+    Off,
+    #[error(transparent)]
+    Failed(AppCommandError),
+}
+
+impl From<CodeRejection> for DirectPairError {
+    fn from(rejection: CodeRejection) -> Self {
+        match rejection {
+            CodeRejection::RateLimited => Self::RateLimited,
+            CodeRejection::Expired => Self::Expired,
+        }
+    }
+}
+
+impl From<AppCommandError> for DirectPairError {
+    fn from(err: AppCommandError) -> Self {
+        if matches!(err.code, AppErrorCode::AlreadyExists)
+            && err.detail.as_deref() == Some(DIRECT_DEVICES_FULL_DETAIL)
+        {
+            Self::DevicesFull
+        } else {
+            Self::Failed(err)
+        }
+    }
+}
+
+/// What a device sends to pair.
+pub struct PairRequest<'a> {
+    /// Where the request came from, when known.
+    pub client_ip: Option<IpAddr>,
+    pub code: &'a str,
+    /// What to call the device (`Codeg iOS`).
+    pub name: Option<&'a str>,
+    pub user_agent: &'a str,
+}
+
+/// A device presents a pairing `code` from `client_ip`: the code is spent,
+/// the person at this computer is asked, and the request waits for the
+/// answer (at most [`DirectPairing::approval_timeout`], five minutes, or
+/// until the listener stops).
+/// Allowed, the device is added as one registering with the shared token
+/// would be. Dropping the returned future (the device hung up) withdraws the
+/// question and adds nothing.
+pub async fn direct_pair_core(
+    db: &DatabaseConnection,
+    registry: &DirectDevices,
+    pairing: &DirectPairing,
+    shutdown: &ShutdownSignal,
+    request: PairRequest<'_>,
+) -> Result<RegisteredDirectDevice, DirectPairError> {
+    let PairRequest {
+        client_ip,
+        code,
+        name,
+        user_agent,
+    } = request;
+    if shutdown.is_triggered() {
+        return Err(DirectPairError::Off);
+    }
+    let rate_key = client_ip.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    pairing.consume(rate_key, code)?;
+    // Not worth the person's time when it could not be allowed anyway.
+    if direct_device_service::count_direct_devices(db)
+        .await
+        .map_err(AppCommandError::from)?
+        >= DIRECT_DEVICES_MAX
+    {
+        return Err(DirectPairError::DevicesFull);
+    }
+    let device_name = label(name.unwrap_or_default(), MAX_NAME_CHARS, DEFAULT_NAME);
+    let user_agent = label(user_agent, MAX_USER_AGENT_CHARS, "");
+    let (pending, decision) = pairing.raise(&device_name, &user_agent, client_ip);
+
+    let Decision { allow, done } = tokio::select! {
+        decision = decision => match decision {
+            Ok(decision) => decision,
+            // Dropped without an answer: only when the registry lets go of
+            // every request, which it does not; read as a timeout.
+            Err(_) => return Err(DirectPairError::Timeout),
+        },
+        _ = tokio::time::sleep(pairing.approval_timeout()) => return Err(DirectPairError::Timeout),
+        _ = shutdown.wait() => return Err(DirectPairError::Off),
+    };
+    drop(pending);
+    if !allow {
+        let _ = done.send(Ok(()));
+        tracing::info!("[WEB] direct access: \"{device_name}\" was denied");
+        return Err(DirectPairError::Denied);
+    }
+    match add_device(db, registry, Some(&device_name), &user_agent).await {
+        Ok(device) => {
+            tracing::info!(
+                "[WEB] direct access: added \"{device_name}\" (device {}) by pairing",
+                device.id
+            );
+            let _ = done.send(Ok(()));
+            Ok(device)
+        }
+        Err(err) => {
+            let _ = done.send(Err(err.clone()));
+            Err(err.into())
+        }
+    }
+}
+
 // ─── Tauri commands (argument names as in api.ts) ───────────────────────
 
 #[cfg(feature = "tauri-runtime")]
@@ -209,6 +424,52 @@ pub async fn direct_devices_remove_all(
     db: State<'_, AppDatabase>,
 ) -> Result<RemovedAllDirectDevices, AppCommandError> {
     direct_devices_remove_all_core(&db.conn, DirectDevices::global(), AuthKind::DesktopApp).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn direct_devices_pairing_start(
+    app: tauri::AppHandle,
+    holder: String,
+    known: Option<u64>,
+) -> Result<DirectPairingLease, AppCommandError> {
+    direct_devices_pairing_start_core(
+        DirectPairing::global(),
+        &EventEmitter::from_app(&app),
+        AuthKind::DesktopApp,
+        &holder,
+        known,
+    )
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn direct_devices_pairing_cancel(holder: String) -> Result<(), AppCommandError> {
+    direct_devices_pairing_cancel_core(DirectPairing::global(), AuthKind::DesktopApp, &holder)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn direct_devices_list_approvals() -> Result<Vec<DirectApprovalRequest>, AppCommandError>
+{
+    direct_devices_list_approvals_core(DirectPairing::global(), AuthKind::DesktopApp)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn direct_devices_decide_approval(
+    app: tauri::AppHandle,
+    id: String,
+    allow: bool,
+) -> Result<(), AppCommandError> {
+    direct_devices_decide_approval_core(
+        DirectPairing::global(),
+        &EventEmitter::from_app(&app),
+        AuthKind::DesktopApp,
+        &id,
+        allow,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -410,5 +671,195 @@ mod tests {
         assert!(direct_devices_remove_all_core(&db.conn, &registry, caller)
             .await
             .is_err());
+    }
+
+    fn pair_request(code: &str) -> PairRequest<'_> {
+        PairRequest {
+            client_ip: Some("192.168.1.20".parse().unwrap()),
+            code,
+            name: Some("Codeg iOS"),
+            user_agent: "CodegMobile/1.0",
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pairing_dropped_while_waiting_is_withdrawn_and_adds_nothing() {
+        let db = fresh_in_memory_db().await;
+        let registry = DirectDevices::new();
+        let pairing = DirectPairing::new();
+        let shutdown = ShutdownSignal::new();
+        let code = pairing
+            .start("dialog", None, "studio")
+            .unwrap()
+            .code
+            .unwrap();
+        {
+            let waiting = direct_pair_core(
+                &db.conn,
+                &registry,
+                &pairing,
+                &shutdown,
+                pair_request(&code),
+            );
+            tokio::pin!(waiting);
+            // Runs until it waits for the answer.
+            for _ in 0..100 {
+                assert!(futures::poll!(waiting.as_mut()).is_pending());
+                if !pairing.list_approvals().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let listed = pairing.list_approvals();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].client_ip, "192.168.1.20");
+            assert_eq!(listed[0].device_name, "Codeg iOS");
+        }
+        // Dropped: the device hung up.
+        assert!(pairing.list_approvals().is_empty());
+        assert_eq!(
+            direct_device_service::count_direct_devices(&db.conn)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pairing_ends_when_direct_access_stops() {
+        let db = fresh_in_memory_db().await;
+        let registry = DirectDevices::new();
+        let pairing = DirectPairing::new();
+        let shutdown = ShutdownSignal::new();
+        let code = pairing
+            .start("dialog", None, "studio")
+            .unwrap()
+            .code
+            .unwrap();
+        let stop = async {
+            while pairing.list_approvals().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            shutdown.trigger();
+        };
+        let (result, ()) = tokio::join!(
+            direct_pair_core(
+                &db.conn,
+                &registry,
+                &pairing,
+                &shutdown,
+                pair_request(&code)
+            ),
+            stop
+        );
+        assert!(matches!(result, Err(DirectPairError::Off)));
+        assert!(pairing.list_approvals().is_empty());
+        // Stopped: refused at once.
+        let code = pairing
+            .start("dialog", None, "studio")
+            .unwrap()
+            .code
+            .unwrap();
+        let result = direct_pair_core(
+            &db.conn,
+            &registry,
+            &pairing,
+            &shutdown,
+            pair_request(&code),
+        )
+        .await;
+        assert!(matches!(result, Err(DirectPairError::Off)));
+    }
+
+    #[tokio::test]
+    async fn an_allowed_pairing_is_added_like_a_registration() {
+        let db = fresh_in_memory_db().await;
+        let registry = DirectDevices::new();
+        let pairing = DirectPairing::new();
+        let shutdown = ShutdownSignal::new();
+        let code = pairing
+            .start("dialog", None, "studio")
+            .unwrap()
+            .code
+            .unwrap();
+        let allow = async {
+            let id = loop {
+                if let Some(request) = pairing.list_approvals().into_iter().next() {
+                    break request.id;
+                }
+                tokio::task::yield_now().await;
+            };
+            direct_devices_decide_approval_core(
+                &pairing,
+                &EventEmitter::Noop,
+                AuthKind::DesktopApp,
+                &id,
+                true,
+            )
+            .await
+        };
+        let (paired, allowed) = tokio::join!(
+            direct_pair_core(
+                &db.conn,
+                &registry,
+                &pairing,
+                &shutdown,
+                pair_request(&code)
+            ),
+            allow
+        );
+        allowed.unwrap();
+        let device = paired.unwrap();
+        assert_eq!(
+            registry
+                .authenticate(&db.conn, &device.token)
+                .await
+                .unwrap(),
+            Some(device.id)
+        );
+        let listed = direct_devices_list_core(&db.conn, &registry, AuthKind::DesktopApp)
+            .await
+            .unwrap();
+        assert_eq!(listed[0].name, "Codeg iOS");
+        assert_eq!(listed[0].user_agent, "CodegMobile/1.0");
+    }
+
+    #[tokio::test]
+    async fn pairing_is_refused_to_a_relayed_caller() {
+        let pairing = DirectPairing::new();
+        let caller = AuthKind::RelayInternal;
+        assert!(direct_devices_pairing_start_core(
+            &pairing,
+            &EventEmitter::Noop,
+            caller,
+            "dialog",
+            None
+        )
+        .is_err());
+        assert!(direct_devices_pairing_cancel_core(&pairing, caller, "dialog").is_err());
+        assert!(direct_devices_list_approvals_core(&pairing, caller).is_err());
+        assert!(direct_devices_decide_approval_core(
+            &pairing,
+            &EventEmitter::Noop,
+            caller,
+            "x",
+            true
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_device_cannot_hold_pairing_open() {
+        let pairing = DirectPairing::new();
+        let err = direct_devices_pairing_start_core(
+            &pairing,
+            &EventEmitter::Noop,
+            AuthKind::DeviceToken(1),
+            "dialog",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some(SHARED_TOKEN_REQUIRED_DETAIL));
     }
 }

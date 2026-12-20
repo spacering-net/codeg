@@ -2,7 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { RelayApprovalRequest } from "@/lib/remote-access/types"
+import type {
+  DirectApprovalRequest,
+  RelayApprovalRequest,
+} from "@/lib/remote-access/types"
 
 type Decide = (
   id: string,
@@ -16,6 +19,8 @@ const relayApi = vi.hoisted(() => ({
   getRelayStatus: vi.fn(),
   listRelayDevices: vi.fn(async () => []),
   getDirectAccessClients: vi.fn(async () => ({ online: 0 })),
+  listDirectApprovals: vi.fn<() => Promise<DirectApprovalRequest[]>>(),
+  decideDirectApproval: vi.fn<Decide>(),
 }))
 vi.mock("@/lib/remote-access/api", () => relayApi)
 
@@ -42,6 +47,7 @@ vi.mock("@/lib/transport", () => ({
 }))
 vi.mock("@/lib/relay/embedded", () => ({
   isRelayEmbedded: () => runtime.embedded,
+  isReachedThroughRelay: () => runtime.embedded,
 }))
 vi.mock("next/navigation", () => ({ usePathname: () => runtime.pathname }))
 
@@ -77,9 +83,29 @@ function mount() {
   )
 }
 
+function directApproval(
+  id: string,
+  overrides: Partial<DirectApprovalRequest> = {}
+): DirectApprovalRequest {
+  return {
+    id,
+    deviceName: `Codeg iOS ${id}`,
+    userAgent: "CodegMobile/1.0",
+    clientIp: "192.168.1.20",
+    expiresAt: Date.now() + 300_000,
+    ...overrides,
+  }
+}
+
 /** Stands for the "Add device" dialog answering requests itself. */
-function InlineSurface({ active }: { active: boolean }) {
-  useInlineApprovalSurface(active)
+function InlineSurface({
+  active,
+  kind = "relay",
+}: {
+  active: boolean
+  kind?: "relay" | "direct"
+}) {
+  useInlineApprovalSurface(kind, active)
   return null
 }
 
@@ -94,6 +120,8 @@ beforeEach(() => {
   resetAnsweredApprovals()
   relayApi.listRelayApprovals.mockResolvedValue([])
   relayApi.decideRelayApproval.mockResolvedValue(undefined)
+  relayApi.listDirectApprovals.mockResolvedValue([])
+  relayApi.decideDirectApproval.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -144,6 +172,76 @@ describe("RemoteAccessApprovalHost", () => {
 
     view.rerender(tree(false))
     expect(await screen.findByText("Phone a")).toBeInTheDocument()
+  })
+
+  /** A device that scanned the direct-access code: no code to compare, its
+   *  name and address instead; the answer goes to direct access. */
+  it("asks about a device that scanned the direct-access code", async () => {
+    relayApi.listDirectApprovals.mockResolvedValue([directApproval("d")])
+    mount()
+    expect(await screen.findByTestId("direct-approval-ask")).toHaveTextContent(
+      "Codeg iOS d wants to connect via direct access"
+    )
+    expect(screen.getByText("192.168.1.20")).toBeInTheDocument()
+    expect(screen.queryByTestId("relay-approval-sas")).toBeNull()
+    expect(screen.getByTestId("relay-approval-scope")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    await waitFor(() =>
+      expect(relayApi.decideDirectApproval).toHaveBeenCalledWith("d", true)
+    )
+    expect(relayApi.decideRelayApproval).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(screen.queryByText("Add this device?")).toBeNull()
+    )
+  })
+
+  it("follows direct-access requests as they come and go", async () => {
+    mount()
+    await waitFor(() => expect(relayApi.listDirectApprovals).toHaveBeenCalled())
+    await act(async () =>
+      handlers.get("direct-pairing://approval-requested")?.(directApproval("d"))
+    )
+    expect(await screen.findByText("Codeg iOS d")).toBeInTheDocument()
+    await act(async () =>
+      handlers.get("direct-pairing://approval-resolved")?.({ id: "d" })
+    )
+    await waitFor(() => expect(screen.queryByText("Codeg iOS d")).toBeNull())
+  })
+
+  it("says so when there is no room for another direct-access device", async () => {
+    relayApi.listDirectApprovals.mockResolvedValue([directApproval("d")])
+    relayApi.decideDirectApproval.mockRejectedValue({
+      code: "already_exists",
+      message: "full",
+      detail: "direct_devices_full",
+    })
+    mount()
+    await screen.findByText("Codeg iOS d")
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    expect(
+      await screen.findByText(/no room for another direct-access device/)
+    ).toBeInTheDocument()
+  })
+
+  /** An inline surface for one kind leaves the other kind to this dialog. */
+  it("leaves only the inline surface's kind to it", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
+    relayApi.listDirectApprovals.mockResolvedValue([directApproval("d")])
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <InlineSurface active kind="direct" />
+        <RemoteAccessApprovalHost />
+      </NextIntlClientProvider>
+    )
+    expect(await screen.findByText("Phone a")).toBeInTheDocument()
+    expect(screen.queryByText(/more request/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }))
+    await waitFor(() =>
+      expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("a", false)
+    )
+    await waitFor(() => expect(screen.queryByText("Phone a")).toBeNull())
+    expect(screen.queryByText("Codeg iOS d")).toBeNull()
   })
 
   it("answers the oldest request first, then shows the next", async () => {

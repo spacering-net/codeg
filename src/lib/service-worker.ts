@@ -18,6 +18,9 @@
  *     this app through the tunnel). Registering ours would replace it. Nor is
  *     the Shell's worker unregistered from here — nothing in this module
  *     touches registrations it did not make.
+ *   - never inside the Codeg mobile app: the app's loopback proxy keeps the
+ *     static files itself, and a worker in the Android WebView would go on
+ *     serving this computer's old front end after the computer is updated.
  *
  * Everything is fire-and-forget: a failed registration has no visible
  * consequence and the next page load retries.
@@ -25,6 +28,7 @@
 
 import { isRelayEmbedded } from "./relay/embedded"
 import { isDesktop } from "./transport"
+import { isNativeShell } from "./transport/detect"
 
 export const SERVICE_WORKER_PATH = "/sw.js"
 export const SERVICE_WORKER_SCOPE = "/"
@@ -58,6 +62,7 @@ export function serviceWorkerEligible(): boolean {
   if (!window.isSecureContext) return false
   if (isDesktop()) return false
   if (isRelayEmbedded()) return false
+  if (isNativeShell()) return false
   if (process.env.NODE_ENV !== "production") return false
   return true
 }

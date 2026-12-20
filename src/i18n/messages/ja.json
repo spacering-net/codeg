@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "{device} を追加しました",
-      "addedDescription": "次回からはスマートフォンで直接開くだけです（ブラウザーで「ホーム画面に追加」がおすすめ）。「設定 → リモートアクセス → デバイス」でいつでも削除できます。",
+      "addedDescription": "今後はスマートフォンで開くだけです：Codeg アプリ、または追加したブラウザーで開きます（「ホーム画面に追加」がおすすめ）。「設定 → リモートアクセス → デバイス」からいつでも削除できます。",
       "addAnother": "もう 1 台追加",
       "finish": "完了",
       "qrPairingLabel": "デバイスをペアリングする QR コード",
       "qrAddressLabel": "直接アクセスのアドレスの QR コード",
-      "needsAccessToken": "アクセストークンでの確認が必要です"
+      "needsAccessToken": "アクセストークンでの確認が必要です",
+      "directScanSteps": {
+        "scan": {
+          "title": "Codeg アプリでスキャン",
+          "detail": "スマートフォンのアプリでコンピューターを追加し、このコードをスキャンします"
+        },
+        "allow": {
+          "title": "ここで許可",
+          "detail": "デバイス名がここに表示されたら「許可」をクリック"
+        },
+        "done": {
+          "title": "完了",
+          "detail": "次回からは自動で接続します。アクセストークンは不要です"
+        }
+      },
+      "addManually": "手動で追加",
+      "scanInstead": "アプリでスキャン",
+      "qrDirectPairingLabel": "Codeg アプリでデバイスを追加する QR コード"
     },
     "approval": {
       "title": "このデバイスを追加しますか？",
@@ -5094,7 +5111,12 @@
       "via": "経由: {relay}",
       "matchHint": "両方が一致したら「許可」をクリック",
       "fullControl": "このデバイスはこのコンピューターを完全に操作できるようになります。後から削除してもアクセスを断つだけで、すでに行われた変更は元に戻せません。",
-      "answerFailed": "応答を送信できませんでした。もう一度お試しください。"
+      "answerFailed": "応答を送信できませんでした。もう一度お試しください。",
+      "viaDirect": "直接アクセス",
+      "directAsk": "{device} が直接アクセスでの接続を求めています",
+      "directFrom": "接続元 <code>{address}</code>",
+      "directHint": "そのデバイスでたった今コードをスキャンした場合のみ許可してください。",
+      "directDevicesFull": "直接アクセスのデバイスがいっぱいです。「デバイス」で使わなくなったものを削除してから、もう一度スキャンしてください。"
     },
     "srnSignOut": {
       "title": "SpaceRing からサインアウトしますか？",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "接続が切断されました",
     "reconnectingDescription": "サーバーへの再接続を試みています。通常は数秒で自動的に復旧します。",
     "reconnectNow": "今すぐ再接続",
+    "switchComputer": "コンピューターを切り替え",
     "sessionExpiredTitle": "セッションの有効期限が切れました",
     "sessionExpiredDescription": "セッションが無効になりました。続行するには再度サインインしてください。",
     "proxySignInTitle": "サインインの有効期限切れ",
@@ -15113,6 +15136,8 @@
       "current": "現在",
       "addMachine": "ほかのマシンを追加",
       "addMachineHint": "ここで複数のコンピューターを切り替え",
+      "switchMachine": "コンピューターを切り替え",
+      "switchMachineHint": "ほかのコンピューターを開くか、追加します",
       "comingSoon": "近日公開",
       "workbench": "ワークベンチ",
       "extensions": "拡張機能",

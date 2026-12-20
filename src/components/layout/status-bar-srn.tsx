@@ -76,7 +76,7 @@ import {
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { isRemoteDesktopWindow } from "@/lib/platform"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import {
   srnProblemCode,
   srnProblemOf,
@@ -986,7 +986,7 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
   // Through a relay the account is out of reach (the Host refuses its
   // commands to relayed callers): the same capsule opens the quick actions
   // alone.
-  const [relayed] = useState(isRelayEmbedded)
+  const [relayed] = useState(isReachedThroughRelay)
   return relayed ? (
     <QuickActionsCapsule />
   ) : (

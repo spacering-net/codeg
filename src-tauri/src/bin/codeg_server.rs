@@ -457,6 +457,7 @@ async fn async_main(
         cli_access,
         extensions_switch: extensions_switch.clone(),
         extensions,
+        direct_pairing: codeg_lib::web::direct_pairing::DirectPairing::global().clone(),
     });
 
     // Broadcast every turn's end, so each client sees the conversation turn
@@ -983,7 +984,12 @@ async fn async_main(
     // standalone parent going away. Not `with_graceful_shutdown`: an open
     // WebSocket would keep it waiting.
     let failed = tokio::select! {
-        served = axum::serve(listener, router) => match served {
+        // The peer address reaches the handlers (`ConnectInfo`): direct
+        // pairing shows it and limits failed attempts by it.
+        served = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        ) => match served {
             Ok(()) => false,
             Err(e) => {
                 tracing::error!("[SERVER] Server error: {}", e);

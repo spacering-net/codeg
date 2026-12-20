@@ -1,0 +1,43 @@
+[package]
+name = "codeg-mobile"
+# The mobile app is released on its own (`mobile-v*` tags): it opens each
+# computer's own `/mobile` page, so it does not follow the product version.
+# Keep in step with `tauri.conf.json`.
+version = "2.0.0"
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg for iOS and Android: a thin native shell around each computer's own /mobile page"
+
+[lib]
+# The iOS and Android builds link the library (`staticlib` / `cdylib`); the
+# desktop binary (`src/main.rs`) is for working on the app without a phone.
+name = "codeg_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "codeg-mobile"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+codeg-mobile-core = { path = "../../crates/codeg-mobile-core" }
+codeg-relay-client = { workspace = true }
+log = { version = "0.4" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2.12", features = [] }
+tauri-plugin-log = { version = "2" }
+tauri-plugin-opener = { version = "2" }
+tokio = { workspace = true, features = ["time", "sync", "macros"] }
+# `log`: the core's tracing events reach tauri-plugin-log (logcat on
+# Android, the unified log on iOS), as no tracing subscriber is installed.
+tracing = { workspace = true, features = ["log"] }
+url = { workspace = true }
+
+# Scanning a computer's pairing code (camera): phones only.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = { version = "2" }

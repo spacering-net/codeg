@@ -6,6 +6,7 @@ vi.mock("@/lib/remote-access/use-remote-access", () => ({
 }))
 vi.mock("@/lib/relay/embedded", () => ({
   isRelayEmbedded: () => remoteAccess.embedded,
+  isReachedThroughRelay: () => remoteAccess.embedded,
 }))
 
 import { settingsNavItemsFor, showsRemoteAccessNav } from "./settings-shell"

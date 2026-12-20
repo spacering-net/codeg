@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "已新增 {device}",
-      "addedDescription": "之後在手機上直接開啟即可（建議在手機瀏覽器裡「加入主畫面」）。隨時可以在「設定 → 遠端存取 → 裝置」裡移除。",
+      "addedDescription": "之後在手機上直接開啟即可：用 Codeg App，或在新增它的瀏覽器裡開啟（建議「加入主畫面」）。隨時可以在「設定 → 遠端存取 → 裝置」中移除。",
       "addAnother": "再新增一台",
       "finish": "完成",
       "qrPairingLabel": "配對裝置用的 QR 碼",
       "qrAddressLabel": "直接存取位址的 QR 碼",
-      "needsAccessToken": "需要輸入存取權杖確認"
+      "needsAccessToken": "需要輸入存取權杖確認",
+      "directScanSteps": {
+        "scan": {
+          "title": "用 Codeg App 掃碼",
+          "detail": "在手機上的 App 裡新增電腦，掃描這個 QR 碼"
+        },
+        "allow": {
+          "title": "在這裡允許",
+          "detail": "裝置名稱會顯示在這裡，按一下「允許」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "之後它會自動連線，不需要存取權杖"
+        }
+      },
+      "addManually": "手動新增",
+      "scanInstead": "用 App 掃碼",
+      "qrDirectPairingLabel": "用 Codeg App 新增裝置的 QR 碼"
     },
     "approval": {
       "title": "要新增這台裝置嗎？",
@@ -5094,7 +5111,12 @@
       "via": "經 {relay}",
       "matchHint": "兩邊一致再點「允許」",
       "fullControl": "此裝置將能完全控制這台電腦；之後移除它只能切斷存取，無法撤銷它已經做過的變更。",
-      "answerFailed": "未能送出你的選擇，請重試。"
+      "answerFailed": "未能送出你的選擇，請重試。",
+      "viaDirect": "直接存取",
+      "directAsk": "{device} 要求透過直接存取連線",
+      "directFrom": "來自 <code>{address}</code>",
+      "directHint": "只有在你剛用該裝置掃碼時才允許。",
+      "directDevicesFull": "直接存取裝置已滿。請在「裝置」中移除不再使用的裝置後重新掃碼。"
     },
     "srnSignOut": {
       "title": "要登出 SpaceRing 嗎？",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "連線已中斷",
     "reconnectingDescription": "正在嘗試重新連線伺服器，通常會在幾秒內自動恢復。",
     "reconnectNow": "立即重新連線",
+    "switchComputer": "切換電腦",
     "sessionExpiredTitle": "工作階段已過期",
     "sessionExpiredDescription": "登入狀態已失效，請重新登入以繼續。",
     "proxySignInTitle": "登入已過期",
@@ -15113,6 +15136,8 @@
       "current": "目前",
       "addMachine": "新增其他機器",
       "addMachineHint": "在這裡切換你的多台電腦",
+      "switchMachine": "切換電腦",
+      "switchMachineHint": "開啟你的其他電腦，或新增一台",
       "comingSoon": "即將推出",
       "workbench": "工作台",
       "extensions": "擴充功能",

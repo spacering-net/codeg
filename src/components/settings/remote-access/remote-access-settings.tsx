@@ -22,7 +22,7 @@ import { useTranslations } from "next-intl"
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
 import { useChooseSrnRegionRequests } from "@/components/remote-access/helpers"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import {
   hasRemoteAccessUi,
   useDirectAccessClients,
@@ -50,7 +50,7 @@ import { useSrnSwitch } from "./use-srn-switch"
 export type RemoteAccessPageMode = DirectAccessMode | "embedded" | "elsewhere"
 
 export function detectRemoteAccessPageMode(): RemoteAccessPageMode {
-  if (isRelayEmbedded()) return "embedded"
+  if (isReachedThroughRelay()) return "embedded"
   if (!hasRemoteAccessUi()) return "elsewhere"
   return isDesktop() ? "desktop" : "served"
 }

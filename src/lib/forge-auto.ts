@@ -1,7 +1,8 @@
 import { getWebServerStatus } from "@/lib/api"
 import { isLocalDesktop } from "@/lib/platform"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import { getServerBaseUrl } from "@/lib/transport"
+import { isNativeShell } from "@/lib/transport/detect"
 import type { ForgeAutoSettings, ForgePanelSettings } from "@/lib/types"
 
 /** The route forges deliver webhooks to — mirrors the public route in
@@ -99,7 +100,8 @@ export function generateWebhookSecret(): string {
  * to the Host. There is no address to give from here.
  */
 export async function forgeWebhookUrls(): Promise<string[]> {
-  if (isRelayEmbedded()) return []
+  // In the mobile app the page's address is the phone's own loopback.
+  if (isReachedThroughRelay() || isNativeShell()) return []
   if (isLocalDesktop()) {
     const status = await getWebServerStatus().catch(() => null)
     if (status == null) return []

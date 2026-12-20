@@ -6,8 +6,10 @@ import type { CallOptions } from "@/lib/transport/types"
 
 import type {
   DirectAccessClients,
+  DirectApprovalRequest,
   DirectDevice,
   DirectDevicesRemoved,
+  DirectPairingLease,
   RelayApprovalRequest,
   RelayDevice,
   RelayLinkStatus,
@@ -176,4 +178,42 @@ export async function removeDirectDevice(id: number): Promise<void> {
 
 export async function removeAllDirectDevices(): Promise<DirectDevicesRemoved> {
   return getTransport().call("direct_devices_remove_all")
+}
+
+/**
+ * Keep direct-access pairing open for `holder` (one id per open dialog),
+ * renewing its lease (it lapses after five minutes). `known` is the
+ * generation of the code the dialog shows: when it is not the armed one (or
+ * none is shown), a fresh code is armed and returned, and every other dialog
+ * hears of it (`DIRECT_PAIRING_CODE_EVENT`).
+ */
+export async function startDirectPairing(
+  holder: string,
+  known: number | null
+): Promise<DirectPairingLease> {
+  return getTransport().call("direct_devices_pairing_start", { holder, known })
+}
+
+/** `holder` no longer needs pairing; the code goes once no holder is left. */
+export async function cancelDirectPairing(holder: string): Promise<void> {
+  return getTransport().call("direct_devices_pairing_cancel", { holder })
+}
+
+export async function listDirectApprovals(): Promise<DirectApprovalRequest[]> {
+  return getTransport().call("direct_devices_list_approvals")
+}
+
+/** Allowing answers once the device is added (`direct_devices_full` when
+ *  there is no room); a browser signed in as a device confirms with the
+ *  access token. */
+export async function decideDirectApproval(
+  id: string,
+  allow: boolean,
+  options?: CallOptions
+): Promise<void> {
+  return getTransport().call(
+    "direct_devices_decide_approval",
+    { id, allow },
+    options
+  )
 }

@@ -1,0 +1,436 @@
+/* The relay Shell's own screens (the App inside the frame brings its own
+   styles). Neutral colors matching Codeg; plain hex values because the
+   oldest supported Chrome predates oklch(). Logical properties keep the
+   layout right in right-to-left languages. */
+
+:root {
+  --background: #ffffff;
+  --foreground: #0a0a0a;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --border: #e5e5e5;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --ring: #a3a3a3;
+  --banner: rgba(23, 23, 23, 0.9);
+  --banner-foreground: #fafafa;
+  --font-sans:
+    ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans", "Microsoft YaHei",
+    "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #fafafa;
+    --muted: #262626;
+    --muted-foreground: #a3a3a3;
+    --border: #2e2e2e;
+    --primary: #e5e5e5;
+    --primary-foreground: #171717;
+    --ring: #737373;
+    --banner: rgba(245, 245, 245, 0.92);
+    --banner-foreground: #171717;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+#shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* ---- App frame ---------------------------------------------------------- */
+
+.app-layer {
+  position: fixed;
+  inset: 0;
+  background: var(--background);
+}
+
+.app-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* ---- Status banner over the App ----------------------------------------- */
+
+.banner {
+  position: fixed;
+  z-index: 10;
+  inset-block-start: calc(env(safe-area-inset-top, 0px) + 10px);
+  inset-inline: 0;
+  margin-inline: auto;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  padding-inline: 12px 8px;
+  border-radius: 999px;
+  background: var(--banner);
+  color: var(--banner-foreground);
+  font-size: 13px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+
+.banner-text {
+  min-width: 0;
+}
+
+.banner-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-block-start-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.banner-action {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.banner-action:hover {
+  opacity: 1;
+}
+
+/* With a note the pill becomes a small box: status on top, note below. */
+.banner-wide {
+  flex-wrap: wrap;
+  width: auto;
+  max-width: min(440px, calc(100% - 24px));
+  padding: 8px 12px;
+  border-radius: 14px;
+}
+
+.banner-note {
+  flex-basis: 100%;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+/* ---- Card screens ------------------------------------------------------- */
+
+.screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top, 0px)) 20px
+    max(24px, env(safe-area-inset-bottom, 0px));
+}
+
+/* A screen over the App frame while the frame loads underneath. */
+.screen-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  overflow-y: auto;
+  background: var(--background);
+}
+
+.opening-progress {
+  min-height: 1.5em;
+  margin-top: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card {
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.card-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: var(--muted);
+  display: grid;
+  place-items: center;
+}
+
+.icon {
+  width: 26px;
+  height: 26px;
+}
+
+.icon-sm {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.card-title {
+  margin: 16px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.card-sub {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+
+.card-note {
+  margin: 20px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+/* A limit of this browser the user should know before relying on it. */
+.card-warning {
+  width: 100%;
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 13px;
+  text-align: start;
+}
+
+.card-warning .icon-sm {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+.card-foot {
+  margin: 28px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.steps {
+  width: 100%;
+  margin: 20px 0 0;
+  padding-inline-start: 22px;
+  text-align: start;
+  font-size: 14px;
+}
+
+.steps li + li {
+  margin-block-start: 8px;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  margin-top: 22px;
+  border: 2.5px solid var(--border);
+  border-block-start-color: var(--foreground);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.retrying {
+  margin: 14px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+/* ---- Buttons and form --------------------------------------------------- */
+
+.actions {
+  width: 100%;
+  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form .actions {
+  margin-top: 16px;
+}
+
+.btn {
+  width: 100%;
+  height: 42px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn:focus-visible,
+.input:focus-visible,
+.banner-action:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.btn-secondary {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.btn:active {
+  opacity: 0.85;
+}
+
+.form {
+  width: 100%;
+  margin-top: 22px;
+  text-align: start;
+}
+
+.label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.form-error {
+  margin: 8px 0 0;
+  color: #dc2626;
+  font-size: 13px;
+}
+
+.input {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  /* 16px keeps iOS from zooming in on focus. */
+  font-size: 16px;
+}
+
+/* ---- "Add to Home Screen" (iOS) ----------------------------------------- */
+
+.install {
+  width: 100%;
+  margin-top: 18px;
+}
+
+.install-link {
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.install-link::-webkit-details-marker {
+  display: none;
+}
+
+.install[open] .install-link {
+  color: var(--foreground);
+}
+
+/* ---- Verification code -------------------------------------------------- */
+
+.sas-block {
+  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.sas {
+  font-family: var(--font-mono);
+  font-size: 36px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  /* Digits read left to right in every language. */
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.sas-remaining {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .banner-spinner {
+    animation-duration: 3s;
+  }
+}

@@ -1431,3 +1431,141 @@ async fn switching_relay_access_off_closes_tunnels_but_not_direct_access() {
     assert_eq!(page.status_code(), 200);
     assert_eq!(page.text(), HELLO);
 }
+
+/// One HTTP request through a `codeg-relay-client` tunnel; the whole body.
+async fn client_fetch(
+    tunnel: &codeg_relay_client::Tunnel,
+    method: &str,
+    path: &str,
+    body: Option<&'static [u8]>,
+) -> (u16, Vec<u8>) {
+    let mut headers = Vec::new();
+    let stream: Option<codeg_relay_client::BodyStream> = body.map(|body| {
+        headers.push(("content-type".to_string(), "application/json".to_string()));
+        headers.push(("content-length".to_string(), body.len().to_string()));
+        let chunk: Result<codeg_relay_client::Bytes, std::io::Error> =
+            Ok(codeg_relay_client::Bytes::from_static(body));
+        Box::pin(futures_util::stream::iter(vec![chunk])) as codeg_relay_client::BodyStream
+    });
+    let request = codeg_relay_client::HttpRequest {
+        method: method.to_string(),
+        path: path.to_string(),
+        query: String::new(),
+        headers,
+    };
+    let response = within("the response head", tunnel.http(request, stream))
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
+    let mut body = response.body;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = within("the response body", body.next()).await {
+        bytes.extend_from_slice(&chunk.expect("a body chunk"));
+    }
+    (response.status, bytes)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_relay_client_crate_pairs_fetches_opens_events_and_resumes() {
+    use codeg_relay_client::{begin_pairing, resume, CloseReason, PairOptions, WsMessage};
+
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    let link_id = host.add_relay(&relay, "Relay A").await;
+
+    // The QR link, read by the client crate as the phone app does.
+    let pairing = host.runtime.start_pairing("e2e").expect("pairing starts");
+    let options = PairOptions {
+        device_name: "E2E Mobile".to_string(),
+        user_agent: USER_AGENT.to_string(),
+        ..PairOptions::default()
+    };
+    let begun = within(
+        "the pairing handshake",
+        begin_pairing(&pairing.link, options),
+    )
+    .await
+    .expect("the handshake completes");
+    assert_eq!(begun.host_name, HOST_NAME);
+    let approval = host.approval().await;
+    assert_eq!(approval.sas, begun.sas, "both sides show the same code");
+    assert_eq!(approval.device_name, "E2E Mobile");
+    assert_eq!(approval.user_agent, USER_AGENT);
+    host.runtime
+        .decide_approval(&approval.id, true)
+        .expect("the person allows the device");
+    let (credentials, tunnel) = within("the approval", begun.wait_approval())
+        .await
+        .expect("approved");
+    assert_eq!(credentials.host_id, host.runtime.status().host_id.unwrap());
+    assert_eq!(credentials.host_name, HOST_NAME);
+    assert_eq!(credentials.relays.len(), 1);
+    assert_eq!(credentials.relays[0].id, link_id);
+    assert_eq!(credentials.relays[0].url, relay.origin());
+    let info = tunnel.host_info();
+    assert_eq!(info.host_version, HOST_VERSION);
+    assert_eq!(info.build_id, BUILD_ID);
+    assert_eq!(info.host_name, HOST_NAME);
+
+    // HTTP: an API call with a body, and a static page.
+    let (status, body) = client_fetch(&tunnel, "POST", "/api/health", Some(EMPTY_JSON)).await;
+    assert_eq!(status, 200);
+    let health: Value = serde_json::from_slice(&body).expect("JSON");
+    assert_eq!(
+        health,
+        json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})
+    );
+    let (status, page) = client_fetch(&tunnel, "GET", "/hello.txt", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(page, HELLO.as_bytes());
+
+    // The event WebSocket: its subprotocol, then `__ready__` first.
+    let mut events = within(
+        "the event socket",
+        tunnel.websocket(WS_PATH_EVENTS, "", vec![EVENTS_PROTOCOL.to_string()]),
+    )
+    .await
+    .expect("the event socket is accepted");
+    assert_eq!(events.protocol.as_deref(), Some(EVENTS_PROTOCOL));
+    let first = match within("the first event", events.receiver.recv()).await {
+        Some(WsMessage::Text(text)) => text,
+        other => panic!("expected a text event, got {other:?}"),
+    };
+    let first: Value = serde_json::from_str(&first).expect("JSON event");
+    assert_eq!(first, json!({"channel": "__ready__", "payload": null}));
+    events
+        .sender
+        .send(WsMessage::Close {
+            code: 1000,
+            reason: String::new(),
+        })
+        .await
+        .expect("closing the event socket");
+    loop {
+        match within("the event socket's close", events.receiver.recv()).await {
+            Some(WsMessage::Close { .. }) | None => break,
+            Some(_) => {}
+        }
+    }
+
+    // The tunnel drops; the stored credentials bring it back.
+    tunnel.close();
+    assert_eq!(tunnel.closed().await, CloseReason::Local);
+    host.wait_until("the device to go offline", |runtime| {
+        (runtime.status().online_devices == 0).then_some(())
+    })
+    .await;
+    let tunnel = within("the resume", resume(&credentials))
+        .await
+        .expect("the device resumes");
+    let (status, _) = client_fetch(&tunnel, "POST", "/api/health", Some(EMPTY_JSON)).await;
+    assert_eq!(status, 200);
+    host.wait_until("the device to be online again", |runtime| {
+        (runtime.status().online_devices == 1).then_some(())
+    })
+    .await;
+    assert_eq!(
+        *tunnel.relays().borrow(),
+        credentials.relays,
+        "the Host's relays.update on resume carries the same list"
+    );
+}

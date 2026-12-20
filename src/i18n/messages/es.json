@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "Se añadió {device}",
-      "addedDescription": "La próxima vez, ábrelo directamente en el móvil (consejo: «Añadir a pantalla de inicio» en el navegador). Puedes quitarlo cuando quieras en Configuración → Acceso remoto → Dispositivos.",
+      "addedDescription": "A partir de ahora, ábrelo en el teléfono: en la app Codeg o en el navegador desde el que se añadió (consejo: «Añadir a pantalla de inicio»). Puedes quitarlo cuando quieras en Ajustes → Acceso remoto → Dispositivos.",
       "addAnother": "Añadir otro",
       "finish": "Listo",
       "qrPairingLabel": "Código QR para emparejar un dispositivo",
       "qrAddressLabel": "Código QR con la dirección de acceso directo",
-      "needsAccessToken": "hace falta confirmar con el token de acceso"
+      "needsAccessToken": "hace falta confirmar con el token de acceso",
+      "directScanSteps": {
+        "scan": {
+          "title": "Escanea con la app de Codeg",
+          "detail": "En la app del teléfono, añade un ordenador y escanea este código"
+        },
+        "allow": {
+          "title": "Permítelo aquí",
+          "detail": "El nombre del dispositivo aparece aquí; haz clic en Permitir"
+        },
+        "done": {
+          "title": "Listo",
+          "detail": "A partir de ahora se conecta solo, sin token de acceso"
+        }
+      },
+      "addManually": "Añadir manualmente",
+      "scanInstead": "Escanear con la app",
+      "qrDirectPairingLabel": "Código QR para añadir un dispositivo con la app de Codeg"
     },
     "approval": {
       "title": "¿Añadir este dispositivo?",
@@ -5094,7 +5111,12 @@
       "via": "Por {relay}",
       "matchHint": "Pulsa Permitir solo si coinciden",
       "fullControl": "Este dispositivo podrá controlar por completo este ordenador. Quitarlo después solo le corta el acceso; no deshace los cambios que ya haya hecho.",
-      "answerFailed": "No se pudo enviar tu respuesta. Vuelve a intentarlo."
+      "answerFailed": "No se pudo enviar tu respuesta. Vuelve a intentarlo.",
+      "viaDirect": "Acceso directo",
+      "directAsk": "{device} quiere conectarse por acceso directo",
+      "directFrom": "Desde <code>{address}</code>",
+      "directHint": "Permítelo solo si acabas de escanear el código en ese dispositivo.",
+      "directDevicesFull": "No caben más dispositivos de acceso directo. Quita uno que ya no uses en Dispositivos y vuelve a escanear."
     },
     "srnSignOut": {
       "title": "¿Cerrar sesión en SpaceRing?",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "Conexión perdida",
     "reconnectingDescription": "Intentando volver a conectar con el servidor. Normalmente se recupera solo en unos segundos.",
     "reconnectNow": "Volver a conectar ahora",
+    "switchComputer": "Cambiar de ordenador",
     "sessionExpiredTitle": "Sesión caducada",
     "sessionExpiredDescription": "Tu sesión ya no es válida. Inicia sesión de nuevo para continuar.",
     "proxySignInTitle": "Inicio de sesión caducado",
@@ -15113,6 +15136,8 @@
       "current": "Actual",
       "addMachine": "Añadir otro equipo",
       "addMachineHint": "Cambia entre tus ordenadores desde aquí",
+      "switchMachine": "Cambiar de ordenador",
+      "switchMachineHint": "Abre otro de tus ordenadores o añade uno",
       "comingSoon": "Próximamente",
       "workbench": "Banco de trabajo",
       "extensions": "Extensiones",

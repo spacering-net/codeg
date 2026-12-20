@@ -2109,6 +2109,24 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/direct_devices_remove_all",
             post(handlers::direct_devices::direct_devices_remove_all),
         )
+        // Pairing by scanning the "Add device" dialog's code: the dialog's
+        // hold on it, and the person's answers to the devices that scanned.
+        .route(
+            "/direct_devices_pairing_start",
+            post(handlers::direct_devices::direct_devices_pairing_start),
+        )
+        .route(
+            "/direct_devices_pairing_cancel",
+            post(handlers::direct_devices::direct_devices_pairing_cancel),
+        )
+        .route(
+            "/direct_devices_list_approvals",
+            post(handlers::direct_devices::direct_devices_list_approvals),
+        )
+        .route(
+            "/direct_devices_decide_approval",
+            post(handlers::direct_devices::direct_devices_decide_approval),
+        )
         // ─── Relay access ───
         // Every one is refused when the request itself came in through a
         // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
@@ -2920,6 +2938,15 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/get_system_language_settings",
             post(handlers::system_settings::get_system_language_settings),
         )
+        // The Codeg app pairing over direct access: finding which address
+        // reaches this Codeg, then presenting the scanned pairing code (the
+        // code is the credential) and waiting for the person's answer.
+        // Refused through a relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route(
+            "/direct/pair",
+            get(handlers::direct_devices::direct_pair_probe)
+                .post(handlers::direct_devices::direct_pair),
+        )
         // The CLI's challenge, answered before any token is sent; signed with
         // the main token here (no port: a proxy may hide it).
         .merge(crate::cli_run::http::public_routes(
@@ -3117,11 +3144,21 @@ async fn health_check() -> impl IntoResponse {
     // local signal — that a restart actually landed on the new version (and
     // wasn't auto-rolled-back by the supervisor) without depending on the
     // remote update manifest.
+    //
+    // `nativeContract`: the version of the contract between this computer's
+    // `/mobile` page and the Codeg mobile app, which shows the page in its
+    // WebView (`apps/codeg-mobile`, `codeg_mobile_core::NATIVE_CONTRACT`).
+    // The app refuses a computer that reports none, or a lower one.
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+        "nativeContract": NATIVE_CONTRACT,
     }))
 }
+
+/// See `health_check`. Raised together with `codeg_mobile_core::NATIVE_CONTRACT`
+/// when the page starts relying on something new from the app.
+const NATIVE_CONTRACT: u32 = 1;
 
 async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
     // A mistyped frame resource URL carries a capability: never logged.

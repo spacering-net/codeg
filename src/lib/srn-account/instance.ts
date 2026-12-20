@@ -11,8 +11,9 @@
  *   request for this page's origin, this page opens SpaceRing in a new tab,
  *   and SpaceRing sends that tab to `<origin>/srn-callback/` with the code in
  *   the fragment, which `/srn-callback/` hands to the server.
- * - **elsewhere** — inside a relay's Shell (the account is managed only on a
- *   direct connection; the relay refuses every account route), or a remote
+ * - **elsewhere** — reached through a relay (the account is managed only on
+ *   a direct connection; the relay refuses every account route), inside the
+ *   Codeg mobile app (it opens no new tab to sign in in), or a remote
  *   workspace window (the account shown would not be this computer's): no
  *   sign-in is offered.
  */
@@ -22,8 +23,9 @@ import {
   signInSrnInstanceOnDesktop,
 } from "@/lib/api"
 import { isRemoteDesktopWindow } from "@/lib/platform"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import { isDesktop } from "@/lib/transport"
+import { isNativeShell } from "@/lib/transport/detect"
 import type { CallOptions } from "@/lib/transport/types"
 import type { AppCommandError } from "@/lib/types"
 import { openInNewTab } from "./navigate"
@@ -38,7 +40,9 @@ export type InstanceSignInWay = "desktop" | "browser" | "elsewhere"
 export const SRN_ACCOUNT_SETTINGS_PATH = "/settings/system"
 
 export function instanceSignInWay(): InstanceSignInWay {
-  if (isRelayEmbedded()) return "elsewhere"
+  // The mobile app shows no new tab to sign in in (nor over a relay may
+  // the account be managed at all).
+  if (isReachedThroughRelay() || isNativeShell()) return "elsewhere"
   if (isDesktop()) return isRemoteDesktopWindow() ? "elsewhere" : "desktop"
   return "browser"
 }

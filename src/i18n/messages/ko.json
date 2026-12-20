@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "{device} 추가됨",
-      "addedDescription": "다음부터는 휴대폰에서 바로 열면 됩니다(휴대폰 브라우저에서 '홈 화면에 추가'를 권장). 언제든 '설정 → 원격 액세스 → 기기'에서 제거할 수 있습니다.",
+      "addedDescription": "이제 휴대폰에서 바로 열면 됩니다: Codeg 앱이나 추가할 때 쓴 브라우저에서 여세요(\"홈 화면에 추가\" 추천). 설정 → 원격 접근 → 기기에서 언제든 제거할 수 있습니다.",
       "addAnother": "한 대 더 추가",
       "finish": "완료",
       "qrPairingLabel": "기기 페어링용 QR 코드",
       "qrAddressLabel": "직접 액세스 주소 QR 코드",
-      "needsAccessToken": "액세스 토큰으로 확인해야 합니다"
+      "needsAccessToken": "액세스 토큰으로 확인해야 합니다",
+      "directScanSteps": {
+        "scan": {
+          "title": "Codeg 앱으로 스캔",
+          "detail": "휴대폰의 앱에서 컴퓨터를 추가하고 이 코드를 스캔하세요"
+        },
+        "allow": {
+          "title": "여기서 허용",
+          "detail": "기기 이름이 여기에 표시되면 허용을 클릭하세요"
+        },
+        "done": {
+          "title": "완료",
+          "detail": "이후에는 액세스 토큰 없이 자동으로 연결됩니다"
+        }
+      },
+      "addManually": "수동으로 추가",
+      "scanInstead": "앱으로 스캔",
+      "qrDirectPairingLabel": "Codeg 앱으로 기기를 추가하는 QR 코드"
     },
     "approval": {
       "title": "이 기기를 추가할까요?",
@@ -5094,7 +5111,12 @@
       "via": "{relay} 경유",
       "matchHint": "양쪽이 같을 때만 '허용'을 클릭하세요",
       "fullControl": "이 기기는 이 컴퓨터를 완전히 제어할 수 있게 됩니다. 나중에 제거해도 액세스만 끊길 뿐, 이미 한 변경은 되돌릴 수 없습니다.",
-      "answerFailed": "응답을 보내지 못했습니다. 다시 시도하세요."
+      "answerFailed": "응답을 보내지 못했습니다. 다시 시도하세요.",
+      "viaDirect": "직접 액세스",
+      "directAsk": "{device}이(가) 직접 액세스로 연결하려고 합니다",
+      "directFrom": "출발지 <code>{address}</code>",
+      "directHint": "방금 그 기기에서 코드를 스캔한 경우에만 허용하세요.",
+      "directDevicesFull": "직접 액세스 기기가 가득 찼습니다. 기기에서 더 이상 쓰지 않는 기기를 제거한 뒤 다시 스캔하세요."
     },
     "srnSignOut": {
       "title": "SpaceRing에서 로그아웃할까요?",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "연결이 끊어졌습니다",
     "reconnectingDescription": "서버에 다시 연결하는 중입니다. 보통 몇 초 내에 자동으로 복구됩니다.",
     "reconnectNow": "지금 다시 연결",
+    "switchComputer": "컴퓨터 전환",
     "sessionExpiredTitle": "세션이 만료되었습니다",
     "sessionExpiredDescription": "세션이 더 이상 유효하지 않습니다. 계속하려면 다시 로그인하세요.",
     "proxySignInTitle": "로그인 만료",
@@ -15113,6 +15136,8 @@
       "current": "현재",
       "addMachine": "다른 머신 추가",
       "addMachineHint": "여기에서 여러 컴퓨터 간 전환",
+      "switchMachine": "컴퓨터 전환",
+      "switchMachineHint": "다른 컴퓨터를 열거나 새로 추가합니다",
       "comingSoon": "곧 제공",
       "workbench": "워크벤치",
       "extensions": "확장",

@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "已添加 {device}",
-      "addedDescription": "以后在手机上直接打开即可（建议在手机浏览器里「添加到主屏幕」）。随时可以在「设置 → 远程访问 → 设备」里移除。",
+      "addedDescription": "以后在手机上直接打开即可：用 Codeg App，或在添加它的浏览器里打开（建议“添加到主屏幕”）。随时可以在“设置 → 远程访问 → 设备”中移除。",
       "addAnother": "再添加一台",
       "finish": "完成",
       "qrPairingLabel": "配对设备用的二维码",
       "qrAddressLabel": "直接访问地址的二维码",
-      "needsAccessToken": "需要输入访问令牌确认"
+      "needsAccessToken": "需要输入访问令牌确认",
+      "directScanSteps": {
+        "scan": {
+          "title": "用 Codeg App 扫码",
+          "detail": "在手机上的 App 里添加电脑，扫描这个二维码"
+        },
+        "allow": {
+          "title": "在这里允许",
+          "detail": "设备名称会显示在这里，点击「允许」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "以后它会自动连接，无需访问令牌"
+        }
+      },
+      "addManually": "手动添加",
+      "scanInstead": "用 App 扫码",
+      "qrDirectPairingLabel": "用 Codeg App 添加设备的二维码"
     },
     "approval": {
       "title": "要添加这台设备吗？",
@@ -5094,7 +5111,12 @@
       "via": "经 {relay}",
       "matchHint": "两边一致再点「允许」",
       "fullControl": "此设备将能完全控制这台电脑；之后移除它只能切断访问，撤不掉它已经做过的改动。",
-      "answerFailed": "未能提交你的选择，请重试。"
+      "answerFailed": "未能提交你的选择，请重试。",
+      "viaDirect": "直接访问",
+      "directAsk": "{device} 请求通过直接访问连接",
+      "directFrom": "来自 <code>{address}</code>",
+      "directHint": "仅当你刚在该设备上扫了码时才允许。",
+      "directDevicesFull": "直接访问设备已满。请在「设备」中移除不再使用的设备后重新扫码。"
     },
     "srnSignOut": {
       "title": "退出 SpaceRing 登录？",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "连接已断开",
     "reconnectingDescription": "正在尝试重新连接服务器，通常会在几秒内自动恢复。",
     "reconnectNow": "立即重连",
+    "switchComputer": "切换电脑",
     "sessionExpiredTitle": "会话已过期",
     "sessionExpiredDescription": "登录状态已失效，请重新登录以继续。",
     "proxySignInTitle": "登录已过期",
@@ -15113,6 +15136,8 @@
       "current": "当前",
       "addMachine": "添加其它机器",
       "addMachineHint": "在这里切换你的多台电脑",
+      "switchMachine": "切换电脑",
+      "switchMachineHint": "打开你的其它电脑，或添加一台",
       "comingSoon": "即将推出",
       "workbench": "工作台",
       "extensions": "扩展",

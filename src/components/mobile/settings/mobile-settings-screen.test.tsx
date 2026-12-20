@@ -35,6 +35,7 @@ vi.mock("@/components/layout/status-bar-remote-access", () => ({
 }))
 vi.mock("@/lib/relay/embedded", () => ({
   isRelayEmbedded: () => h.relayed,
+  isReachedThroughRelay: () => h.relayed,
 }))
 vi.mock("@/components/layout/status-bar-alerts", () => ({
   StatusBarAlerts: () => <span data-testid="alerts" />,
@@ -113,6 +114,41 @@ describe("MobileSettingsScreen", () => {
     expect(window.location.search).toBe(
       "?tab=settings&v=page&route=automations"
     )
+  })
+
+  it("names the computer and switches to another inside the mobile app", async () => {
+    const w = window as unknown as Record<string, unknown>
+    w.__CODEG_MOBILE__ = { shell: 1, platform: "ios", version: "2.0.0" }
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) =>
+        String(input).endsWith("/v1/info")
+          ? new Response(
+              JSON.stringify({
+                contract: 1,
+                app: { version: "2.0.0", platform: "ios" },
+                host: { id: "h1", name: "Studio" },
+                route: "direct",
+                features: ["switcher"],
+              })
+            )
+          : new Response(null, { status: 204 })
+      )
+    try {
+      renderMe()
+      expect(await screen.findByText("Studio")).toBeTruthy()
+      expect(screen.queryByText(M.comingSoon)).toBeNull()
+      fireEvent.click(
+        screen.getByRole("button", { name: new RegExp(M.switchMachine) })
+      )
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/__codeg_native/v1/switcher",
+        expect.objectContaining({ method: "POST" })
+      )
+    } finally {
+      delete w.__CODEG_MOBILE__
+      fetchMock.mockRestore()
+    }
   })
 
   it("lists the extensions' pages only when there are any", () => {

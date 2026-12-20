@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react"
 import {
+  ArrowLeftRight,
   ChartNoAxesColumn,
   ChevronRight,
   DraftingCompass,
@@ -51,7 +52,9 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { useHarnessView } from "@/contexts/harness-view-context"
 import { useAutomationsView } from "@/contexts/automations-view-context"
 import { DESKTOP_UI_PATH, goToUi, writeUiModePref } from "@/lib/mobile-ui"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { openNativeSwitcher, useNativeShellInfo } from "@/lib/native-shell"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
+import { isNativeShell } from "@/lib/transport/detect"
 import { cn } from "@/lib/utils"
 
 import { useMobileLayout } from "../mobile-layout"
@@ -262,12 +265,17 @@ export function MobileSettingsScreen() {
   }, [hidden, setFolderDialogOpen, setCloneOpen])
   // Through a relay the account is out of reach (the Host refuses its
   // commands to relayed callers), as the status bar's capsule knows too.
-  const [relayed] = useState(isRelayEmbedded)
-  const host = useSyncExternalStore(
+  const [relayed] = useState(isReachedThroughRelay)
+  const address = useSyncExternalStore(
     noSubscribe,
     () => window.location.host,
     () => ""
   )
+  // In the mobile app the page's address is the phone's own loopback: the
+  // app names the computer, and switches to another one.
+  const [native] = useState(isNativeShell)
+  const nativeInfo = useNativeShellInfo()
+  const host = native ? (nativeInfo?.host.name ?? "") : address
 
   const page = (route: MobilePageRoute) => () =>
     push({ v: "page", route, ext: null })
@@ -295,13 +303,22 @@ export function MobileSettingsScreen() {
               hint={host || undefined}
               trailing={<Tag>{tMe("current")}</Tag>}
             />
-            <Row
-              icon={QrCode}
-              label={tMe("addMachine")}
-              hint={tMe("addMachineHint")}
-              trailing={<Tag>{tMe("comingSoon")}</Tag>}
-              disabled
-            />
+            {native ? (
+              <Row
+                icon={ArrowLeftRight}
+                label={tMe("switchMachine")}
+                hint={tMe("switchMachineHint")}
+                onClick={() => void openNativeSwitcher()}
+              />
+            ) : (
+              <Row
+                icon={QrCode}
+                label={tMe("addMachine")}
+                hint={tMe("addMachineHint")}
+                trailing={<Tag>{tMe("comingSoon")}</Tag>}
+                disabled
+              />
+            )}
           </Section>
 
           <Section title={tMe("workbench")}>

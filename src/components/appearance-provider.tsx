@@ -85,6 +85,7 @@ import {
   type IslandGap,
 } from "@/lib/island-gap"
 import { readableAccent } from "@/lib/readable-accent"
+import { isTauriRuntime } from "@/lib/transport/detect"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import {
   isShortcutRecorderArmed,
@@ -116,16 +117,14 @@ import {
 } from "@/lib/appearance-sync"
 
 function syncTrafficLightPosition(zoom: number) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
-    return
+  if (!isTauriRuntime()) return
   import("@/lib/tauri").then((t) =>
     t.updateTrafficLightPosition(zoom).catch(() => {})
   )
 }
 
 function syncAppearanceMode(mode: string) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
-    return
+  if (!isTauriRuntime()) return
   import("@/lib/tauri").then((t) =>
     t.updateAppearanceMode(mode).catch(() => {})
   )

@@ -31,6 +31,11 @@
 # database, no tauri. The relay is a web server (axum, tokio) but has no
 # database and no tauri.
 #
+# The Device side of the relay protocol (`crates/codeg-relay-client`) is
+# linked into the mobile app (iOS, Android): it builds on the protocol crate
+# (and may use `codeg-base`) and reaches no other codeg crate, no web
+# server, no database and no tauri.
+#
 # Checks the normal and build dependencies (not dev-dependencies) of every
 # target platform, so a macOS- or Windows-only edge is caught on Linux too.
 # Only resolves the graph: nothing is compiled.
@@ -75,6 +80,16 @@ done
 # The relay and its protocol crate.
 check codeg-relay-proto "^($other_codeg|tauri|wry v|axum|sea-orm|tokio)"
 check codeg-relay "^($other_codeg|tauri|wry v|sea-orm)"
+check codeg-relay-client "^(codeg(-(protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|relay))? v|tauri|wry v|axum|sea-orm)"
+
+# The mobile app (`apps/codeg-mobile`, a Tauri app of its own) and its core
+# (`crates/codeg-mobile-core`, the loopback proxy, free of Tauri so the
+# crates cell tests it) reach no codeg crate but the relay's device side
+# (`codeg-relay-client`, `codeg-relay-proto`): the app shows each computer's
+# own page and never links the computer's code (nor the relay server's).
+mobile_other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|relay))? v'
+check codeg-mobile-core "^($mobile_other_codeg|tauri|wry v|axum|sea-orm)"
+check codeg-mobile "^($mobile_other_codeg|axum|sea-orm)"
 
 # The middle layer: no edge upward or sideways. Each pattern is what the
 # crate must not reach (its own line in `cargo tree` starts the tree, so the

@@ -2,7 +2,8 @@
 
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { isDesktop } from "@/lib/platform"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
+import { isNativeShell } from "@/lib/transport/detect"
 
 /**
  * The machine whose configuration the Harness page reads and writes.
@@ -39,7 +40,13 @@ export function useHarnessHost(): HarnessHost {
   if (isDesktop()) return { kind: "local" }
   // The page only ever renders in a browser (a workbench route is entered by
   // a client-side switch), but a prerender must not throw for it either.
-  if (typeof window === "undefined" || isRelayEmbedded()) {
+  // Through a relay, or in the mobile app (the phone's own loopback), the
+  // page's address says nothing about the computer.
+  if (
+    typeof window === "undefined" ||
+    isReachedThroughRelay() ||
+    isNativeShell()
+  ) {
     return { kind: "web", name: "", address: "" }
   }
   return {

@@ -1107,6 +1107,10 @@ mod direct {
         crate::commands::direct_devices::direct_devices_list,
         crate::commands::direct_devices::direct_devices_remove,
         crate::commands::direct_devices::direct_devices_remove_all,
+        crate::commands::direct_devices::direct_devices_pairing_start,
+        crate::commands::direct_devices::direct_devices_pairing_cancel,
+        crate::commands::direct_devices::direct_devices_list_approvals,
+        crate::commands::direct_devices::direct_devices_decide_approval,
     }
 }
 

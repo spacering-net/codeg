@@ -25,6 +25,7 @@ import {
 } from "@/lib/i18n"
 import { getSystemLanguageSettings } from "@/lib/api"
 import { disposeTauriListener } from "@/lib/tauri-listener"
+import { isTauriRuntime } from "@/lib/transport/detect"
 import { AppBootLoading } from "@/components/layout/app-boot-loading"
 import type { AppLocale, SystemLanguageSettings } from "@/lib/types"
 
@@ -221,8 +222,7 @@ export function AppI18nProvider({
   // tray was built once at app startup with whatever was persisted then,
   // so without this it would stay stale after a language change.
   useEffect(() => {
-    if (typeof window === "undefined") return
-    if (!("__TAURI_INTERNALS__" in window)) return
+    if (!isTauriRuntime()) return
     void import("@/lib/tauri")
       .then((t) => t.setTrayLocale(appLocale))
       .catch(() => {

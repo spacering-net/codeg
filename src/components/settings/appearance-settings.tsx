@@ -44,6 +44,7 @@ import {
   type ExtensionThemeChoice,
 } from "@/lib/extensions/declarative-contributions"
 import { cn } from "@/lib/utils"
+import { isTauriRuntime } from "@/lib/transport/detect"
 import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   DEFAULT_ZOOM_LEVEL,
@@ -298,10 +299,7 @@ export function AppearanceSettings() {
               value={theme ?? "system"}
               onValueChange={(value) => {
                 setTheme(value as ThemeMode)
-                if (
-                  typeof window !== "undefined" &&
-                  "__TAURI_INTERNALS__" in window
-                ) {
+                if (isTauriRuntime()) {
                   import("@/lib/tauri").then((t) =>
                     t.updateAppearanceMode(value).catch(() => {})
                   )

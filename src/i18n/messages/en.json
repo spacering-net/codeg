@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "Added {device}",
-      "addedDescription": "Next time, just open it on the phone (tip: “Add to Home Screen” in the phone's browser). You can remove it any time under Settings → Remote access → Devices.",
+      "addedDescription": "From now on, open it on the phone: in the Codeg app, or in the browser it was added from (tip: “Add to Home Screen”). You can remove it any time under Settings → Remote access → Devices.",
       "addAnother": "Add another",
       "finish": "Done",
       "qrPairingLabel": "QR code to pair a device",
       "qrAddressLabel": "QR code with the direct-access address",
-      "needsAccessToken": "confirming with the access token is needed"
+      "needsAccessToken": "confirming with the access token is needed",
+      "directScanSteps": {
+        "scan": {
+          "title": "Scan with the Codeg app",
+          "detail": "In the app on your phone, add a computer and scan this code"
+        },
+        "allow": {
+          "title": "Allow it here",
+          "detail": "The device's name shows up here; click Allow"
+        },
+        "done": {
+          "title": "Done",
+          "detail": "It connects on its own from now on, no access token needed"
+        }
+      },
+      "addManually": "Add manually",
+      "scanInstead": "Scan with the app",
+      "qrDirectPairingLabel": "QR code to add a device with the Codeg app"
     },
     "approval": {
       "title": "Add this device?",
@@ -5094,7 +5111,12 @@
       "via": "Via {relay}",
       "matchHint": "Click Allow only if both match",
       "fullControl": "This device will be able to fully control this computer. Removing it later only cuts off its access; it can't undo changes it has already made.",
-      "answerFailed": "Your answer didn't go through. Try again."
+      "answerFailed": "Your answer didn't go through. Try again.",
+      "viaDirect": "Direct access",
+      "directAsk": "{device} wants to connect via direct access",
+      "directFrom": "From <code>{address}</code>",
+      "directHint": "Allow only if you just scanned the code on that device.",
+      "directDevicesFull": "There's no room for another direct-access device. Remove one you no longer use under Devices, then scan again."
     },
     "srnSignOut": {
       "title": "Sign out of SpaceRing?",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "Connection lost",
     "reconnectingDescription": "Trying to reconnect to the server. This usually recovers on its own within a few seconds.",
     "reconnectNow": "Reconnect now",
+    "switchComputer": "Switch computer",
     "sessionExpiredTitle": "Session expired",
     "sessionExpiredDescription": "Your session is no longer valid. Please sign in again to continue.",
     "proxySignInTitle": "Sign-in expired",
@@ -15113,6 +15136,8 @@
       "current": "Current",
       "addMachine": "Add another machine",
       "addMachineHint": "Switch between your computers from here",
+      "switchMachine": "Switch computer",
+      "switchMachineHint": "Open another of your computers, or add one",
       "comingSoon": "Coming soon",
       "workbench": "Workbench",
       "extensions": "Extensions",

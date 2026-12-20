@@ -5073,12 +5073,29 @@
         }
       },
       "addedTitle": "{device} hinzugefügt",
-      "addedDescription": "Beim nächsten Mal einfach am Handy öffnen (Tipp: im Browser „Zum Home-Bildschirm“). Entfernen kannst du es jederzeit unter Einstellungen → Fernzugriff → Geräte.",
+      "addedDescription": "Ab jetzt einfach auf dem Telefon öffnen: in der Codeg-App oder im Browser, in dem es hinzugefügt wurde (Tipp: „Zum Home-Bildschirm“). Entfernen kannst du es jederzeit unter Einstellungen → Fernzugriff → Geräte.",
       "addAnother": "Weiteres hinzufügen",
       "finish": "Fertig",
       "qrPairingLabel": "QR-Code zum Koppeln eines Geräts",
       "qrAddressLabel": "QR-Code mit der Adresse für den Direktzugriff",
-      "needsAccessToken": "eine Bestätigung mit dem Zugriffstoken ist nötig"
+      "needsAccessToken": "eine Bestätigung mit dem Zugriffstoken ist nötig",
+      "directScanSteps": {
+        "scan": {
+          "title": "Mit der Codeg-App scannen",
+          "detail": "Füge in der App auf deinem Telefon einen Computer hinzu und scanne diesen Code"
+        },
+        "allow": {
+          "title": "Hier erlauben",
+          "detail": "Der Name des Geräts erscheint hier; klicke auf Erlauben"
+        },
+        "done": {
+          "title": "Fertig",
+          "detail": "Ab jetzt verbindet es sich von selbst, ohne Zugriffstoken"
+        }
+      },
+      "addManually": "Manuell hinzufügen",
+      "scanInstead": "Mit der App scannen",
+      "qrDirectPairingLabel": "QR-Code zum Hinzufügen eines Geräts mit der Codeg-App"
     },
     "approval": {
       "title": "Dieses Gerät hinzufügen?",
@@ -5094,7 +5111,12 @@
       "via": "Über {relay}",
       "matchHint": "Nur bei Übereinstimmung auf „Zulassen“ klicken",
       "fullControl": "Dieses Gerät kann diesen Computer dann vollständig steuern. Es später zu entfernen, sperrt nur seinen Zugriff; bereits vorgenommene Änderungen macht das nicht rückgängig.",
-      "answerFailed": "Deine Antwort konnte nicht übermittelt werden. Versuche es erneut."
+      "answerFailed": "Deine Antwort konnte nicht übermittelt werden. Versuche es erneut.",
+      "viaDirect": "Direktzugriff",
+      "directAsk": "{device} möchte sich per Direktzugriff verbinden",
+      "directFrom": "Von <code>{address}</code>",
+      "directHint": "Erlaube es nur, wenn du gerade auf diesem Gerät den Code gescannt hast.",
+      "directDevicesFull": "Für ein weiteres Direktzugriffsgerät ist kein Platz. Entferne unter Geräte eines, das du nicht mehr nutzt, und scanne dann erneut."
     },
     "srnSignOut": {
       "title": "Von SpaceRing abmelden?",
@@ -6137,6 +6159,7 @@
     "disconnectedTitle": "Verbindung getrennt",
     "reconnectingDescription": "Verbindung zum Server wird wiederhergestellt. Das geschieht normalerweise innerhalb weniger Sekunden automatisch.",
     "reconnectNow": "Jetzt neu verbinden",
+    "switchComputer": "Computer wechseln",
     "sessionExpiredTitle": "Sitzung abgelaufen",
     "sessionExpiredDescription": "Deine Sitzung ist nicht mehr gültig. Bitte melde dich erneut an, um fortzufahren.",
     "proxySignInTitle": "Anmeldung abgelaufen",
@@ -15113,6 +15136,8 @@
       "current": "Aktuell",
       "addMachine": "Weiteren Rechner hinzufügen",
       "addMachineHint": "Hier zwischen deinen Computern wechseln",
+      "switchMachine": "Computer wechseln",
+      "switchMachineHint": "Einen anderen deiner Computer öffnen oder einen hinzufügen",
       "comingSoon": "Demnächst",
       "workbench": "Werkbank",
       "extensions": "Erweiterungen",

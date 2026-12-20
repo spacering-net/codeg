@@ -32,6 +32,7 @@ codeg-personal-agent = { path = "crates/codeg-personal-agent" }
 codeg-computer-helper = { path = "apps/codeg-computer-helper", default-features = false }
 codeg-mcp = { path = "apps/codeg-mcp" }
 codeg-relay-proto = { path = "crates/codeg-relay-proto" }
+codeg-relay-client = { path = "crates/codeg-relay-client" }
 # Third-party, for the members: the versions and features the root package
 # declares (its own entries below carry the reasons), listed only where a
 # member uses them. Members take these with `workspace = true`.
@@ -523,6 +524,9 @@ libc = "0.2"
 # and mint SpaceRing relay tokens.
 codeg-relay = { path = "apps/codeg-relay" }
 codeg-relay-proto = { workspace = true, features = ["test-utils"] }
+# The Device side the mobile app uses, paired against the real host runtime
+# in `tests/relay_e2e.rs`.
+codeg-relay-client = { workspace = true }
 # `tests/it/delegation_e2e_uds.rs` drives the companion in-process, and the
 # lib's own tests read its tool schema.
 codeg-mcp = { workspace = true }
