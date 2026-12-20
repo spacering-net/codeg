@@ -1,0 +1,49 @@
+[package]
+name = "codeg-push"
+# Released on its own (`push-v*` tags, .github/workflows/push-release.yml):
+# not the product version every other member inherits.
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg push gateway: forwards end-to-end encrypted notifications from Codeg computers to phones through APNs and FCM"
+
+[lib]
+name = "codeg_push"
+path = "src/lib.rs"
+
+[[bin]]
+name = "codeg-push"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+base64 = { workspace = true }
+# The handle seal (`handle.rs`). Only the AEAD itself: nonces come from
+# ring's system random, so no getrandom feature.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+clap = { workspace = true }
+# Telling a body over the size limit from one the client stopped sending.
+# Already in the graph through axum.
+http-body-util = { version = "0.1" }
+# The HTTP server loop (`server.rs`): axum::serve cannot set a header read
+# timeout. Both are already in the graph through axum.
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+# HTTP/2 to APNs (one long-lived connection per host); rustls with ring.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2"] }
+# ES256 provider tokens (APNs), RS256 service-account assertions (FCM),
+# system randomness and SHA-256.
+ring = { version = "0.17" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time", "signal", "sync"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+# The fake APNs of the integration tests: HTTP/2 without TLS (the gateway's
+# APNs client speaks HTTP/2 only, so prior knowledge works on plain TCP).
+hyper = { workspace = true, features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }

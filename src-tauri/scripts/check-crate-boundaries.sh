@@ -31,6 +31,10 @@
 # database, no tauri. The relay is a web server (axum, tokio) but has no
 # database and no tauri.
 #
+# The push gateway (`apps/codeg-push`) is released on its own like the relay
+# and reaches no other workspace package at all: it only seals tokens and
+# forwards ciphertext to APNs and FCM. No database, no tauri.
+#
 # Checks the normal and build dependencies (not dev-dependencies) of every
 # target platform, so a macOS- or Windows-only edge is caught on Linux too.
 # Only resolves the graph: nothing is compiled.
@@ -46,7 +50,7 @@ mid='codeg(-core|-acp|-work|-harness|-personal-agent)? v'
 forbidden="^($mid|tauri|wry v|axum|sea-orm)"
 forbidden_with_sea_orm="^($mid|tauri|wry v|axum)"
 # Every codeg crate other than the relay's own two.
-other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper))? v'
+other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|push))? v'
 
 status=0
 
@@ -75,6 +79,18 @@ done
 # The relay and its protocol crate.
 check codeg-relay-proto "^($other_codeg|tauri|wry v|axum|sea-orm|tokio)"
 check codeg-relay "^($other_codeg|tauri|wry v|sea-orm)"
+
+# The push gateway: no codeg package but itself (its own line starts the
+# tree), no tauri, no database.
+push_tree="$(cargo tree --locked -p codeg-push -e normal,build --target all --prefix none)"
+push_hits="$(grep -E '^(codeg|tauri|wry v|sea-orm)' <<<"$push_tree" | grep -v '^codeg-push v' | sort -u || true)"
+if [ -n "$push_hits" ]; then
+  echo "::error::codeg-push depends on crates it must not reach (see the workspace section of CLAUDE.md):"
+  echo "$push_hits"
+  status=1
+else
+  echo "codeg-push: ok"
+fi
 
 # The middle layer: no edge upward or sideways. Each pattern is what the
 # crate must not reach (its own line in `cargo tree` starts the tree, so the
