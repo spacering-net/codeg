@@ -45,6 +45,8 @@ struct Hooks {
     handed: Mutex<Vec<Handed>>,
     haptics: Mutex<Vec<Haptic>>,
     themes: Mutex<Vec<bool>>,
+    /// Closes the sheet for a file named `held.txt`, which stays open until.
+    release: Arc<tokio::sync::Notify>,
 }
 
 impl Hooks {
@@ -57,6 +59,7 @@ impl Hooks {
             handed: Mutex::default(),
             haptics: Mutex::default(),
             themes: Mutex::default(),
+            release: Arc::default(),
         }
     }
 }
@@ -83,12 +86,18 @@ impl NativeHooks for Hooks {
         let bytes = std::fs::read(&file.path).unwrap();
         // As if the person dismissed the save dialog for a file named so.
         let done = file.name != "dismissed.txt";
+        let held = (file.name == "held.txt").then(|| self.release.clone());
         lock(&self.handed).push(Handed {
             action,
             file,
             bytes,
         });
-        Box::pin(async move { Ok(done) })
+        Box::pin(async move {
+            if let Some(release) = held {
+                release.notified().await;
+            }
+            Ok(done)
+        })
     }
 
     fn haptic(&self, kind: Haptic) {
@@ -689,6 +698,53 @@ async fn a_saved_or_dismissed_file_is_not_kept() {
     assert_eq!(handed[0].action, FileAction::Save);
     assert_eq!(handed[0].bytes, b"hello");
     assert!(!handed[0].file.path.exists());
+}
+
+#[tokio::test]
+async fn one_file_is_saved_at_a_time() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let post = |action: &str, name: &str| {
+        s.same_origin(
+            s.client.post(s.url(&format!(
+                "/__codeg_native/v1/{action}?name={name}&type=text%2Fplain"
+            ))),
+            &session,
+        )
+        .body(name.to_string())
+        .send()
+    };
+    let first = tokio::spawn(post("save", "held.txt"));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock(&s.hooks.handed).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Its dialog is open: another save is refused, a share goes ahead.
+    let busy = post("save", "second.txt").await.unwrap();
+    assert_eq!(busy.status(), 409);
+    assert_eq!(
+        busy.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({ "error": "another file is being saved" })
+    );
+    let shared = post("share", "shared.txt").await.unwrap();
+    assert_eq!(shared.status(), 200);
+    s.hooks.release.notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(
+        first.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({ "done": true })
+    );
+    // Closed: the next one is saved.
+    let next = post("save", "third.txt").await.unwrap();
+    assert_eq!(next.status(), 200);
+    let names: Vec<String> = lock(&s.hooks.handed)
+        .iter()
+        .map(|handed| handed.file.name.clone())
+        .collect();
+    assert_eq!(names, ["held.txt", "shared.txt", "third.txt"]);
 }
 
 #[tokio::test]

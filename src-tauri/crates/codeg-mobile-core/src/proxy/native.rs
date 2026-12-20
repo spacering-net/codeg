@@ -20,7 +20,8 @@
 //! - `POST …/v1/share?name=<file>&type=<mime>` (`share-file`) and
 //!   `POST …/v1/save?…` (`save-file`), the file as the body: the system's
 //!   share sheet or save dialog. Answers `{"done"}`: whether the person
-//!   went through with it.
+//!   went through with it; 413 for a file larger than the app has room
+//!   for, 409 for a save while another's dialog is open.
 //! - `POST …/v1/haptic` `{"kind": "light" | "success" | "warning"}`
 //!   (`haptics`).
 //! - `POST …/v1/theme` `{"dark"}` (`theme`): the system's bars follow the
@@ -197,7 +198,8 @@ await Promise.race([Promise.allSettled(w),new Promise(r=>setTimeout(r,{FORGET_TI
 
 /// The cookies of the request that belong to this computer or this
 /// listener, expired: the computer's own (renamed, HttpOnly: the page
-/// cannot clear them) and the session.
+/// cannot clear them; all `Path=/`, so this page gets every one) and the
+/// session.
 fn expired_cookies(req: &Request<Incoming>, host_id: &str, port: u16) -> Vec<String> {
     let own = cookies::host_cookie_prefix(host_id);
     let session = guard::session_cookie_name(port);
@@ -402,10 +404,35 @@ async fn share_file(proxy: &Proxy, action: FileAction, req: Request<Incoming>) -
     if declared.is_some_and(|len| len > share::MAX_SHARE_BYTES) {
         return plain(413, "Payload Too Large");
     }
+    // Until the dialog closes, even when the page stops waiting for it.
+    let _saving = match action {
+        FileAction::Save => match proxy.inner.saving.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                return json(
+                    409,
+                    serde_json::json!({ "error": "another file is being saved" }),
+                )
+            }
+        },
+        FileAction::Share => None,
+    };
     let query = req.uri().query().unwrap_or_default();
     let name = share::file_name(&query_param(query, "name").unwrap_or_default());
     let mime = share::mime_type(&query_param(query, "type").unwrap_or_default());
-    let path = match share::receive(&dir, &name, req.into_body(), share::MAX_SHARE_BYTES).await {
+    let received = {
+        let _receiving = proxy.inner.receiving.lock().await;
+        share::receive(
+            &dir,
+            &name,
+            req.into_body(),
+            declared,
+            share::MAX_SHARE_BYTES,
+            share::MAX_SHARE_DIR_BYTES,
+        )
+        .await
+    };
+    let path = match received {
         Ok(path) => path,
         Err(share::ReceiveError::TooLarge) => return plain(413, "Payload Too Large"),
         Err(err) => {

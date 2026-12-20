@@ -68,11 +68,12 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /**
-   * In a computer's page (the app's loopback listeners), back in its
-   * history; its first page goes back to the launcher, which is the entry
-   * before it. On the launcher, the app goes to the background: it stays
-   * where it was rather than starting over. The launcher, while it shows
-   * something to go back from (the camera), takes the key itself.
+   * In a computer's page (the app's loopback listeners, and a `data:` or
+   * `blob:` document it opened), back in its history; its first page goes
+   * back to the launcher, which is the entry before it. On the launcher,
+   * the app goes to the background: it stays where it was rather than
+   * starting over. The launcher, while it shows something to go back from
+   * (the camera), takes the key itself.
    */
   private fun onBack() {
     if (hasListener(BACK_EVENT)) {
@@ -81,7 +82,8 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     }
     val view = webView
     val url = view?.url?.let(Uri::parse)
-    if (view != null && url?.scheme == "http" && url.host == "127.0.0.1") {
+    val onLauncher = url == null || (url.scheme == "http" && url.host == "tauri.localhost")
+    if (view != null && !onLauncher) {
       if (view.canGoBack()) {
         view.goBack()
       } else {
@@ -94,7 +96,11 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     activity.moveTaskToBack(true)
   }
 
-  /** Android's share sheet, through the app's file provider. */
+  /**
+   * Android's share sheet, through the app's file provider (declared in the
+   * app's manifest, `gen/android/app/src/main/AndroidManifest.xml`, with a
+   * `cache-path` that holds the files handed over).
+   */
   @Command
   fun share(invoke: Invoke) {
     try {
@@ -118,9 +124,16 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** The system's dialog for saving a document; the file is copied there. */
+  /**
+   * The system's dialog for saving a document; the file is copied there.
+   * One at a time: its answer does not say which file it was for.
+   */
   @Command
   fun save(invoke: Invoke) {
+    if (pendingSave != null) {
+      invoke.reject("another file is being saved")
+      return
+    }
     try {
       val args = invoke.parseArgs(FileArgs::class.java)
       pendingSave = File(args.path)
@@ -131,6 +144,7 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
       }
       startActivityForResult(invoke, intent, "saveResult")
     } catch (ex: Exception) {
+      pendingSave = null
       Logger.error("could not save a file: ${ex.message}")
       invoke.reject(ex.message ?: "could not save the file")
     }

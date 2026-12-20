@@ -15,17 +15,21 @@ use tokio::io::AsyncWriteExt;
 /// The largest file the page can hand over. Far beyond what Codeg's pages
 /// make (images, exports, logs), and still something a phone's cache holds.
 pub(super) const MAX_SHARE_BYTES: u64 = 200 * 1024 * 1024;
+/// What the files kept for the apps they went to may take together: the
+/// oldest go to make room for a new one.
+pub(super) const MAX_SHARE_DIR_BYTES: u64 = 500 * 1024 * 1024;
 /// A file name longer than this is cut (keeping its extension).
 const MAX_NAME_CHARS: usize = 120;
 const MAX_EXTENSION_CHARS: usize = 16;
-/// Files shared longer ago than this are deleted when the next one comes:
-/// the app that took one has read it by then (Android hands out a link to
-/// the file, read whenever that app gets to it).
+/// Files shared longer ago than this are deleted when the next one comes
+/// and when the app returns to the foreground: the app that took one has
+/// read it by then (Android hands out a link to the file, read whenever
+/// that app gets to it).
 const KEEP_SHARED_FOR: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ReceiveError {
-    #[error("the file is larger than {MAX_SHARE_BYTES} bytes")]
+    #[error("the file is larger than the app has room for")]
     TooLarge,
     #[error("reading the file from the page: {0}")]
     Body(String),
@@ -90,18 +94,29 @@ pub(super) fn mime_type(raw: &str) -> String {
 }
 
 /// Writes the request body to `<dir>/<random>/<name>`; returns the file.
-/// Deletes what is left of earlier shares first.
+/// Deletes what is left of earlier shares first, then as many of the
+/// oldest as a file of `declared` bytes (the request's length; `limit`
+/// when it has none) needs to fit in `total`. A file that does not fit is
+/// refused. One call at a time for a directory (the caller's lock): what
+/// the others are writing is not counted, and could be deleted.
 pub(super) async fn receive(
     dir: &Path,
     name: &str,
     body: Incoming,
+    declared: Option<u64>,
     limit: u64,
+    total: u64,
 ) -> Result<PathBuf, ReceiveError> {
-    sweep(dir).await;
+    let room = make_room(dir, declared.unwrap_or(limit), total)
+        .await
+        .min(limit);
+    if declared.is_some_and(|len| len > room) {
+        return Err(ReceiveError::TooLarge);
+    }
     let own = dir.join(super::random_hex(8));
     tokio::fs::create_dir_all(&own).await?;
     let path = own.join(name);
-    match write(&path, body, limit).await {
+    match write(&path, body, room).await {
         Ok(()) => Ok(path),
         Err(err) => {
             let _ = tokio::fs::remove_dir_all(&own).await;
@@ -133,29 +148,132 @@ pub(super) async fn discard(path: &Path) {
     }
 }
 
-/// Deletes the directories of files shared long enough ago.
-async fn sweep(dir: &Path) {
+/// A file kept in the directory: its own directory, its size, and when it
+/// was written.
+struct Kept {
+    path: PathBuf,
+    bytes: u64,
+    written: SystemTime,
+}
+
+/// What the directory holds, oldest first.
+async fn kept(dir: &Path) -> Vec<Kept> {
+    let mut kept = Vec::new();
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return;
+        return kept;
     };
-    let now = SystemTime::now();
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let old = entry
-            .metadata()
-            .await
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > KEEP_SHARED_FOR);
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        let mut item = Kept {
+            path: entry.path(),
+            bytes: 0,
+            written: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        };
+        if meta.is_dir() {
+            // The file's own times: a directory's change with what is in it.
+            if let Ok(mut files) = tokio::fs::read_dir(&item.path).await {
+                while let Ok(Some(file)) = files.next_entry().await {
+                    if let Ok(meta) = file.metadata().await {
+                        item.bytes += meta.len();
+                        if let Ok(written) = meta.modified() {
+                            item.written = written;
+                        }
+                    }
+                }
+            }
+        } else {
+            item.bytes = meta.len();
+        }
+        kept.push(item);
+    }
+    kept.sort_by_key(|item| item.written);
+    kept
+}
+
+async fn remove(path: &Path) {
+    if tokio::fs::remove_dir_all(path).await.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+/// Deletes the files shared long enough ago.
+pub(super) async fn sweep(dir: &Path) {
+    let now = SystemTime::now();
+    for item in kept(dir).await {
+        let old = now
+            .duration_since(item.written)
+            .is_ok_and(|age| age > KEEP_SHARED_FOR);
         if old {
-            let _ = tokio::fs::remove_dir_all(entry.path()).await;
+            remove(&item.path).await;
         }
     }
+}
+
+/// Sweeps, then deletes the oldest files until `needed` more bytes fit in
+/// `total`. Returns the room there is then.
+async fn make_room(dir: &Path, needed: u64, total: u64) -> u64 {
+    sweep(dir).await;
+    let kept = kept(dir).await;
+    let mut used: u64 = kept.iter().map(|item| item.bytes).sum();
+    for item in &kept {
+        if used.saturating_add(needed) <= total {
+            break;
+        }
+        remove(&item.path).await;
+        used -= item.bytes;
+    }
+    total.saturating_sub(used)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file kept in `dir` as `receive` leaves it, written `ago`.
+    fn keep(dir: &Path, name: &str, bytes: usize, ago: Duration) -> PathBuf {
+        let own = dir.join(name);
+        std::fs::create_dir_all(&own).unwrap();
+        let path = own.join("file.bin");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(bytes as u64).unwrap();
+        file.set_modified(SystemTime::now() - ago).unwrap();
+        own
+    }
+
+    #[tokio::test]
+    async fn the_oldest_files_make_room_for_a_new_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let minute = Duration::from_secs(60);
+        let a = keep(dir, "a", 100, minute * 3);
+        let b = keep(dir, "b", 100, minute * 2);
+        let c = keep(dir, "c", 100, minute);
+        // Fits as it is.
+        assert_eq!(make_room(dir, 50, 350).await, 50);
+        assert!(a.exists());
+        // The oldest goes.
+        assert_eq!(make_room(dir, 120, 350).await, 150);
+        assert!(!a.exists() && b.exists() && c.exists());
+        // All go, and the room is still short of it.
+        assert_eq!(make_room(dir, 400, 350).await, 350);
+        assert!(!b.exists() && !c.exists());
+    }
+
+    #[tokio::test]
+    async fn files_shared_long_ago_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = keep(dir, "old", 10, KEEP_SHARED_FOR + Duration::from_secs(60));
+        let new = keep(dir, "new", 10, Duration::from_secs(60));
+        sweep(dir).await;
+        assert!(!old.exists());
+        assert!(new.exists());
+        // No directory yet is nothing to do.
+        sweep(&dir.join("missing")).await;
+        assert_eq!(make_room(&dir.join("missing"), 10, 20).await, 20);
+    }
 
     #[test]
     fn file_names_stay_plain() {

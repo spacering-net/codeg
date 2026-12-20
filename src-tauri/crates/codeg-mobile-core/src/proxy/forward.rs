@@ -363,8 +363,8 @@ mod tests {
         assert_eq!(
             cookies,
             [
-                "codeg_h0123456789abcdef_sid=1; HttpOnly",
-                "codeg_h0123456789abcdef_b=2; HttpOnly"
+                "codeg_h0123456789abcdef_sid=1; Path=/; HttpOnly",
+                "codeg_h0123456789abcdef_b=2; Path=/; HttpOnly"
             ]
         );
         assert_eq!(

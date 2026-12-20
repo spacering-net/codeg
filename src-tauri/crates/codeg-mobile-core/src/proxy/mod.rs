@@ -267,6 +267,12 @@ struct Inner {
     enter_codes: Mutex<HashMap<String, EnterCode>>,
     forget_codes: Mutex<HashMap<String, ForgetCode>>,
     events: events::Hub,
+    /// Held while a file the page hands over is written: one at a time, so
+    /// the room each takes in the app's cache is counted right.
+    receiving: tokio::sync::Mutex<()>,
+    /// Held while a save dialog is open: one at a time (the system shows
+    /// one, and answers it without saying for which file).
+    saving: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -295,6 +301,8 @@ impl Proxy {
                 enter_codes: Mutex::new(HashMap::new()),
                 forget_codes: Mutex::new(HashMap::new()),
                 events: events::Hub::default(),
+                receiving: tokio::sync::Mutex::new(()),
+                saving: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -411,8 +419,11 @@ impl Proxy {
     /// Rebinds every listener that stopped or no longer takes connections,
     /// on the same port and with the same session cookie. Run when the app
     /// returns to the foreground. Returns the computers whose port could
-    /// not be bound again.
+    /// not be bound again. Also deletes the files shared long ago.
     pub async fn revive(&self) -> Vec<(String, std::io::Error)> {
+        if let Some(dir) = self.inner.hooks.share_dir() {
+            share::sweep(&dir).await;
+        }
         let snapshot: Vec<(String, Arc<ListenerShared>, bool)> = lock(&self.inner.listeners)
             .iter()
             .map(|(id, h)| (id.clone(), h.shared.clone(), h.task.is_finished()))

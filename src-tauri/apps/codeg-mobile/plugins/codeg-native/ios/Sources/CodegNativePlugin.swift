@@ -49,7 +49,8 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate {
   }
 
   /// The Files app's dialog for saving a copy of the file where the person
-  /// chooses. Answers `done: false` when they cancel.
+  /// chooses. Answers `done: false` when they cancel. One at a time: its
+  /// answer does not say which file it was for.
   @objc public func save(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(FileArgs.self)
     let url = URL(fileURLWithPath: args.path)
@@ -58,9 +59,10 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate {
         invoke.reject("there is no screen to show the save dialog on")
         return
       }
-      // One dialog at a time: one still open (it cannot be) counts as
-      // cancelled.
-      self.finishSave(done: false)
+      if self.pendingSave != nil {
+        invoke.reject("another file is being saved")
+        return
+      }
       self.pendingSave = invoke
       let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
       picker.delegate = self
