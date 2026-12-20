@@ -516,15 +516,16 @@ impl PendingImports {
     }
 
     /// Done with `id` (added, or forgotten by the user): drops it and its
-    /// token.
-    pub fn finish(&mut self, id: &str, secrets: &dyn SecretStore) -> Result<(), LegacyError> {
+    /// token. Whether it was pending.
+    pub fn finish(&mut self, id: &str, secrets: &dyn SecretStore) -> Result<bool, LegacyError> {
         secrets.remove(&pending_token_key(id))?;
         let before = self.data.pending.len();
         self.data.pending.retain(|p| p.id != id);
-        if self.data.pending.len() != before {
+        let was_pending = self.data.pending.len() != before;
+        if was_pending {
             self.save()?;
         }
-        Ok(())
+        Ok(was_pending)
     }
 
     /// Stops trying `id`: `code` says why.
@@ -579,16 +580,25 @@ impl ImportQueue {
         self.imports.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Tries every server worth trying at once, `attempt` adding one given
-    /// its token (pairing with [`pair_pending`], then keeping the computer).
-    /// Returns how many were added.
-    pub async fn import<F, Fut>(&self, secrets: &dyn SecretStore, attempt: F) -> usize
+    /// Tries every server worth trying at once (or `only` that one, if it
+    /// is worth trying), `attempt` adding one given its token (pairing with
+    /// [`pair_pending`], then keeping the computer). Returns how many were
+    /// added.
+    pub async fn import<F, Fut>(
+        &self,
+        secrets: &dyn SecretStore,
+        only: Option<&str>,
+        attempt: F,
+    ) -> usize
     where
         F: Fn(PendingServer, String) -> Fut,
         Fut: Future<Output = Attempt>,
     {
         let _importing = self.importing.lock().await;
-        let to_try = self.imports().to_try();
+        let mut to_try = self.imports().to_try();
+        if let Some(only) = only {
+            to_try.retain(|server| server.id == only);
+        }
         let attempt = &attempt;
         let tries = to_try.into_iter().map(|server| {
             let token = secrets.get(&pending_token_key(&server.id));
@@ -616,9 +626,9 @@ impl ImportQueue {
             let kept = match outcome {
                 Attempt::Added => {
                     added += 1;
-                    imports.finish(&id, secrets)
+                    imports.finish(&id, secrets).map(drop)
                 }
-                Attempt::Listed => imports.finish(&id, secrets),
+                Attempt::Listed => imports.finish(&id, secrets).map(drop),
                 Attempt::Retry(code) => imports.note(&id, code),
                 Attempt::GiveUp(code) => imports.give_up(&id, code),
             };
@@ -633,7 +643,10 @@ impl ImportQueue {
     }
 
     /// Drops `id` (the user does not want it), once no import is under way.
-    pub async fn forget(&self, id: &str, secrets: &dyn SecretStore) -> Result<(), LegacyError> {
+    /// False when it was not pending any more: the import it waited for
+    /// added it (or found it among the computers), and the user should be
+    /// told it is there.
+    pub async fn forget(&self, id: &str, secrets: &dyn SecretStore) -> Result<bool, LegacyError> {
         let _importing = self.importing.lock().await;
         self.imports().finish(id, secrets)
     }
@@ -1025,12 +1038,12 @@ mod tests {
             });
             let dir = tempfile::tempdir().unwrap();
             let (queue, secrets) = queue_with(dir.path(), &address);
-            assert_eq!(queue.import(&secrets, pair).await, 0);
+            assert_eq!(queue.import(&secrets, None, pair).await, 0);
             assert_eq!(connections.load(Ordering::SeqCst), 0);
             assert!(queue.imports().pending()[0].needs_consent());
 
             queue.imports().allow_plaintext("S").unwrap();
-            assert_eq!(queue.import(&secrets, pair).await, 0);
+            assert_eq!(queue.import(&secrets, None, pair).await, 0);
             assert!(connections.load(Ordering::SeqCst) > 0);
             let server = queue.imports().pending()[0].clone();
             assert_eq!(server.failed, None);
@@ -1045,7 +1058,7 @@ mod tests {
             let release = tokio::sync::Notify::new();
             let order = Mutex::new(Vec::new());
             let (started, release, order) = (&started, &release, &order);
-            let import = queue.import(&secrets, move |_, _| async move {
+            let import = queue.import(&secrets, None, move |_, _| async move {
                 started.notify_one();
                 release.notified().await;
                 order.lock().unwrap().push("added");
@@ -1062,7 +1075,8 @@ mod tests {
                     "forgotten while being added"
                 );
                 release.notify_one();
-                forgotten.await.unwrap();
+                // Added by the import it waited for: not pending any more.
+                assert!(!forgotten.await.unwrap());
                 order.lock().unwrap().push("forgotten");
             };
             let (added, ()) = tokio::join!(import, forget);
@@ -1073,13 +1087,37 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn importing_one_tries_only_that_one() {
+            let dir = tempfile::tempdir().unwrap();
+            let secrets = FileSecretStore::new(dir.path().join("secrets.json"));
+            let old = OldApp::ios(vec![(STUDIO, "shared-1"), (BURO, "shared-2")]);
+            let mut imports = PendingImports::load(dir.path().join("legacy-import.json"));
+            imports.take_over(&old, &secrets).unwrap();
+            imports.allow_plaintext(STUDIO).unwrap();
+            let queue = ImportQueue::new(imports);
+            let tried = &Mutex::new(Vec::new());
+            let added = queue
+                .import(&secrets, Some(STUDIO), move |server, _| async move {
+                    tried.lock().unwrap().push(server.id);
+                    Attempt::Added
+                })
+                .await;
+            assert_eq!(added, 1);
+            assert_eq!(*tried.lock().unwrap(), [STUDIO]);
+            // Büro is left to the next import; forgetting it still works.
+            assert!(queue.forget(BURO, &secrets).await.unwrap());
+            // Studio became a computer: forgetting it says so.
+            assert!(!queue.forget(STUDIO, &secrets).await.unwrap());
+        }
+
+        #[tokio::test]
         async fn a_missing_token_gives_up() {
             let dir = tempfile::tempdir().unwrap();
             let (queue, secrets) = queue_with(dir.path(), "https://codeg.example.com");
             secrets.remove(&pending_token_key("S")).unwrap();
             let tried = &AtomicUsize::new(0);
             let added = queue
-                .import(&secrets, move |_, _| async move {
+                .import(&secrets, None, move |_, _| async move {
                     tried.fetch_add(1, Ordering::SeqCst);
                     Attempt::Added
                 })

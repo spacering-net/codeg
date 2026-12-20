@@ -732,6 +732,29 @@ describe("Launcher and the previous app's computers", () => {
     expect(native.openSettings).toHaveBeenCalled()
   })
 
+  it("says so when an import added it before it was forgotten", async () => {
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([
+      pending("x", { failed: "devices_full" }),
+    ])
+    vi.mocked(native.forgetPending).mockRejectedValue(
+      rejection("already_added")
+    )
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    native.current = state([host("a"), host("b", { name: "Old x" })])
+    button(root, t("import.forget")).click()
+    await flush()
+    expect(root.textContent).toContain(t("error.alreadyAdded.title"))
+    button(root, t("error.back")).click()
+    await flush()
+    await flush()
+    expect(root.textContent).not.toContain(t("import.title"))
+    expect(
+      [...root.querySelectorAll(".host-name")].map((n) => n.textContent)
+    ).toContain("Old x")
+  })
+
   it("says when the previous app kept no token", async () => {
     const lost = pending("x", { failed: "no_token" })
     const native = fakeNative(state([host("a")]))

@@ -184,6 +184,11 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     body: "error.noToken.body",
     icon: "alert",
   },
+  already_added: {
+    title: "error.alreadyAdded.title",
+    body: "error.alreadyAdded.body",
+    icon: "laptop",
+  },
 }
 
 const GENERIC_COPY: ErrorCopy = {
@@ -363,7 +368,12 @@ export class Launcher {
     try {
       this.pending = await this.native.forgetPending(id)
     } catch (err) {
-      this.show({ kind: "error", error: asCommandError(err), retryScan: false })
+      const error = asCommandError(err)
+      // An import got to it first: it is a computer now (Back shows it).
+      if (error.code === "already_added") {
+        this.pending = this.pending.filter((p) => p.id !== id)
+      }
+      this.show({ kind: "error", error, retryScan: false })
       return
     }
     this.redrawList()

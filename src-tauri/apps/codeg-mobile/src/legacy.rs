@@ -151,11 +151,15 @@ async fn import_one(state: &MobileState, server: PendingServer, token: String) -
     }
 }
 
-/// Adds the pending servers that can be added now.
-async fn import_all(state: &MobileState, imports: &LegacyImports) -> ImportView {
+/// Adds the pending servers that can be added now (or `only` that one).
+async fn import_all(
+    state: &MobileState,
+    imports: &LegacyImports,
+    only: Option<&str>,
+) -> ImportView {
     let imported = imports
         .queue
-        .import(state.secrets(), move |server, token| {
+        .import(state.secrets(), only, move |server, token| {
             import_one(state, server, token)
         })
         .await;
@@ -185,11 +189,12 @@ pub async fn legacy_import(
     imports: State<'_, LegacyImports>,
 ) -> Result<ImportView, CommandError> {
     take_over(&app).await;
-    Ok(import_all(state.inner(), &imports).await)
+    Ok(import_all(state.inner(), &imports, None).await)
 }
 
 /// The user agreed to reach a plain `http://` server of the previous app:
-/// it is added now if it answers.
+/// it is added now if it answers (it alone: the launcher shows only it as
+/// being added; the others are left to [`legacy_import`]).
 #[tauri::command]
 pub async fn legacy_allow_plaintext(
     state: State<'_, MobileState>,
@@ -201,21 +206,25 @@ pub async fn legacy_allow_plaintext(
         .imports()
         .allow_plaintext(&id)
         .map_err(|err| CommandError::new("storage", err.to_string()))?;
-    Ok(import_all(state.inner(), &imports).await)
+    Ok(import_all(state.inner(), &imports, Some(&id)).await)
 }
 
-/// Drops a server of the previous app the user does not want added (after
-/// an import under way: it is not added behind the user's back).
+/// Drops a server of the previous app the user does not want added. Waits
+/// for an import under way; when that import added it, fails with
+/// `already_added`: it is among the computers now, to be removed there.
 #[tauri::command]
 pub async fn legacy_forget(
     state: State<'_, MobileState>,
     imports: State<'_, LegacyImports>,
     id: String,
 ) -> Result<Vec<PendingView>, CommandError> {
-    imports
+    let was_pending = imports
         .queue
         .forget(&id, state.secrets())
         .await
         .map_err(|err| CommandError::new("storage", err.to_string()))?;
+    if !was_pending {
+        return Err(CommandError::new("already_added", String::new()));
+    }
     Ok(pending_views(&imports))
 }
