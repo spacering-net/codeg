@@ -38,6 +38,19 @@ pub enum Error {
     /// msg2's identity is not the Host the link names (§9.2).
     #[error("the computer could not prove it is the one the link names")]
     HostIdentity,
+    /// An account pairing reached the computer's relay, but the computer's
+    /// Codeg cannot take account pairings yet (4426).
+    #[error("Codeg on the computer is too old for adding it from a SpaceRing account")]
+    HostOutdated,
+    /// The relays do not know account pairings yet: they closed on the
+    /// `account` hello as on a protocol error.
+    #[error("the relay does not take SpaceRing account pairings yet")]
+    RelayOutdated,
+    /// The relay or the computer refused the account pairing's ticket
+    /// (4401): used, expired, or for another device. A new attempt asks for
+    /// a new ticket.
+    #[error("the pairing ticket was refused")]
+    TicketRefused,
     /// The Host refused the WebSocket (`WS_REJECT`).
     #[error("the WebSocket was rejected with {status}")]
     WsRejected { status: u16 },
@@ -71,6 +84,9 @@ impl Error {
             Error::RateLimited => "rate_limited",
             Error::OverLimit => "over_limit",
             Error::HostIdentity => "host_identity",
+            Error::HostOutdated => "host_outdated",
+            Error::RelayOutdated => "relay_outdated",
+            Error::TicketRefused => "ticket_refused",
             Error::WsRejected { .. } => "ws_rejected",
             Error::TunnelClosed(_) => "tunnel_closed",
             Error::StreamClosed(_) => "stream_closed",

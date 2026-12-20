@@ -3,7 +3,8 @@
 //! pairing gates, syncs its devices, answers pairing and resume handshakes
 //! and serves a few test routes through the tunnel, checking the Device's
 //! side of the protocol (stream ids, windows, the open-stream limit) as it
-//! goes.
+//! goes. Account pairings (§8.5) go through a stand-in relay of their own
+//! ([`FakeHost::account_relay`]): the relay in process does not admit them.
 
 #![allow(dead_code)]
 
@@ -14,19 +15,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use codeg_relay::{start_local, Config, LocalRelay};
 use codeg_relay_proto::{
-    b64u_decode, b64u_encode, normalize_origin, prologue, reason, sas_code, ConnKind, Credential,
-    Ctrl, DataTicket, DeviceEntry, Flags, Frame, HostIdentity, HostToRelay, HttpOpen, LinkRelay,
-    Msg1Pair, Msg1Resume, Msg2, NoiseResponder, NoiseTransport, Op, PairingLink, PairingSecret,
-    RelayToHost, RespOpen, WsAccept, WsClose, WsOpen, WsReject, CONN_WINDOW, PROTOCOL_VERSION,
-    STREAM_WINDOW,
+    b64u_decode, b64u_encode, close, normalize_origin, prologue, reason, sas_code, ConnKind,
+    Credential, Ctrl, DataTicket, DeviceAccepted, DeviceEntry, DeviceHello, Flags, Frame,
+    HostIdentity, HostToRelay, HttpOpen, LinkRelay, Msg1Account, Msg1Pair, Msg1Resume, Msg2,
+    NoiseResponder, NoiseTransport, Op, PairingLink, PairingSecret, RelayToHost, RespOpen,
+    WsAccept, WsClose, WsOpen, WsReject, CONN_WINDOW, PROTOCOL_VERSION, STREAM_WINDOW,
 };
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{accept_hdr_async, connect_async, MaybeTlsStream, WebSocketStream};
 
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -143,6 +145,9 @@ struct Shared {
     drop_before_ready: std::sync::atomic::AtomicBool,
     max_open: AtomicUsize,
     streams_seen: AtomicUsize,
+    /// The account pairing ticket the Host takes next, and the device key
+    /// it must name; spent by the first msg1 that shows it.
+    account_ticket: Mutex<Option<(String, String)>>,
 }
 
 enum ControlCmd {
@@ -188,6 +193,7 @@ impl FakeHost {
             drop_before_ready: std::sync::atomic::AtomicBool::new(false),
             max_open: AtomicUsize::new(0),
             streams_seen: AtomicUsize::new(0),
+            account_ticket: Mutex::new(None),
         });
         for relay in relays {
             let ws = login(relay, &shared.identity).await;
@@ -213,6 +219,41 @@ impl FakeHost {
 
     pub fn host_id(&self) -> String {
         self.shared.host_id.clone()
+    }
+
+    /// The Host's X25519 Noise key, as a SpaceRing account's list gives it.
+    pub fn noise_pk(&self) -> [u8; 32] {
+        self.shared.identity.noise_pk()
+    }
+
+    /// The Host takes `ticket` for one account pairing of the device whose
+    /// Noise key is `device_pk` (b64u): what checking a real ticket's
+    /// signature, `hid`, `dpk` and `jti` comes down to.
+    pub fn expect_ticket(&self, ticket: &str, device_pk: &str) {
+        *self.shared.account_ticket.lock().unwrap() =
+            Some((ticket.to_string(), device_pk.to_string()));
+    }
+
+    /// A stand-in for a relay that admits account pairings to this Host
+    /// (§5): it answers the `account` hello by `mode`, and when it admits
+    /// one it is the Host's end of the connection itself. It logs the path
+    /// and ticket of every hello.
+    pub async fn account_relay(&self, mode: AccountRelayMode) -> FakeAccountRelay {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let shared = self.shared.clone();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let mut n = 0u64;
+            while let Ok((tcp, _)) = listener.accept().await {
+                n += 1;
+                let shared = shared.clone();
+                let log = log.clone();
+                tokio::spawn(account_conn(tcp, shared, mode, format!("acct-{n}"), log));
+            }
+        });
+        FakeAccountRelay { url, seen }
     }
 
     /// Draws a pairing secret, arms every relay with it and returns links
@@ -340,6 +381,120 @@ async fn sync_devices(shared: &Arc<Shared>) {
         let _ = control.send(ControlCmd::Sync(rev, devices.clone(), tx));
         within("devices.synced", rx).await.expect("synced");
     }
+}
+
+// ─── A relay that admits account pairings ───────────────────────────────
+
+/// How [`FakeHost::account_relay`] answers an `account` hello.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountRelayMode {
+    /// `accepted`, then the Host's handshake (it checks the ticket).
+    Admit,
+    /// Closes with this code before `accepted`, as a relay does without the
+    /// Host (4404), for a Host without the `account` cap (4426), on a bad
+    /// ticket (4401), or a relay that predates account pairings (4400).
+    Refuse(u16),
+}
+
+pub struct FakeAccountRelay {
+    /// The relay's origin, to dial.
+    pub url: String,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl FakeAccountRelay {
+    /// The tickets `account` hellos showed, in order.
+    pub fn tickets(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect()
+    }
+
+    /// The paths they were sent to.
+    pub fn paths(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+}
+
+async fn account_conn(
+    tcp: TcpStream,
+    shared: Arc<Shared>,
+    mode: AccountRelayMode,
+    conn_id: String,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+) {
+    let path = Arc::new(Mutex::new(String::new()));
+    let seen_path = path.clone();
+    let callback = move |request: &Request, response: Response| {
+        *seen_path.lock().unwrap() = request.uri().path().to_string();
+        Ok::<Response, ErrorResponse>(response)
+    };
+    let Ok(mut ws) = accept_hdr_async(MaybeTlsStream::Plain(tcp), callback).await else {
+        return;
+    };
+    let hello = match ws.next().await {
+        Some(Ok(Message::Text(text))) => serde_json::from_str::<DeviceHello>(text.as_str()).ok(),
+        _ => None,
+    };
+    let Some(DeviceHello::Account { ticket, .. }) = hello else {
+        return close_ws(&mut ws, close::PROTOCOL).await;
+    };
+    let path = path.lock().unwrap().clone();
+    seen.lock().unwrap().push((path.clone(), ticket.clone()));
+    if let AccountRelayMode::Refuse(code) = mode {
+        return close_ws(&mut ws, code).await;
+    }
+    // Spliced to this Host whatever hostId the path names, as a relay that
+    // helps whoever forged a listing would: the Device's own checks decide.
+    send_json(
+        &mut ws,
+        &DeviceAccepted {
+            conn_id: conn_id.clone(),
+        },
+    )
+    .await;
+    let msg1 = loop {
+        match ws.next().await {
+            Some(Ok(Message::Binary(bytes))) => break bytes.to_vec(),
+            Some(Ok(_)) => continue,
+            _ => return,
+        }
+    };
+    // The prologue binds the hostId the Device dialed: a Host answering in
+    // another's name gets as far as msg2, where its identity gives it away.
+    let dialed = path.strip_prefix("/v1/connect/").unwrap_or_default();
+    let prologue = prologue(dialed, &conn_id);
+    let mut responder =
+        NoiseResponder::resume(shared.identity.noise_private_key(), &prologue).expect("responder");
+    let Ok((payload, device_pk)) = responder.read_msg1(&msg1) else {
+        return close_ws(&mut ws, close::PROTOCOL).await;
+    };
+    let Ok(hello) = serde_json::from_slice::<Msg1Account>(&payload) else {
+        return close_ws(&mut ws, close::PROTOCOL).await;
+    };
+    // The Host checks the ticket again before msg2 (§8.5) and spends it:
+    // the one the relay saw, issued for this device's key, once.
+    let expected = shared.account_ticket.lock().unwrap().take();
+    let good = expected.is_some_and(|(want, dpk)| {
+        hello.ticket == want && ticket == want && dpk == b64u_encode(device_pk)
+    });
+    if !good {
+        return close_ws(&mut ws, close::BAD_CREDENTIAL).await;
+    }
+    let reply = responder.write_msg2(&msg2_payload(&shared)).expect("msg2");
+    let sas = sas_code(&responder.handshake_hash().expect("hash"));
+    ws.send(Message::binary(reply)).await.expect("send msg2");
+    let noise = responder.into_transport().expect("transport");
+    let tunnel = HostTunnel::new(ws, noise, shared.clone());
+    approve_and_serve(tunnel, shared, sas, hello.name, hello.token_hash, device_pk).await;
 }
 
 // ─── Relay control connection ───────────────────────────────────────────
@@ -484,16 +639,7 @@ async fn serve_conn(
     };
     let prologue = prologue(&shared.host_id, &conn_id);
     let identity = &shared.identity;
-    let msg2 = serde_json::to_vec(&Msg2 {
-        proto: PROTOCOL_VERSION,
-        host_version: HOST_VERSION.to_string(),
-        build_id: BUILD_ID.to_string(),
-        host_name: HOST_NAME.to_string(),
-        caps: vec![],
-        host_pk: b64u_encode(identity.ed25519_pk()),
-        noise_sig: b64u_encode(identity.sign_noise_binding(&identity.noise_pk())),
-    })
-    .expect("msg2");
+    let msg2 = msg2_payload(&shared);
     match kind {
         ConnKind::Pair => {
             let Some(secret) = shared.secret.lock().unwrap().clone() else {
@@ -515,44 +661,11 @@ async fn serve_conn(
             let sas = sas_code(&responder.handshake_hash().expect("hash"));
             ws.send(Message::binary(reply)).await.expect("send msg2");
             let noise = responder.into_transport().expect("transport");
-            let mut tunnel = HostTunnel::new(ws, noise, shared.clone());
-            tunnel.send(Frame::ctrl(&Ctrl::PairPending).unwrap()).await;
-            let (decide, decision) = oneshot::channel();
-            let _ = shared.approvals.send(Approval {
-                sas,
-                device_name: hello.name,
-                decide,
-            });
-            if !decision.await.unwrap_or(false) {
-                tunnel
-                    .send(
-                        Frame::ctrl(&Ctrl::PairDenied {
-                            reason: reason::DENIED.to_string(),
-                        })
-                        .unwrap(),
-                    )
-                    .await;
-                close_ws(&mut tunnel.ws, 1000).await;
-                return;
-            }
-            let tag = b64u_encode(rand::random::<[u8; 16]>());
-            shared.devices.lock().unwrap().push(DeviceRecord {
-                tag: tag.clone(),
-                token_hash: hello.token_hash,
-                noise_pk: device_pk,
-            });
-            sync_devices(&shared).await;
-            let relays = shared.advertised.lock().unwrap().clone();
-            tunnel
-                .send(Frame::ctrl(&Ctrl::PairOk { tag, relays }).unwrap())
-                .await;
-            if shared.drop_before_ready.load(Ordering::SeqCst) {
-                close_ws(&mut tunnel.ws, 1001).await;
-                return;
-            }
-            tunnel.send(Frame::ctrl(&ready()).unwrap()).await;
-            tunnel.serve().await;
+            let tunnel = HostTunnel::new(ws, noise, shared.clone());
+            approve_and_serve(tunnel, shared, sas, hello.name, hello.token_hash, device_pk).await;
         }
+        // The relay in process admits no account pairing.
+        ConnKind::Account => close_ws(&mut ws, close::PROTOCOL).await,
         ConnKind::Resume => {
             let mut responder =
                 NoiseResponder::resume(identity.noise_private_key(), &prologue).expect("responder");
@@ -587,6 +700,70 @@ async fn serve_conn(
             tunnel.serve().await;
         }
     }
+}
+
+/// msg2 (§9.2): the Host's identity and its signature over its Noise key.
+fn msg2_payload(shared: &Shared) -> Vec<u8> {
+    let identity = &shared.identity;
+    serde_json::to_vec(&Msg2 {
+        proto: PROTOCOL_VERSION,
+        host_version: HOST_VERSION.to_string(),
+        build_id: BUILD_ID.to_string(),
+        host_name: HOST_NAME.to_string(),
+        caps: vec![],
+        host_pk: b64u_encode(identity.ed25519_pk()),
+        noise_sig: b64u_encode(identity.sign_noise_binding(&identity.noise_pk())),
+    })
+    .expect("msg2")
+}
+
+/// §9.3 step 5, after msg2: `pair.pending`, the person at the Host decides,
+/// then `pair.ok` (the device stored and synced) and `ready`, or
+/// `pair.denied`.
+async fn approve_and_serve(
+    mut tunnel: HostTunnel,
+    shared: Arc<Shared>,
+    sas: String,
+    device_name: String,
+    token_hash: String,
+    device_pk: [u8; 32],
+) {
+    tunnel.send(Frame::ctrl(&Ctrl::PairPending).unwrap()).await;
+    let (decide, decision) = oneshot::channel();
+    let _ = shared.approvals.send(Approval {
+        sas,
+        device_name,
+        decide,
+    });
+    if !decision.await.unwrap_or(false) {
+        tunnel
+            .send(
+                Frame::ctrl(&Ctrl::PairDenied {
+                    reason: reason::DENIED.to_string(),
+                })
+                .unwrap(),
+            )
+            .await;
+        close_ws(&mut tunnel.ws, 1000).await;
+        return;
+    }
+    let tag = b64u_encode(rand::random::<[u8; 16]>());
+    shared.devices.lock().unwrap().push(DeviceRecord {
+        tag: tag.clone(),
+        token_hash,
+        noise_pk: device_pk,
+    });
+    sync_devices(&shared).await;
+    let relays = shared.advertised.lock().unwrap().clone();
+    tunnel
+        .send(Frame::ctrl(&Ctrl::PairOk { tag, relays }).unwrap())
+        .await;
+    if shared.drop_before_ready.load(Ordering::SeqCst) {
+        close_ws(&mut tunnel.ws, 1001).await;
+        return;
+    }
+    tunnel.send(Frame::ctrl(&ready()).unwrap()).await;
+    tunnel.serve().await;
 }
 
 fn ready() -> Ctrl {

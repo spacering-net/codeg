@@ -1,7 +1,8 @@
 //! Pairing and resuming (§9.3, §9.4): race the Host's relays, run the Noise
 //! handshake on each accepted connection, keep the first one that
 //! completes and wait for the Host's `ready`. The port of the Shell's
-//! `client.ts`.
+//! `client.ts`, plus the account pairing only the app does (§8.5: a
+//! SpaceRing pairing ticket instead of a pairing link).
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -11,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use codeg_relay_proto::{
     b64u_decode_array, b64u_encode, close, generate_x25519_private_key, host_id_from_pk,
     is_valid_host_id, normalize_origin, prologue, sas_code, token_hash, verify_noise_binding, Ctrl,
-    DeviceHello, Msg1Pair, Msg1Resume, Msg2, NoiseInitiator, NoiseTransport, PairingError,
-    PairingLink, PROTOCOL_VERSION,
+    DeviceHello, Msg1Account, Msg1Pair, Msg1Resume, Msg2, NoiseInitiator, NoiseTransport,
+    PairingError, PairingLink, PROTOCOL_VERSION,
 };
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
@@ -22,7 +23,9 @@ use crate::catalog;
 use crate::connect::{abandon, connect_relay, next_binary, send_binary, Attempt, Kind, Socket};
 use crate::error::{CloseReason, Error};
 use crate::tunnel::{self, Mode, Tunnel};
-use crate::types::{Credentials, HostInfo, PairOptions, RelayRoute, ResumeOptions, Timings};
+use crate::types::{
+    AccountTarget, Credentials, HostInfo, PairOptions, RelayRoute, ResumeOptions, Timings,
+};
 
 // ─── Racing the relays ──────────────────────────────────────────────────
 
@@ -139,7 +142,17 @@ async fn handshake_on_relay(
     p: &HandshakeParams,
 ) -> Result<Handshaken, Attempt> {
     let (mut socket, conn_id) =
-        connect_relay(relay, &p.host_id, &p.hello, p.timings.accept_timeout).await?;
+        match connect_relay(relay, &p.host_id, &p.hello, p.timings.accept_timeout).await {
+            Ok(connected) => connected,
+            // A relay that predates account pairings cannot read the hello
+            // and closes as on any protocol error (§5), before `accepted`.
+            Err(Attempt::Closed(close::PROTOCOL))
+                if matches!(p.hello, DeviceHello::Account { .. }) =>
+            {
+                return Err(Attempt::RelayOutdated)
+            }
+            Err(error) => return Err(error),
+        };
     accepted.signal();
     let prologue = prologue(&p.host_id, &conn_id);
     let initiator = match p.psk {
@@ -247,10 +260,12 @@ fn unix_now() -> i64 {
 
 // ─── Pairing ────────────────────────────────────────────────────────────
 
-/// A pairing whose handshake is done: show [`Pairing::sas`] and wait for
-/// the Host user's decision. Dropping it closes the connection.
+/// A pairing whose handshake is done: show [`Pairing::sas`] (link pairing)
+/// and wait for the Host user's decision. Dropping it closes the connection.
 pub struct Pairing {
-    /// The six-digit code both sides show.
+    /// The six-digit code both sides show. An account pairing has one too,
+    /// but the Host shows none (the ticket vouches for the account), so the
+    /// app does not either.
     pub sas: String,
     pub host_name: String,
     pub host_id: String,
@@ -430,6 +445,42 @@ pub async fn begin_pairing(link: &str, opts: PairOptions) -> Result<Pairing, Err
         });
     };
 
+    await_pending(
+        won,
+        PairingSetup {
+            host_id: link.host_id.clone(),
+            host_name: link.name.clone(),
+            host_noise_pk,
+            device_key,
+            token,
+            relays,
+            shell_origin,
+        },
+        opts,
+    )
+    .await
+}
+
+/// What a pairing whose handshake won needs to become a [`Pairing`].
+struct PairingSetup {
+    host_id: String,
+    /// The name to show until the Host names itself.
+    host_name: String,
+    host_noise_pk: [u8; 32],
+    device_key: [u8; 32],
+    token: [u8; 32],
+    /// The relays raced, kept when `pair.ok` lists none.
+    relays: Vec<RelayRoute>,
+    shell_origin: Option<String>,
+}
+
+/// Starts the tunnel on the handshake that won and waits for the Host's
+/// `pair.pending` (§9.3 step 5): from then on its user decides.
+async fn await_pending(
+    won: Handshaken,
+    setup_info: PairingSetup,
+    opts: PairOptions,
+) -> Result<Pairing, Error> {
     let sas = sas_code(&won.handshake_hash);
     let info = host_info(&won.msg2);
     let (tunnel, mut setup) = tunnel::spawn(
@@ -437,7 +488,7 @@ pub async fn begin_pairing(link: &str, opts: PairOptions) -> Result<Pairing, Err
         won.transport,
         Mode::Pair,
         info.clone(),
-        relays.clone(),
+        setup_info.relays.clone(),
         opts.visible,
         opts.timings.clone(),
     );
@@ -453,23 +504,142 @@ pub async fn begin_pairing(link: &str, opts: PairOptions) -> Result<Pairing, Err
         Err(reason) => return Err(setup_error(reason)),
     }
     let host_name = if info.host_name.is_empty() {
-        link.name.clone()
+        setup_info.host_name
     } else {
         info.host_name
     };
     Ok(Pairing {
         sas,
         host_name,
-        host_id: link.host_id.clone(),
+        host_id: setup_info.host_id,
         tunnel,
         setup,
-        host_noise_pk,
-        device_key,
-        token,
-        link_relays: relays,
-        shell_origin,
+        host_noise_pk: setup_info.host_noise_pk,
+        device_key: setup_info.device_key,
+        token: setup_info.token,
+        link_relays: setup_info.relays,
+        shell_origin: setup_info.shell_origin,
         timings: opts.timings,
     })
+}
+
+// ─── Account pairing ────────────────────────────────────────────────────
+
+const ACCOUNT_ERROR_ORDER: [Kind; 10] = [
+    // The relay the Host is on, or the Host itself, said what is wrong:
+    // that goes before every other relay's "not here".
+    Kind::HostIdentity,
+    Kind::HostOutdated,
+    Kind::Credential,
+    Kind::OverLimit,
+    Kind::UnknownDevice,
+    Kind::RateLimited,
+    // An old relay cannot tell whether it has the Host: with every other
+    // relay saying "not here", the Host is most likely on it.
+    Kind::RelayOutdated,
+    Kind::HostOffline,
+    Kind::Protocol,
+    Kind::Unreachable,
+];
+
+fn pick_account_error(errors: &[Attempt]) -> Error {
+    for kind in ACCOUNT_ERROR_ORDER {
+        let Some(hit) = errors.iter().find(|e| e.kind() == kind) else {
+            continue;
+        };
+        return match kind {
+            Kind::HostIdentity => Error::HostIdentity,
+            Kind::HostOutdated => Error::HostOutdated,
+            Kind::Credential => Error::TicketRefused,
+            // 4403 here is a limit of the Host's plan, not a removed device.
+            Kind::OverLimit | Kind::UnknownDevice => Error::OverLimit,
+            Kind::RateLimited => Error::RateLimited,
+            Kind::RelayOutdated => Error::RelayOutdated,
+            Kind::HostOffline => Error::HostOffline,
+            Kind::Protocol => Error::Protocol(hit.describe()),
+            _ => Error::Unreachable(hit.describe()),
+        };
+    }
+    match errors.first() {
+        Some(first) => Error::Unreachable(first.describe()),
+        None => Error::Unreachable("no relay".into()),
+    }
+}
+
+/// Pairs with a computer of the person's SpaceRing account (§5, §8.5,
+/// §9.2): dials `target.relays` in order with the `account` hello and the
+/// ticket, runs `Noise_IK` against the computer's listed Noise key with the
+/// ticket in msg1, checks msg2's identity like a link pairing, and returns
+/// once the Host sent `pair.pending`. The rest is a link pairing's
+/// ([`Pairing::wait_approval`]).
+///
+/// No round is repeated: the ticket is good once (the Host spends it before
+/// msg2), so trying again means a new ticket, which is the caller's to ask
+/// for. [`Error::TicketRefused`] says exactly that.
+pub async fn begin_account_pairing(
+    target: AccountTarget,
+    opts: PairOptions,
+) -> Result<Pairing, Error> {
+    if !is_valid_host_id(&target.host_id) {
+        return Err(Error::InvalidRequest("not a computer's hostId".into()));
+    }
+    if target.relays.is_empty() {
+        return Err(Error::Unreachable("no relay to dial".into()));
+    }
+    let device_key = target.device_key.private_bytes();
+    // One token per pairing; the Host stores only its hash.
+    let token: [u8; 32] = rand::random();
+    let msg1 = serde_json::to_vec(&Msg1Account {
+        proto: vec![PROTOCOL_VERSION],
+        name: opts.device_name.clone(),
+        ua: opts.user_agent.clone(),
+        token_hash: token_hash(&token),
+        ticket: target.ticket.clone(),
+    })
+    .map_err(|e| Error::Protocol(e.to_string()))?;
+    let params = HandshakeParams {
+        host_id: target.host_id.clone(),
+        hello: DeviceHello::Account {
+            v: PROTOCOL_VERSION,
+            ticket: target.ticket.clone(),
+        },
+        psk: None,
+        device_key,
+        host_noise_pk: target.host_noise_pk,
+        msg1,
+        timings: opts.timings.clone(),
+    };
+    let outcome = race(&target.relays, params.timings.stagger, |relay, accepted| {
+        let params = &params;
+        async move { handshake_on_relay(&relay, &accepted, params).await }
+    })
+    .await;
+    let won = match outcome {
+        Ok(won) => won,
+        Err(errors) => {
+            let error = pick_account_error(&errors);
+            tracing::debug!(
+                target: "codeg_lib::relay_client::client",
+                code = error.code(),
+                "account pairing found no relay"
+            );
+            return Err(error);
+        }
+    };
+    await_pending(
+        won,
+        PairingSetup {
+            host_id: target.host_id,
+            host_name: target.host_name,
+            host_noise_pk: target.host_noise_pk,
+            device_key,
+            token,
+            relays: target.relays,
+            shell_origin: target.shell_origin,
+        },
+        opts,
+    )
+    .await
 }
 
 /// A tunnel that ended before `ready`.
@@ -837,6 +1007,33 @@ mod tests {
             pick_resume_error(&[Attempt::HttpStatus(429)]).code(),
             "rate_limited"
         );
+    }
+
+    #[test]
+    fn account_errors_pick_what_the_hosts_relay_said() {
+        let offline = pick_account_error(&[
+            Attempt::Closed(close::HOST_OFFLINE),
+            Attempt::Closed(close::HOST_OFFLINE),
+        ]);
+        assert_eq!(offline.code(), "host_offline");
+        let outdated = pick_account_error(&[
+            Attempt::Closed(close::HOST_OFFLINE),
+            Attempt::Closed(close::HOST_OUTDATED),
+        ]);
+        assert_eq!(outdated.code(), "host_outdated");
+        let refused = pick_account_error(&[
+            Attempt::Network("x".into()),
+            Attempt::Closed(close::BAD_CREDENTIAL),
+        ]);
+        assert_eq!(refused.code(), "ticket_refused");
+        let old_relay =
+            pick_account_error(&[Attempt::RelayOutdated, Attempt::Closed(close::HOST_OFFLINE)]);
+        assert_eq!(old_relay.code(), "relay_outdated");
+        assert_eq!(
+            pick_account_error(&[Attempt::Closed(close::REFUSED)]).code(),
+            "over_limit"
+        );
+        assert_eq!(pick_account_error(&[]).code(), "unreachable");
     }
 
     #[test]

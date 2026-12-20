@@ -25,6 +25,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 codeg-mobile-core = { path = "../../crates/codeg-mobile-core" }
 codeg-relay-client = { workspace = true }
+codeg-relay-proto = { workspace = true }
 futures-util = { workspace = true }
 log = { version = "0.4" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

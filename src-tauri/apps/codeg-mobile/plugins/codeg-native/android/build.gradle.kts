@@ -24,5 +24,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
     implementation("androidx.appcompat:appcompat:1.6.0")
+    // Custom Tabs for signing in to SpaceRing (`authenticate`).
+    implementation("androidx.browser:browser:1.8.0")
     implementation(project(":tauri-android"))
 }

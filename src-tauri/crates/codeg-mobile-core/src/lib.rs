@@ -18,6 +18,8 @@
 //! - [`routes`]: asking a computer for the route the phone lacks, so one
 //!   scan gives both.
 //! - [`pair_link`]: what a scanned QR code (or a pasted link) asks for.
+//! - [`srn`]: the person's SpaceRing account, whose computers are added
+//!   without a code.
 //! - [`legacy`]: bringing over the computers the previous native apps kept.
 //! - [`proxy`]: the loopback proxy.
 //! - [`device`]: how the phone names itself to a computer.
@@ -32,6 +34,7 @@ pub mod proxy;
 pub mod relay;
 pub mod routes;
 pub mod secrets;
+pub mod srn;
 
 /// The version of the contract between the app and a computer's `/mobile`
 /// page: what `/__codeg_native/v1/*` offers and what the page may expect of

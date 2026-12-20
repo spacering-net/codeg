@@ -16,6 +16,8 @@ use codeg_mobile_core::relay::RelayConnection;
 #[cfg(not(mobile))]
 use codeg_mobile_core::secrets::FileSecretStore;
 use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_key, SecretStore};
+use codeg_mobile_core::srn::account::SrnAccount;
+use codeg_mobile_core::srn::SrnConfig;
 use codeg_relay_client::{Credentials, DeviceKey, PairOptions, Pairing};
 use tauri::{AppHandle, Manager};
 
@@ -72,6 +74,8 @@ struct Inner {
     active: Mutex<Option<String>>,
     /// The launcher's operation at a time, and its scanned code.
     ops: Operations<PendingScan>,
+    /// The SpaceRing account computers are added from (`crate::srn`).
+    srn: SrnAccount,
 }
 
 /// Navigates the WebView to `url` (the launcher, or a computer's enter
@@ -140,6 +144,12 @@ impl MobileState {
         let facts = crate::device::facts();
         let device_name = codeg_mobile_core::device::device_label(&facts);
         let user_agent = codeg_mobile_core::device::user_agent(&facts, env!("CARGO_PKG_VERSION"));
+        let srn = SrnAccount::new(
+            SrnConfig::from_env(),
+            &user_agent,
+            dir.join("srn.json"),
+            secrets.clone(),
+        );
         Ok(Self {
             inner: Arc::new(Inner {
                 app: app.clone(),
@@ -156,6 +166,7 @@ impl MobileState {
                 relays: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 ops: Operations::default(),
+                srn,
             }),
         })
     }
@@ -175,6 +186,11 @@ impl MobileState {
     /// [`Self::api`] for trying the LAN first ([`codeg_mobile_core::direct::QUICK_CONNECT`]).
     pub fn quick(&self) -> &reqwest::Client {
         &self.inner.quick
+    }
+
+    /// The SpaceRing account.
+    pub fn srn(&self) -> &SrnAccount {
+        &self.inner.srn
     }
 
     pub fn secrets(&self) -> &dyn SecretStore {

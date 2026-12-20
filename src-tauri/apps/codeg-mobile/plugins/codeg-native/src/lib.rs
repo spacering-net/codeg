@@ -9,7 +9,13 @@
 //! - Android's back key: back in the computer's page while it can go back,
 //!   then to the launcher; on the launcher, the app goes to the background
 //!   rather than closing. The launcher takes the key itself while it has
-//!   something to go back from (its `back` listener, `addPluginListener`).
+//!   something to go back from (its `back` listener, `addPluginListener`);
+//! - signing in to SpaceRing in the system browser, the answer coming back
+//!   to `https://codeg.app/srn/callback` ([`CodegNative::authenticate`]):
+//!   iOS's `ASWebAuthenticationSession` (sharing Safari's cookies), Android's
+//!   Custom Tabs with a verified App Link; and Android's "Open by default"
+//!   settings for when codeg.app links do not open the app
+//!   ([`CodegNative::open_link_settings`]).
 
 #![cfg(mobile)]
 
@@ -44,6 +50,27 @@ struct Done {
 #[derive(Serialize)]
 struct ThemeArgs {
     dark: bool,
+}
+
+#[derive(Serialize)]
+struct UrlArgs<'a> {
+    url: &'a str,
+}
+
+/// How a sign-in in the system browser ended.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AuthResult {
+    /// The browser came back to the callback address: the whole URL, which
+    /// the caller checks.
+    Callback { url: String },
+    /// The person closed the browser, or came back to the app without an
+    /// answer.
+    Cancelled,
+    /// Android does not open `codeg.app` links in this app (neither
+    /// verified nor chosen in its settings): the answer could never come
+    /// back, so the browser was not opened.
+    LinksNotVerified,
 }
 
 /// What the system's bars and cutouts cover, in CSS pixels.
@@ -112,6 +139,24 @@ impl<R: Runtime> CodegNative<R> {
 
     pub async fn insets(&self) -> Result<Insets, PluginInvokeError> {
         self.0.run_mobile_plugin_async("insets", ()).await
+    }
+
+    /// Opens `url` (SpaceRing's authorization page) in the system browser
+    /// and waits for it to come back to `https://codeg.app/srn/callback`.
+    pub async fn authenticate(&self, url: &str) -> Result<AuthResult, PluginInvokeError> {
+        self.0
+            .run_mobile_plugin_async("authenticate", UrlArgs { url })
+            .await
+    }
+
+    /// Android: the app's "Open by default" settings, where the person lets
+    /// it open `codeg.app` links. Nothing on iOS.
+    pub async fn open_link_settings(&self) -> Result<(), PluginInvokeError> {
+        let _: serde::de::IgnoredAny = self
+            .0
+            .run_mobile_plugin_async("openLinkSettings", ())
+            .await?;
+        Ok(())
     }
 }
 

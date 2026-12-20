@@ -31,6 +31,9 @@ pub(crate) enum Attempt {
     HostIdentity,
     /// The Host's own `auth.fail` (resume).
     AuthFail(String),
+    /// The relay closed on an `account` hello as on a protocol error, before
+    /// `accepted`: it predates account pairings.
+    RelayOutdated,
 }
 
 /// What an [`Attempt`] means for the Device.
@@ -45,6 +48,9 @@ pub(crate) enum Kind {
     Protocol,
     HostIdentity,
     FromHost,
+    /// The Host cannot take an account pairing (4426).
+    HostOutdated,
+    RelayOutdated,
     Unreachable,
 }
 
@@ -57,6 +63,7 @@ impl Attempt {
                 close::REFUSED => Kind::UnknownDevice,
                 close::PAIR_SUPERSEDED => Kind::Superseded,
                 close::OVER_LIMIT => Kind::OverLimit,
+                close::HOST_OUTDATED => Kind::HostOutdated,
                 close::RATE_LIMITED => Kind::RateLimited,
                 close::PROTOCOL => Kind::Protocol,
                 // Draining (4503), timeouts, anything else: another relay
@@ -68,6 +75,7 @@ impl Attempt {
             Attempt::Protocol(_) => Kind::Protocol,
             Attempt::HostIdentity => Kind::HostIdentity,
             Attempt::AuthFail(_) => Kind::FromHost,
+            Attempt::RelayOutdated => Kind::RelayOutdated,
         }
     }
 
@@ -80,6 +88,7 @@ impl Attempt {
             Attempt::Protocol(message) => format!("protocol error: {message}"),
             Attempt::HostIdentity => "wrong host identity".to_string(),
             Attempt::AuthFail(reason) => format!("the host answered auth.fail ({reason})"),
+            Attempt::RelayOutdated => "the relay does not know account pairings".to_string(),
         }
     }
 }
@@ -268,6 +277,11 @@ mod tests {
             Kind::Superseded
         );
         assert_eq!(Attempt::Closed(close::DRAINING).kind(), Kind::Unreachable);
+        assert_eq!(
+            Attempt::Closed(close::HOST_OUTDATED).kind(),
+            Kind::HostOutdated
+        );
+        assert_eq!(Attempt::RelayOutdated.kind(), Kind::RelayOutdated);
         assert_eq!(Attempt::HttpStatus(503).kind(), Kind::RateLimited);
         assert_eq!(Attempt::HttpStatus(502).kind(), Kind::Unreachable);
     }

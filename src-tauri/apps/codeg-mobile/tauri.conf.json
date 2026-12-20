@@ -28,7 +28,7 @@
       "icons/icon.ico"
     ],
     "iOS": {
-      "minimumSystemVersion": "17.0"
+      "minimumSystemVersion": "17.4"
     },
     "android": {
       "minSdkVersion": 30

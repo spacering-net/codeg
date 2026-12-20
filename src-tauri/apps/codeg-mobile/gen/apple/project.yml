@@ -2,7 +2,7 @@ name: codeg-mobile
 options:
   bundleIdPrefix: app.codeg.ios
   deploymentTarget:
-    iOS: 17.0
+    iOS: 17.4
 fileGroups: [../../src]
 configs:
   debug: debug

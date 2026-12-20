@@ -991,3 +991,161 @@ mod tests {
         assert_eq!(parent_of("a.b.c"), Some("b.c"));
     }
 }
+
+// ─── The Host's node order ─────────────────────────────────────────────
+
+/// 2^64, exactly representable as an f64.
+const HRW_TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
+
+/// The order a Host tries the nodes of one region in (§13.2): weighted
+/// rendezvous hashing over its hostId, highest score first. A Device that
+/// learns the Host's region elsewhere (a SpaceRing account's computer list)
+/// dials the nodes in this order, so its first attempt goes to the node the
+/// Host most likely sits on.
+///
+/// ```text
+/// x     = u64be(SHA-256("codeg-relay/hrw\n" + hostId + "\n" + nodeId)[0..8])
+/// u     = (x + 0.5) / 2^64
+/// score = weight / -ln(u)
+/// ```
+///
+/// With equal weights `x` is compared directly (integers: the same order on
+/// every platform, whatever its `ln`); equal scores go to the smaller node
+/// id. This must stay identical to the Host's own ranking
+/// (`src/relay/runtime/srn_nodes.rs`, `node_order`): the tests below pin
+/// the vectors both are checked against.
+pub fn hrw_node_order<'a>(host_id: &str, nodes: &'a [RegionNode]) -> Vec<&'a RegionNode> {
+    let equal_weights = nodes
+        .windows(2)
+        .all(|pair| pair[0].weight == pair[1].weight);
+    let mut ranked: Vec<(&'a RegionNode, u64, f64)> = nodes
+        .iter()
+        .map(|node| {
+            let x = hrw_x(host_id, &node.id);
+            let score = if equal_weights {
+                0.0
+            } else {
+                hrw_score(x, node.weight)
+            };
+            (node, x, score)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        let by_rank = if equal_weights {
+            b.1.cmp(&a.1)
+        } else {
+            b.2.total_cmp(&a.2)
+        };
+        by_rank.then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    ranked.into_iter().map(|(node, _, _)| node).collect()
+}
+
+/// The rendezvous hash of one (host, node) pair.
+fn hrw_x(host_id: &str, node_id: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(crate::consts::HRW_CONTEXT.as_bytes());
+    hasher.update(host_id.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(node_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(first)
+}
+
+/// `weight / -ln(u)`; `-ln(u)` is an Exp(1) draw, so a node wins with a
+/// probability proportional to its weight.
+fn hrw_score(x: u64, weight: u32) -> f64 {
+    let u = (x as f64 + 0.5) / HRW_TWO_POW_64;
+    // For x close to 2^64 the sum rounds up to 2^64 and `u` becomes exactly
+    // 1: clamped so the score stays finite and positive.
+    let d = (-u.ln()).max(f64::MIN_POSITIVE);
+    f64::from(weight) / d
+}
+
+#[cfg(test)]
+mod hrw_tests {
+    use super::*;
+
+    fn node(id: &str, weight: u32) -> RegionNode {
+        RegionNode {
+            id: id.to_string(),
+            url: format!("https://{id}.relay.codeg.app"),
+            weight,
+        }
+    }
+
+    fn ids(order: &[&RegionNode]) -> Vec<String> {
+        order.iter().map(|node| node.id.clone()).collect()
+    }
+
+    // The same vectors the Host's `srn_nodes.rs` pins
+    // (`hash_is_sha256_prefix_big_endian`, `fixed_vectors`): both sides
+    // must order a region alike.
+
+    #[test]
+    fn hash_is_sha256_prefix_big_endian() {
+        // SHA-256("codeg-relay/hrw\nhost-a\nn1") starts with 654af8f00170c0dc.
+        assert_eq!(hrw_x("host-a", "n1"), 0x654a_f8f0_0170_c0dc);
+        assert_eq!(hrw_x("host-a", "n2"), 0x7217_d7a8_1a52_20de);
+        assert_eq!(hrw_x("host-a", "n3"), 0xc748_ae22_3a1d_6d57);
+    }
+
+    #[test]
+    fn fixed_vectors_match_the_host() {
+        // Equal weights: highest x first.
+        let equal = vec![node("n1", 1), node("n2", 1), node("n3", 1)];
+        assert_eq!(ids(&hrw_node_order("host-a", &equal)), ["n3", "n2", "n1"]);
+
+        // u ≈ 0.396 / 0.446 / 0.778 → -ln(u) ≈ 0.927 / 0.808 / 0.251.
+        let heavy_n1 = vec![node("n1", 10), node("n2", 1), node("n3", 1)];
+        assert_eq!(
+            ids(&hrw_node_order("host-a", &heavy_n1)),
+            ["n1", "n3", "n2"]
+        );
+        let heavy_n2 = vec![node("n1", 1), node("n2", 4), node("n3", 1)];
+        assert_eq!(
+            ids(&hrw_node_order("host-a", &heavy_n2)),
+            ["n2", "n3", "n1"]
+        );
+    }
+
+    #[test]
+    fn the_order_ignores_the_input_order() {
+        let list: Vec<RegionNode> = (0..8u32)
+            .map(|i| node(&format!("n{i}"), 1 + i % 3))
+            .collect();
+        let mut reversed = list.clone();
+        reversed.reverse();
+        for host in ["host-a", "host-b", "abcdefghijklmnopqrstuvwxyz"] {
+            assert_eq!(
+                ids(&hrw_node_order(host, &list)),
+                ids(&hrw_node_order(host, &reversed))
+            );
+        }
+    }
+
+    #[test]
+    fn equal_weights_of_any_size_order_by_x() {
+        for weight in [1, 7, 100] {
+            let list = vec![node("n1", weight), node("n2", weight), node("n3", weight)];
+            assert_eq!(ids(&hrw_node_order("host-a", &list)), ["n3", "n2", "n1"]);
+        }
+    }
+
+    #[test]
+    fn the_score_stays_finite_at_the_top_of_the_range() {
+        let top = hrw_score(u64::MAX, 1);
+        assert!(top.is_finite() && top > 0.0);
+        assert!(hrw_score(0, 1) < hrw_score(u64::MAX / 2, 1));
+    }
+
+    #[test]
+    fn empty_and_single_node_orders() {
+        assert!(hrw_node_order("host-a", &[]).is_empty());
+        let one = vec![node("only", 5)];
+        assert_eq!(ids(&hrw_node_order("host-a", &one)), ["only"]);
+    }
+}
