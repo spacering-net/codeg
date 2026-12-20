@@ -93,6 +93,8 @@
   "error.someComputer": "這台電腦",
   "error.localNetwork.title": "Codeg 無法存取區域網路",
   "error.localNetwork.body": "請在「設定 › Codeg › 區域網路」中允許，然後再試一次。如果剛才 iOS 詢問時你已允許，直接再試一次即可。",
+  "error.noToken.title": "舊版 App 沒有儲存 {name} 的存取權杖",
+  "error.noToken.body": "請用位址和存取權杖重新新增這台電腦。",
   "webview.title": "請更新 Android System WebView",
   "webview.body": "電腦上的 Codeg 需要 Android System WebView {required} 或更新版本，這支手機是 {version}。請在 Google Play 上更新後重新開啟 Codeg。",
   "webview.update": "前往 Google Play 更新",

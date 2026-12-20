@@ -114,6 +114,7 @@ pub fn run() {
             commands::host_rename,
             legacy::legacy_pending,
             legacy::legacy_import,
+            legacy::legacy_allow_plaintext,
             legacy::legacy_forget,
         ])
         .setup(|app| {

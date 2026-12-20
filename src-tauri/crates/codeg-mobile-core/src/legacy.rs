@@ -15,20 +15,29 @@
 //!
 //! The platform reads them ([`LegacyApp`], the app's native plugin); this
 //! module parses them and keeps the import's state ([`PendingImports`]).
-//! Taking over happens once: every server with a token is moved into this
-//! app's own stores (the token into the [`SecretStore`] under
+//! Taking over happens once: every server listed there is moved into this
+//! app's own stores (its token into the [`SecretStore`] under
 //! [`pending_token_key`], the rest into `legacy-import.json`), then the
-//! previous app's data is erased. Each pending server is then paired like a
-//! computer added by address and token (the app does that, as it keeps
-//! computers); one that cannot be reached yet stays pending and is tried
-//! again later, so a computer that is off on the day of the update is not
-//! lost.
+//! previous app's data is erased. Nothing is erased while it cannot be read
+//! whole: a damaged list is left in place and read again the next time. A
+//! server that can never be added (no token kept, not an address) stays
+//! listed with the reason until the user forgets it.
+//!
+//! Each pending server is then paired like a computer added by address and
+//! token ([`ImportQueue::import`]; the app keeps the computer); one that
+//! cannot be reached yet stays pending and is tried again later, so a
+//! computer that is off on the day of the update is not lost. A plain
+//! `http://` one is not contacted before the user agreed to it in the
+//! launcher ([`PendingImports::allow_plaintext`]), as for every computer
+//! added by an `http://` address.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use crate::direct::{base_string, normalize_base_url, DirectError};
+use crate::direct::{base_string, normalize_base_url, DirectError, Paired};
 use crate::secrets::{write_private_atomically, SecretError, SecretStore};
 
 /// How the previous app stored its server list.
@@ -286,7 +295,31 @@ pub struct PendingServer {
     /// Shown until the user forgets it.
     #[serde(default)]
     pub failed: Option<String>,
+    /// The user agreed to reach it over plain `http://`. Until then it is
+    /// not contacted.
+    #[serde(default)]
+    pub plaintext_allowed: bool,
+    /// What the last try ran into (an error code) when trying again may
+    /// help, e.g. `local_network`: the user can do something about it.
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
+
+impl PendingServer {
+    /// Its address is plain `http://` (given without a scheme included).
+    pub fn is_plaintext(&self) -> bool {
+        normalize_base_url(&self.address).is_ok_and(|base| base.scheme() == "http")
+    }
+
+    /// It waits for the user to agree to plain `http://`.
+    pub fn needs_consent(&self) -> bool {
+        self.is_plaintext() && !self.plaintext_allowed
+    }
+}
+
+/// The error code of a server the previous app kept no (readable) token
+/// for: it has to be added again by hand.
+pub const NO_TOKEN: &str = "no_token";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -301,25 +334,49 @@ struct ImportFile {
     pending: Vec<PendingServer>,
 }
 
-/// What trying to add a pending server came to.
+/// What trying to add one pending server came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AfterFailure {
-    /// It may work later (the computer was off, or on another network).
-    Retry,
-    /// It will not: keep it listed with the reason until the user forgets it.
-    GiveUp,
+pub enum Attempt {
+    Added,
+    /// The computer is in the list already (added again by hand).
+    Listed,
+    /// It may work later (the computer was off, or on another network): the
+    /// error code.
+    Retry(&'static str),
+    /// It will not: kept listed with the code until the user forgets it.
+    GiveUp(&'static str),
 }
 
-/// Whether a failure to pair with a pending server is worth trying again.
-pub fn after_failure(err: &DirectError) -> AfterFailure {
-    match err {
-        // The token was changed on the computer (or it was never right), or
-        // the address is not one: the user has to add it again.
-        DirectError::Unauthorized | DirectError::InvalidUrl(_) => AfterFailure::GiveUp,
-        // Off, elsewhere, too old (until updated), full (until a device is
-        // removed), a proxy in front misbehaving: all may change.
-        _ => AfterFailure::Retry,
+impl Attempt {
+    /// Pairing failed with `err`: whether that is worth trying again.
+    pub fn after(err: &DirectError) -> Self {
+        match err {
+            // The token was changed on the computer (or it was never right),
+            // or the address is not one: the user has to add it again.
+            DirectError::Unauthorized | DirectError::InvalidUrl(_) => Self::GiveUp(err.code()),
+            // Off, elsewhere, too old (until updated), full (until a device
+            // is removed), a proxy in front misbehaving: all may change.
+            _ => Self::Retry(err.code()),
+        }
     }
+}
+
+/// Pairs with a pending server (its token exchanged for a device token of
+/// this phone): plain `http://` only once the user agreed to it.
+pub async fn pair_pending(
+    client: &reqwest::Client,
+    server: &PendingServer,
+    token: &str,
+    device_name: &str,
+) -> Result<Paired, DirectError> {
+    crate::direct::pair(
+        client,
+        &server.address,
+        token,
+        device_name,
+        server.plaintext_allowed,
+    )
+    .await
 }
 
 /// The previous app's servers on their way into this app
@@ -360,12 +417,13 @@ impl PendingImports {
         &self.data.pending
     }
 
-    /// Those worth trying (not given up on).
+    /// Those worth trying: not given up on, and not waiting for the user to
+    /// agree to plain `http://`.
     pub fn to_try(&self) -> Vec<PendingServer> {
         self.data
             .pending
             .iter()
-            .filter(|p| p.failed.is_none())
+            .filter(|p| p.failed.is_none() && !p.needs_consent())
             .cloned()
             .collect()
     }
@@ -376,8 +434,13 @@ impl PendingImports {
     }
 
     /// Moves the previous app's servers here (once) and erases its data.
-    /// A server without a token, or with an address that is not one, is
-    /// left out: it could never be added. Returns how many were taken.
+    /// Returns how many were taken.
+    ///
+    /// When the list cannot be read or parsed (or a token cannot be read),
+    /// fails and leaves the previous app's data as it is: it is read again
+    /// the next time. A server that could never be added (no token kept, an
+    /// address that is not one) is kept anyway, given up on with the reason,
+    /// so the user sees what did not come over.
     ///
     /// Safe to run again after a failure or a crash: nothing is erased
     /// before everything was kept here, and keeping is idempotent.
@@ -390,50 +453,53 @@ impl PendingImports {
         if !self.data.taken_over {
             let servers = match old.server_list()? {
                 None => Vec::new(),
-                Some((format, bytes)) => match parse_server_list(format, &bytes) {
-                    Ok(servers) => servers,
-                    Err(err) => {
-                        // Nothing else will ever read it: the previous app
-                        // is gone.
-                        tracing::error!(
-                            target: "codeg_mobile::legacy",
-                            "the previous app's servers are lost: {err}"
-                        );
-                        Vec::new()
-                    }
-                },
+                Some((format, bytes)) => parse_server_list(format, &bytes)?,
             };
             let mut pending: Vec<PendingServer> = Vec::new();
+            // The computers taken with a token: one listed twice would be
+            // paired twice.
             let mut bases = Vec::new();
             for server in servers {
-                let Ok(base) = normalize_base_url(&server.address) else {
-                    tracing::warn!(
-                        target: "codeg_mobile::legacy",
-                        "not importing {:?}: not an address",
-                        server.address
-                    );
-                    continue;
-                };
-                // The same computer listed twice would be paired twice.
-                let base = base_string(&base);
-                if bases.contains(&base) {
+                if self.data.pending.iter().any(|p| p.id == server.id) {
                     continue;
                 }
-                let Some(token) = old.token(&server.id)?.filter(|t| !t.trim().is_empty()) else {
-                    tracing::warn!(
-                        target: "codeg_mobile::legacy",
-                        "not importing {}: the previous app kept no token for it",
-                        server.address
-                    );
+                let base = normalize_base_url(&server.address)
+                    .ok()
+                    .map(|base| base_string(&base));
+                if base.as_ref().is_some_and(|base| bases.contains(base)) {
                     continue;
+                }
+                let token = old.token(&server.id)?.filter(|t| !t.trim().is_empty());
+                let failed = match (base, token) {
+                    (None, _) => {
+                        tracing::warn!(
+                            target: "codeg_mobile::legacy",
+                            "{:?} from the previous app is not an address",
+                            server.address
+                        );
+                        Some("invalid_url")
+                    }
+                    (Some(_), None) => {
+                        tracing::warn!(
+                            target: "codeg_mobile::legacy",
+                            "the previous app kept no token for {}",
+                            server.address
+                        );
+                        Some(NO_TOKEN)
+                    }
+                    (Some(base), Some(token)) => {
+                        secrets.set(&pending_token_key(&server.id), &token)?;
+                        bases.push(base);
+                        None
+                    }
                 };
-                secrets.set(&pending_token_key(&server.id), &token)?;
-                bases.push(base);
                 pending.push(PendingServer {
                     id: server.id,
                     name: server.name,
                     address: server.address,
-                    failed: None,
+                    failed: failed.map(str::to_string),
+                    plaintext_allowed: false,
+                    last_error: None,
                 });
             }
             taken = pending.len();
@@ -468,6 +534,108 @@ impl PendingImports {
             self.save()?;
         }
         Ok(())
+    }
+
+    /// Trying `id` ran into `code`; it is tried again later.
+    fn note(&mut self, id: &str, code: &str) -> Result<(), LegacyError> {
+        if let Some(server) = self.data.pending.iter_mut().find(|p| p.id == id) {
+            if server.last_error.as_deref() != Some(code) {
+                server.last_error = Some(code.to_string());
+                self.save()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The user agreed to reach `id` over plain `http://`.
+    pub fn allow_plaintext(&mut self, id: &str) -> Result<(), LegacyError> {
+        if let Some(server) = self.data.pending.iter_mut().find(|p| p.id == id) {
+            server.plaintext_allowed = true;
+            self.save()?;
+        }
+        Ok(())
+    }
+}
+
+/// The pending imports as the app shares them between the launcher's calls.
+pub struct ImportQueue {
+    imports: Mutex<PendingImports>,
+    /// Held while servers are being paired: one import at a time, and
+    /// forgetting a server waits for it, so a server the user forgot is not
+    /// added after all.
+    importing: tokio::sync::Mutex<()>,
+}
+
+impl ImportQueue {
+    pub fn new(imports: PendingImports) -> Self {
+        Self {
+            imports: Mutex::new(imports),
+            importing: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// The imports themselves (not to be held across an await).
+    pub fn imports(&self) -> MutexGuard<'_, PendingImports> {
+        self.imports.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tries every server worth trying at once, `attempt` adding one given
+    /// its token (pairing with [`pair_pending`], then keeping the computer).
+    /// Returns how many were added.
+    pub async fn import<F, Fut>(&self, secrets: &dyn SecretStore, attempt: F) -> usize
+    where
+        F: Fn(PendingServer, String) -> Fut,
+        Fut: Future<Output = Attempt>,
+    {
+        let _importing = self.importing.lock().await;
+        let to_try = self.imports().to_try();
+        let attempt = &attempt;
+        let tries = to_try.into_iter().map(|server| {
+            let token = secrets.get(&pending_token_key(&server.id));
+            async move {
+                let id = server.id.clone();
+                let outcome = match token {
+                    Ok(Some(token)) => attempt(server, token).await,
+                    Ok(None) => Attempt::GiveUp(NO_TOKEN),
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "codeg_mobile::legacy",
+                            "could not read the token to import {}: {err}",
+                            server.address
+                        );
+                        Attempt::Retry("storage")
+                    }
+                };
+                (id, outcome)
+            }
+        });
+        let outcomes = futures_util::future::join_all(tries).await;
+        let mut added = 0;
+        let mut imports = self.imports();
+        for (id, outcome) in outcomes {
+            let kept = match outcome {
+                Attempt::Added => {
+                    added += 1;
+                    imports.finish(&id, secrets)
+                }
+                Attempt::Listed => imports.finish(&id, secrets),
+                Attempt::Retry(code) => imports.note(&id, code),
+                Attempt::GiveUp(code) => imports.give_up(&id, code),
+            };
+            if let Err(err) = kept {
+                tracing::warn!(
+                    target: "codeg_mobile::legacy",
+                    "could not update the computers to import: {err}"
+                );
+            }
+        }
+        added
+    }
+
+    /// Drops `id` (the user does not want it), once no import is under way.
+    pub async fn forget(&self, id: &str, secrets: &dyn SecretStore) -> Result<(), LegacyError> {
+        let _importing = self.importing.lock().await;
+        self.imports().finish(id, secrets)
     }
 }
 
@@ -565,6 +733,8 @@ mod tests {
     struct OldApp {
         list: Option<Vec<u8>>,
         tokens: Vec<(&'static str, &'static str)>,
+        read_fails: bool,
+        token_fails: bool,
         erase_fails: bool,
         erased: RefCell<bool>,
     }
@@ -574,6 +744,8 @@ mod tests {
             Self {
                 list: Some(IOS_LIST.to_vec()),
                 tokens,
+                read_fails: false,
+                token_fails: false,
                 erase_fails: false,
                 erased: RefCell::new(false),
             }
@@ -582,6 +754,9 @@ mod tests {
 
     impl LegacyApp for OldApp {
         fn server_list(&self) -> Result<Option<(LegacyFormat, Vec<u8>)>, LegacyError> {
+            if self.read_fails {
+                return Err(LegacyError::Read("locked".into()));
+            }
             if *self.erased.borrow() {
                 return Ok(None);
             }
@@ -592,6 +767,9 @@ mod tests {
         }
 
         fn token(&self, id: &str) -> Result<Option<String>, LegacyError> {
+            if self.token_fails {
+                return Err(LegacyError::Read("interaction not allowed".into()));
+            }
             Ok(self
                 .tokens
                 .iter()
@@ -610,18 +788,30 @@ mod tests {
 
     const STUDIO: &str = "6F9619FF-8B86-D011-B42D-00C04FC964FF";
     const BURO: &str = "0E984725-C51C-4BF4-9960-E1C80E27ABA0";
+    const UNNAMED: &str = "A1B2C3D4-0000-4000-8000-000000000003";
+
+    fn failures(imports: &PendingImports) -> Vec<(&str, Option<&str>)> {
+        imports
+            .pending()
+            .iter()
+            .map(|p| (p.id.as_str(), p.failed.as_deref()))
+            .collect()
+    }
 
     #[test]
-    fn takes_over_the_servers_with_tokens_once_then_erases_the_old_data() {
+    fn takes_over_the_servers_once_then_erases_the_old_data() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = FileSecretStore::new(dir.path().join("secrets.json"));
         let old = OldApp::ios(vec![(STUDIO, "shared-1"), (BURO, "cdt_abc")]);
         let mut imports = PendingImports::load(dir.path().join("legacy-import.json"));
-        assert_eq!(imports.take_over(&old, &secrets).unwrap(), 2);
+        assert_eq!(imports.take_over(&old, &secrets).unwrap(), 3);
         assert!(*old.erased.borrow());
         assert!(imports.is_settled());
-        let ids: Vec<_> = imports.pending().iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, [STUDIO, BURO]);
+        // The one without a token is kept, given up on: the user sees it.
+        assert_eq!(
+            failures(&imports),
+            [(STUDIO, None), (BURO, None), (UNNAMED, Some(NO_TOKEN))]
+        );
         assert_eq!(
             secrets.get(&pending_token_key(STUDIO)).unwrap().as_deref(),
             Some("shared-1")
@@ -630,7 +820,7 @@ mod tests {
         let mut again = PendingImports::load(dir.path().join("legacy-import.json"));
         assert_eq!(again.pending(), imports.pending());
         assert_eq!(again.take_over(&old, &secrets).unwrap(), 0);
-        assert_eq!(again.pending().len(), 2);
+        assert_eq!(again.pending().len(), 3);
     }
 
     #[test]
@@ -645,9 +835,53 @@ mod tests {
         let mut old = OldApp::ios(vec![("A", "t"), ("B", "t"), ("C", "t")]);
         old.list = Some(list.to_vec());
         let mut imports = PendingImports::load(dir.path().join("legacy-import.json"));
-        assert_eq!(imports.take_over(&old, &secrets).unwrap(), 1);
-        assert_eq!(imports.pending()[0].id, "A");
+        assert_eq!(imports.take_over(&old, &secrets).unwrap(), 2);
+        assert_eq!(
+            failures(&imports),
+            [("A", None), ("C", Some("invalid_url"))]
+        );
         assert_eq!(secrets.get(&pending_token_key("B")).unwrap(), None);
+        assert_eq!(secrets.get(&pending_token_key("C")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_list_is_left_in_place_and_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = FileSecretStore::new(dir.path().join("secrets.json"));
+        let path = dir.path().join("legacy-import.json");
+        let mut old = OldApp::ios(vec![(STUDIO, "shared-1")]);
+        old.list = Some(IOS_LIST[..IOS_LIST.len() / 2].to_vec());
+        let mut imports = PendingImports::load(&path);
+        assert!(matches!(
+            imports.take_over(&old, &secrets),
+            Err(LegacyError::Format(_))
+        ));
+        assert!(!*old.erased.borrow());
+        assert!(!imports.is_settled());
+        assert!(imports.pending().is_empty());
+        // Next start, readable again (say, a write the old app had not
+        // finished): taken over then.
+        old.list = Some(IOS_LIST.to_vec());
+        let mut imports = PendingImports::load(&path);
+        assert_eq!(imports.take_over(&old, &secrets).unwrap(), 3);
+        assert!(*old.erased.borrow());
+    }
+
+    #[test]
+    fn an_unreadable_store_is_left_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = FileSecretStore::new(dir.path().join("secrets.json"));
+        let path = dir.path().join("legacy-import.json");
+        for broken in ["list", "token"] {
+            let mut old = OldApp::ios(vec![(STUDIO, "shared-1")]);
+            old.read_fails = broken == "list";
+            old.token_fails = broken == "token";
+            let mut imports = PendingImports::load(&path);
+            assert!(imports.take_over(&old, &secrets).is_err(), "{broken}");
+            assert!(!*old.erased.borrow(), "{broken}");
+            assert!(!imports.is_settled(), "{broken}");
+            assert!(PendingImports::load(&path).pending().is_empty(), "{broken}");
+        }
     }
 
     #[test]
@@ -661,12 +895,12 @@ mod tests {
         assert!(imports.take_over(&old, &secrets).is_err());
         // What was read is kept: the next start does not read it twice.
         let mut imports = PendingImports::load(&path);
-        assert_eq!(imports.pending().len(), 1);
+        assert_eq!(imports.pending().len(), 3);
         assert!(!imports.is_settled());
         old.erase_fails = false;
         assert_eq!(imports.take_over(&old, &secrets).unwrap(), 0);
         assert!(*old.erased.borrow());
-        assert_eq!(imports.pending().len(), 1);
+        assert_eq!(imports.pending().len(), 3);
         assert!(imports.is_settled());
     }
 
@@ -683,6 +917,26 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_waits_for_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = FileSecretStore::new(dir.path().join("secrets.json"));
+        let path = dir.path().join("legacy-import.json");
+        let old = OldApp::ios(vec![(STUDIO, "shared-1"), (BURO, "shared-2")]);
+        let mut imports = PendingImports::load(&path);
+        imports.take_over(&old, &secrets).unwrap();
+        // Studio is http://, Büro https://.
+        assert!(imports.pending()[0].needs_consent());
+        assert!(!imports.pending()[1].needs_consent());
+        let to_try: Vec<_> = imports.to_try().into_iter().map(|p| p.id).collect();
+        assert_eq!(to_try, [BURO]);
+        imports.allow_plaintext(STUDIO).unwrap();
+        let again = PendingImports::load(&path);
+        assert!(again.pending()[0].plaintext_allowed);
+        let to_try: Vec<_> = again.to_try().into_iter().map(|p| p.id).collect();
+        assert_eq!(to_try, [STUDIO, BURO]);
+    }
+
+    #[test]
     fn finishing_or_giving_up_on_a_server() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = FileSecretStore::new(dir.path().join("secrets.json"));
@@ -690,26 +944,29 @@ mod tests {
         let old = OldApp::ios(vec![(STUDIO, "shared-1"), (BURO, "shared-2")]);
         let mut imports = PendingImports::load(&path);
         imports.take_over(&old, &secrets).unwrap();
+        imports.allow_plaintext(STUDIO).unwrap();
         imports.give_up(BURO, "unauthorized").unwrap();
         let to_try: Vec<_> = imports.to_try().into_iter().map(|p| p.id).collect();
         assert_eq!(to_try, [STUDIO]);
         imports.finish(STUDIO, &secrets).unwrap();
         assert_eq!(secrets.get(&pending_token_key(STUDIO)).unwrap(), None);
         let again = PendingImports::load(&path);
-        assert_eq!(again.pending().len(), 1);
-        assert_eq!(again.pending()[0].failed.as_deref(), Some("unauthorized"));
+        assert_eq!(
+            failures(&again),
+            [(BURO, Some("unauthorized")), (UNNAMED, Some(NO_TOKEN))]
+        );
     }
 
     #[test]
     fn only_a_refused_token_or_a_bad_address_stops_the_retries() {
         assert_eq!(
-            after_failure(&DirectError::Unauthorized),
-            AfterFailure::GiveUp
+            Attempt::after(&DirectError::Unauthorized),
+            Attempt::GiveUp("unauthorized")
         );
-        assert_eq!(
-            after_failure(&DirectError::InvalidUrl("x".into())),
-            AfterFailure::GiveUp
-        );
+        assert!(matches!(
+            Attempt::after(&DirectError::InvalidUrl("x".into())),
+            Attempt::GiveUp(_)
+        ));
         for err in [
             DirectError::Unreachable("off".into()),
             DirectError::LocalNetworkDenied("denied".into()),
@@ -719,7 +976,116 @@ mod tests {
             DirectError::DevicesFull,
             DirectError::Certificate("self-signed".into()),
         ] {
-            assert_eq!(after_failure(&err), AfterFailure::Retry, "{err}");
+            assert_eq!(Attempt::after(&err), Attempt::Retry(err.code()), "{err}");
+        }
+    }
+
+    mod importing {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use super::*;
+        use crate::direct::api_client;
+
+        /// A queue holding one server at `address` with a token.
+        fn queue_with(dir: &std::path::Path, address: &str) -> (ImportQueue, FileSecretStore) {
+            let secrets = FileSecretStore::new(dir.join("secrets.json"));
+            let list = serde_json::to_vec(&serde_json::json!([
+                {"id": "S", "name": "Mac", "urlString": address, "createdAt": 1}
+            ]))
+            .unwrap();
+            let mut old = OldApp::ios(vec![("S", "shared")]);
+            old.list = Some(list);
+            let mut imports = PendingImports::load(dir.join("legacy-import.json"));
+            imports.take_over(&old, &secrets).unwrap();
+            (ImportQueue::new(imports), secrets)
+        }
+
+        /// Pairs as the app does, without keeping the computer.
+        async fn pair(server: PendingServer, token: String) -> Attempt {
+            match pair_pending(&api_client(), &server, &token, "Codeg iOS").await {
+                Ok(_) => Attempt::Added,
+                Err(err) => Attempt::after(&err),
+            }
+        }
+
+        #[tokio::test]
+        async fn no_request_reaches_an_http_computer_before_the_user_agrees() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let connections = Arc::new(AtomicUsize::new(0));
+            let counted = connections.clone();
+            tokio::spawn(async move {
+                // Accepts and hangs up: pairing fails, and is retried.
+                while let Ok((socket, _)) = listener.accept().await {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    drop(socket);
+                }
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let (queue, secrets) = queue_with(dir.path(), &address);
+            assert_eq!(queue.import(&secrets, pair).await, 0);
+            assert_eq!(connections.load(Ordering::SeqCst), 0);
+            assert!(queue.imports().pending()[0].needs_consent());
+
+            queue.imports().allow_plaintext("S").unwrap();
+            assert_eq!(queue.import(&secrets, pair).await, 0);
+            assert!(connections.load(Ordering::SeqCst) > 0);
+            let server = queue.imports().pending()[0].clone();
+            assert_eq!(server.failed, None);
+            assert_eq!(server.last_error.as_deref(), Some("unreachable"));
+        }
+
+        #[tokio::test]
+        async fn forgetting_waits_for_the_import_under_way() {
+            let dir = tempfile::tempdir().unwrap();
+            let (queue, secrets) = queue_with(dir.path(), "https://codeg.example.com");
+            let started = tokio::sync::Notify::new();
+            let release = tokio::sync::Notify::new();
+            let order = Mutex::new(Vec::new());
+            let (started, release, order) = (&started, &release, &order);
+            let import = queue.import(&secrets, move |_, _| async move {
+                started.notify_one();
+                release.notified().await;
+                order.lock().unwrap().push("added");
+                Attempt::Added
+            });
+            let forget = async {
+                started.notified().await;
+                let forgotten = queue.forget("S", &secrets);
+                tokio::pin!(forgotten);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), &mut forgotten)
+                        .await
+                        .is_err(),
+                    "forgotten while being added"
+                );
+                release.notify_one();
+                forgotten.await.unwrap();
+                order.lock().unwrap().push("forgotten");
+            };
+            let (added, ()) = tokio::join!(import, forget);
+            assert_eq!(added, 1);
+            assert_eq!(*order.lock().unwrap(), ["added", "forgotten"]);
+            assert!(queue.imports().pending().is_empty());
+            assert_eq!(secrets.get(&pending_token_key("S")).unwrap(), None);
+        }
+
+        #[tokio::test]
+        async fn a_missing_token_gives_up() {
+            let dir = tempfile::tempdir().unwrap();
+            let (queue, secrets) = queue_with(dir.path(), "https://codeg.example.com");
+            secrets.remove(&pending_token_key("S")).unwrap();
+            let tried = &AtomicUsize::new(0);
+            let added = queue
+                .import(&secrets, move |_, _| async move {
+                    tried.fetch_add(1, Ordering::SeqCst);
+                    Attempt::Added
+                })
+                .await;
+            assert_eq!((added, tried.load(Ordering::SeqCst)), (0, 0));
+            assert_eq!(failures(&queue.imports()), [("S", Some(NO_TOKEN))]);
         }
     }
 }

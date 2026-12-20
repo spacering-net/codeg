@@ -314,12 +314,23 @@ body {
   color: var(--danger);
 }
 
-.pending .host-row > .btn {
+.pending-actions {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pending-actions > .btn {
   flex: none;
   width: auto;
   height: auto;
   padding: 0 14px;
   font-size: 14px;
+}
+
+.pending-actions > .btn:disabled {
+  opacity: 0.4;
 }
 
 /* The "update the WebView" link looks like the buttons. */

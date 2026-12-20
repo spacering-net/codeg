@@ -21,7 +21,9 @@
  *
  * The computers the previous Codeg app (the native one this app replaced)
  * kept are listed under the computers until they are added: whenever the
- * list is shown, those that answer are added (`importPending`).
+ * list is shown, those that answer are added (`importPending`). A plain
+ * http:// one waits for the user's "Use anyway" first, like any http://
+ * address (`allowPlaintext`).
  */
 import { h } from "../ui/dom.ts"
 import { icon, type IconName } from "../ui/icons.ts"
@@ -31,6 +33,7 @@ import {
   isCancelled,
   type CommandError,
   type HostView,
+  type ImportResult,
   type LauncherState,
   type Native,
   type PendingImport,
@@ -49,6 +52,7 @@ type Screen =
   | { kind: "add"; values: AddValues; error: CommandError | null }
   | { kind: "plaintext"; values: AddValues }
   | { kind: "plaintext-scan"; view: Extract<ScanView, { kind: "direct" }> }
+  | { kind: "plaintext-import"; pending: PendingImport }
   | { kind: "verify"; view: Extract<ScanView, { kind: "relay" }> }
   | { kind: "approve"; view: Extract<ScanView, { kind: "direct" }> }
   | { kind: "confirm-remove"; host: HostView }
@@ -175,6 +179,11 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     body: "error.localNetwork.body",
     icon: "wifiOff",
   },
+  no_token: {
+    title: "error.noToken.title",
+    body: "error.noToken.body",
+    icon: "alert",
+  },
 }
 
 const GENERIC_COPY: ErrorCopy = {
@@ -234,8 +243,10 @@ export class Launcher {
   private endScan: (() => void) | null = null
   /** The previous Codeg app's computers not added yet. */
   private pending: PendingImport[] = []
-  /** Adding those is under way. */
+  /** Adding those is under way (`importPending`). */
   private importing = false
+  /** Those being added right now: not to be forgotten meanwhile. */
+  private readonly adding = new Set<string>()
 
   private readonly root: HTMLElement
   private readonly native: Native
@@ -302,27 +313,53 @@ export class Launcher {
 
   /** Adds those of the previous app's computers that answer now. */
   private async importPending(): Promise<void> {
-    if (this.importing || !this.pending.some((p) => p.failed === null)) return
+    if (this.importing) return
+    const ids = this.pending
+      .filter((p) => p.failed === null && !p.needsConsent)
+      .map((p) => p.id)
+    if (ids.length === 0) return
     this.importing = true
+    for (const id of ids) this.adding.add(id)
     this.redrawList()
     try {
-      const result = await this.native.importPending()
-      this.pending = result.pending
-      if (result.imported > 0 && (await this.refresh())) {
-        // The added computers' dots.
-        for (const host of this.state?.hosts ?? []) {
-          if (!this.rows.get(host.id)?.status) this.checkStatus(host.id)
-        }
-      }
+      await this.applyImport(await this.native.importPending())
     } catch {
       // Tried again the next time the list shows.
     } finally {
       this.importing = false
+      for (const id of ids) this.adding.delete(id)
       this.redrawList()
     }
   }
 
+  /** The user agreed to plain http:// for `id`: adds it now if it answers. */
+  private async allowPlaintext(id: string): Promise<void> {
+    this.adding.add(id)
+    this.showList()
+    try {
+      await this.applyImport(await this.native.allowPlaintextImport(id))
+    } catch (err) {
+      this.adding.delete(id)
+      this.show({ kind: "error", error: asCommandError(err), retryScan: false })
+      return
+    }
+    this.adding.delete(id)
+    this.redrawList()
+  }
+
+  private async applyImport(result: ImportResult): Promise<void> {
+    this.pending = result.pending
+    if (result.imported > 0 && (await this.refresh())) {
+      // The added computers' dots.
+      for (const host of this.state?.hosts ?? []) {
+        if (!this.rows.get(host.id)?.status) this.checkStatus(host.id)
+      }
+    }
+  }
+
   private async forgetPending(id: string): Promise<void> {
+    // The app would wait for the pairing under way anyway.
+    if (this.adding.has(id)) return
     try {
       this.pending = await this.native.forgetPending(id)
     } catch (err) {
@@ -609,6 +646,11 @@ export class Launcher {
           () => this.show({ kind: "add", values: screen.values, error: null }),
           () => void this.add(screen.values, true)
         )
+      case "plaintext-import":
+        return this.renderPlaintext(
+          () => this.showList(),
+          () => void this.allowPlaintext(screen.pending.id)
+        )
       case "plaintext-scan":
         return this.renderPlaintext(
           () => this.cancelFlow(),
@@ -857,9 +899,41 @@ export class Launcher {
       if (pending.plaintext) {
         sub.append(h("span", { class: "badge", text: t("list.plaintext") }))
       }
-      const status = pending.failed
-        ? t(errorCopy(pending.failed).title, { name })
-        : t(this.importing ? "import.adding" : "import.waiting")
+      const adding = this.adding.has(pending.id)
+      // A refused permission: the user can fix that in Settings.
+      const refused =
+        pending.lastError && needsSettings(pending.lastError)
+          ? pending.lastError
+          : null
+      const settings = refused !== null
+      let status: string
+      if (pending.failed) status = t(errorCopy(pending.failed).title, { name })
+      else if (adding) status = t("import.adding")
+      else if (pending.needsConsent) status = t("plaintext.title")
+      else if (refused) status = t(errorCopy(refused).title, { name })
+      else status = t("import.waiting")
+      const actions: HTMLElement[] = []
+      if (!pending.failed && !adding && pending.needsConsent) {
+        actions.push(
+          this.button(t("plaintext.accept"), "secondary", () =>
+            this.show({ kind: "plaintext-import", pending })
+          )
+        )
+      } else if (!pending.failed && !adding && settings) {
+        actions.push(
+          this.button(t("error.openSettings"), "secondary", () => {
+            void this.native.openSettings()
+          })
+        )
+      }
+      const forget = this.button(
+        t("import.forget"),
+        "ghost",
+        () => void this.forgetPending(pending.id),
+        { "aria-label": t("import.forgetLabel", { name }) }
+      )
+      forget.disabled = adding
+      actions.push(forget)
       return h(
         "li",
         { class: "host" },
@@ -876,19 +950,15 @@ export class Launcher {
               h("span", { class: "host-name", text: name }),
               sub,
               h("span", {
-                class: pending.failed
-                  ? "pending-status pending-failed"
-                  : "pending-status",
+                class:
+                  pending.failed || settings
+                    ? "pending-status pending-failed"
+                    : "pending-status",
                 text: status,
               })
             )
           ),
-          this.button(
-            t("import.forget"),
-            "ghost",
-            () => void this.forgetPending(pending.id),
-            { "aria-label": t("import.forgetLabel", { name }) }
-          )
+          h("span", { class: "pending-actions" }, ...actions)
         )
       )
     })

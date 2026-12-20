@@ -93,6 +93,8 @@
   "error.someComputer": "コンピューター",
   "error.localNetwork.title": "Codeg がローカルネットワークにアクセスできません",
   "error.localNetwork.body": "「設定 › Codeg › ローカルネットワーク」で許可してから、もう一度お試しください。iOS の確認で今許可した場合は、そのままもう一度お試しください。",
+  "error.noToken.title": "以前のアプリには {name} のアクセストークンが保存されていません",
+  "error.noToken.body": "アドレスとアクセストークンでコンピューターをもう一度追加してください。",
   "webview.title": "Android System WebView を更新してください",
   "webview.body": "コンピューター上の Codeg には Android System WebView {required} 以降が必要ですが、このスマートフォンは {version} です。Google Play で更新してから、Codeg を開き直してください。",
   "webview.update": "Google Play で更新",

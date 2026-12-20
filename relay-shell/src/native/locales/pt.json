@@ -93,6 +93,8 @@
   "error.someComputer": "o computador",
   "error.localNetwork.title": "O Codeg não consegue acessar sua rede local",
   "error.localNetwork.body": "Permita em Ajustes › Codeg › Rede Local e tente de novo. Se o iOS acabou de perguntar e você permitiu, basta tentar de novo.",
+  "error.noToken.title": "O app anterior não guardou nenhum token de acesso para {name}",
+  "error.noToken.body": "Adicione o computador de novo com o endereço e o token de acesso.",
   "webview.title": "Atualize o Android System WebView",
   "webview.body": "O Codeg nos seus computadores precisa do Android System WebView {required} ou posterior, e este telefone tem a {version}. Atualize no Google Play e abra o Codeg de novo.",
   "webview.update": "Atualizar no Google Play",

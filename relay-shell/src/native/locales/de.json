@@ -93,6 +93,8 @@
   "error.someComputer": "der Computer",
   "error.localNetwork.title": "Codeg kann dein lokales Netzwerk nicht erreichen",
   "error.localNetwork.body": "Erlaube es unter Einstellungen › Codeg › Lokales Netzwerk und versuche es dann erneut. Wenn iOS gerade gefragt hat und du es erlaubt hast, versuche es einfach erneut.",
+  "error.noToken.title": "Die vorherige App hat kein Zugriffstoken für {name} gespeichert",
+  "error.noToken.body": "Füge den Computer mit seiner Adresse und seinem Zugriffstoken erneut hinzu.",
   "webview.title": "Android System WebView aktualisieren",
   "webview.body": "Codeg auf deinen Computern braucht Android System WebView {required} oder neuer, dieses Telefon hat {version}. Aktualisiere es bei Google Play und öffne Codeg dann erneut.",
   "webview.update": "Bei Google Play aktualisieren",

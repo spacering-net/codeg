@@ -68,6 +68,9 @@ function fakeNative(initial: LauncherState): Native & {
       async (): Promise<ImportResult> => ({ imported: 0, pending: [] })
     ),
     forgetPending: vi.fn(async (): Promise<PendingImport[]> => []),
+    allowPlaintextImport: vi.fn(
+      async (): Promise<ImportResult> => ({ imported: 0, pending: [] })
+    ),
   }
   return native
 }
@@ -571,9 +574,11 @@ describe("Launcher and the previous app's computers", () => {
     return {
       id,
       name: `Old ${id}`,
-      address: `http://192.168.1.${id.length}:3080`,
-      plaintext: true,
+      address: `https://${id}.example.com`,
+      plaintext: false,
+      needsConsent: false,
       failed: null,
+      lastError: null,
       ...extra,
     } satisfies PendingImport
   }
@@ -635,6 +640,107 @@ describe("Launcher and the previous app's computers", () => {
     await flush()
     expect(native.forgetPending).toHaveBeenCalledWith("x")
     expect(root.textContent).not.toContain(t("import.title"))
+  })
+
+  it("asks before a plain http one is contacted", async () => {
+    const plain = pending("x", {
+      address: "http://192.168.1.20:3080",
+      plaintext: true,
+      needsConsent: true,
+    })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([plain])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    // Nothing to add without the user's word.
+    expect(native.importPending).not.toHaveBeenCalled()
+    expect(root.querySelector(".pending-status")!.textContent).toBe(
+      t("plaintext.title")
+    )
+    button(root, t("plaintext.accept")).click()
+    // The warning every http:// address gets.
+    expect(root.textContent).toContain(t("plaintext.body"))
+    expect(native.allowPlaintextImport).not.toHaveBeenCalled()
+    let finish: (result: ImportResult) => void = () => {}
+    vi.mocked(native.allowPlaintextImport).mockReturnValue(
+      new Promise((resolve) => (finish = resolve))
+    )
+    button(root, t("plaintext.accept")).click()
+    expect(native.allowPlaintextImport).toHaveBeenCalledWith("x")
+    expect(root.textContent).toContain(t("import.adding"))
+    native.current = state([host("a"), host("b", { name: "Old x" })])
+    finish({ imported: 1, pending: [] })
+    await flush()
+    await flush()
+    expect(root.textContent).not.toContain(t("import.title"))
+    expect(native.importPending).not.toHaveBeenCalled()
+  })
+
+  it("going back from the warning leaves it waiting", async () => {
+    const plain = pending("x", { plaintext: true, needsConsent: true })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([plain])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    button(root, t("plaintext.accept")).click()
+    button(root, t("plaintext.back")).click()
+    expect(native.allowPlaintextImport).not.toHaveBeenCalled()
+    expect(root.textContent).toContain(t("import.title"))
+  })
+
+  it("cannot forget one while it is being added", async () => {
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([pending("x")])
+    let finish: (result: ImportResult) => void = () => {}
+    vi.mocked(native.importPending).mockReturnValue(
+      new Promise((resolve) => (finish = resolve))
+    )
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    const forget = button(root, t("import.forget"))
+    expect(forget.disabled).toBe(true)
+    forget.click()
+    await flush()
+    expect(native.forgetPending).not.toHaveBeenCalled()
+    finish({ imported: 0, pending: [pending("x")] })
+    await flush()
+    await flush()
+    const after = button(root, t("import.forget"))
+    expect(after.disabled).toBe(false)
+    after.click()
+    await flush()
+    expect(native.forgetPending).toHaveBeenCalledWith("x")
+  })
+
+  it("points to Settings when the local network is refused", async () => {
+    const refused = pending("x", { lastError: "local_network" })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([refused])
+    vi.mocked(native.importPending).mockResolvedValue({
+      imported: 0,
+      pending: [refused],
+    })
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await flush()
+    await flush()
+    expect(root.querySelector(".pending-status")!.textContent).toBe(
+      t("error.localNetwork.title")
+    )
+    button(root, t("error.openSettings")).click()
+    expect(native.openSettings).toHaveBeenCalled()
+  })
+
+  it("says when the previous app kept no token", async () => {
+    const lost = pending("x", { failed: "no_token" })
+    const native = fakeNative(state([host("a")]))
+    vi.mocked(native.pendingImports).mockResolvedValue([lost])
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    expect(root.querySelector(".pending-failed")!.textContent).toBe(
+      t("error.noToken.title", { name: "Old x" })
+    )
   })
 })
 

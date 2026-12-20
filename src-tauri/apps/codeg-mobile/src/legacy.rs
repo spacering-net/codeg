@@ -8,13 +8,12 @@
 //! added by address and token, its shared token exchanged for a device token
 //! of this phone. One that does not answer stays pending for the next time;
 //! one whose token the computer refuses stays listed with the reason until
-//! the user forgets it ([`legacy_forget`]).
-
-use std::sync::Mutex;
+//! the user forgets it ([`legacy_forget`]). A plain `http://` one is not
+//! contacted until the user agreed to it ([`legacy_allow_plaintext`]).
 
 use codeg_mobile_core::direct;
 use codeg_mobile_core::legacy::{
-    after_failure, pending_token_key, AfterFailure, PendingImports, PendingServer,
+    pair_pending, Attempt, ImportQueue, PendingImports, PendingServer,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -23,28 +22,20 @@ use crate::commands::{default_name, device_name, keep_direct, CommandError};
 use crate::state::MobileState;
 
 pub struct LegacyImports {
-    pending: Mutex<PendingImports>,
+    queue: ImportQueue,
     /// One take-over at a time (at start, and before the first listing).
     // Phones only: a desktop has no previous app.
     #[cfg_attr(not(mobile), allow(dead_code))]
     taking_over: tokio::sync::Mutex<()>,
-    /// One import at a time: the launcher asks whenever it lists the
-    /// computers.
-    importing: tokio::sync::Mutex<()>,
 }
 
 impl LegacyImports {
     pub fn load(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let dir = app.path().app_data_dir()?;
         Ok(Self {
-            pending: Mutex::new(PendingImports::load(dir.join("legacy-import.json"))),
+            queue: ImportQueue::new(PendingImports::load(dir.join("legacy-import.json"))),
             taking_over: tokio::sync::Mutex::new(()),
-            importing: tokio::sync::Mutex::new(()),
         })
-    }
-
-    fn pending(&self) -> std::sync::MutexGuard<'_, PendingImports> {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -56,8 +47,13 @@ pub struct PendingView {
     pub name: String,
     pub address: String,
     pub plaintext: bool,
+    /// Plain `http://` the user has not agreed to yet: not contacted until
+    /// then.
+    pub needs_consent: bool,
     /// Why it will not be added (an error code); none while it is tried.
     pub failed: Option<String>,
+    /// What the last try ran into, when it is tried again.
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,16 +66,18 @@ pub struct ImportView {
 
 fn pending_views(imports: &LegacyImports) -> Vec<PendingView> {
     imports
-        .pending()
+        .queue
+        .imports()
         .pending()
         .iter()
         .map(|p| PendingView {
             id: p.id.clone(),
             name: p.name.clone(),
             address: p.address.clone(),
-            plaintext: direct::normalize_base_url(&p.address)
-                .is_ok_and(|base| base.scheme() == "http"),
+            plaintext: p.is_plaintext(),
+            needs_consent: p.needs_consent(),
             failed: p.failed.clone(),
+            last_error: p.last_error.clone(),
         })
         .collect()
 }
@@ -99,7 +97,7 @@ async fn take_over(app: &AppHandle) {
 
         let imports = app.state::<LegacyImports>();
         let _taking_over = imports.taking_over.lock().await;
-        if imports.pending().is_settled() {
+        if imports.queue.imports().is_settled() {
             return;
         }
         let app = app.clone();
@@ -107,7 +105,7 @@ async fn take_over(app: &AppHandle) {
             let state = app.state::<MobileState>();
             let imports = app.state::<LegacyImports>();
             let old = crate::native_store::NativeLegacyApp(app.codeg_secrets().clone());
-            let taken = imports.pending().take_over(&old, state.secrets());
+            let taken = imports.queue.imports().take_over(&old, state.secrets());
             taken
         })
         .await;
@@ -123,57 +121,47 @@ async fn take_over(app: &AppHandle) {
     let _ = app;
 }
 
-enum Outcome {
-    Added,
-    /// The computer is in the list already (added again by hand).
-    Listed,
-    Retry,
-    GiveUp(&'static str),
-}
-
-async fn import_one(state: &MobileState, server: &PendingServer) -> Outcome {
-    let token = match state.secrets().get(&pending_token_key(&server.id)) {
-        Ok(Some(token)) => token,
-        Ok(None) => return Outcome::GiveUp("unauthorized"),
-        Err(err) => {
-            log::warn!(
-                "could not read the token to import {}: {err}",
-                server.address
-            );
-            return Outcome::Retry;
-        }
-    };
+/// Adds one pending server: pairs (plain http only if the user agreed to
+/// it), then keeps the computer like one added by address and token.
+async fn import_one(state: &MobileState, server: PendingServer, token: String) -> Attempt {
     if let Ok(base) = direct::normalize_base_url(&server.address) {
         let base = direct::base_string(&base);
         if state.with_hosts(|hosts| hosts.find_by_direct(&base).is_some()) {
-            return Outcome::Listed;
+            return Attempt::Listed;
         }
     }
-    // The previous app reached the computer at this very address, plain
-    // http included: the user chose it there, so it comes over as it was
-    // (marked plaintext in the list) rather than being asked about again.
-    let paired =
-        match direct::pair(state.api(), &server.address, &token, &device_name(), true).await {
-            Ok(paired) => paired,
-            Err(err) => {
-                log::info!("{} is not imported yet: {err}", server.address);
-                return match after_failure(&err) {
-                    AfterFailure::Retry => Outcome::Retry,
-                    AfterFailure::GiveUp => Outcome::GiveUp(err.code()),
-                };
-            }
-        };
+    let paired = match pair_pending(state.api(), &server, &token, &device_name()).await {
+        Ok(paired) => paired,
+        Err(err) => {
+            log::info!("{} is not imported yet: {err}", server.address);
+            return Attempt::after(&err);
+        }
+    };
     let name = if server.name.trim().is_empty() {
         default_name(&direct::base_string(&paired.base))
     } else {
         server.name.clone()
     };
     match keep_direct(state, paired, name).await {
-        Ok(_) => Outcome::Added,
+        Ok(_) => Attempt::Added,
         Err(err) => {
             log::warn!("could not keep {}: {}", server.address, err.detail);
-            Outcome::Retry
+            Attempt::Retry("storage")
         }
+    }
+}
+
+/// Adds the pending servers that can be added now.
+async fn import_all(state: &MobileState, imports: &LegacyImports) -> ImportView {
+    let imported = imports
+        .queue
+        .import(state.secrets(), move |server, token| {
+            import_one(state, server, token)
+        })
+        .await;
+    ImportView {
+        imported,
+        pending: pending_views(imports),
     }
 }
 
@@ -196,36 +184,28 @@ pub async fn legacy_import(
     state: State<'_, MobileState>,
     imports: State<'_, LegacyImports>,
 ) -> Result<ImportView, CommandError> {
-    let state = state.inner().clone();
-    let _importing = imports.importing.lock().await;
     take_over(&app).await;
-    let to_try = imports.pending().to_try();
-    let outcomes =
-        futures_util::future::join_all(to_try.iter().map(|server| import_one(&state, server)))
-            .await;
-    let mut imported = 0;
-    for (server, outcome) in to_try.iter().zip(outcomes) {
-        let kept = match outcome {
-            Outcome::Retry => Ok(()),
-            Outcome::GiveUp(code) => imports.pending().give_up(&server.id, code),
-            Outcome::Added | Outcome::Listed => {
-                if matches!(outcome, Outcome::Added) {
-                    imported += 1;
-                }
-                imports.pending().finish(&server.id, state.secrets())
-            }
-        };
-        if let Err(err) = kept {
-            log::warn!("could not update the computers to import: {err}");
-        }
-    }
-    Ok(ImportView {
-        imported,
-        pending: pending_views(&imports),
-    })
+    Ok(import_all(state.inner(), &imports).await)
 }
 
-/// Drops a server of the previous app the user does not want added.
+/// The user agreed to reach a plain `http://` server of the previous app:
+/// it is added now if it answers.
+#[tauri::command]
+pub async fn legacy_allow_plaintext(
+    state: State<'_, MobileState>,
+    imports: State<'_, LegacyImports>,
+    id: String,
+) -> Result<ImportView, CommandError> {
+    imports
+        .queue
+        .imports()
+        .allow_plaintext(&id)
+        .map_err(|err| CommandError::new("storage", err.to_string()))?;
+    Ok(import_all(state.inner(), &imports).await)
+}
+
+/// Drops a server of the previous app the user does not want added (after
+/// an import under way: it is not added behind the user's back).
 #[tauri::command]
 pub async fn legacy_forget(
     state: State<'_, MobileState>,
@@ -233,8 +213,9 @@ pub async fn legacy_forget(
     id: String,
 ) -> Result<Vec<PendingView>, CommandError> {
     imports
-        .pending()
-        .finish(&id, state.secrets())
+        .queue
+        .forget(&id, state.secrets())
+        .await
         .map_err(|err| CommandError::new("storage", err.to_string()))?;
     Ok(pending_views(&imports))
 }

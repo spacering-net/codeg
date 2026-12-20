@@ -55,8 +55,12 @@ export interface PendingImport {
   name: string
   address: string
   plaintext: boolean
+  /** Plain http:// the user has not agreed to: not contacted until then. */
+  needsConsent: boolean
   /** Why it will not be added (an error code); null while it is tried. */
   failed: string | null
+  /** What the last try ran into (an error code), while it is tried. */
+  lastError: string | null
 }
 
 export interface ImportResult {
@@ -93,6 +97,8 @@ export interface Native {
   pendingImports(): Promise<PendingImport[]>
   /** Adds those that can be reached now. */
   importPending(): Promise<ImportResult>
+  /** The user agreed to plain http:// for one: added now if it answers. */
+  allowPlaintextImport(id: string): Promise<ImportResult>
   /** Drops one the user does not want; answers the rest. */
   forgetPending(id: string): Promise<PendingImport[]>
 }
@@ -192,5 +198,7 @@ export const tauriNative: Native = {
   openSettings: () => invoke<void>("plugin:barcode-scanner|open_app_settings"),
   pendingImports: () => invoke<PendingImport[]>("legacy_pending"),
   importPending: () => invoke<ImportResult>("legacy_import"),
+  allowPlaintextImport: (id) =>
+    invoke<ImportResult>("legacy_allow_plaintext", { id }),
   forgetPending: (id) => invoke<PendingImport[]>("legacy_forget", { id }),
 }
