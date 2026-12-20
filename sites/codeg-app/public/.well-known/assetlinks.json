@@ -1,0 +1,22 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.codeg.android",
+      "sha256_cert_fingerprints": [
+        "05:5A:1E:48:DA:F2:5B:0C:F1:84:3A:76:05:14:92:55:3C:CE:40:68:B1:F5:CE:13:35:2B:B5:CF:09:5B:13:9F"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.codeg.android.dev",
+      "sha256_cert_fingerprints": [
+        "A2:EB:47:92:4E:14:1A:88:6E:38:66:8B:F7:26:E7:9E:7B:44:10:79:16:19:D0:F4:B1:32:F2:B0:BF:16:DD:05"
+      ]
+    }
+  }
+]

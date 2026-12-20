@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Codeg</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial; background: Canvas; color: CanvasText; }
+  main { max-width: 26rem; padding: 2rem 1.5rem; text-align: center; }
+  h1 { font-size: 1.25rem; margin: 0 0 .75rem; }
+  p { margin: 0 0 .75rem; opacity: .8; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Return to Codeg</h1>
+  <p id="body">The Codeg app did not open. Go back to it and sign in to SpaceRing again.</p>
+  <p id="android">On Android, let Codeg open codeg.app links: Settings → Apps → Codeg → Open by default.</p>
+</main>
+<script>
+// The fragment holds a sign-in code meant for the app: take it out of the
+// address bar and history at once, before anything else.
+history.replaceState(null, "", location.pathname);
+(function () {
+  var t = {
+    en: ["Return to Codeg", "The Codeg app did not open. Go back to it and sign in to SpaceRing again.", "On Android, let Codeg open codeg.app links: Settings → Apps → Codeg → Open by default."],
+    "zh-CN": ["返回 Codeg", "Codeg App 没有打开。请回到 App，重新登录 SpaceRing。", "Android 上请允许 Codeg 打开 codeg.app 链接：设置 → 应用 → Codeg → 默认打开。"],
+    "zh-TW": ["返回 Codeg", "Codeg App 沒有開啟。請回到 App，重新登入 SpaceRing。", "Android 上請允許 Codeg 開啟 codeg.app 連結：設定 → 應用程式 → Codeg → 預設開啟。"],
+    ja: ["Codeg に戻る", "Codeg アプリが開きませんでした。アプリに戻り、もう一度 SpaceRing にログインしてください。", "Android では Codeg が codeg.app のリンクを開けるようにしてください：設定 → アプリ → Codeg → デフォルトで開く。"],
+    ko: ["Codeg로 돌아가기", "Codeg 앱이 열리지 않았습니다. 앱으로 돌아가 SpaceRing에 다시 로그인하세요.", "Android에서는 Codeg가 codeg.app 링크를 열 수 있도록 허용하세요: 설정 → 앱 → Codeg → 기본으로 열기."],
+    es: ["Volver a Codeg", "La app de Codeg no se abrió. Vuelve a ella e inicia sesión en SpaceRing de nuevo.", "En Android, permite que Codeg abra los enlaces de codeg.app: Ajustes → Aplicaciones → Codeg → Abrir de forma predeterminada."],
+    de: ["Zurück zu Codeg", "Die Codeg-App hat sich nicht geöffnet. Kehre zu ihr zurück und melde dich erneut bei SpaceRing an.", "Erlaube Codeg unter Android, codeg.app-Links zu öffnen: Einstellungen → Apps → Codeg → Standardmäßig öffnen."],
+    fr: ["Revenir à Codeg", "L’app Codeg ne s’est pas ouverte. Revenez-y et reconnectez-vous à SpaceRing.", "Sur Android, autorisez Codeg à ouvrir les liens codeg.app : Paramètres → Applications → Codeg → Ouvrir par défaut."],
+    pt: ["Voltar ao Codeg", "O app Codeg não abriu. Volte a ele e entre no SpaceRing novamente.", "No Android, permita que o Codeg abra links de codeg.app: Configurações → Apps → Codeg → Abrir por padrão."],
+    ar: ["العودة إلى Codeg", "لم يُفتح تطبيق Codeg. ارجع إليه وسجّل الدخول إلى SpaceRing مرة أخرى.", "على Android، اسمح لـ Codeg بفتح روابط codeg.app: الإعدادات ← التطبيقات ← Codeg ← الفتح تلقائيًا."]
+  };
+  var langs = navigator.languages || [navigator.language || "en"];
+  var pick = null;
+  for (var i = 0; i < langs.length && !pick; i++) {
+    var l = String(langs[i]);
+    if (/^zh/i.test(l)) pick = /(tw|hk|mo|hant)/i.test(l) ? "zh-TW" : "zh-CN";
+    else if (t[l.slice(0, 2)]) pick = l.slice(0, 2);
+  }
+  pick = pick || "en";
+  var s = t[pick];
+  document.documentElement.lang = pick;
+  if (pick === "ar") document.documentElement.dir = "rtl";
+  document.getElementById("title").textContent = s[0];
+  document.getElementById("body").textContent = s[1];
+  document.getElementById("android").textContent = s[2];
+  if (!/android/i.test(navigator.userAgent)) document.getElementById("android").hidden = true;
+})();
+</script>
+</body>
+</html>

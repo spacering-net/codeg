@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["9L8S788XMV.app.codeg.ios"],
+        "components": [
+          { "/": "/srn/callback", "comment": "SpaceRing sign-in returns here" }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": ["9L8S788XMV.app.codeg.ios"]
+  }
+}

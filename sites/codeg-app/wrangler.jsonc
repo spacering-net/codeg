@@ -1,0 +1,17 @@
+// codeg.app: the static files the Codeg mobile app's links need. Assets
+// only: no Worker script, no cookies, nothing per visitor (codeg.app is the
+// relay's domain; pages under it must never set cookies, see
+// docs/relay-protocol.md §13.1). Deploy: `npx wrangler deploy` from here.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "codeg-app",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "codeg.app", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}
