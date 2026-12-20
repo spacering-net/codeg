@@ -1,7 +1,7 @@
 # Uncomment the next line to define a global platform for your project
 
 target 'codeg-mobile_iOS' do
-platform :ios, '17.0'
+platform :ios, '17.4'
   # Pods for codeg-mobile_iOS
 end
 

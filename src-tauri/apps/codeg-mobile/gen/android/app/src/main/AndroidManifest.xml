@@ -22,6 +22,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The answer of a SpaceRing sign-in (plugin codeg-native,
+                 `authenticate`): a verified App Link, so no other app can
+                 take it while codeg.app's assetlinks.json names this one. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="codeg.app"
+                    android:path="/srn/callback" />
+            </intent-filter>
         </activity>
 
         <provider

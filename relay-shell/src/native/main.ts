@@ -58,6 +58,7 @@ function boot(): void {
     search: location.search,
     replaceUrl: (search) => history.replaceState(null, "", search),
     holdBack,
+    locale,
   })
   // Back from a computer's page, the WebView may show this page as it was
   // left (bfcache): "Opening…". Show the list again instead.

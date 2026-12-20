@@ -82,6 +82,32 @@ export interface ImportResult {
   pending: PendingImport[]
 }
 
+/** The signed-in SpaceRing account. */
+export interface SrnUser {
+  /** The SRN number. */
+  srn: string
+  /** May be empty. */
+  name: string
+}
+
+/** One of the account's computers (its signatures checked by the app). */
+export interface SrnHost {
+  hostId: string
+  name: string
+  /** Its relay region's name, in the launcher's language. */
+  region: string | null
+  /** Not seen on the relay for a while: probably off (a hint). */
+  offline: boolean
+  /** The id of the phone's own entry for it, when it was added already. */
+  added: string | null
+  /** False: Codeg on the computer has to be updated first. */
+  canPair: boolean
+}
+
+export interface SrnPairView {
+  hostName: string
+}
+
 export interface Native {
   state(): Promise<LauncherState>
   addDirect(args: AddDirect): Promise<HostView>
@@ -123,6 +149,20 @@ export interface Native {
   allowPlaintextImport(id: string): Promise<ImportResult>
   /** Drops one the user does not want; answers the rest. */
   forgetPending(id: string): Promise<PendingImport[]>
+  /** The signed-in SpaceRing account; null when signed out. */
+  srnAccount(): Promise<SrnUser | null>
+  /** Signs in to SpaceRing in the system browser. */
+  srnSignIn(): Promise<SrnUser>
+  srnSignOut(): Promise<void>
+  /** The account's computers, region names in `locale`. */
+  srnHosts(locale: string): Promise<SrnHost[]>
+  /**
+   * Step 1 of adding one of them: gets in touch with it. Step 2 is `pair`
+   * (the user allows this phone on the computer).
+   */
+  srnPair(hostId: string): Promise<SrnPairView>
+  /** Android: where codeg.app links are let into the app. */
+  srnOpenLinkSettings(): Promise<void>
 }
 
 /** The text of a rejection: plugins reject with `{ message }`. */
@@ -225,4 +265,10 @@ export const tauriNative: Native = {
   allowPlaintextImport: (id) =>
     invoke<ImportResult>("legacy_allow_plaintext", { id }),
   forgetPending: (id) => invoke<PendingImport[]>("legacy_forget", { id }),
+  srnAccount: () => invoke<SrnUser | null>("srn_account"),
+  srnSignIn: () => invoke<SrnUser>("srn_sign_in"),
+  srnSignOut: () => invoke<void>("srn_sign_out"),
+  srnHosts: (locale) => invoke<SrnHost[]>("srn_hosts", { locale }),
+  srnPair: (hostId) => invoke<SrnPairView>("srn_pair", { hostId }),
+  srnOpenLinkSettings: () => invoke<void>("srn_open_link_settings"),
 }

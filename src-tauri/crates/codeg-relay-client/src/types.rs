@@ -281,6 +281,47 @@ impl Default for PairOptions {
     }
 }
 
+/// A computer of the person's SpaceRing account to pair with
+/// ([`crate::begin_account_pairing`], protocol §5, §8.5, §9.2): what the
+/// account's computer list said of it, checked by the caller (its Noise key
+/// is signed by the identity its hostId names), and a pairing ticket
+/// SpaceRing issued for [`AccountTarget::device_key`]. Holds secrets: its
+/// `Debug` output leaves them out.
+#[derive(Clone)]
+pub struct AccountTarget {
+    pub host_id: String,
+    /// The computer's X25519 Noise key, from the account's list.
+    pub host_noise_pk: [u8; 32],
+    /// What the list calls the computer, until the computer names itself.
+    pub host_name: String,
+    /// The relays to dial, in order (the computer's region first, in the
+    /// order the computer itself tries them).
+    pub relays: Vec<RelayRoute>,
+    /// The compact JWS SpaceRing issued for this attempt: it is good once,
+    /// so every attempt asks for a new one.
+    pub ticket: String,
+    /// The key the ticket names (`dpk`): this device's Noise static key for
+    /// the computer.
+    pub device_key: DeviceKey,
+    /// The computer's SpaceRing page origin, kept in the credentials for the
+    /// §13.4 catalog fallback; `None` when its region is not known.
+    pub shell_origin: Option<String>,
+}
+
+impl fmt::Debug for AccountTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountTarget")
+            .field("host_id", &self.host_id)
+            .field("host_noise_pk", &b64u_encode(self.host_noise_pk))
+            .field("host_name", &self.host_name)
+            .field("relays", &self.relays)
+            .field("ticket", &"<redacted>")
+            .field("device_key", &self.device_key)
+            .field("shell_origin", &self.shell_origin)
+            .finish()
+    }
+}
+
 /// Options of [`crate::resume_with`].
 #[derive(Debug, Clone)]
 pub struct ResumeOptions {

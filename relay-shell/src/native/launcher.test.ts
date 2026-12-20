@@ -12,6 +12,8 @@ import type {
   Native,
   PendingImport,
   ScanView,
+  SrnHost,
+  SrnUser,
 } from "./ipc.ts"
 import { scanFailure } from "./ipc.ts"
 import { Launcher, errorCopy, looksLikeLink } from "./launcher.ts"
@@ -76,6 +78,12 @@ function fakeNative(initial: LauncherState): Native & {
     allowPlaintextImport: vi.fn(
       async (): Promise<ImportResult> => ({ imported: 0, pending: [] })
     ),
+    srnAccount: vi.fn(async (): Promise<SrnUser | null> => null),
+    srnSignIn: vi.fn(),
+    srnSignOut: vi.fn(async () => {}),
+    srnHosts: vi.fn(async (): Promise<SrnHost[]> => []),
+    srnPair: vi.fn(),
+    srnOpenLinkSettings: vi.fn(async () => {}),
   }
   return native
 }
@@ -152,6 +160,18 @@ describe("launcher dictionaries", () => {
       "camera_unavailable",
       "local_network",
       "plaintext_not_accepted",
+      "over_limit",
+      "host_identity",
+      "host_outdated",
+      "relay_outdated",
+      "ticket_refused",
+      "srn_unreachable",
+      "srn_unexpected",
+      "srn_denied",
+      "srn_signed_out",
+      "srn_links_not_verified",
+      "srn_unsupported",
+      "srn_host_not_found",
     ]) {
       expect(errorCopy(code).title).not.toBe("error.generic.title")
     }
@@ -892,5 +912,206 @@ describe("Launcher with both routes", () => {
     button(root, t("plaintext.accept")).click()
     await flush()
     expect(native.setRoute).toHaveBeenCalledWith("a", "direct", true)
+  })
+})
+
+describe("Launcher and SpaceRing", () => {
+  const user: SrnUser = { srn: "100042", name: "Ada" }
+
+  function srnHost(hostId: string, extra: Partial<SrnHost> = {}): SrnHost {
+    return {
+      hostId,
+      name: `Studio ${hostId}`,
+      region: "Japan",
+      offline: false,
+      added: null,
+      canPair: true,
+      ...extra,
+    }
+  }
+
+  /** The list of the account's computers, signed in already. */
+  async function accountList(hosts: SrnHost[], computers: HostView[] = []) {
+    const native = fakeNative(state(computers))
+    vi.mocked(native.srnAccount).mockResolvedValue(user)
+    vi.mocked(native.srnHosts).mockResolvedValue(hosts)
+    const view = setup(native, "?from=x")
+    await view.launcher.start()
+    button(view.root, t("list.addSrn")).click()
+    await flush()
+    return { native, ...view }
+  }
+
+  const rows = (root: HTMLElement) => [
+    ...root.querySelectorAll<HTMLButtonElement>(".host-open"),
+  ]
+
+  it("signs in in the browser, then lists the account's computers", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.srnSignIn).mockResolvedValueOnce(user)
+    vi.mocked(native.srnHosts).mockResolvedValueOnce([srnHost("a")])
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addSrn")).click()
+    await flush()
+    expect(root.textContent).toContain(t("srn.signIn.body"))
+    button(root, t("srn.signIn.button")).click()
+    await flush()
+    expect(native.srnSignIn).toHaveBeenCalledTimes(1)
+    expect(native.srnHosts).toHaveBeenCalledWith("en")
+    expect(root.querySelector(".srn-account-name")!.textContent).toBe("Ada")
+    expect(root.querySelector(".srn-account-number")!.textContent).toBe(
+      t("srn.account", { srn: "100042" })
+    )
+    expect(root.querySelector(".srn-region")!.textContent).toBe("Japan")
+  })
+
+  it("comes back to signing in when the browser was closed", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.srnSignIn).mockRejectedValueOnce(rejection("cancelled"))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addSrn")).click()
+    await flush()
+    button(root, t("srn.signIn.button")).click()
+    await flush()
+    button(root, t("srn.signIn.button"))
+    expect(native.srnHosts).not.toHaveBeenCalled()
+  })
+
+  it("shows Android where to let codeg.app links into the app", async () => {
+    const native = fakeNative({ ...state([]), platform: "android" })
+    vi.mocked(native.srnSignIn)
+      .mockRejectedValueOnce(rejection("srn_links_not_verified"))
+      .mockReturnValueOnce(new Promise(() => {}))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addSrn")).click()
+    await flush()
+    button(root, t("srn.signIn.button")).click()
+    await flush()
+    expect(root.textContent).toContain(t("srn.links.title"))
+    expect(root.textContent).toContain(t("srn.links.step2"))
+    button(root, t("srn.links.open")).click()
+    expect(native.srnOpenLinkSettings).toHaveBeenCalledTimes(1)
+    button(root, t("srn.links.retry")).click()
+    expect(native.srnSignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it("lists what can be added, what was, and what needs an update", async () => {
+    const { root } = await accountList([
+      srnHost("a"),
+      srnHost("b", { added: "rec-b" }),
+      srnHost("c", { canPair: false, region: null }),
+      srnHost("d", { offline: true }),
+    ])
+    expect(root.textContent).toContain(t("srn.title"))
+    const [a, b, c, d] = rows(root)
+    expect(a.disabled).toBe(false)
+    expect(a.querySelector(".badge")).toBeNull()
+    expect(b.querySelector(".badge")!.textContent).toBe(t("srn.added"))
+    expect(c.disabled).toBe(true)
+    expect(c.textContent).toContain(t("srn.outdated"))
+    expect(c.querySelector(".srn-region")).toBeNull()
+    expect(d.querySelector(".badge")!.textContent).toBe(t("srn.offline"))
+  })
+
+  it("adds one with a tap and opens it once the computer allows", async () => {
+    const { native, root } = await accountList([srnHost("a")])
+    vi.mocked(native.srnPair).mockResolvedValueOnce({ hostName: "Studio" })
+    let approve: (host: HostView) => void = () => {}
+    vi.mocked(native.pair).mockReturnValueOnce(
+      new Promise((resolve) => {
+        approve = resolve
+      })
+    )
+    rows(root)[0].click()
+    await flush()
+    expect(native.srnPair).toHaveBeenCalledWith("a")
+    expect(root.textContent).toContain(
+      t("srn.approve.title", { name: "Studio" })
+    )
+    // No code to compare: the computer knows the request is its account's.
+    expect(root.querySelector(".sas")).toBeNull()
+    expect(native.pair).toHaveBeenCalledWith(false)
+    const added = host("r", { route: "relay", address: null })
+    native.current = state([added])
+    approve(added)
+    await flush()
+    expect(native.open).toHaveBeenCalledWith("r")
+  })
+
+  it("opens a computer that was added already", async () => {
+    const { native, root } = await accountList(
+      [srnHost("a", { added: "rec-a" })],
+      [host("rec-a")]
+    )
+    rows(root)[0].click()
+    await flush()
+    expect(native.srnPair).not.toHaveBeenCalled()
+    expect(native.open).toHaveBeenCalledWith("rec-a")
+  })
+
+  it("stops waiting for the computer on cancel", async () => {
+    const { native, root } = await accountList([srnHost("a")])
+    vi.mocked(native.srnPair).mockResolvedValueOnce({ hostName: "Studio" })
+    vi.mocked(native.pair).mockReturnValueOnce(new Promise(() => {}))
+    rows(root)[0].click()
+    await flush()
+    button(root, t("list.cancel")).click()
+    expect(native.cancel).toHaveBeenCalled()
+  })
+
+  it("says what went wrong and tries again from the list", async () => {
+    const { native, root } = await accountList([srnHost("a")])
+    vi.mocked(native.srnPair).mockRejectedValueOnce(rejection("relay_outdated"))
+    rows(root)[0].click()
+    await flush()
+    expect(root.textContent).toContain(t("error.relayOutdated.title"))
+    button(root, t("error.retry")).click()
+    await flush()
+    expect(native.srnAccount).toHaveBeenCalledTimes(2)
+    expect(rows(root)).toHaveLength(1)
+  })
+
+  it("names the computer that did not answer in time", async () => {
+    const { native, root } = await accountList([srnHost("a")])
+    vi.mocked(native.srnPair).mockResolvedValueOnce({ hostName: "Studio" })
+    vi.mocked(native.pair).mockRejectedValueOnce(
+      rejection("denied", "the pairing was denied (timeout)")
+    )
+    rows(root)[0].click()
+    await flush()
+    expect(root.textContent).toContain(t("error.approvalTimeout.title"))
+    expect(root.textContent).toContain(t("srn.error.timeout.body"))
+    expect(root.textContent).not.toContain(t("error.scanAgain"))
+  })
+
+  it("signs in again when SpaceRing no longer takes the phone's token", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.srnAccount).mockResolvedValueOnce(user)
+    vi.mocked(native.srnHosts).mockRejectedValueOnce(
+      rejection("srn_signed_out")
+    )
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    button(root, t("list.addSrn")).click()
+    await flush()
+    button(root, t("srn.signIn.button"))
+  })
+
+  it("signs out", async () => {
+    const { native, root } = await accountList([srnHost("a")])
+    button(root, t("srn.signOut")).click()
+    await flush()
+    expect(native.srnSignOut).toHaveBeenCalledTimes(1)
+    button(root, t("srn.signIn.button"))
+  })
+
+  it("is offered only on a phone", async () => {
+    const native = fakeNative({ ...state([]), platform: "macos" })
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    expect(root.textContent).not.toContain(t("list.addSrn"))
   })
 })

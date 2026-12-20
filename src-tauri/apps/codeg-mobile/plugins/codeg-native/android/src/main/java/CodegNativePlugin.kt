@@ -1,18 +1,26 @@
 // The Codeg mobile app's own native pieces on Android (see `src/lib.rs`):
-// the share sheet, the save dialog, the system bars' style and insets, and
-// the back key. Called from the app's Rust only, but for the launcher's
-// `back` listener.
+// the share sheet, the save dialog, the system bars' style and insets, the
+// back key, and signing in to SpaceRing in a Custom Tab. Called from the
+// app's Rust only, but for the launcher's `back` listener.
 
 package app.codeg.nativeshell
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.verify.domain.DomainVerificationManager
+import android.content.pm.verify.domain.DomainVerificationUserState
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -39,11 +47,31 @@ class ThemeArgs {
   var dark: Boolean = false
 }
 
+@InvokeArg
+class UrlArgs {
+  lateinit var url: String
+}
+
 /** The launcher's own address (Tauri serves it as plain http on Android). */
 private const val LAUNCHER_URL = "http://tauri.localhost/"
 
 /** The launcher's listener for the back key, while it has a use for it. */
 private const val BACK_EVENT = "back"
+
+/**
+ * Where SpaceRing sends the sign-in's answer: a verified App Link of the
+ * app (`MainActivity`'s intent filter, `autoVerify`), which no other app
+ * can take while codeg.app's `assetlinks.json` names this one.
+ */
+private const val CALLBACK_HOST = "codeg.app"
+private const val CALLBACK_PATH = "/srn/callback"
+
+/**
+ * Back in the app without the answer: how long to wait for it before the
+ * sign-in counts as closed. The answer's intent arrives before the
+ * activity resumes; this only covers a slow hand-over.
+ */
+private const val CALLBACK_GRACE_MS = 800L
 
 @TauriPlugin
 class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
@@ -51,6 +79,11 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
 
   /** The file a save dialog is open for. */
   private var pendingSave: File? = null
+
+  /** The sign-in waiting for its answer, and whether its tab took over. */
+  private var pendingAuth: Invoke? = null
+  private var authLeftApp = false
+  private val main = Handler(Looper.getMainLooper())
 
   private val back = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
@@ -65,6 +98,126 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     // shows, and closes the app at the end).
     back.remove()
     (activity as AppCompatActivity).onBackPressedDispatcher.addCallback(back)
+  }
+
+  /**
+   * SpaceRing's authorization page in a Custom Tab (the browser's own
+   * cookies: someone signed in to SpaceRing there need not sign in again).
+   * The page's answer goes to `https://codeg.app/srn/callback`, which
+   * Android hands to this app as an App Link (`onNewIntent`). Answers
+   * `{outcome: "callback", url}`, `{outcome: "cancelled"}` when the person
+   * comes back without it, or `{outcome: "links_not_verified"}` — without
+   * opening anything — when Android would not hand the answer to this app.
+   */
+  @Command
+  fun authenticate(invoke: Invoke) {
+    val args = invoke.parseArgs(UrlArgs::class.java)
+    val uri = Uri.parse(args.url)
+    if (uri.scheme != "https") {
+      invoke.reject("not an https address")
+      return
+    }
+    activity.runOnUiThread {
+      if (!opensCallbackLinks()) {
+        invoke.resolve(JSObject().put("outcome", "links_not_verified"))
+        return@runOnUiThread
+      }
+      // One sign-in at a time: a new one ends the one before.
+      pendingAuth?.resolve(JSObject().put("outcome", "cancelled"))
+      pendingAuth = invoke
+      authLeftApp = false
+      try {
+        CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activity, uri)
+      } catch (ex: ActivityNotFoundException) {
+        pendingAuth = null
+        Logger.error("no browser for the sign-in: ${ex.message}")
+        invoke.reject("there is no browser to sign in with")
+      }
+    }
+  }
+
+  /**
+   * Whether Android opens `https://codeg.app/srn/callback` in this app: the
+   * domain verified for it, or chosen by the person under "Open by default".
+   * Android 11 has no way to ask, and verifies App Links at install.
+   */
+  private fun opensCallbackLinks(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    return try {
+      val manager = activity.getSystemService(DomainVerificationManager::class.java)
+        ?: return true
+      val state = manager.getDomainVerificationUserState(activity.packageName) ?: return true
+      if (!state.isLinkHandlingAllowed) return false
+      when (state.hostToStateMap[CALLBACK_HOST]) {
+        DomainVerificationUserState.DOMAIN_STATE_VERIFIED,
+        DomainVerificationUserState.DOMAIN_STATE_SELECTED -> true
+        else -> false
+      }
+    } catch (ex: Exception) {
+      Logger.error("could not read the app's link settings: ${ex.message}")
+      true
+    }
+  }
+
+  /**
+   * The app's "Open by default" settings, where the person lets it open
+   * codeg.app links (the app's details on Android 11, which has none).
+   */
+  @Command
+  fun openLinkSettings(invoke: Invoke) {
+    val packageUri = Uri.parse("package:${activity.packageName}")
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, packageUri)
+    } else {
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+    }
+    try {
+      activity.startActivity(intent)
+    } catch (ex: ActivityNotFoundException) {
+      activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
+    }
+    invoke.resolve()
+  }
+
+  /** The answer of a sign-in, as an App Link to the running app. */
+  override fun onNewIntent(intent: Intent) {
+    deliverCallback(intent)
+  }
+
+  /** Hands the callback in `intent` to the sign-in waiting for it. */
+  private fun deliverCallback(intent: Intent?): Boolean {
+    val data = intent?.data ?: return false
+    val isCallback = intent.action == Intent.ACTION_VIEW &&
+      data.scheme == "https" && data.host == CALLBACK_HOST && data.path == CALLBACK_PATH
+    if (!isCallback) return false
+    // The launch intent is read once.
+    intent.data = null
+    val pending = pendingAuth ?: return true
+    pendingAuth = null
+    pending.resolve(JSObject().put("outcome", "callback").put("url", data.toString()))
+    return true
+  }
+
+  override fun onPause(activity: AppCompatActivity) {
+    if (pendingAuth != null) authLeftApp = true
+  }
+
+  /**
+   * Back in the app. With the answer, `onNewIntent` came first; without
+   * it the person closed the tab (or switched back): the sign-in ends as
+   * cancelled. An activity recreated meanwhile gets the answer as its
+   * launch intent.
+   */
+  override fun onResume(activity: AppCompatActivity) {
+    if (deliverCallback(activity.intent)) return
+    val pending = pendingAuth ?: return
+    if (!authLeftApp) return
+    main.postDelayed({
+      if (pendingAuth === pending) {
+        pendingAuth = null
+        pending.resolve(JSObject().put("outcome", "cancelled"))
+      }
+    }, CALLBACK_GRACE_MS)
   }
 
   /**

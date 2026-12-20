@@ -22,6 +22,13 @@
  * its menu then picks which one opens it (automatic: the LAN when the
  * computer answers there at once).
  *
+ * Adding from SpaceRing: after signing in to the SpaceRing account the
+ * computers use for the relay (in the system browser), its computers are
+ * listed; one tap asks the chosen one to let this phone in, and the user
+ * allows it there (no code to compare: the computer knows the request came
+ * from its own account). A computer already added opens instead; one whose
+ * Codeg is too old to be added this way says so.
+ *
  * The computers the previous Codeg app (the native one this app replaced)
  * kept are listed under the computers until they are added: whenever the
  * list is shown, those that answer are added (`importPending`). A plain
@@ -42,6 +49,8 @@ import {
   type PendingImport,
   type RoutePreference,
   type ScanView,
+  type SrnHost,
+  type SrnUser,
 } from "./ipc.ts"
 
 interface AddValues {
@@ -64,6 +73,10 @@ type Screen =
   | { kind: "rename"; host: HostView }
   | { kind: "error"; error: CommandError; retryScan: boolean }
   | { kind: "scanning" }
+  | { kind: "srn-sign-in"; linksBlocked: boolean }
+  | { kind: "srn-list"; user: SrnUser; hosts: SrnHost[] }
+  | { kind: "srn-approve"; hostName: string }
+  | { kind: "srn-error"; error: CommandError; name: string | null }
 
 /** What the list shows on a computer's row besides its name. */
 interface RowState {
@@ -199,6 +212,66 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     body: "error.plaintextPending.body",
     icon: "lock",
   },
+  over_limit: {
+    title: "error.devicesFull.title",
+    body: "error.devicesFull.body",
+    icon: "alert",
+  },
+  host_identity: {
+    title: "error.hostIdentity.title",
+    body: "error.hostIdentity.body",
+    icon: "lock",
+  },
+  host_outdated: {
+    title: "error.hostOutdated.title",
+    body: "error.hostOutdated.body",
+    icon: "alert",
+  },
+  relay_outdated: {
+    title: "error.relayOutdated.title",
+    body: "error.relayOutdated.body",
+    icon: "wifiOff",
+  },
+  ticket_refused: {
+    title: "error.ticketRefused.title",
+    body: "error.ticketRefused.body",
+    icon: "lock",
+  },
+  srn_unreachable: {
+    title: "error.srnUnreachable.title",
+    body: "error.srnUnreachable.body",
+    icon: "wifiOff",
+  },
+  srn_unexpected: {
+    title: "error.srnUnexpected.title",
+    body: "error.srnUnexpected.body",
+    icon: "alert",
+  },
+  srn_denied: {
+    title: "error.srnDenied.title",
+    body: "error.srnDenied.body",
+    icon: "alert",
+  },
+  srn_signed_out: {
+    title: "error.srnSignedOut.title",
+    body: "error.srnSignedOut.body",
+    icon: "lock",
+  },
+  srn_links_not_verified: {
+    title: "error.srnLinks.title",
+    body: "error.srnLinks.body",
+    icon: "alert",
+  },
+  srn_unsupported: {
+    title: "error.srnUnsupported.title",
+    body: "error.srnUnsupported.body",
+    icon: "alert",
+  },
+  srn_host_not_found: {
+    title: "error.srnHostNotFound.title",
+    body: "error.srnHostNotFound.body",
+    icon: "laptop",
+  },
 }
 
 /** The choices of a computer's "Connect via", in menu order. */
@@ -260,6 +333,8 @@ export interface LauncherEnv {
    * instead of the page going back. Call the returned function when done.
    */
   holdBack: (onBack: () => void) => () => void
+  /** The launcher's language (region names follow it); English if unset. */
+  locale?: string
 }
 
 const EMPTY_VALUES: AddValues = { address: "", token: "", name: "" }
@@ -584,14 +659,16 @@ export class Launcher {
 
   private async finishPairing(
     flow: number,
-    acceptPlaintext: boolean
+    acceptPlaintext: boolean,
+    failed: (error: CommandError) => void = (error) =>
+      this.show({ kind: "error", error, retryScan: true })
   ): Promise<void> {
     let host: HostView
     try {
       host = await this.native.pair(acceptPlaintext)
     } catch (err) {
       if (flow !== this.flow || isCancelled(err)) return
-      this.show({ kind: "error", error: asCommandError(err), retryScan: true })
+      failed(asCommandError(err))
       return
     }
     if (flow !== this.flow) return
@@ -640,6 +717,131 @@ export class Launcher {
         this.show({ kind: "add", values, error })
       }
     }
+  }
+
+  // ---- Adding from SpaceRing ---------------------------------------------
+
+  /** The SpaceRing account's computers, or signing in when signed out. */
+  private async openSrn(): Promise<void> {
+    const flow = ++this.flow
+    this.show({ kind: "busy", text: this.t("srn.loading"), cancel: true })
+    let user: SrnUser | null
+    try {
+      user = await this.native.srnAccount()
+    } catch (err) {
+      if (flow === this.flow) this.srnFailed(asCommandError(err), null)
+      return
+    }
+    if (flow !== this.flow) return
+    if (user === null) {
+      this.show({ kind: "srn-sign-in", linksBlocked: false })
+      return
+    }
+    await this.loadSrnHosts(flow, user)
+  }
+
+  private async loadSrnHosts(flow: number, user: SrnUser): Promise<void> {
+    let hosts: SrnHost[]
+    try {
+      hosts = await this.native.srnHosts(this.env.locale ?? "en")
+    } catch (err) {
+      if (flow === this.flow) this.srnFailed(asCommandError(err), null)
+      return
+    }
+    if (flow === this.flow) this.show({ kind: "srn-list", user, hosts })
+  }
+
+  /**
+   * A SpaceRing step failed: signed out (the token expired or was revoked)
+   * means signing in again; `name` is the computer, when one was picked.
+   */
+  private srnFailed(error: CommandError, name: string | null): void {
+    if (error.code === "cancelled") return
+    if (error.code === "srn_signed_out") {
+      this.show({ kind: "srn-sign-in", linksBlocked: false })
+      return
+    }
+    this.show({ kind: "srn-error", error, name })
+  }
+
+  /** Signs in in the system browser, then lists the account's computers. */
+  private async signInSrn(): Promise<void> {
+    const flow = ++this.flow
+    this.show({ kind: "busy", text: this.t("srn.signIn.busy"), cancel: true })
+    let user: SrnUser
+    try {
+      user = await this.native.srnSignIn()
+    } catch (err) {
+      if (flow !== this.flow) return
+      const error = asCommandError(err)
+      if (error.code === "cancelled") {
+        this.show({ kind: "srn-sign-in", linksBlocked: false })
+      } else if (error.code === "srn_links_not_verified") {
+        // Android does not hand codeg.app links to the app: the answer
+        // could never come back. The user lets it in the settings.
+        this.show({ kind: "srn-sign-in", linksBlocked: true })
+      } else {
+        this.srnFailed(error, null)
+      }
+      return
+    }
+    if (flow !== this.flow) return
+    this.show({ kind: "busy", text: this.t("srn.loading"), cancel: true })
+    await this.loadSrnHosts(flow, user)
+  }
+
+  private async signOutSrn(): Promise<void> {
+    const flow = ++this.flow
+    this.show({ kind: "busy", text: this.t("srn.signOut.busy"), cancel: false })
+    try {
+      await this.native.srnSignOut()
+    } catch (err) {
+      if (flow === this.flow) this.srnFailed(asCommandError(err), null)
+      return
+    }
+    if (flow === this.flow) {
+      this.show({ kind: "srn-sign-in", linksBlocked: false })
+    }
+  }
+
+  /**
+   * A computer of the account: opens it when it was added already, else
+   * asks it to let this phone in (a fresh ticket every time), then waits
+   * for the user to allow the phone there.
+   */
+  private async pickSrnHost(host: SrnHost): Promise<void> {
+    if (host.added !== null) {
+      await this.openAdded(host.added)
+      return
+    }
+    if (!host.canPair) return
+    const flow = ++this.flow
+    this.show({
+      kind: "busy",
+      text: this.t("srn.pair.busy", { name: host.name }),
+      cancel: true,
+    })
+    let hostName: string
+    try {
+      hostName = (await this.native.srnPair(host.hostId)).hostName
+    } catch (err) {
+      if (flow === this.flow) this.srnFailed(asCommandError(err), host.name)
+      return
+    }
+    if (flow !== this.flow) return
+    this.show({ kind: "srn-approve", hostName })
+    await this.finishPairing(flow, false, (error) =>
+      this.srnFailed(error, hostName)
+    )
+  }
+
+  /** Opens a computer the list has, from the account's list. */
+  private async openAdded(id: string): Promise<void> {
+    const flow = ++this.flow
+    if (!(await this.refresh()) || flow !== this.flow) return
+    const host = this.state?.hosts.find((h) => h.id === id)
+    this.showList()
+    if (host) await this.open(host)
   }
 
   // ---- Managing ----------------------------------------------------------
@@ -747,6 +949,14 @@ export class Launcher {
         return this.renderError(screen.error, screen.retryScan)
       case "scanning":
         return this.renderScanning()
+      case "srn-sign-in":
+        return this.renderSrnSignIn(screen.linksBlocked)
+      case "srn-list":
+        return this.renderSrnList(screen.user, screen.hosts)
+      case "srn-approve":
+        return this.renderSrnApprove(screen.hostName)
+      case "srn-error":
+        return this.renderSrnError(screen.error, screen.name)
     }
   }
 
@@ -825,6 +1035,7 @@ export class Launcher {
     if (!this.canScan) return [this.button(t("list.add"), "primary", manual)]
     return [
       this.button(t("list.scan"), "primary", () => void this.scanWithCamera()),
+      this.button(t("list.addSrn"), "secondary", () => void this.openSrn()),
       this.button(t("list.addManual"), "secondary", manual),
     ]
   }
@@ -1381,6 +1592,194 @@ export class Launcher {
         capitalize(t(copy.title, vars)),
         t(copy.body, vars),
         this.actions(...buttons),
+        error.detail ? h("p", { class: "detail", text: error.detail }) : null
+      )
+    )
+  }
+
+  private renderSrnSignIn(linksBlocked: boolean): HTMLElement {
+    const t = this.t
+    const back = this.button(t("error.back"), "ghost", () => void this.resume())
+    if (linksBlocked) {
+      return this.screen(
+        this.card(
+          "alert",
+          t("srn.links.title"),
+          t("srn.links.body"),
+          h(
+            "ol",
+            { class: "steps" },
+            h("li", { text: t("srn.links.step1") }),
+            h("li", { text: t("srn.links.step2") }),
+            h("li", { text: t("srn.links.step3") })
+          ),
+          this.actions(
+            this.button(t("srn.links.open"), "primary", () => {
+              void this.native.srnOpenLinkSettings().catch(() => {})
+            }),
+            this.button(
+              t("srn.links.retry"),
+              "secondary",
+              () => void this.signInSrn()
+            ),
+            back
+          )
+        )
+      )
+    }
+    return this.screen(
+      this.card(
+        "laptop",
+        t("srn.signIn.title"),
+        t("srn.signIn.body"),
+        this.actions(
+          this.button(
+            t("srn.signIn.button"),
+            "primary",
+            () => void this.signInSrn(),
+            { "data-autofocus": "" }
+          ),
+          back
+        )
+      )
+    )
+  }
+
+  /** The account's header, and its computers. */
+  private renderSrnList(user: SrnUser, hosts: SrnHost[]): HTMLElement {
+    const t = this.t
+    const number = t("srn.account", { srn: user.srn })
+    const account = h(
+      "div",
+      { class: "srn-account" },
+      h(
+        "span",
+        { class: "srn-account-text" },
+        h("span", {
+          class: "srn-account-name",
+          text: user.name.trim() || number,
+        }),
+        user.name.trim()
+          ? h("span", { class: "srn-account-number", text: number })
+          : null
+      ),
+      this.button(t("srn.signOut"), "secondary", () => void this.signOutSrn())
+    )
+    const list = hosts.length
+      ? h(
+          "ul",
+          { class: "hosts" },
+          ...hosts.map((host) => this.renderSrnRow(host))
+        )
+      : h("p", { class: "srn-empty", text: t("srn.empty") })
+    return h(
+      "main",
+      { class: "list-screen" },
+      h("h1", { class: "list-title", text: t("srn.title") }),
+      account,
+      hosts.length ? h("p", { class: "srn-hint", text: t("srn.hint") }) : null,
+      list,
+      h(
+        "div",
+        { class: "list-foot" },
+        h(
+          "div",
+          { class: "actions" },
+          this.button(t("srn.refresh"), "secondary", () => void this.openSrn()),
+          this.button(t("error.back"), "ghost", () => void this.resume())
+        )
+      )
+    )
+  }
+
+  private renderSrnRow(host: SrnHost): HTMLElement {
+    const t = this.t
+    const sub = h("span", { class: "host-sub" })
+    if (host.region) {
+      sub.append(h("span", { class: "srn-region", text: host.region }))
+    }
+    if (host.added !== null) {
+      sub.append(
+        h("span", { class: "badge badge-quiet", text: t("srn.added") })
+      )
+    } else if (host.offline) {
+      sub.append(
+        h("span", { class: "badge badge-quiet", text: t("srn.offline") })
+      )
+    }
+    const usable = host.added !== null || host.canPair
+    const open = h(
+      "button",
+      {
+        class: "host-open",
+        attrs: { type: "button" },
+        onClick: () => void this.pickSrnHost(host),
+      },
+      h("span", { class: "host-icon" }, icon("laptop")),
+      h(
+        "span",
+        { class: "host-text" },
+        h("span", { class: "host-name", text: host.name }),
+        sub,
+        usable
+          ? null
+          : h("span", {
+              class: "pending-status pending-failed",
+              text: t("srn.outdated"),
+            })
+      )
+    )
+    open.disabled = !usable
+    return h("li", { class: "host" }, h("div", { class: "host-row" }, open))
+  }
+
+  private renderSrnApprove(hostName: string): HTMLElement {
+    const t = this.t
+    return this.screen(
+      this.card(
+        "laptop",
+        t("srn.approve.title", { name: hostName }),
+        t("srn.approve.body"),
+        h(
+          "p",
+          { class: "waiting" },
+          h("span", {
+            class: "spinner spinner-sm",
+            attrs: { "aria-hidden": "true" },
+          }),
+          h("span", { text: t("verify.waiting") })
+        ),
+        this.actions(
+          this.button(t("list.cancel"), "ghost", () => this.cancelFlow())
+        )
+      )
+    )
+  }
+
+  /** A SpaceRing step failed: try again from the account's list. */
+  private renderSrnError(
+    error: CommandError,
+    name: string | null
+  ): HTMLElement {
+    const t = this.t
+    // Nobody answered on the computer in time (`denied (timeout)`).
+    const timedOut = error.code === "denied" && /\(timeout\)/.test(error.detail)
+    const copy = errorCopy(timedOut ? "approval_timeout" : error.code)
+    const vars = { name: name ?? t("error.someComputer") }
+    // What to do again is not "scan the code".
+    let body = copy.body
+    if (error.code === "denied") {
+      body = timedOut ? "srn.error.timeout.body" : "srn.error.denied.body"
+    }
+    return this.screen(
+      this.card(
+        copy.icon,
+        capitalize(t(copy.title, vars)),
+        t(body, vars),
+        this.actions(
+          this.button(t("error.retry"), "primary", () => void this.openSrn()),
+          this.button(t("error.back"), "secondary", () => void this.resume())
+        ),
         error.detail ? h("p", { class: "detail", text: error.detail }) : null
       )
     )

@@ -5,7 +5,7 @@ version = "2.0.0"
 edition.workspace = true
 authors.workspace = true
 publish = false
-description = "The Codeg mobile app's own native pieces: the system share sheet and save dialog, the status bar's style, the system bars' insets, and the Android back key"
+description = "The Codeg mobile app's own native pieces: the system share sheet and save dialog, the status bar's style, the system bars' insets, the Android back key, and signing in to SpaceRing in the system browser"
 # The Tauri CLI finds the plugin's Android library and Swift package through
 # this name.
 links = "tauri-plugin-codeg-native"

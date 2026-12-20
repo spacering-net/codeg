@@ -1,7 +1,8 @@
 //! Codeg relay protocol v1, Device side (`docs/relay-protocol.md` §5, §9,
-//! §10, §13.4): pairing with a Host from its pairing link, resuming with the
-//! stored credentials, and the end-to-end encrypted tunnel that carries
-//! HTTP requests and WebSockets to the Host.
+//! §10, §13.4): pairing with a Host from its pairing link or from a
+//! SpaceRing account's pairing ticket, resuming with the stored
+//! credentials, and the end-to-end encrypted tunnel that carries HTTP
+//! requests and WebSockets to the Host.
 //!
 //! The Rust twin of the relay Shell's `relay-shell/src/tunnel`
 //! (`connect.ts`, `client.ts`, `tunnel.ts`), for native apps. The protocol
@@ -42,12 +43,12 @@ mod types;
 
 /// The byte buffer of bodies and binary messages.
 pub use bytes::Bytes;
-pub use client::{begin_pairing, resume, resume_with, Pairing};
+pub use client::{begin_account_pairing, begin_pairing, resume, resume_with, Pairing};
 pub use error::{CloseReason, Error};
 pub use tunnel::{Tunnel, WebSocket, WsReceiver, WsSender};
 pub use types::{
-    BodyStream, Credentials, DeviceKey, HostInfo, HttpRequest, HttpResponse, PairOptions,
-    RelayRoute, ResponseBody, ResumeOptions, Timings, WsMessage, MAX_STREAMS,
+    AccountTarget, BodyStream, Credentials, DeviceKey, HostInfo, HttpRequest, HttpResponse,
+    PairOptions, RelayRoute, ResponseBody, ResumeOptions, Timings, WsMessage, MAX_STREAMS,
 };
 
 #[cfg(test)]
@@ -63,9 +64,11 @@ mod tests {
         tunnel: Tunnel,
         pairing: Pairing,
         credentials: Credentials,
+        target: AccountTarget,
         mut socket: WebSocket,
     ) {
         assert_send(&begin_pairing("", PairOptions::default()));
+        assert_send(&begin_account_pairing(target, PairOptions::default()));
         assert_send(&pairing.wait_approval());
         assert_send(&resume(&credentials));
         assert_send(&tunnel.http(

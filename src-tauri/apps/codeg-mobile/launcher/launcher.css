@@ -424,3 +424,70 @@ html.scanning body {
 .scan-overlay .btn {
   min-width: 160px;
 }
+
+/* Adding from SpaceRing: the account above its computers. */
+.srn-account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 4px 12px;
+}
+
+.srn-account-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.srn-account-name {
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srn-account-number {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.srn-account .btn {
+  flex: none;
+  width: auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.srn-hint,
+.srn-empty {
+  margin: 0 4px 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.srn-empty {
+  font-size: 14px;
+}
+
+/* The region: its own line, above the badges. */
+.srn-region {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-open:disabled {
+  cursor: default;
+}
+
+.host-open:disabled:active {
+  background: transparent;
+}

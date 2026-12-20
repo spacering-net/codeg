@@ -16,6 +16,7 @@ mod native;
 #[cfg(mobile)]
 mod native_store;
 mod routes;
+mod srn;
 mod state;
 
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -134,6 +135,12 @@ pub fn run() {
             legacy::legacy_allow_plaintext,
             legacy::legacy_forget,
             commands::host_set_route,
+            srn::srn_account,
+            srn::srn_sign_in,
+            srn::srn_sign_out,
+            srn::srn_hosts,
+            srn::srn_pair,
+            srn::srn_open_link_settings,
         ])
         .setup(|app| {
             let state = MobileState::init(app.handle())?;
