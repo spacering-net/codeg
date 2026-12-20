@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::browser::service_url::ServiceScanner;
 use crate::browser::services::ServiceWatch;
 use crate::terminal::shell_flavor::{classify_shell_family, ShellFamily};
+use crate::terminal::utf8::decode_available_utf8;
 
 type TerminalMap = HashMap<String, Arc<TerminalInstance>>;
 const DEFAULT_OUTPUT_BYTE_LIMIT: u64 = 1_000_000;
@@ -1030,46 +1031,6 @@ fn enforce_output_limit(output: &mut String, limit: usize) -> usize {
 
     output.drain(..start);
     start
-}
-
-fn decode_available_utf8(pending: &mut Vec<u8>) -> String {
-    let mut output = String::new();
-    let mut consumed = 0usize;
-    let mut remaining = pending.as_slice();
-
-    while !remaining.is_empty() {
-        match std::str::from_utf8(remaining) {
-            Ok(text) => {
-                output.push_str(text);
-                consumed = consumed.saturating_add(remaining.len());
-                break;
-            }
-            Err(err) => {
-                let valid_up_to = err.valid_up_to();
-                if valid_up_to > 0 {
-                    if let Ok(text) = std::str::from_utf8(&remaining[..valid_up_to]) {
-                        output.push_str(text);
-                    }
-                    consumed = consumed.saturating_add(valid_up_to);
-                    remaining = &remaining[valid_up_to..];
-                }
-
-                match err.error_len() {
-                    Some(invalid_len) => {
-                        output.push_str(&String::from_utf8_lossy(&remaining[..invalid_len]));
-                        consumed = consumed.saturating_add(invalid_len);
-                        remaining = &remaining[invalid_len..];
-                    }
-                    None => break, // keep partial UTF-8 sequence for next chunk
-                }
-            }
-        }
-    }
-
-    if consumed > 0 {
-        pending.drain(..consumed);
-    }
-    output
 }
 
 #[cfg(test)]
