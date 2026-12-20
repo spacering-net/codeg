@@ -35,14 +35,6 @@ pub async fn writing() -> tokio::sync::MutexGuard<'static, ()> {
     WRITES.lock().await
 }
 
-/// The phone of `group` was revoked: the relay pairings handed to it and
-/// not used yet go with it.
-pub fn drop_grants(relay: Option<&RelayRuntime>, group: &str) {
-    if let Some(relay) = relay {
-        relay.drop_group_grants(group);
-    }
-}
-
 /// A fresh group id: 16 random bytes, base64url.
 pub fn new_group_id() -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -72,57 +64,31 @@ pub async fn members(db: &DatabaseConnection, group: &str) -> Result<Members, Db
     Ok(Members { direct, relay })
 }
 
-/// Removes these direct-access devices and closes their sockets in this
-/// process. One already gone is no error.
-pub async fn remove_direct(
+/// Revokes a phone: every device of `group`, direct-access and relay, goes
+/// in one transaction (`relay_service::delete_device_group`, so a member
+/// another process added just before goes too), its relay tunnels end, and
+/// the relay pairings handed to it go. Callers hold [`writing`]. Returns the
+/// direct-access devices removed.
+pub async fn revoke_group(
     db: &DatabaseConnection,
     registry: &DirectDevices,
-    ids: &[i32],
-) -> Result<(), DbError> {
-    for id in ids {
-        direct_device_service::delete_direct_device(db, *id).await?;
+    relay: Option<&RelayRuntime>,
+    group: &str,
+) -> Result<Vec<i32>, AppCommandError> {
+    if let Some(relay) = relay {
+        relay.drop_group_grants(group);
+        // Their tunnels end before the rows go: a resume in between cannot
+        // become ready.
+        relay.mark_devices_removed(&members(db, group).await?.relay);
+    }
+    let removed = relay_service::delete_device_group(db, group).await?;
+    for id in &removed.direct {
         registry.device_removed(*id);
     }
-    Ok(())
-}
-
-/// Removes these relay devices: through the relay runtime when there is one,
-/// which also ends their tunnels; the rows alone otherwise (no tunnel can be
-/// open without a runtime).
-pub async fn remove_relay(
-    db: &DatabaseConnection,
-    relay: Option<&RelayRuntime>,
-    ids: &[i32],
-) -> Result<(), AppCommandError> {
-    if ids.is_empty() {
-        return Ok(());
+    if let Some(relay) = relay {
+        relay.devices_removed(&removed.relay).await;
     }
-    match relay {
-        Some(relay) => relay.remove_devices(ids).await,
-        None => {
-            for id in ids {
-                relay_service::delete_relay_device(db, *id).await?;
-            }
-            Ok(())
-        }
-    }
-}
-
-/// The relay devices sharing a group with one of these direct-access
-/// devices: what goes with them.
-pub async fn relay_siblings(
-    db: &DatabaseConnection,
-    groups: &[String],
-) -> Result<Vec<i32>, DbError> {
-    let mut ids = Vec::new();
-    for group in groups {
-        for device in relay_service::relay_devices_in_group(db, group).await? {
-            if !ids.contains(&device.id) {
-                ids.push(device.id);
-            }
-        }
-    }
-    Ok(ids)
+    Ok(removed.direct)
 }
 
 /// Whether a device let in at `created_at` is still within

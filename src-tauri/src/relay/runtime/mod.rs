@@ -1245,7 +1245,13 @@ impl RelayRuntime {
             // Every device is revoked: so are the other ways in of their
             // phones.
             for group in devices.iter().filter_map(|d| d.device_group.as_deref()) {
-                self.remove_group_direct(group).await?;
+                crate::web::device_groups::revoke_group(
+                    &self.deps.db,
+                    crate::web::direct_devices::DirectDevices::global(),
+                    None,
+                    group,
+                )
+                .await?;
             }
         }
         self.reconcile().await?;
@@ -2069,10 +2075,11 @@ impl RelayRuntime {
     /// The last step of a pairing handed to a phone (`bind_pairing`):
     /// stores `device` in `group` while the pairing is still out and the
     /// group still has a member. Checked and written under
-    /// [`crate::web::device_groups::writing`], which every revocation takes
-    /// around its removal: a phone revoked after the first look at the
-    /// pairing (`pairing_admission`) is not let in. `None`: refused, the
-    /// pairing used up.
+    /// [`crate::web::device_groups::writing`], which every revocation in
+    /// this process takes around its removal, and in one write transaction
+    /// against one in another process: a phone revoked after the first look
+    /// at the pairing (`pairing_admission`) is not let in. `None`: refused
+    /// (the database busy too), the pairing used up.
     pub(crate) async fn admit_bound_device(
         &self,
         device: NewRelayDevice,
@@ -2088,13 +2095,38 @@ impl RelayRuntime {
                 .get(&noise_pk)
                 .is_some_and(|bound| bound.group == group && bound.exp + BOUND_GRACE_SECS >= now)
         };
-        if !out || !self.group_is_live(group).await {
+        if !out {
             self.take_bound(&noise_pk);
             return Ok(None);
         }
-        let row = self.admit_device(device).await?;
+        // A device pairing again with the key of a stored one replaces it
+        // (as in `admit_device`).
+        if let Some(old) = relay_service::find_relay_device_by_noise_pk(&self.deps.db, &noise_pk)
+            .await
+            .map_err(db_error)?
+        {
+            self.mark_removed(old.id);
+            relay_service::delete_relay_device(&self.deps.db, old.id)
+                .await
+                .map_err(db_error)?;
+        }
+        // The group's last check and the insert are one write transaction:
+        // a revocation by another process sharing this database (desktop
+        // app and codeg-server) is either seen or removes the new row too.
+        let row = match relay_service::insert_relay_device_into_live_group(&self.deps.db, device)
+            .await
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] a handed-out pairing not stored: {error}");
+                None
+            }
+        };
         self.take_bound(&noise_pk);
-        Ok(Some(row))
+        if row.is_some() {
+            self.devices_changed().await;
+        }
+        Ok(row)
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -2335,22 +2367,14 @@ impl RelayRuntime {
         let Some(group) = group else {
             return self.remove_devices(&[id]).await;
         };
-        let members = crate::web::device_groups::members(&self.deps.db, &group)
-            .await
-            .map_err(db_error)?;
-        let mut relay = members.relay;
-        if !relay.contains(&id) {
-            relay.push(id);
-        }
-        self.drop_group_grants(&group);
-        self.remove_devices(&relay).await?;
-        crate::web::device_groups::remove_direct(
+        crate::web::device_groups::revoke_group(
             &self.deps.db,
             crate::web::direct_devices::DirectDevices::global(),
-            &members.direct,
+            Some(self),
+            &group,
         )
         .await
-        .map_err(db_error)
+        .map(|_| ())
     }
 
     /// Forgets these devices alone and ends their tunnels at once.
@@ -2367,19 +2391,18 @@ impl RelayRuntime {
         Ok(())
     }
 
-    /// The direct-access devices of `group` go: their relay sibling was
-    /// revoked.
-    async fn remove_group_direct(&self, group: &str) -> Result<(), AppCommandError> {
-        let members = crate::web::device_groups::members(&self.deps.db, group)
-            .await
-            .map_err(db_error)?;
-        crate::web::device_groups::remove_direct(
-            &self.deps.db,
-            crate::web::direct_devices::DirectDevices::global(),
-            &members.direct,
-        )
-        .await
-        .map_err(db_error)
+    /// The first step of removing these devices ([`Self::mark_removed`]).
+    pub(crate) fn mark_devices_removed(&self, ids: &[i32]) {
+        for id in ids {
+            self.mark_removed(*id);
+        }
+    }
+
+    /// These devices' rows were deleted along with their group
+    /// (`web::device_groups::revoke_group`).
+    pub(crate) async fn devices_removed(&self, ids: &[i32]) {
+        self.mark_devices_removed(ids);
+        self.devices_changed().await;
     }
 
     /// A device joined a group (its phone added its other way in): the
