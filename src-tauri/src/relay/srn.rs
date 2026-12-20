@@ -208,9 +208,13 @@ impl SrnToken {
     }
 }
 
-/// A token and the sign-in it was given to.
+/// A token, the sign-in it was given to and the region it named.
 struct CachedToken {
     sign_in: SignIn,
+    /// The region id the request named: SpaceRing records it, and the
+    /// mobile app dials that region's nodes first, so a token asked for
+    /// before the owner chose another region is asked for again.
+    region: Option<String>,
     token: SrnToken,
 }
 
@@ -378,9 +382,10 @@ impl SrnTokenSource {
             self.invalidate();
             return Err(relay_api_error(&RelayApiError::SignedOut));
         };
+        let region = inner.region_id();
         let cached = lock(&inner.cache)
             .as_ref()
-            .filter(|cached| cached.sign_in == sign_in)
+            .filter(|cached| cached.sign_in == sign_in && cached.region == region)
             .map(|cached| cached.token.clone());
         if let Some(cached) = cached {
             if cached.usable(server_now())
@@ -422,6 +427,10 @@ impl Inner {
         self.register_allowed.load(Ordering::SeqCst)
     }
 
+    fn region_id(&self) -> Option<String> {
+        lock(&self.region).as_ref().map(|(id, _)| id.clone())
+    }
+
     fn region_api(&self) -> Option<Origin> {
         lock(&self.region).as_ref().and_then(|(_, api)| api.clone())
     }
@@ -434,7 +443,7 @@ impl Inner {
             host_id: self.identity.host_id(),
             noise_pk: b64u_encode(noise_pk),
             noise_sig: b64u_encode(self.identity.sign_noise_binding(&noise_pk)),
-            region: lock(&self.region).as_ref().map(|(id, _)| id.clone()),
+            region: self.region_id(),
         }
     }
 
@@ -473,6 +482,7 @@ impl Inner {
     /// Asks SpaceRing for a token for `sign_in` and caches it under it.
     async fn fetch(&self, sign_in: SignIn) -> Result<SrnToken, LinkError> {
         let request = self.token_request();
+        let named = request.region.clone();
         let region = self.region_api();
         let answer = match self
             .account
@@ -497,6 +507,7 @@ impl Inner {
         let token = SrnToken::new(answer, server_now(), jitter);
         *lock(&self.cache) = Some(CachedToken {
             sign_in,
+            region: named,
             token: token.clone(),
         });
         self.note_regions_rev(token.regions_rev);
@@ -1229,6 +1240,25 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn choosing_another_region_asks_for_a_token_naming_it() {
+        let account = Arc::new(FakeAccount::signed_in(SRN));
+        account.set_fallback(token_answer("t", unix_now() + 21_600));
+        let source = source(account.clone(), false);
+        source.set_region(Some(SelectedRegion::new("kr", "https://kr.spacering.net")));
+        source.token().await.unwrap();
+        source.token().await.unwrap();
+        assert_eq!(account.token_calls(), 1, "the same region reuses the token");
+        source.set_region(Some(SelectedRegion::new("jp", "https://jp.spacering.net")));
+        source.token().await.unwrap();
+        let named: Vec<_> = account
+            .token_requests()
+            .into_iter()
+            .map(|request| request.region)
+            .collect();
+        assert_eq!(named, vec![Some("kr".to_string()), Some("jp".to_string())]);
     }
 
     #[tokio::test]

@@ -75,7 +75,9 @@ impl LoginFlow {
             && url.port().is_none()
             && url.username().is_empty()
             && url.password().is_none()
-            && url.path() == CALLBACK_PATH;
+            && url.path() == CALLBACK_PATH
+            // SpaceRing writes the answer in the fragment and nothing else.
+            && url.query().is_none();
         if !exact {
             return Err(SrnError::BadCallback("another address"));
         }
@@ -208,6 +210,8 @@ mod tests {
             "https://codeg.app/srn/callbackx",
             "https://user@codeg.app/srn/callback",
             "codeg-mobile://srn-callback",
+            "https://codeg.app/srn/callback?x=1",
+            "https://codeg.app/srn/callback?",
         ] {
             let url = format!("{address}#{rest}");
             assert!(
