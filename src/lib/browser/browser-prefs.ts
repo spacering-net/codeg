@@ -117,8 +117,11 @@ export interface BrowserPrefsSnapshot {
   surfaceOverride: SurfaceOverride
   firstOpenSeen: boolean
   /** Release the native surface of tabs that stay in the background for a
-   *  while (they reload when shown again). Off by default: a page's state
-   *  is worth more than its memory unless the user says otherwise. */
+   *  while (they reload when shown again). On by default: every browser tab
+   *  is its own WebView2 environment (a browser, a GPU and a utility process
+   *  of its own), so a handful of tabs left behind costs hundreds of
+   *  megabytes for pages nobody is looking at. The record — url, title,
+   *  history and profile — stays, and a switched-to tab loads again. */
   suspendBackgroundTabs: boolean
   /** Per-site overrides of the default target, and outright blocks. The
    *  administrator's rules (from the backend's policy) are not in here. */
@@ -203,7 +206,7 @@ export const DEFAULT_BROWSER_PREFS: BrowserPrefsSnapshot = Object.freeze({
   devtools: true,
   surfaceOverride: "auto",
   firstOpenSeen: false,
-  suspendBackgroundTabs: false,
+  suspendBackgroundTabs: true,
   hostRules: Object.freeze([]) as readonly HostRule[],
   terminalClickMenu: false,
   htmlPreviewEngine: "guest",
@@ -355,7 +358,8 @@ function read(): BrowserPrefsSnapshot {
       parseSurface(readRaw(SURFACE_KEY)) ??
       DEFAULT_BROWSER_PREFS.surfaceOverride,
     firstOpenSeen: readRaw(FIRST_OPEN_KEY) === "true",
-    suspendBackgroundTabs: readRaw(SUSPEND_KEY) === "true",
+    // Default-aware like `devtools`: only a stored "false" turns it off.
+    suspendBackgroundTabs: readRaw(SUSPEND_KEY) !== "false",
     hostRules: parseHostRules(readRaw(HOST_RULES_KEY)),
     terminalClickMenu: readRaw(TERMINAL_MENU_KEY) === "true",
     htmlPreviewEngine:
@@ -415,7 +419,9 @@ export function markBrowserFirstOpenSeen(): void {
 }
 
 export function setBrowserSuspendBackgroundTabs(enabled: boolean): void {
-  write(SUSPEND_KEY, enabled ? "true" : null)
+  // On is the default, so only the off answer is worth a key — like
+  // `setBrowserSignInUserAgent`.
+  write(SUSPEND_KEY, enabled ? null : "false")
 }
 
 /** Replace the site-rule table (an empty table removes the key). */

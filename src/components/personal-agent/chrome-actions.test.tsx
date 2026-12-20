@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -10,6 +10,7 @@ import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 const api = vi.hoisted(() => ({
   personalAgentCancel: vi.fn(),
   personalAgentCompact: vi.fn(),
+  personalAgentSettingsPatch: vi.fn(),
   personalAgentStopAll: vi.fn(),
   personalAgentSave: vi.fn(),
 }))
@@ -95,6 +96,7 @@ describe("the ⋯ by the face on the panel", () => {
         "View details",
         "View the session underneath",
         "Compact the context",
+        "Auto-compaction off",
         "Start a new session…",
         "Stop everything",
       ])
@@ -136,5 +138,27 @@ describe("the ⋯ by the face on the panel", () => {
     )
     expect(api.personalAgentCancel).toHaveBeenCalledWith(7)
     expect(screen.queryByRole("menuitem", { name: /Compact/ })).toBeNull()
+  })
+
+  it("says where it compacts, and moves that from the menu itself", async () => {
+    api.personalAgentSettingsPatch.mockResolvedValue([])
+    const user = userEvent.setup()
+    wrap(<AgentMenu />)
+    await user.click(screen.getByRole("button", { name: "More" }))
+    // Off, with no threshold set — and the row says so rather than reading
+    // like a noun.
+    const sub = await screen.findByRole("menuitem", {
+      name: "Auto-compaction off",
+    })
+    expect(sub.getAttribute("aria-haspopup")).toBe("menu")
+    // The options themselves, each one a row the menu can act on. (Radix's
+    // submenu items take no synthetic clicks under jsdom, so the write itself
+    // is left to the build's own check.)
+    await user.click(sub)
+    const menus = await screen.findAllByRole("menu")
+    const options = within(menus[menus.length - 1])
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent)
+    expect(options).toEqual(["Auto-compaction off", "30%", "50%", "70%", "85%"])
   })
 })

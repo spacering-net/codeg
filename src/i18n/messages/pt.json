@@ -6401,7 +6401,7 @@
     "proxyUnsupported": "Indisponível nesta versão do macOS (é necessária a 14 ou posterior).",
     "proxyUnusable": "O proxy configurado não é de um tipo que os separadores do navegador possam usar (apenas http e socks5).",
     "suspendTitle": "Descarregar abas em segundo plano",
-    "suspendHint": "Libera a memória das abas do navegador que ficam 30 minutos em segundo plano. Elas recarregam quando você volta; a posição de rolagem e o histórico são perdidos.",
+    "suspendHint": "Libera a memória das abas do navegador que ficam 5 minutos em segundo plano. Elas recarregam quando você volta; a posição de rolagem e o histórico são perdidos.",
     "downloadsTitle": "Downloads",
     "downloadsHint": "Os arquivos baixados por uma página são salvos em {dir}. Nada é aberto automaticamente e um arquivo existente nunca é substituído.",
     "rulesTitle": "Regras de site",
@@ -10528,6 +10528,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "Voltar ao painel"
+    },
     "toolbar": {
       "back": "Voltar",
       "forward": "Avançar",
@@ -10982,7 +10985,12 @@
       "startedValue": "Iniciada em {when}",
       "pendingValue": "Uma nova sessão começa na próxima mensagem: {reason}",
       "agent": "Agente",
-      "state": "Estado"
+      "state": "Estado",
+      "compactNow": "Compactar agora",
+      "compactAt": "Compacta automaticamente em {percent}%",
+      "compactAtOff": "Compactação automática desligada",
+      "compactAtHint": "Mudar onde o codeg organiza o contexto",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "Aguardando a resposta de {name}: {text}",
@@ -11874,7 +11882,11 @@
       "newSession": "Iniciar uma nova sessão…",
       "stopAll": "Parar tudo",
       "stopAllHint": "Para a resposta, o trabalho delegado e as mensagens que ninguém começou",
-      "stoppedAll": "Tudo o que este assistente tinha em andamento foi parado"
+      "stoppedAll": "Tudo o que este assistente tinha em andamento foi parado",
+      "compactAt": "Compacta automaticamente em {percent}%",
+      "compactAtOff": "Compactação automática desligada",
+      "compactAtHint": "Mudar onde o codeg organiza o contexto",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "Iniciar uma nova sessão?",

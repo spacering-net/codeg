@@ -89,6 +89,7 @@ describe("BrowserTabsSuspender", () => {
   })
 
   it("does nothing while the preference is off", async () => {
+    setBrowserSuspendBackgroundTabs(false)
     mocks.fileTabs = [browserTab("t1")]
     loaded("t1")
     markBrowserTabHidden("browser:t1")

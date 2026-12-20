@@ -13,10 +13,12 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
+  Check,
   Eye,
   IdCard,
   MoreHorizontal,
   OctagonX,
+  Percent,
   Plus,
   RotateCcw,
   Shrink,
@@ -29,13 +31,18 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import {
   personalAgentCancel,
   personalAgentCompact,
+  personalAgentSettingsPatch,
   personalAgentStopAll,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
@@ -45,6 +52,11 @@ import {
   PERSONAL_AGENT_EVENTS,
   usePersonalAgentUi,
 } from "@/stores/personal-agent-ui-store"
+
+/** Where the auto-compaction threshold can be set from here: off, and the
+ *  handful of percentages people actually pick (the settings page still takes
+ *  any number). */
+const COMPACT_AT = [0, 30, 50, 70, 85] as const
 
 export function AgentMenu({ className }: { className?: string }) {
   const t = useTranslations("PersonalAgent.menu")
@@ -61,6 +73,7 @@ export function AgentMenu({ className }: { className?: string }) {
   // The notes before a compaction are part of it (7.7).
   const compacting = turn?.kind === "compaction" || turn?.flush === true
   const hasSession = status?.segment?.conversation_id != null
+  const threshold = status?.auto_compact_percent ?? 0
   const act = async (fn: () => Promise<void>, done?: string) => {
     setActing(true)
     try {
@@ -139,6 +152,46 @@ export function AgentMenu({ className }: { className?: string }) {
             {t("compact")}
           </DropdownMenuItem>
         )}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger
+            disabled={readOnly}
+            data-pa-agent-menu-compact-at
+          >
+            <Percent className="size-4" />
+            {threshold > 0
+              ? t("compactAt", { percent: threshold })
+              : t("compactAtOff")}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="min-w-52">
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+              {t("compactAtHint")}
+            </DropdownMenuLabel>
+            {COMPACT_AT.map((n) => (
+              <DropdownMenuItem
+                key={n}
+                disabled={readOnly || acting}
+                onSelect={() =>
+                  void act(async () => {
+                    await personalAgentSettingsPatch(
+                      [{ key: "own.auto_compact_percent", value: n }],
+                      botId
+                    )
+                  })
+                }
+              >
+                <Check
+                  className={cn(
+                    "size-4",
+                    threshold === n ? "opacity-100" : "opacity-0"
+                  )}
+                />
+                {n === 0
+                  ? t("compactAtOff")
+                  : t("compactAtOption", { percent: n })}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         <DropdownMenuItem
           disabled={readOnly || !status?.segment}
           onClick={() =>

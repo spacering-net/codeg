@@ -36,9 +36,9 @@ import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
+import { useActivity } from "@/stores/personal-agent-activity-store"
 import { readGroups } from "@/lib/activity-groups"
 import type { PersonalAgentSnapshot } from "@/lib/types"
-import { useActivity } from "@/stores/personal-agent-activity-store"
 import { useChatMotion } from "@/hooks/use-chat-motion"
 import {
   usePersonalAgentUi,
@@ -47,12 +47,16 @@ import {
 
 import { ActivityTab } from "./aux-parts/activity/activity-tab"
 import { AuxHead } from "./aux-parts/aux-head"
+import { PanelFileColumn } from "./aux-parts/files/panel-file-column"
 import { OutputTab } from "./aux-parts/output/output-tab"
 import { StatsTab } from "./aux-parts/stats/stats-tab"
 import { useWork } from "./aux-parts/use-work"
 import { WorkspaceTab } from "./aux-parts/workspace/workspace-tab"
 
 const TABS: readonly AuxTab[] = ["activity", "output", "workspace", "stats"]
+/** The panel's tabs, the file column last: the workspace's own, always there —
+ *  it is how a file or a folder is opened beside the conversation. */
+const SHOWN: readonly AuxTab[] = TABS.concat("browser")
 
 export function PersonalAgentAuxPanel({
   snapshot,
@@ -65,8 +69,10 @@ export function PersonalAgentAuxPanel({
 }) {
   const t = useTranslations("PersonalAgent.aux")
   const tabs = useTranslations("PersonalAgent.detail.tabs")
+  const filesT = useTranslations("Folder.fileWorkspace")
   const tab = usePersonalAgentUi((s) => s.auxTab)
   const setTab = usePersonalAgentUi((s) => s.setAuxTab)
+  const value = tab
   const work = useWork()
   const { botId, itemVersion, dispatchVersion, routineVersion } =
     usePersonalAgent()
@@ -100,50 +106,60 @@ export function PersonalAgentAuxPanel({
       className="@container/aux flex h-full min-h-0 flex-col overflow-hidden"
     >
       <Tabs
-        value={tab}
+        value={value}
         onValueChange={(v) => setTab(v as AuxTab)}
         className="flex h-full min-h-0 flex-col gap-0"
       >
-        <AuxHead snapshot={snapshot} inDrawer={inDrawer}>
-          {/* shadcn's own tabs, the width of the panel: a word too long
-              for a narrow one gives way at its end. */}
-          <TabsList aria-label={t("title")} className="w-full">
-            {TABS.map((value) => {
-              const label = tabs(value)
-              // What waits on the owner is in their activity: counted
-              // there, for a pointer and a screen reader too.
-              const count = value === "activity" ? waiting : 0
-              const name =
-                count > 0
-                  ? `${label} · ${t("waiting", { count: waiting })}`
-                  : label
-              return (
-                <TabsTrigger
-                  key={value}
-                  value={value}
-                  title={name}
-                  aria-label={name}
-                  data-pa-aux-tab={value}
-                  // Each as wide as its word, the rest shared: a longer
-                  // word is not cut while the panel has room for it — on
-                  // a narrow panel a size down, so two characters are not
-                  // cut to one.
-                  className="min-w-0 flex-auto px-1.5 @max-[18rem]/aux:px-1 @max-[18rem]/aux:text-[0.8125rem]"
-                >
-                  <span className="min-w-0 truncate">{label}</span>
-                  {count > 0 ? (
-                    <Badge
-                      aria-hidden
-                      className="h-4 min-w-4 bg-orange-500/15 px-1 text-[0.625rem] text-orange-700 tabular-nums dark:bg-orange-400/15 dark:text-orange-300"
-                    >
-                      {count}
-                    </Badge>
-                  ) : null}
-                </TabsTrigger>
-              )
-            })}
-          </TabsList>
-        </AuxHead>
+        {/* The head is the panel's own — its face, the bell, the menu, the tab
+            row — and it is what the file column does NOT have: while the
+            column is shown, the panel is the workspace's column, drawn as a
+            session draws it (strip, toolbar, page, nothing above). The way
+            back is the chevron the page's window strip carries
+            (`data-pa-browser-back`); the head returns with the tab it
+            belongs to. */}
+        {value === "browser" ? null : (
+          <AuxHead snapshot={snapshot} inDrawer={inDrawer}>
+            {/* shadcn's own tabs, the width of the panel: a word too long
+                for a narrow one gives way at its end. */}
+            <TabsList aria-label={t("title")} className="w-full">
+              {SHOWN.map((value) => {
+                const label =
+                  value === "browser" ? filesT("files") : tabs(value)
+                // What waits on the owner is in their activity: counted
+                // there, for a pointer and a screen reader too.
+                const count = value === "activity" ? waiting : 0
+                const name =
+                  count > 0
+                    ? `${label} · ${t("waiting", { count: waiting })}`
+                    : label
+                return (
+                  <TabsTrigger
+                    key={value}
+                    value={value}
+                    title={name}
+                    aria-label={name}
+                    data-pa-aux-tab={value}
+                    // Each as wide as its word, the rest shared: a longer
+                    // word is not cut while the panel has room for it — on
+                    // a narrow panel a size down, so two characters are not
+                    // cut to one.
+                    className="min-w-0 flex-auto px-1.5 @max-[18rem]/aux:px-1 @max-[18rem]/aux:text-[0.8125rem]"
+                  >
+                    <span className="min-w-0 truncate">{label}</span>
+                    {count > 0 ? (
+                      <Badge
+                        aria-hidden
+                        className="h-4 min-w-4 bg-orange-500/15 px-1 text-[0.625rem] text-orange-700 tabular-nums dark:bg-orange-400/15 dark:text-orange-300"
+                      >
+                        {count}
+                      </Badge>
+                    ) : null}
+                  </TabsTrigger>
+                )
+              })}
+            </TabsList>
+          </AuxHead>
+        )}
         <TabsContent value="activity" className="mt-0 min-h-0 flex-1">
           <ActivityTab snapshot={snapshot} inDrawer={inDrawer} />
         </TabsContent>
@@ -155,6 +171,9 @@ export function PersonalAgentAuxPanel({
         </TabsContent>
         <TabsContent value="stats" className="mt-0 min-h-0 flex-1">
           <StatsTab snapshot={snapshot} />
+        </TabsContent>
+        <TabsContent value="browser" className="mt-0 min-h-0 flex-1">
+          <PanelFileColumn />
         </TabsContent>
       </Tabs>
     </aside>
