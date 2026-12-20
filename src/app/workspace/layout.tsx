@@ -457,6 +457,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
               the overlay approach avoids. */}
           <ResizableHandle
             variant="gap"
+            belowChrome
             collapsed={mode !== "fusion"}
             disabled={
               mode !== "fusion" || filesMaximized || conversationMaximized
@@ -1269,6 +1270,7 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
 
           <ResizableHandle
             variant="gap"
+            belowChrome
             collapsed={!sidebarOpen}
             disabled={!sidebarOpen}
           />
@@ -1328,6 +1330,7 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
 
           <ResizableHandle
             variant="gap"
+            belowChrome
             collapsed={!auxOpen}
             disabled={!auxOpen}
           />

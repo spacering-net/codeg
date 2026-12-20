@@ -75,11 +75,33 @@ const RESIZE_GAP_OPEN_CLASS =
 const RESIZE_GAP_COLLAPSED_CLASS =
   "pointer-events-none w-0 after:hidden data-[panel-group-direction=vertical]:h-0"
 
+/**
+ * `belowChrome`: a column gap whose two sides open with the h-10
+ * window-chrome row (tab strips, the sidebar's and aux panel's top rows)
+ * and only then their islands. Up there the gap is just a break in that
+ * row, with nothing to say it resizes anything, so the handle starts below
+ * it and the break moves the window like the rest of the row.
+ *
+ * The library hit-tests the handle's own box (not its `::after`), grown on
+ * every side by its default `hitAreaMargins` — 5px for a fine pointer, 15px
+ * for a coarse one (its own `(pointer:coarse)` query, the one Tailwind's
+ * `pointer-coarse:` uses) — so the box starts that much lower again, and
+ * the grab area begins right at the islands' top edge either way. The drag
+ * region is a child hung above the box: outside the box, so a press there
+ * is the window's, not the handle's.
+ */
+const RESIZE_GAP_BELOW_CHROME_CLASS =
+  "mt-[calc(2.5rem+5px)] pointer-coarse:mt-[calc(2.5rem+15px)]"
+const GAP_CHROME_DRAG_CLASS =
+  "absolute inset-x-0 bottom-full h-[calc(2.5rem+5px)] pointer-coarse:h-[calc(2.5rem+15px)]"
+
 function ResizableHandle({
   withHandle,
   variant = "line",
   collapsed = false,
+  belowChrome = false,
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof ResizablePrimitive.PanelResizeHandle> & {
   withHandle?: boolean
@@ -87,8 +109,11 @@ function ResizableHandle({
   variant?: "line" | "gap"
   /** `gap` only: the gap closes to nothing (its panel is collapsed). */
   collapsed?: boolean
+  /** `gap` only, horizontal groups: leave the window-chrome row alone. */
+  belowChrome?: boolean
 }) {
   void withHandle
+  const chromeInset = variant === "gap" && belowChrome
   return (
     <ResizablePrimitive.PanelResizeHandle
       className={cn(
@@ -96,12 +121,22 @@ function ResizableHandle({
           ? [
               RESIZE_GAP_HANDLE_CLASS,
               collapsed ? RESIZE_GAP_COLLAPSED_CLASS : RESIZE_GAP_OPEN_CLASS,
+              chromeInset && RESIZE_GAP_BELOW_CHROME_CLASS,
             ]
           : RESIZE_HANDLE_CLASS,
         className
       )}
       {...props}
-    />
+    >
+      {chromeInset && (
+        <span
+          aria-hidden
+          data-tauri-drag-region
+          className={GAP_CHROME_DRAG_CLASS}
+        />
+      )}
+      {children}
+    </ResizablePrimitive.PanelResizeHandle>
   )
 }
 
