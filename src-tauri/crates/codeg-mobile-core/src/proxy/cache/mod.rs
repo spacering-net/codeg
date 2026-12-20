@@ -25,10 +25,13 @@
 //!   told not to keep it either (`no-store`): a tampered file lives no
 //!   longer than this run of the app. Everything else is answered with a
 //!   year's `immutable` freshness (its name is its content's hash).
-//! - **Eviction.** Files the current build of any computer references are
-//!   kept; the rest go least recently used first once the store is over its
-//!   budget. Removing a computer drops its index and the content no other
-//!   index references.
+//! - **Eviction.** The files each computer's current `/mobile` document
+//!   references (at most [`html::MAX_ASSETS`] per computer) are kept; every
+//!   other file, lazily loaded chunks and older builds' files included, goes
+//!   least recently used first once the store is over its budget. Only the
+//!   document decides what is kept, so a page asking for ever more paths
+//!   cannot grow the store past its budget. Removing a computer drops its
+//!   index and the content no other index references.
 
 mod fetch;
 mod fill;
@@ -41,7 +44,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -117,6 +120,9 @@ struct CacheInner {
     /// kept in memory only.
     disk: Option<Disk>,
     budget: u64,
+    /// The largest file kept, plain or decoded ([`fill::MAX_FILE`]; lower
+    /// in tests).
+    max_file: AtomicU64,
     state: Mutex<CacheState>,
     flush_scheduled: AtomicBool,
     /// One flush (or removal of an index file) at a time.
@@ -277,6 +283,7 @@ impl StaticCache {
             inner: Arc::new(CacheInner {
                 disk,
                 budget,
+                max_file: AtomicU64::new(fill::MAX_FILE),
                 state: Mutex::new(CacheState {
                     hosts,
                     ..Default::default()
@@ -435,13 +442,10 @@ impl StaticCache {
                 let entry = {
                     let mut state = self.lock();
                     let state = &mut *state;
-                    let index = state.hosts.get_mut(host)?;
-                    let current = index.current_build.clone();
-                    let entry = index.entries.get_mut(path)?;
+                    // A hit only counts as a use: which build a file
+                    // belongs to is the document's to say.
+                    let entry = state.hosts.get_mut(host)?.entries.get_mut(path)?;
                     entry.last_used = crate::now_ms();
-                    if let Some(build) = current {
-                        entry.add_build(&build);
-                    }
                     let entry = entry.clone();
                     state.dirty.insert(host.to_string());
                     entry
@@ -595,10 +599,13 @@ impl StaticCache {
         let page = if gzip {
             let mut out = Vec::new();
             let read = flate2::read::GzDecoder::new(body.as_slice())
-                .take(MAX_PAGE_BYTES as u64 * 8)
+                .take(MAX_PAGE_BYTES as u64 + 1)
                 .read_to_end(&mut out);
             if let Err(err) = read {
                 tracing::debug!(target: TARGET, "the document is not readable gzip: {err}");
+                return;
+            }
+            if out.len() > MAX_PAGE_BYTES {
                 return;
             }
             out
@@ -623,9 +630,10 @@ impl StaticCache {
             .await;
     }
 
-    /// Notes the computer's build. When it is new: the files it references
-    /// that are cached already are kept for it, and the others are returned
-    /// to fetch ahead.
+    /// Notes the computer's build and the files its document references
+    /// (only those are kept from eviction). When the build is new: the
+    /// files cached already are marked as its own, and the others are
+    /// returned to fetch ahead.
     fn switch_build(&self, host: &str, scan: &PageScan) -> Option<Vec<String>> {
         let missing = {
             let mut state = self.lock();
@@ -638,6 +646,7 @@ impl StaticCache {
                 return None;
             }
             host_index.current_build = Some(scan.build_id.clone());
+            host_index.current_assets = scan.assets.iter().cloned().collect();
             let mut missing = Vec::new();
             for path in &scan.assets {
                 match host_index.entries.get_mut(path) {
@@ -955,6 +964,10 @@ pub(crate) fn ask_for_whole_page(headers: &mut HeaderMap) {
 impl StaticCache {
     pub(super) fn trust_plain_http(&self) {
         self.inner.trust_plain_http.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn set_max_file(&self, bytes: u64) {
+        self.inner.max_file.store(bytes, Ordering::SeqCst);
     }
 
     /// Files in the content store.

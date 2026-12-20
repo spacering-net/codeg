@@ -10,8 +10,9 @@ use std::collections::HashSet;
 use sha2::{Digest, Sha256};
 
 pub(crate) const STATIC_PREFIX: &str = "/_next/static/";
-/// More than a `/mobile` document references (75 files on 12-19).
-const MAX_ASSETS: usize = 400;
+/// More than a `/mobile` document references (75 files on 12-19). Also
+/// what bounds the files a computer's current build keeps from eviction.
+pub(super) const MAX_ASSETS: usize = 400;
 const MAX_PATH_LEN: usize = 512;
 const MAX_BUILD_ID_LEN: usize = 128;
 

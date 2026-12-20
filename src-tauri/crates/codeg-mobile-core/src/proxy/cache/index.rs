@@ -6,7 +6,7 @@
 //! referenced it and when it was last used. Each computer has an index of
 //! its own: what one computer sends can only ever be served to its own page.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,10 @@ pub(super) struct HostIndex {
     /// The build of the computer's `/mobile` document seen last.
     #[serde(default)]
     pub current_build: Option<String>,
+    /// The static files that document references: the only paths that
+    /// belong to the current build.
+    #[serde(default)]
+    pub current_assets: BTreeSet<String>,
     #[serde(default)]
     pub entries: BTreeMap<String, Entry>,
 }
@@ -55,8 +59,8 @@ impl Entry {
 }
 
 impl HostIndex {
-    /// Whether the computer's current build references the entry: such an
-    /// entry is never evicted.
+    /// Whether the computer's current build references the entry (its
+    /// document names the path): such an entry is never evicted.
     pub fn is_current(&self, entry: &Entry) -> bool {
         self.current_build
             .as_ref()
@@ -232,6 +236,7 @@ mod tests {
                 .into_iter()
                 .map(|(path, entry)| (format!("/_next/static/chunks/{path}"), entry))
                 .collect(),
+            ..Default::default()
         }
     }
 

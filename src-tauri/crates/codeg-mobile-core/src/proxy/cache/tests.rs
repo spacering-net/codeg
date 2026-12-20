@@ -543,6 +543,58 @@ async fn eviction_keeps_the_current_builds() {
 }
 
 #[tokio::test]
+async fn files_the_document_does_not_reference_are_evicted() {
+    let dir = tempfile::tempdir().unwrap();
+    let computer = Computer::start().await;
+    let current = "/_next/static/chunks/current.js";
+    computer.put(current, &[b'c'; 200]);
+    let lazy: Vec<String> = (0..6)
+        .map(|n| format!("/_next/static/chunks/lazy{n}.js"))
+        .collect();
+    for (n, path) in lazy.iter().enumerate() {
+        computer.put(path, &[b'0' + n as u8; 100]);
+    }
+    computer.set_page(&format!(r#"<script src="{current}"></script>{{"b":"B1"}}"#));
+    let bench = bench(dir.path(), 300, true);
+    let host = bench.add(A, &computer.addr).await;
+    bench.open_page(&host).await;
+    until("the document's file", || bench.cache.has(A, current)).await;
+
+    // The page asks for paths of its own (lazy chunks, or anything else):
+    // they are kept only while they fit, oldest out first.
+    for path in &lazy {
+        bench.body(&host, path).await;
+        until("the file", || bench.cache.has(A, path)).await;
+    }
+    assert!(bench.cache.has(A, current));
+    assert!(!bench.cache.has(A, &lazy[0]));
+    assert!(bench.cache.has(A, &lazy[5]));
+    // The document's file and one 100-byte file: within the budget.
+    assert_eq!(bench.cache.blob_count(), 2);
+    bench.body(&host, &lazy[0]).await;
+    assert_eq!(computer.hits(&lazy[0]), 2);
+    assert_eq!(computer.hits(current), 1);
+}
+
+#[tokio::test]
+async fn a_gzip_bomb_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let computer = Computer::start().await;
+    let bomb = "/_next/static/chunks/bomb.js";
+    // 16 MB of zeros, gzipped by the computer to about 16 KB.
+    computer.put(bomb, &vec![0u8; 16 * 1024 * 1024]);
+    let bench = bench(dir.path(), DEFAULT_BUDGET, true);
+    bench.cache.set_max_file(1024 * 1024);
+    let host = bench.add(A, &computer.addr).await;
+    let res = bench.fetch(&host, bomb).await;
+    assert_eq!(res.status(), 200);
+    assert!(res.bytes().await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!bench.cache.has(A, bomb));
+    assert_eq!(bench.cache.blob_count(), 0);
+}
+
+#[tokio::test]
 async fn an_old_builds_chunk_is_still_served_after_the_computer_is_updated() {
     let dir = tempfile::tempdir().unwrap();
     let computer = Computer::start().await;
