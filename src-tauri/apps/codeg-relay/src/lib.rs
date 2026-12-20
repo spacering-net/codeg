@@ -3,7 +3,8 @@
 //! (`docs/relay-protocol.md` §2–§8).
 //!
 //! The relay never sees plaintext: it checks who may connect (Host login,
-//! pairing gate, device token, single-use tickets), then forwards binary
+//! pairing gate, device token, SpaceRing pairing ticket, single-use
+//! tickets), then forwards binary
 //! frames verbatim while counting bytes and enforcing limits. All state is
 //! in memory.
 
@@ -13,6 +14,7 @@ mod device;
 mod fdlimit;
 mod http;
 mod hub;
+mod jti;
 mod jwks;
 mod keyfile;
 mod limits;
@@ -32,8 +34,8 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use codeg_relay_proto::{
-    b64u_encode, feature, token_kid, verify_relay_token, AccessKey, Limits, RelayClaims,
-    TokenError, SRN_JWKS_PATH,
+    b64u_encode, feature, token_kid, verify_pair_ticket, verify_relay_token, AccessKey, Limits,
+    PairTicketClaims, RelayClaims, TokenError, SRN_JWKS_PATH,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -308,7 +310,7 @@ impl Relay {
             },
             trust_proxy: config.trust_proxy,
             auth,
-            hub: hub::Hub::default(),
+            hub: hub::Hub::new(tuning.account_tickets_max),
             metrics: Metrics::default(),
             sockets: Slots::new(config.max_sockets),
             preauth_all: Slots::new(config.max_preauth),
@@ -351,11 +353,17 @@ impl Relay {
     }
 
     pub(crate) fn features(&self) -> Vec<String> {
-        vec![
+        let mut features = vec![
             self.auth_mode().feature().to_owned(),
             feature::SHELL.to_owned(),
             feature::DRAIN.to_owned(),
-        ]
+        ];
+        // Only a relay that verifies SpaceRing tokens can check pairing
+        // tickets.
+        if matches!(self.auth, Auth::Srn { .. }) {
+            features.push(feature::ACCOUNT.to_owned());
+        }
+        features
     }
 
     pub(crate) fn live_guard(&self) -> LiveGuard {
@@ -442,6 +450,25 @@ impl Relay {
             claims,
             kid: kid.unwrap_or_default(),
         })
+    }
+
+    /// Verifies an SRN pairing ticket (protocol §8.5) against the JWKS the
+    /// way a new login's token is: an unknown `kid` refetches it (rate
+    /// limited), and keys too old for a new login or an empty JWKS verify
+    /// nothing. The caller checks `hid`, `sub` and `jti`.
+    pub(crate) async fn check_pair_ticket(
+        &self,
+        ticket: &str,
+    ) -> Result<PairTicketClaims, TokenCheckError> {
+        let Auth::Srn { issuer, jwks } = &self.auth else {
+            return Err(TokenCheckError::Token(TokenError::Malformed));
+        };
+        let kid = token_kid(ticket);
+        let keys = jwks
+            .keys_for(kid.as_deref(), true, &self.metrics)
+            .await
+            .ok_or(TokenCheckError::Unavailable)?;
+        verify_pair_ticket(ticket, &keys, issuer, unix_now()).map_err(TokenCheckError::Token)
     }
 
     /// SRN: the token's limits under the operator's caps.

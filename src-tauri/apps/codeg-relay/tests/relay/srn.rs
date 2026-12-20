@@ -18,7 +18,7 @@ use ed25519_dalek::SigningKey;
 
 use crate::common::*;
 
-const ISSUER: &str = "https://spacering.net";
+pub(crate) const ISSUER: &str = "https://spacering.net";
 
 #[derive(Clone)]
 struct JwksState {
@@ -26,21 +26,21 @@ struct JwksState {
     hits: Arc<AtomicUsize>,
 }
 
-struct JwksServer {
+pub(crate) struct JwksServer {
     addr: SocketAddr,
     state: JwksState,
 }
 
 impl JwksServer {
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("http://{}/jwks.json", self.addr)
     }
 
-    fn set_keys(&self, keys: Vec<Jwk>) {
+    pub(crate) fn set_keys(&self, keys: Vec<Jwk>) {
         self.state.jwks.lock().expect("jwks").keys = keys;
     }
 
-    fn hits(&self) -> usize {
+    pub(crate) fn hits(&self) -> usize {
         self.state.hits.load(Ordering::SeqCst)
     }
 
@@ -62,7 +62,7 @@ async fn serve_jwks(State(state): State<JwksState>) -> Json<Jwks> {
     Json(jwks)
 }
 
-async fn jwks_server(keys: Vec<Jwk>) -> JwksServer {
+pub(crate) async fn jwks_server(keys: Vec<Jwk>) -> JwksServer {
     let state = JwksState {
         jwks: Arc::new(Mutex::new(Jwks { keys })),
         hits: Arc::new(AtomicUsize::new(0)),
@@ -80,15 +80,15 @@ async fn jwks_server(keys: Vec<Jwk>) -> JwksServer {
     JwksServer { addr, state }
 }
 
-fn signing_key(n: u8) -> SigningKey {
+pub(crate) fn signing_key(n: u8) -> SigningKey {
     SigningKey::from_bytes(&[n; 32])
 }
 
-fn jwk(kid: &str, n: u8) -> Jwk {
+pub(crate) fn jwk(kid: &str, n: u8) -> Jwk {
     Jwk::ed25519(kid, &signing_key(n).verifying_key())
 }
 
-fn srn_config(jwks_url: String) -> Config {
+pub(crate) fn srn_config(jwks_url: String) -> Config {
     let mut config = config();
     config.auth = AuthMode::Srn;
     config.jwks_url = Some(jwks_url);
@@ -103,7 +103,7 @@ const LIM: Limits = Limits {
     bps: 2_097_152,
 };
 
-fn claims(host_id: &str, sub: &str) -> RelayClaims {
+pub(crate) fn claims(host_id: &str, sub: &str) -> RelayClaims {
     let now = unix_now();
     RelayClaims {
         iss: ISSUER.into(),
@@ -118,15 +118,15 @@ fn claims(host_id: &str, sub: &str) -> RelayClaims {
     }
 }
 
-fn token(claims: &RelayClaims) -> String {
+pub(crate) fn token(claims: &RelayClaims) -> String {
     sign_relay_token(claims, "k1", &signing_key(1))
 }
 
-fn srn(token: String) -> Credential {
+pub(crate) fn srn(token: String) -> Credential {
     Credential::Srn { token }
 }
 
-fn identity() -> HostIdentity {
+pub(crate) fn identity() -> HostIdentity {
     HostIdentity::generate().expect("identity")
 }
 
@@ -153,6 +153,7 @@ async fn valid_token_logs_in_with_its_limits() {
             assert_eq!(expires_at, Some(claims.exp));
             assert!(features.iter().any(|f| f == "srn-token"));
             assert!(!features.iter().any(|f| f == "access-key"));
+            assert!(features.iter().any(|f| f == "account"));
         }
         other => panic!("expected ready, got {other:?}"),
     }

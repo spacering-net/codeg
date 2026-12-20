@@ -212,13 +212,37 @@ pub async fn start_login_cont(
     cred: Credential,
     cont: Option<String>,
 ) -> Ws {
+    let login = LoginFrames {
+        cred,
+        cont,
+        caps: Vec::new(),
+    };
+    start_login_with(relay, identity, signer, sign_origin, login).await
+}
+
+/// What a Host puts in its `hello` and `auth` besides the proof.
+pub struct LoginFrames {
+    pub cred: Credential,
+    pub cont: Option<String>,
+    pub caps: Vec<String>,
+}
+
+/// [`start_login`] with every field of `hello` and `auth`.
+pub async fn start_login_with(
+    relay: &LocalRelay,
+    identity: &HostIdentity,
+    signer: &HostIdentity,
+    sign_origin: &str,
+    login: LoginFrames,
+) -> Ws {
+    let LoginFrames { cred, cont, caps } = login;
     let mut ws = connect(relay, "/v1/host").await;
     send(
         &mut ws,
         &HostToRelay::Hello {
             v: 1,
             host_pk: b64u_encode(identity.ed25519_pk()),
-            caps: vec![],
+            caps,
         },
     )
     .await;
@@ -338,8 +362,22 @@ pub async fn login_unsynced(
     cred: Credential,
     cont: Option<String>,
 ) -> Host {
+    let login = LoginFrames {
+        cred,
+        cont,
+        caps: Vec::new(),
+    };
+    login_frames_unsynced(relay, identity, login).await
+}
+
+/// [`login_unsynced`] with every field of `hello` and `auth`.
+pub async fn login_frames_unsynced(
+    relay: &LocalRelay,
+    identity: HostIdentity,
+    login: LoginFrames,
+) -> Host {
     let origin = relay.origin().to_owned();
-    let mut ws = start_login_cont(relay, &identity, &identity, &origin, cred, cont).await;
+    let mut ws = start_login_with(relay, &identity, &identity, &origin, login).await;
     let ready = recv_relay(&mut ws).await;
     let host_id = identity.host_id();
     match &ready {
@@ -384,6 +422,17 @@ pub async fn device_pair(relay: &LocalRelay, host_id: &str, secret: &PairingSecr
     send(
         &mut ws,
         &serde_json::json!({"t": "pair", "v": 1, "gate": b64u_encode(secret.gate())}),
+    )
+    .await;
+    ws
+}
+
+/// A Device's account pairing hello with a SpaceRing pairing ticket.
+pub async fn device_account(relay: &LocalRelay, host_id: &str, ticket: &str) -> Ws {
+    let mut ws = connect(relay, &format!("/v1/connect/{host_id}")).await;
+    send(
+        &mut ws,
+        &serde_json::json!({"t": "account", "v": 1, "ticket": ticket}),
     )
     .await;
     ws

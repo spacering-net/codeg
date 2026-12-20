@@ -37,6 +37,9 @@ const JWKS_MAX_STALE_SECS: u64 = 7 * 24 * 3600;
 const CONTROL_WRITE_TIMEOUT_SECS: u64 = 5;
 /// Default [`Tuning::regions_refresh`], in seconds.
 const REGIONS_REFRESH_SECS: u64 = 600;
+/// Default [`Tuning::account_tickets_max`]: unexpired pairing ticket ids
+/// the relay holds against replay (about 1 MB at most).
+pub(crate) const ACCOUNT_TICKETS_MAX: usize = 10_000;
 
 /// How Hosts are admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,7 +75,7 @@ impl AuthMode {
 pub struct Tuning {
     /// Host `hello` (control) or `ticket` (data) must arrive within this.
     pub host_first_frame: Duration,
-    /// Device `pair`/`resume` must arrive within this.
+    /// Device `pair`/`resume`/`account` must arrive within this.
     pub device_first_frame: Duration,
     /// Life of a `conn.open` ticket, and how long a Device waits for the
     /// Host's data connection.
@@ -95,8 +98,13 @@ pub struct Tuning {
     pub preauth_concurrent_per_ip: u32,
     /// New sockets per client IP per minute (0 = no limit).
     pub preauth_new_per_minute_per_ip: u32,
-    /// Pairing gate failures per client IP per minute before 4429 (0 = no limit).
+    /// Failed pairing attempts per client IP per minute before 4429 (0 = no
+    /// limit): wrong pairing gates and refused account pairing tickets.
     pub gate_failures_per_minute_per_ip: u32,
+    /// Account pairings: how many used ticket ids (`jti`) are held against
+    /// replay. None is dropped before its ticket expires; while this many
+    /// are held, new account pairings are refused (4429).
+    pub account_tickets_max: usize,
     /// How long a fetched JWKS is used before it is fetched again.
     pub jwks_ttl: Duration,
     /// Minimum time between two JWKS fetch attempts (unknown `kid`, failure).
@@ -134,6 +142,7 @@ impl Default for Tuning {
             preauth_concurrent_per_ip: PREAUTH_MAX_CONCURRENT_PER_IP,
             preauth_new_per_minute_per_ip: PREAUTH_MAX_NEW_PER_MINUTE_PER_IP,
             gate_failures_per_minute_per_ip: PAIR_GATE_FAILURES_PER_MINUTE,
+            account_tickets_max: ACCOUNT_TICKETS_MAX,
             jwks_ttl: Duration::from_secs(600),
             jwks_min_refetch: Duration::from_secs(60),
             key_file_poll: Duration::from_secs(5),
