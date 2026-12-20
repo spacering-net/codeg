@@ -1,8 +1,9 @@
 //! Device connection `WSS /v1/connect/{hostId}` (protocol §5) and Host data
 //! connection `WSS /v1/host/data/{connId}` (§4).
 //!
-//! A Device passes the gate (pairing) or presents its device token (resume)
-//! without involving the Host; only then does the Host get `conn.open`. The
+//! A Device passes the gate (pairing), presents its device token (resume)
+//! or shows a SpaceRing pairing ticket (account pairing) without involving
+//! the Host; only then does the Host get `conn.open`. The
 //! Host answers with a data connection carrying the single-use ticket, the
 //! relay splices the two sockets and tells the Device `accepted`.
 
@@ -18,10 +19,10 @@ use tokio::time::Instant;
 
 use crate::hub::{killed, AdmitError, Admitted, CtlCmd, HostData};
 use crate::limits::{PreAuthPermit, Slot};
-use crate::metrics::{DATA_TICKETS, DEVICE_CONNECTS, RATE_LIMITED};
+use crate::metrics::{host_tag, DATA_TICKETS, DEVICE_CONNECTS, RATE_LIMITED};
 use crate::splice::{splice, Counters};
 use crate::ws::{close_ws, read_frame, refuse_ws, send_json, Inbound};
-use crate::{unix_now, Relay};
+use crate::{unix_now, Relay, TokenCheckError};
 
 fn kind_label(kind: ConnKind) -> &'static str {
     match kind {
@@ -68,7 +69,7 @@ pub(crate) async fn device_socket(
         | DeviceHello::Account { v, .. } => *v == PROTOCOL_VERSION,
     }) else {
         count("unknown", "protocol");
-        refuse_ws(&mut ws, close::PROTOCOL, "expected pair or resume").await;
+        refuse_ws(&mut ws, close::PROTOCOL, "expected pair, resume or account").await;
         return;
     };
     let kind = match hello {
@@ -78,7 +79,10 @@ pub(crate) async fn device_socket(
     };
     let label = kind_label(kind);
 
-    if kind == ConnKind::Pair && !relay.gate_failures.has_capacity(ip, Instant::now()) {
+    // Account pairings share the pairing failure count: a refused ticket
+    // counts like a wrong gate.
+    let pairing = matches!(kind, ConnKind::Pair | ConnKind::Account);
+    if pairing && !relay.gate_failures.has_capacity(ip, Instant::now()) {
         count(label, "rate_limited");
         relay
             .metrics
@@ -92,10 +96,13 @@ pub(crate) async fn device_socket(
         return;
     }
 
-    let admitted = match relay
-        .hub
-        .admit(&host_id, &hello, unix_now(), relay.tuning.ticket_ttl)
-    {
+    let admitted = match &hello {
+        DeviceHello::Account { ticket, .. } => admit_account(&relay, &host_id, ticket).await,
+        _ => relay
+            .hub
+            .admit(&host_id, &hello, unix_now(), relay.tuning.ticket_ttl),
+    };
+    let admitted = match admitted {
         Ok(admitted) => admitted,
         Err(error) => {
             let (result, code, reason) = match error {
@@ -110,6 +117,39 @@ pub(crate) async fn device_socket(
                     codeg_relay_proto::code::UNKNOWN_DEVICE,
                 ),
                 AdmitError::OverLimit => ("over_limit", close::OVER_LIMIT, "connection limit"),
+                AdmitError::NotSrn => (
+                    "host_not_srn",
+                    close::BAD_CREDENTIAL,
+                    "the host is not signed in to SpaceRing",
+                ),
+                AdmitError::HostOutdated => (
+                    codeg_relay_proto::code::HOST_OUTDATED,
+                    close::HOST_OUTDATED,
+                    codeg_relay_proto::code::HOST_OUTDATED,
+                ),
+                AdmitError::BadTicket => {
+                    relay.gate_failures.try_acquire(ip, Instant::now());
+                    (
+                        "bad_ticket",
+                        close::BAD_CREDENTIAL,
+                        "pairing ticket not valid",
+                    )
+                }
+                AdmitError::TicketsUnavailable => (
+                    "unavailable",
+                    close::BAD_CREDENTIAL,
+                    "the relay cannot verify pairing tickets right now",
+                ),
+                AdmitError::TicketsFull => {
+                    relay
+                        .metrics
+                        .inc(RATE_LIMITED, &[("scope", "account_tickets")]);
+                    (
+                        "rate_limited",
+                        close::RATE_LIMITED,
+                        "too many account pairings",
+                    )
+                }
             };
             count(label, result);
             refuse_ws(&mut ws, code, reason).await;
@@ -118,6 +158,37 @@ pub(crate) async fn device_socket(
     };
     drop(permit);
     run_admitted(&relay, ws, &host_id, admitted, label).await;
+}
+
+/// Admits an account pairing (protocol §5): the Host checks, the ticket's
+/// signature and claims against the JWKS, then its `hid`, `sub` and `jti`
+/// together with `conn.open`. The ticket itself is never logged.
+async fn admit_account(relay: &Relay, host_id: &str, ticket: &str) -> Result<Admitted, AdmitError> {
+    relay.hub.account_ready(host_id)?;
+    let claims = match relay.check_pair_ticket(ticket).await {
+        Ok(claims) => claims,
+        Err(TokenCheckError::Token(error)) => {
+            tracing::debug!(
+                target: "codeg_relay::device",
+                host = %host_tag(host_id),
+                %error,
+                "account pairing ticket refused"
+            );
+            return Err(AdmitError::BadTicket);
+        }
+        Err(TokenCheckError::Unavailable) => return Err(AdmitError::TicketsUnavailable),
+    };
+    let admitted = relay
+        .hub
+        .admit_account(host_id, &claims, unix_now(), relay.tuning.ticket_ttl);
+    if matches!(admitted, Err(AdmitError::BadTicket)) {
+        tracing::debug!(
+            target: "codeg_relay::device",
+            host = %host_tag(host_id),
+            "account pairing ticket for another host or account, or used before"
+        );
+    }
+    admitted
 }
 
 /// Why a Device connection ended before it was spliced.

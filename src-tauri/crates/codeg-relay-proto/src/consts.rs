@@ -175,6 +175,9 @@ pub mod feature {
     pub const SRN_TOKEN: &str = "srn-token";
     pub const SHELL: &str = "shell";
     pub const DRAIN: &str = "drain";
+    /// The relay admits account pairings (§5, §8.5): an SRN relay that
+    /// verifies pairing tickets. Relays before 0.1.4 lack it.
+    pub const ACCOUNT: &str = "account";
 }
 
 /// `caps` values of the Host's `hello`: what the Host understands beyond

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use codeg_relay_proto::{
-    b64u_decode, b64u_decode_array, close, code, host_id_from_pk, sha256, verify_pop, Credential,
-    DeviceEntry, HostToRelay, Limits, RelayToHost, TokenError, PAIR_GATE_MAX_TTL_SECS,
+    b64u_decode, b64u_decode_array, close, code, host_cap, host_id_from_pk, sha256, verify_pop,
+    Credential, DeviceEntry, HostToRelay, Limits, RelayToHost, TokenError, PAIR_GATE_MAX_TTL_SECS,
     PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
@@ -135,6 +135,8 @@ struct Login {
     kid: Option<String>,
     /// SHA-256 of the continuation key (`auth.cont`).
     cont: Option<[u8; 32]>,
+    /// The `hello` carried the `account` cap.
+    account: bool,
 }
 
 async fn read_json<T: DeserializeOwned>(
@@ -153,9 +155,11 @@ async fn read_json<T: DeserializeOwned>(
 
 async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
     let within = relay.tuning.host_first_frame;
-    let HostToRelay::Hello { v, host_pk, .. } = read_json::<HostToRelay>(ws, within).await? else {
+    let HostToRelay::Hello { v, host_pk, caps } = read_json::<HostToRelay>(ws, within).await?
+    else {
         return Err(LoginFail::Protocol("expected hello"));
     };
+    let account = caps.iter().any(|cap| cap == host_cap::ACCOUNT);
     if v != PROTOCOL_VERSION {
         return Err(LoginFail::Protocol("unsupported protocol version"));
     }
@@ -198,6 +202,7 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
                 expires_at: None,
                 kid: None,
                 cont,
+                account,
             })
         }
         (Auth::Srn { .. }, Credential::Srn { token }) => {
@@ -212,6 +217,7 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
                 expires_at: Some(claims.exp),
                 kid: Some(kid),
                 cont,
+                account,
             })
         }
         (Auth::AccessKey { .. }, Credential::Srn { .. }) => Err(LoginFail::BadKey),
@@ -257,6 +263,7 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
             sub: login.sub.clone(),
             kid: login.kid.clone(),
             cont: login.cont,
+            account: login.account,
             ctl: ctl_tx,
         },
         relay.is_draining(),

@@ -2,6 +2,7 @@
 //! WebSocket clients playing the Host and the Devices. The relay only
 //! forwards bytes, so the payloads here are arbitrary.
 
+mod account;
 mod common;
 mod device;
 mod drain;
