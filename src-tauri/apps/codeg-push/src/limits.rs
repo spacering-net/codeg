@@ -18,6 +18,13 @@ const PRUNE_AT: usize = 4096;
 const MAX_KEYS: usize = 65_536;
 /// Pruning walks the whole map: at most this often.
 const PRUNE_EVERY: Duration = Duration::from_secs(1);
+/// The shared overflow bucket's size and refill, in multiples of one key's:
+/// while the map is full, every key it does not hold draws from one bucket
+/// of 16 keys' worth (register: 480 at once, then 16 a minute; send per
+/// handle: 480, then 8 a second; send per address: 1920, then 64 a
+/// second). Enough for the newcomers of a normal minute on a node, and
+/// still a fixed total, so filling the map cannot lock new keys out.
+const OVERFLOW_FACTOR: u32 = 16;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -68,18 +75,48 @@ struct Bucket {
     at: Instant,
 }
 
+impl Bucket {
+    fn full(rate: Rate, now: Instant) -> Bucket {
+        Bucket {
+            tokens: f64::from(rate.burst),
+            at: now,
+        }
+    }
+
+    /// Refills for the time since the last call, then takes one token;
+    /// `Err` is how long until there is one.
+    fn take(&mut self, rate: Rate, now: Instant) -> Result<(), Duration> {
+        let elapsed = now.saturating_duration_since(self.at);
+        self.tokens = (self.tokens + rate.earned(elapsed)).min(f64::from(rate.burst));
+        if now > self.at {
+            self.at = now;
+        }
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            Ok(())
+        } else {
+            Err(rate.every.mul_f64(1.0 - self.tokens))
+        }
+    }
+}
+
 struct Buckets<K> {
     map: HashMap<K, Bucket>,
     pruned_at: Option<Instant>,
+    /// Shared by the keys the full map cannot take; made on first use.
+    overflow: Option<Bucket>,
 }
 
 /// One token bucket per key, at most `cap` keys. While the map is full of
-/// buckets that are still draining, a key it does not hold is refused like
-/// an empty bucket (the keys it holds keep working): under a flood of new
-/// addresses or handles the limiter stays bounded and refuses the newcomers
-/// rather than forgetting who already used their burst.
+/// buckets that are still draining, a key it does not hold draws from one
+/// shared overflow bucket ([`OVERFLOW_FACTOR`]) and gets no entry; the keys
+/// it holds keep their own buckets. Memory stays bounded, the keys already
+/// counted keep what they used, and someone who fills the map (65,536 IPv6
+/// /64s are one /48) cannot lock every new key out: newcomers share a fixed
+/// quota instead.
 pub(crate) struct RateLimiter<K> {
     rate: Rate,
+    overflow_rate: Rate,
     cap: usize,
     buckets: Mutex<Buckets<K>>,
 }
@@ -92,20 +129,16 @@ impl<K: Hash + Eq + Clone> RateLimiter<K> {
     fn with_cap(rate: Rate, cap: usize) -> RateLimiter<K> {
         RateLimiter {
             rate,
+            overflow_rate: Rate::new(
+                rate.burst.saturating_mul(OVERFLOW_FACTOR),
+                rate.every / OVERFLOW_FACTOR,
+            ),
             cap,
             buckets: Mutex::new(Buckets {
                 map: HashMap::new(),
                 pruned_at: None,
+                overflow: None,
             }),
-        }
-    }
-
-    fn refill(&self, bucket: &mut Bucket, now: Instant) {
-        let elapsed = now.saturating_duration_since(bucket.at);
-        let burst = f64::from(self.rate.burst);
-        bucket.tokens = (bucket.tokens + self.rate.earned(elapsed)).min(burst);
-        if now > bucket.at {
-            bucket.at = now;
         }
     }
 
@@ -131,20 +164,18 @@ impl<K: Hash + Eq + Clone> RateLimiter<K> {
                 buckets.pruned_at = Some(now);
             }
             if buckets.map.len() >= self.cap {
-                return Err(rate.every);
+                let overflow_rate = self.overflow_rate;
+                return buckets
+                    .overflow
+                    .get_or_insert_with(|| Bucket::full(overflow_rate, now))
+                    .take(overflow_rate, now);
             }
         }
-        let bucket = buckets.map.entry(key.clone()).or_insert(Bucket {
-            tokens: burst,
-            at: now,
-        });
-        self.refill(bucket, now);
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
-            Ok(())
-        } else {
-            Err(rate.every.mul_f64(1.0 - bucket.tokens))
-        }
+        buckets
+            .map
+            .entry(key.clone())
+            .or_insert_with(|| Bucket::full(rate, now))
+            .take(rate, now)
     }
 
     #[cfg(test)]
@@ -258,38 +289,62 @@ mod tests {
     fn new_keys_cannot_grow_the_map_past_its_cap() {
         let now = Instant::now();
         // The register limit: buckets stay drained for a long time.
-        let limiter = RateLimiter::with_cap(Rate::new(30, Duration::from_secs(60)), 64);
+        let rate = Rate::new(30, Duration::from_secs(60));
+        let limiter = RateLimiter::with_cap(rate, 64);
+        // Fill the map, then flood it with new keys before anything refills.
+        let mut admitted = 0;
         for n in 0..10_000u32 {
             let result = limiter.try_acquire(&n, now + Duration::from_millis(u64::from(n)));
-            assert_eq!(result.is_ok(), n < 64, "key {n}");
+            if n < 64 {
+                assert!(result.is_ok(), "key {n}");
+            } else if result.is_ok() {
+                admitted += 1;
+            }
             assert!(limiter.len() <= 64);
         }
-        // A refused newcomer waits like an empty bucket.
-        assert_eq!(
-            limiter.try_acquire(&99_999, now + Duration::from_secs(11)),
-            Err(Duration::from_secs(60))
+        // The newcomers shared one quota: 16 keys' burst (480), plus 16 a
+        // minute over the ten seconds the flood took (2 more).
+        assert!((480..=483).contains(&admitted), "{admitted}");
+        // Then it is spent, and a newcomer waits for the overflow's refill.
+        let wait = limiter
+            .try_acquire(&99_999, now + Duration::from_secs(10))
+            .unwrap_err();
+        assert!(
+            wait <= Duration::from_secs(60) / OVERFLOW_FACTOR,
+            "{wait:?}"
         );
-        // Keys already held keep their buckets: still working, still
+        // The overflow refills: newcomers get in again while the map is full.
+        assert!(limiter
+            .try_acquire(&99_999, now + Duration::from_secs(20))
+            .is_ok());
+        assert_eq!(limiter.len(), 64);
+        // Keys already held keep their own buckets: still working, still
         // limited by what they used.
-        let later = now + Duration::from_secs(12);
+        let later = now + Duration::from_secs(20);
         for _ in 0..29 {
             assert!(limiter.try_acquire(&7, later).is_ok());
         }
         assert!(limiter.try_acquire(&7, later).is_err());
-        // Once buckets have refilled, pruning makes room again.
+        // Once buckets have refilled, pruning makes room for own buckets
+        // again.
         let refilled = now + Duration::from_secs(60 * 31);
         assert!(limiter.try_acquire(&123_456, refilled).is_ok());
-        assert!(limiter.len() <= 64);
+        assert_eq!(limiter.len(), 1);
     }
 
     #[test]
     fn the_default_cap_holds_under_a_flood() {
         let now = Instant::now();
         let limiter = RateLimiter::new(Rate::new(30, Duration::from_secs(60)));
+        let mut refused = 0;
         for n in 0..(MAX_KEYS as u32 + 5_000) {
-            let _ = limiter.try_acquire(&n, now);
+            if limiter.try_acquire(&n, now).is_err() {
+                refused += 1;
+            }
         }
         assert_eq!(limiter.len(), MAX_KEYS);
+        // 480 of the 5,000 past the cap got in through the overflow.
+        assert_eq!(refused, 5_000 - 480);
         assert!(limiter.try_acquire(&0, now).is_ok());
     }
 
