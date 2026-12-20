@@ -469,6 +469,43 @@ pub async fn set_relay_device_group(
     Ok(result.rows_affected > 0)
 }
 
+/// Puts these relay and direct-access devices into `group`, making them one
+/// phone with its other members, and that phone's push subscriptions one
+/// ([`push_service`]), in one transaction. A device gone meanwhile is
+/// skipped. Callers hold `web::device_groups::writing`.
+#[codeg_macros::boxed_async]
+pub async fn join_device_group(
+    conn: &DatabaseConnection,
+    relay: &[i32],
+    direct: &[i32],
+    group: &str,
+) -> Result<(), DbError> {
+    let txn = conn.begin().await?;
+    if !relay.is_empty() {
+        relay_device::Entity::update_many()
+            .set(relay_device::ActiveModel {
+                device_group: Set(Some(group.to_string())),
+                ..Default::default()
+            })
+            .filter(relay_device::Column::Id.is_in(relay.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
+    if !direct.is_empty() {
+        direct_device::Entity::update_many()
+            .set(direct_device::ActiveModel {
+                device_group: Set(Some(group.to_string())),
+                ..Default::default()
+            })
+            .filter(direct_device::Column::Id.is_in(direct.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
+    push_service::consolidate_group(&txn, group).await?;
+    txn.commit().await?;
+    Ok(())
+}
+
 /// `NotFound` if there is no such device.
 #[codeg_macros::boxed_async]
 pub async fn rename_relay_device(

@@ -4,7 +4,9 @@
 //! `web::device_groups`), or the device alone when it has none. Subscribing
 //! replaces the phone's row, whichever of its devices made it, and the Web
 //! Push subscriptions of the phone's relay devices: a phone gets each push
-//! once. The keys are the app's, not a credential to this computer.
+//! once. Devices joining one group become one phone, which keeps one row
+//! the same way (`relay_service::join_device_group`). The keys are the
+//! app's, not a credential to this computer.
 
 use std::collections::HashMap;
 
@@ -162,10 +164,15 @@ async fn find_phone<C: ConnectionTrait>(
     let Some(group) = group else {
         return Ok(Some(Phone::lone(device)));
     };
+    Ok(Some(group_phone(conn, &group).await?))
+}
+
+/// The phone that is the device group `group`.
+async fn group_phone<C: ConnectionTrait>(conn: &C, group: &str) -> Result<Phone, DbError> {
     let relay = relay_device::Entity::find()
         .select_only()
         .column(relay_device::Column::Id)
-        .filter(relay_device::Column::DeviceGroup.eq(group.as_str()))
+        .filter(relay_device::Column::DeviceGroup.eq(group))
         .order_by_asc(relay_device::Column::Id)
         .into_tuple()
         .all(conn)
@@ -173,12 +180,42 @@ async fn find_phone<C: ConnectionTrait>(
     let direct = direct_device::Entity::find()
         .select_only()
         .column(direct_device::Column::Id)
-        .filter(direct_device::Column::DeviceGroup.eq(group.as_str()))
+        .filter(direct_device::Column::DeviceGroup.eq(group))
         .order_by_asc(direct_device::Column::Id)
         .into_tuple()
         .all(conn)
         .await?;
-    Ok(Some(Phone { relay, direct }))
+    Ok(Phone { relay, direct })
+}
+
+/// Devices just joined the group `group`: the phone it now is keeps one
+/// native subscription, the most recently made of its devices' (the app's
+/// latest), and with one no Web Push subscriptions, so the phone still gets
+/// each push once. Run in the transaction that moved the devices.
+pub(crate) async fn consolidate_group<C: ConnectionTrait>(
+    conn: &C,
+    group: &str,
+) -> Result<(), DbError> {
+    let phone = group_phone(conn, group).await?;
+    let Some(kept) = native_push_subscription::Entity::find()
+        .filter(phone.subscriptions())
+        .order_by_desc(native_push_subscription::Column::CreatedAt)
+        .order_by_desc(native_push_subscription::Column::Id)
+        .one(conn)
+        .await?
+    else {
+        return Ok(());
+    };
+    native_push_subscription::Entity::delete_many()
+        .filter(phone.subscriptions())
+        .filter(native_push_subscription::Column::Id.ne(kept.id))
+        .exec(conn)
+        .await?;
+    relay_push_subscription::Entity::delete_many()
+        .filter(relay_push_subscription::Column::DeviceId.is_in(phone.relay.iter().copied()))
+        .exec(conn)
+        .await?;
+    Ok(())
 }
 
 /// `device`'s phone; `None` when the device is gone.
@@ -633,6 +670,106 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn merging_two_phones_keeps_their_latest_native_subscription() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        // Each half of the phone subscribed as a phone of its own.
+        let r = relay(conn, 1, None).await;
+        let d = direct(conn, 1, Some("gd")).await;
+        let sibling = direct(conn, 2, Some("gd")).await;
+        let other = direct(conn, 3, None).await;
+        upsert_subscription(conn, native(PushDevice::Relay(r), "h1.old"))
+            .await
+            .unwrap();
+        upsert_subscription(conn, native(PushDevice::Direct(d), "h1.new"))
+            .await
+            .unwrap();
+        upsert_subscription(conn, native(PushDevice::Direct(other), "h1.other"))
+            .await
+            .unwrap();
+
+        relay_service::join_device_group(conn, &[r], &[], "gd")
+            .await
+            .unwrap();
+        let handles: Vec<String> = all(conn).await.into_iter().map(|row| row.handle).collect();
+        // Another phone's subscription stays.
+        assert_eq!(handles, ["h1.new", "h1.other"]);
+        let phone = phone_of(conn, PushDevice::Direct(sibling))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            subscription_of_phone(conn, &phone)
+                .await
+                .unwrap()
+                .map(|row| row.handle)
+                .as_deref(),
+            Some("h1.new")
+        );
+    }
+
+    #[tokio::test]
+    async fn merging_a_native_phone_drops_the_other_halfs_web_push() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let r = relay(conn, 1, Some("gr")).await;
+        let d = direct(conn, 1, None).await;
+        let other = relay(conn, 2, None).await;
+        web(conn, r).await;
+        web(conn, other).await;
+        upsert_subscription(conn, native(PushDevice::Direct(d), "h1.x"))
+            .await
+            .unwrap();
+
+        relay_service::join_device_group(conn, &[], &[d], "gr")
+            .await
+            .unwrap();
+        assert_eq!(
+            relay_service::get_push_subscription(conn, r).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            all(conn)
+                .await
+                .into_iter()
+                .map(|row| row.handle)
+                .collect::<Vec<_>>(),
+            ["h1.x"]
+        );
+        // Another phone's Web Push stays.
+        assert!(relay_service::get_push_subscription(conn, other)
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn merging_phones_without_native_push_keeps_their_web_push() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let r = relay(conn, 1, None).await;
+        let d = direct(conn, 1, None).await;
+        web(conn, r).await;
+
+        relay_service::join_device_group(conn, &[r], &[d], "g")
+            .await
+            .unwrap();
+        assert!(relay_service::get_push_subscription(conn, r)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            direct_device_service::get_direct_device(conn, d)
+                .await
+                .unwrap()
+                .unwrap()
+                .device_group
+                .as_deref(),
+            Some("g")
+        );
     }
 
     #[tokio::test]
