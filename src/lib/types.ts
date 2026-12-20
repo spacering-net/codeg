@@ -655,6 +655,35 @@ export interface DbConversationSummary {
   tag_ids?: number[]
 }
 
+export type ConversationSearchScopeKind = "all" | "chat" | "folder"
+
+export interface ConversationSearchSnippet {
+  turn_index: number
+  turn_id: string
+  role: "user" | "assistant" | string
+  snippet: string
+}
+
+export interface ConversationSearchHit {
+  conversation: DbConversationSummary
+  folder_name: string | null
+  title_matched: boolean
+  external_id_matched: boolean
+  snippets: ConversationSearchSnippet[]
+}
+
+export interface ConversationSearchIndexStatus {
+  indexed_conversations: number
+  total_conversations: number
+  indexed_turns: number
+  is_indexing: boolean
+}
+
+export interface ConversationSearchResponse {
+  hits: ConversationSearchHit[]
+  index_status: ConversationSearchIndexStatus
+}
+
 /** Payload for the global `conversation://changed` side-channel that keeps
  *  every client's sidebar list/status in sync across desktop + browsers.
  *  Mirrors the Rust `ConversationChange` enum (serde `tag = "kind"`). */

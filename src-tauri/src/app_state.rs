@@ -110,6 +110,8 @@ pub struct AppState {
     /// startup with `extensions_switch`, dormant while it is off. On the
     /// desktop the same host is also `manage`d as `Arc<ExtensionHost>`.
     pub extensions: Arc<crate::extensions::ExtensionHost>,
+    /// Background full-text indexer for Cmd+K conversation search.
+    pub conversation_search_indexer: crate::conversation_search_indexer::ConversationSearchIndexer,
 }
 
 pub fn default_system_op_lock() -> Arc<tokio::sync::Mutex<()>> {
@@ -299,6 +301,9 @@ impl AppState {
             computer_tools_config,
         ) = build_delegation_stack(&connection_manager, db.conn.clone(), data_dir.clone());
 
+        let conversation_search_indexer =
+            crate::conversation_search_indexer::ConversationSearchIndexer::new(db.conn.clone());
+
         Self {
             db,
             connection_manager,
@@ -331,6 +336,7 @@ impl AppState {
             cli_access,
             extensions_switch,
             extensions,
+            conversation_search_indexer,
         }
     }
 }

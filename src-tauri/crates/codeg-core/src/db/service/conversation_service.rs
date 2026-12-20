@@ -1701,7 +1701,7 @@ pub fn parse_agent_type(s: &str) -> AgentType {
     }
 }
 
-fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
+pub(crate) fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
     let status = serde_json::to_value(&r.status)
         .ok()
         .and_then(|v| v.as_str().map(String::from))

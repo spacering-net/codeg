@@ -2036,7 +2036,15 @@
     "restartRequired": "Gespeichert. Starten Sie die App neu, damit die Änderung wirksam wird.",
     "restartNow": "Jetzt neu starten",
     "restartFailed": "Neustart fehlgeschlagen: {message}",
-    "loadFailed": "Laden fehlgeschlagen: {message}"
+    "loadFailed": "Laden fehlgeschlagen: {message}",
+    "searchIndexTitle": "Unterhaltungs-Suchindex",
+    "searchIndexDescription": "Lokaler Volltextindex für Benutzer- und Assistentennachrichten der Cmd+K-Suche.",
+    "searchIndexRebuild": "Index neu aufbauen",
+    "searchIndexLoading": "Suchindex-Status wird geprüft...",
+    "searchIndexIndexing": "Unterhaltungen werden indiziert ({indexed} / {total})...",
+    "searchIndexReady": "{indexed} / {total} Unterhaltungen indiziert ({turns} Nachrichten).",
+    "searchIndexRebuildStarted": "Der Suchindex wird im Hintergrund neu aufgebaut.",
+    "searchIndexRebuildFailed": "Neuaufbau des Suchindex fehlgeschlagen: {error}"
   },
   "MentionPanelSettings": {
     "title": "Erwähnungspanel",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "Tippen, um Konversationen zu suchen",
       "typeToSearchFiles": "Tippen, um Dateien oder Verzeichnisse zu suchen",
       "noResults": "Keine Ergebnisse gefunden.",
-      "untitledConversation": "Unbenannte Konversation"
+      "untitledConversation": "Unbenannte Konversation",
+      "scopeLabel": "Suchbereich",
+      "scopeAll": "Alle Unterhaltungen",
+      "scopeChat": "Chat",
+      "roleUser": "Benutzer",
+      "roleAssistant": "Assistent",
+      "indexingProgress": "Unterhaltungsinhalte werden indiziert ({indexed} / {total})..."
     },
     "folderTitleBar": {
       "showSidebar": "Seitenleiste anzeigen",

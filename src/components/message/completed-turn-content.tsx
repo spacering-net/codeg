@@ -83,6 +83,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
   onRoundOpenChange,
   foldEpoch = 0,
   pending = false,
+  forceExpanded = false,
 }: {
   parts: AdaptedContentPart[]
   durationMs?: number | null
@@ -101,6 +102,8 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
    *  reply will draw them, so it takes over without a jump (see
    *  `ReplyMotion`'s handoff). */
   pending?: boolean
+  /** Expand folded intermediate turns when jumped to from Cmd+K search. */
+  forceExpanded?: boolean
 }) {
   const tElapsed = useTranslations("Folder.chat.liveTurnStats")
   const split = useMemo(() => splitAssistantTurnParts(parts), [parts])
@@ -135,7 +138,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     }
   }
 
-  const open = currentRound ? roundOpen : localOpen
+  const open = forceExpanded || (currentRound ? roundOpen : localOpen)
 
   const handleOpenChange = useCallback(
     (next: boolean) => {

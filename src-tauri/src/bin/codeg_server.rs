@@ -427,6 +427,8 @@ async fn async_main(
             data_dir.clone(),
         )
     };
+    let conversation_search_indexer =
+        codeg_lib::conversation_search_indexer::ConversationSearchIndexer::new(db.conn.clone());
     let state = Arc::new(AppState {
         db,
         connection_manager,
@@ -457,7 +459,9 @@ async fn async_main(
         cli_access,
         extensions_switch: extensions_switch.clone(),
         extensions,
+        conversation_search_indexer,
     });
+    state.conversation_search_indexer.spawn();
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());

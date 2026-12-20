@@ -2036,7 +2036,15 @@
     "restartRequired": "已保存，重启应用后生效。",
     "restartNow": "立即重启",
     "restartFailed": "重启失败：{message}",
-    "loadFailed": "加载失败：{message}"
+    "loadFailed": "加载失败：{message}",
+    "searchIndexTitle": "会话搜索索引",
+    "searchIndexDescription": "用于 Cmd+K 全文搜索的用户与助手消息本地索引。",
+    "searchIndexRebuild": "重建索引",
+    "searchIndexLoading": "正在读取索引状态…",
+    "searchIndexIndexing": "正在建立索引（{indexed} / {total} 个会话）…",
+    "searchIndexReady": "已索引 {indexed} / {total} 个会话（共 {turns} 条消息）。",
+    "searchIndexRebuildStarted": "已在后台开始重建会话搜索索引。",
+    "searchIndexRebuildFailed": "重建搜索索引失败：{error}"
   },
   "MentionPanelSettings": {
     "title": "提及面板",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "输入关键词搜索会话",
       "typeToSearchFiles": "输入关键词搜索文件或目录",
       "noResults": "未找到结果。",
-      "untitledConversation": "未命名会话"
+      "untitledConversation": "未命名会话",
+      "scopeLabel": "搜索范围",
+      "scopeAll": "全部会话",
+      "scopeChat": "Chat",
+      "roleUser": "用户",
+      "roleAssistant": "助手",
+      "indexingProgress": "正在建立正文索引（{indexed} / {total}）…"
     },
     "folderTitleBar": {
       "showSidebar": "显示侧边栏",

@@ -10,6 +10,7 @@ pub mod acp;
 pub mod app_error;
 pub mod chat_channel;
 pub mod commands;
+pub mod conversation_search_indexer;
 pub mod db;
 pub mod folder_links;
 pub mod forge;
