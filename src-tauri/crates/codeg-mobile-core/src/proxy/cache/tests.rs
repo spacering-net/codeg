@@ -234,8 +234,15 @@ fn bench(dir: &Path, budget: u64, trusted: bool) -> Bench {
         Arc::new(NoHooks),
         cache.clone(),
     );
+    // The WebView: it sees what the proxy answers, undecoded (a workspace
+    // build unifies reqwest's decompression features in, which would
+    // otherwise decode bodies and drop `content-encoding` here).
     let client = reqwest::Client::builder()
         .no_proxy()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
