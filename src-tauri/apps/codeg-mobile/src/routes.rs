@@ -207,7 +207,9 @@ async fn fill_relay(state: &MobileState, id: &str) -> Result<(), CommandError> {
     let pairing =
         codeg_relay_client::begin_pairing(&grant.link, state.pair_options(Some(key))).await?;
     let (credentials, tunnel) = pairing.wait_approval().await?;
-    let record = store_relay(state, Some(id), credentials, tunnel).await?;
+    // Paired through the direct device's own request: the computer put the
+    // two into one group.
+    let record = store_relay(state, Some(id), credentials, tunnel, true).await?;
     if !state.is_active(&record.id) {
         // Opened for the pairing only: the next open resumes.
         state.relay_connection(&record)?.close();
@@ -217,12 +219,14 @@ async fn fill_relay(state: &MobileState, id: &str) -> Result<(), CommandError> {
 
 /// Keeps relay credentials for a computer: on record `into`, else on the
 /// record of the same computer (its relay identity), else a new one. A
-/// second record of the same computer is merged in.
+/// second record of the same computer is merged in. `grouped`: the computer
+/// put the new relay device into the group of the record's direct device.
 pub(crate) async fn store_relay(
     state: &MobileState,
     into: Option<&str>,
     credentials: codeg_relay_client::Credentials,
     tunnel: codeg_relay_client::Tunnel,
+    grouped: bool,
 ) -> Result<HostRecord, CommandError> {
     let relay_host_id = credentials.host_id.clone();
     let name = tunnel.host_info().host_name;
@@ -263,6 +267,11 @@ pub(crate) async fn store_relay(
     }
     let connection = RelayConnection::with_tunnel(credentials, tunnel, state.saver(&record.id));
     state.adopt_relay(&record.id, connection);
+    let record = if grouped && record.direct.is_some() {
+        state.with_hosts(|hosts| hosts.set_routes_grouped(&record.id, true))?
+    } else {
+        record
+    };
     let other = state.with_hosts(|hosts| {
         hosts
             .hosts()
@@ -325,6 +334,8 @@ async fn fill_direct(state: &MobileState, id: &str) -> Result<(), CommandError> 
             return Err(err);
         }
     };
+    // The computer made the direct device in the relay device's group.
+    let record = state.with_hosts(|hosts| hosts.set_routes_grouped(&record.id, true))?;
     let other = state.with_hosts(|hosts| {
         hosts
             .find_by_direct(&base_url)
@@ -334,5 +345,64 @@ async fn fill_direct(state: &MobileState, id: &str) -> Result<(), CommandError> 
     if let Some(other) = other {
         state.merge_hosts(&record.id, &other).await?;
     }
+    Ok(())
+}
+
+/// Asks the computer, in the background, to group the two devices a record
+/// holds when it is not known to have (they came from two pairings, or two
+/// records merged): `/api/native/group`, through the relay tunnel, with the
+/// direct device's token as the proof. Once a run per computer.
+pub(crate) fn spawn_group(state: &MobileState, record: &HostRecord) {
+    if record.direct.is_none() || record.relay.is_none() || record.routes_grouped {
+        return;
+    }
+    if !state.begin_group(&record.id) {
+        return;
+    }
+    let state = state.clone();
+    let id = record.id.clone();
+    tauri::async_runtime::spawn(async move {
+        match group_routes(&state, &id).await {
+            Ok(()) => log::info!("{id}: its two devices are one phone on the computer"),
+            Err(err) => log::info!("{id}: devices not grouped ({}): {}", err.code, err.detail),
+        }
+    });
+}
+
+async fn group_routes(state: &MobileState, id: &str) -> Result<(), CommandError> {
+    let record = state.host(id)?;
+    if record.direct.is_none() || record.relay.is_none() || record.routes_grouped {
+        return Ok(());
+    }
+    let token = state
+        .secrets()
+        .get(&direct_token_key(id))
+        .map_err(CommandError::storage)?
+        .ok_or_else(|| CommandError::new("unauthorized", "no token for the computer"))?;
+    let connection = state.relay_connection(&record)?;
+    let was_open = connection.current().is_some();
+    let asked = async {
+        let tunnel = connection.tunnel().await?;
+        codeg_mobile_core::routes::group(&tunnel, &token).await?;
+        Ok::<(), CommandError>(())
+    }
+    .await;
+    if !was_open && !state.is_active(id) {
+        // Opened for the request only.
+        connection.close();
+    }
+    asked?;
+    // Only for the devices it was asked about: a route replaced meanwhile
+    // is another device.
+    state.with_hosts(|hosts| {
+        let unchanged = hosts
+            .get(id)
+            .is_some_and(|now| now.direct == record.direct && now.relay == record.relay);
+        if unchanged {
+            hosts.set_routes_grouped(id, true).map(|_| ())
+        } else {
+            Ok(())
+        }
+    })?;
     Ok(())
 }

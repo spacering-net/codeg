@@ -227,6 +227,7 @@ pub async fn direct_devices_remove_core(
     direct_device_service::delete_direct_device(db, id).await?;
     registry.device_removed(id);
     if let Some(group) = group {
+        device_groups::drop_grants(relay, &group);
         let members = device_groups::members(db, &group).await?;
         device_groups::remove_direct(db, registry, &members.direct).await?;
         device_groups::remove_relay(db, relay, &members.relay).await?;
@@ -250,6 +251,9 @@ pub async fn direct_devices_remove_all_core(
     let removed = direct_device_service::delete_all_direct_devices(db).await?;
     for id in &removed {
         registry.device_removed(*id);
+    }
+    for group in &groups {
+        device_groups::drop_grants(relay, group);
     }
     let siblings = device_groups::relay_siblings(db, &groups).await?;
     device_groups::remove_relay(db, relay, &siblings).await?;

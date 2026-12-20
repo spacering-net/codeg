@@ -21,6 +21,16 @@
 //! the person is asked, in the same approval prompt as a scanned direct code
 //! (`DirectApprovalRequest::adds`), and the call waits for the answer.
 //!
+//! One request of a caller at a time, from the check to the device made
+//! (`busy` otherwise), and every group change under
+//! [`device_groups::writing`]: two requests at once cannot each add a way in
+//! of the same kind, or make a group of their own.
+//!
+//! `group`, for a phone that paired both codes separately (or merged two
+//! records of one computer): called by its relay device through the tunnel
+//! with its direct device's token, the proof that the two are one phone, it
+//! puts both into one group.
+//!
 //! `forget`, for a phone removing the computer it reaches only through a
 //! relay: the computer forgets the calling device and its group.
 
@@ -162,8 +172,6 @@ fn asking_key(state: &AppState, kind: &str, id: i32) -> String {
 
 /// Who is asking, for the prompt and the free window.
 struct Caller {
-    /// See [`asking_key`]: one question at a time.
-    key: String,
     name: String,
     user_agent: String,
     client_ip: Option<IpAddr>,
@@ -176,17 +184,15 @@ struct Caller {
 type Approval = Option<tokio::sync::oneshot::Sender<Result<(), AppCommandError>>>;
 
 /// Free when the caller was let in moments ago and its phone has no way in
-/// of this kind yet (`has_kind`); the person is asked otherwise.
-async fn approve(
-    state: &AppState,
-    caller: &Caller,
-    has_kind: bool,
-    adds: AddedRoute,
-) -> Result<Approval, RouteError> {
-    if !has_kind && device_groups::within_free_window(caller.created_at, chrono::Utc::now()) {
-        return Ok(None);
-    }
-    let _asking = Asking::claim(caller.key.clone())?;
+/// of this kind yet (`has_kind`); the person is asked otherwise. Decided
+/// under [`device_groups::writing`], held on until the way in is added.
+fn is_free(caller: &Caller, has_kind: bool) -> bool {
+    !has_kind && device_groups::within_free_window(caller.created_at, chrono::Utc::now())
+}
+
+/// Asks the person whether the caller may add a way in of kind `adds`. The
+/// caller holds its [`Asking`] claim.
+async fn ask(state: &AppState, caller: &Caller, adds: AddedRoute) -> Result<Approval, RouteError> {
     let pairing = &state.direct_pairing;
     pairing.set_emitter(&state.emitter);
     let (pending, decision) = pairing.raise_for(
@@ -286,29 +292,47 @@ async fn direct_route_core(
     if direct_urls(state).is_none() {
         return Err(RouteError::DirectOff);
     }
+    let _asking = Asking::claim(asking_key(state, "relay", id))?;
     let db = &state.db.conn;
-    let Some(row) = relay_service::get_relay_device(db, id).await? else {
+    // Not worth the person's time when it could not be allowed anyway.
+    if direct_device_service::count_direct_devices(db).await? >= DIRECT_DEVICES_MAX {
+        return Err(RouteError::DevicesFull);
+    }
+    let writing = device_groups::writing().await;
+    let caller = relay_caller(state, id).await?;
+    let has_direct = match &caller.group {
+        Some(group) => !device_groups::members(db, group).await?.direct.is_empty(),
+        None => false,
+    };
+    if is_free(&caller, has_direct) {
+        return add_direct(state, &caller, id).await;
+    }
+    drop(writing);
+    let approval = ask(state, &caller, AddedRoute::Lan).await?;
+    let result = async {
+        let _writing = device_groups::writing().await;
+        // Its group as it is now: it may have changed while the person
+        // was asked.
+        let caller = relay_caller(state, id).await?;
+        add_direct(state, &caller, id).await
+    }
+    .await;
+    report(approval, result)
+}
+
+/// The relay device `id` as a caller; gone (removed meanwhile) is
+/// `not_allowed`.
+async fn relay_caller(state: &AppState, id: i32) -> Result<Caller, RouteError> {
+    let Some(row) = relay_service::get_relay_device(&state.db.conn, id).await? else {
         return Err(RouteError::NotAllowed);
     };
-    let caller = Caller {
-        key: asking_key(state, "relay", id),
+    Ok(Caller {
         name: row.name,
         user_agent: row.user_agent,
         client_ip: None,
         created_at: row.created_at,
         group: row.device_group,
-    };
-    let has_direct = match &caller.group {
-        Some(group) => !device_groups::members(db, group).await?.direct.is_empty(),
-        None => false,
-    };
-    // Not worth the person's time when it could not be allowed anyway.
-    if direct_device_service::count_direct_devices(db).await? >= DIRECT_DEVICES_MAX {
-        return Err(RouteError::DevicesFull);
-    }
-    let approval = approve(state, &caller, has_direct, AddedRoute::Lan).await?;
-    let result = add_direct(state, &caller, id).await;
-    report(approval, result)
+    })
 }
 
 async fn add_direct(
@@ -388,25 +412,50 @@ async fn relay_route_core(
     if !relay.relay_enabled() || relay.host_id().is_none() {
         return Err(RouteError::RelayOff);
     }
+    let _asking = Asking::claim(asking_key(state, "direct", id))?;
     let db = &state.db.conn;
-    let Some(row) = direct_device_service::get_direct_device(db, id).await? else {
+    let writing = device_groups::writing().await;
+    let caller = direct_caller(state, id, client_ip).await?;
+    // A pairing handed out and not used yet counts: the phone has its way
+    // in of this kind coming.
+    let has_relay = match &caller.group {
+        Some(group) => {
+            !device_groups::members(db, group).await?.relay.is_empty()
+                || relay.group_has_grant(group)
+        }
+        None => false,
+    };
+    if is_free(&caller, has_relay) {
+        return bind_relay(state, &caller, id, noise_pk).await;
+    }
+    drop(writing);
+    let approval = ask(state, &caller, AddedRoute::Relay).await?;
+    let result = async {
+        let _writing = device_groups::writing().await;
+        let caller = direct_caller(state, id, client_ip).await?;
+        bind_relay(state, &caller, id, noise_pk).await
+    }
+    .await;
+    report(approval, result)
+}
+
+/// The direct-access device `id` as a caller; gone (removed meanwhile) is
+/// `not_allowed`.
+async fn direct_caller(
+    state: &AppState,
+    id: i32,
+    client_ip: Option<IpAddr>,
+) -> Result<Caller, RouteError> {
+    let Some(row) = direct_device_service::get_direct_device(&state.db.conn, id).await? else {
         return Err(RouteError::NotAllowed);
     };
-    let caller = Caller {
-        key: asking_key(state, "direct", id),
+    Ok(Caller {
         name: row.name,
         user_agent: row.user_agent,
         client_ip,
         created_at: row.created_at,
         group: row.device_group,
-    };
-    let has_relay = match &caller.group {
-        Some(group) => !device_groups::members(db, group).await?.relay.is_empty(),
-        None => false,
-    };
-    let approval = approve(state, &caller, has_relay, AddedRoute::Relay).await?;
-    let result = bind_relay(state, &caller, id, noise_pk).await;
-    report(approval, result)
+    })
 }
 
 async fn bind_relay(
@@ -454,6 +503,96 @@ pub async fn relay_route(
     let caller_kind = auth.map_or(AuthKind::Proxy, |Extension(kind)| kind);
     let client_ip = connect.map(|Extension(ConnectInfo(addr))| addr.ip());
     match relay_route_core(&state, caller_kind, client_ip, &params.noise_pk).await {
+        Ok(body) => Json(body).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+// ─── Grouping the two devices of one phone ─────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupParams {
+    /// The `cdt_` token of the phone's direct-access device.
+    pub direct_token: String,
+}
+
+async fn group_core(
+    state: &AppState,
+    caller_kind: AuthKind,
+    device: Option<i32>,
+    direct_token: &str,
+) -> Result<serde_json::Value, RouteError> {
+    let (AuthKind::RelayInternal, Some(relay_id)) = (caller_kind, device) else {
+        return Err(RouteError::NotAllowed);
+    };
+    let db = &state.db.conn;
+    // The token is the proof that the caller holds that device too.
+    let Some(direct_id) = DirectDevices::global()
+        .authenticate(db, direct_token)
+        .await?
+    else {
+        return Err(RouteError::NotAllowed);
+    };
+    let _writing = device_groups::writing().await;
+    let Some(relay_row) = relay_service::get_relay_device(db, relay_id).await? else {
+        return Err(RouteError::NotAllowed);
+    };
+    let Some(direct_row) = direct_device_service::get_direct_device(db, direct_id).await? else {
+        return Err(RouteError::NotAllowed);
+    };
+    let group = match (relay_row.device_group, direct_row.device_group) {
+        (Some(ours), Some(theirs)) if ours == theirs => return Ok(json!({})),
+        (Some(ours), Some(theirs)) => {
+            // Two groups of one phone: the direct device's joins the relay
+            // device's, every member of it.
+            let members = device_groups::members(db, &theirs).await?;
+            for id in members.direct {
+                direct_device_service::set_direct_device_group(db, id, &ours).await?;
+            }
+            for id in members.relay {
+                relay_service::set_relay_device_group(db, id, &ours).await?;
+            }
+            ours
+        }
+        (Some(ours), None) => {
+            direct_device_service::set_direct_device_group(db, direct_id, &ours).await?;
+            ours
+        }
+        (None, Some(theirs)) => {
+            relay_service::set_relay_device_group(db, relay_id, &theirs).await?;
+            theirs
+        }
+        (None, None) => {
+            let group = device_groups::new_group_id();
+            relay_service::set_relay_device_group(db, relay_id, &group).await?;
+            direct_device_service::set_direct_device_group(db, direct_id, &group).await?;
+            group
+        }
+    };
+    if let Some(relay) = state.relay() {
+        relay.groups_changed().await;
+    }
+    tracing::info!(
+        "[WEB] relay device {relay_id} and direct device {direct_id} are one phone (group {group})"
+    );
+    Ok(json!({}))
+}
+
+/// `POST /api/native/group` `{directToken}`, through a relay tunnel only:
+/// the calling relay device and the direct-access device of `directToken`
+/// become one phone (one device group, merging any they were in). `200 {}`,
+/// also when they already were; 403 `not_allowed` for any other caller or a
+/// token of no device.
+pub async fn group(
+    Extension(state): Extension<Arc<AppState>>,
+    auth: Option<Extension<AuthKind>>,
+    device: Option<Extension<RelayDeviceId>>,
+    Json(params): Json<GroupParams>,
+) -> Response {
+    let caller_kind = auth.map_or(AuthKind::Proxy, |Extension(kind)| kind);
+    let device = device.map(|Extension(RelayDeviceId(id))| id);
+    match group_core(&state, caller_kind, device, &params.direct_token).await {
         Ok(body) => Json(body).into_response(),
         Err(err) => err.into_response(),
     }
@@ -751,6 +890,231 @@ mod tests {
             relay_route_core(state, AuthKind::DeviceToken(1), None, &key).await,
             Err(RouteError::RelayOff)
         ));
+    }
+
+    #[tokio::test]
+    async fn two_direct_routes_at_once_add_one_device() {
+        let computer = computer("192.168.1.5", LONG).await;
+        let state = &computer.state;
+        let phone = relay_device(state, "Phone").await;
+
+        let (a, b) = tokio::join!(
+            direct_route_core(state, AuthKind::RelayInternal, Some(phone.id)),
+            direct_route_core(state, AuthKind::RelayInternal, Some(phone.id)),
+        );
+        // One got it free; the other came while it was at it.
+        let busy = [&a, &b]
+            .iter()
+            .filter(|result| matches!(result, Err(RouteError::Busy)))
+            .count();
+        assert_eq!(busy, 1, "{a:?} / {b:?}");
+        assert!(a.is_ok() || b.is_ok());
+        let group = reload_relay(state, phone.id).await.device_group.unwrap();
+        let direct = direct_rows(state).await;
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].device_group.as_deref(), Some(group.as_str()));
+
+        // Revoking the phone leaves no token behind.
+        direct_commands::direct_devices_remove_core(
+            &state.db.conn,
+            DirectDevices::global(),
+            None,
+            AuthKind::DesktopApp,
+            direct[0].id,
+        )
+        .await
+        .unwrap();
+        assert!(direct_rows(state).await.is_empty());
+        assert!(relay_service::get_relay_device(&state.db.conn, phone.id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    async fn direct_device(
+        state: &AppState,
+        name: &str,
+        group: Option<&str>,
+    ) -> direct_commands::RegisteredDirectDevice {
+        direct_commands::add_device(
+            &state.db.conn,
+            DirectDevices::global(),
+            Some(name),
+            "CodegMobile/0.1 (iOS 18.2; iPhone17,3)",
+            group.map(str::to_string),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn direct_group(state: &AppState, id: i32) -> Option<String> {
+        direct_device_service::get_direct_device(&state.db.conn, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .device_group
+    }
+
+    #[tokio::test]
+    async fn a_phone_holding_both_devices_groups_them() {
+        let computer = computer("192.168.1.5", LONG).await;
+        let state = &computer.state;
+        let phone = relay_device(state, "Phone").await;
+        let direct = direct_device(state, "Phone", None).await;
+
+        group_core(
+            state,
+            AuthKind::RelayInternal,
+            Some(phone.id),
+            &direct.token,
+        )
+        .await
+        .unwrap();
+        let group = reload_relay(state, phone.id).await.device_group.unwrap();
+        assert_eq!(direct_group(state, direct.id).await, Some(group.clone()));
+
+        // Again: nothing changes.
+        group_core(
+            state,
+            AuthKind::RelayInternal,
+            Some(phone.id),
+            &direct.token,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reload_relay(state, phone.id).await.device_group,
+            Some(group.clone())
+        );
+        assert_eq!(direct_group(state, direct.id).await, Some(group));
+
+        // Revoking either now revokes both.
+        direct_commands::direct_devices_remove_core(
+            &state.db.conn,
+            DirectDevices::global(),
+            None,
+            AuthKind::DesktopApp,
+            direct.id,
+        )
+        .await
+        .unwrap();
+        assert!(relay_service::get_relay_device(&state.db.conn, phone.id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn grouping_joins_a_group_either_side_already_has() {
+        let computer = computer("192.168.1.5", LONG).await;
+        let state = &computer.state;
+        let db = &state.db.conn;
+
+        // The relay device has a group: the direct device joins it.
+        let phone = relay_device(state, "A").await;
+        relay_service::set_relay_device_group(db, phone.id, "ga")
+            .await
+            .unwrap();
+        let direct = direct_device(state, "A", None).await;
+        group_core(
+            state,
+            AuthKind::RelayInternal,
+            Some(phone.id),
+            &direct.token,
+        )
+        .await
+        .unwrap();
+        assert_eq!(direct_group(state, direct.id).await.as_deref(), Some("ga"));
+
+        // The direct device has one: the relay device joins it.
+        let phone = relay_device(state, "B").await;
+        let direct = direct_device(state, "B", Some("gb")).await;
+        group_core(
+            state,
+            AuthKind::RelayInternal,
+            Some(phone.id),
+            &direct.token,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reload_relay(state, phone.id).await.device_group.as_deref(),
+            Some("gb")
+        );
+
+        // Both have one: every member of the direct device's group moves to
+        // the relay device's.
+        let phone = relay_device(state, "C").await;
+        relay_service::set_relay_device_group(db, phone.id, "gc")
+            .await
+            .unwrap();
+        let direct = direct_device(state, "C", Some("gd")).await;
+        let sibling = direct_device(state, "C2", Some("gd")).await;
+        group_core(
+            state,
+            AuthKind::RelayInternal,
+            Some(phone.id),
+            &direct.token,
+        )
+        .await
+        .unwrap();
+        assert_eq!(direct_group(state, direct.id).await.as_deref(), Some("gc"));
+        assert_eq!(direct_group(state, sibling.id).await.as_deref(), Some("gc"));
+        assert!(device_groups::members(db, "gd")
+            .await
+            .unwrap()
+            .direct
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn grouping_takes_a_live_token_and_a_relay_caller() {
+        let computer = computer("192.168.1.5", LONG).await;
+        let state = &computer.state;
+        let phone = relay_device(state, "Phone").await;
+        let direct = direct_device(state, "Phone", None).await;
+
+        for token in [
+            "cdt_not-a-device".to_string(),
+            "the shared token".to_string(),
+            String::new(),
+        ] {
+            assert!(matches!(
+                group_core(state, AuthKind::RelayInternal, Some(phone.id), &token).await,
+                Err(RouteError::NotAllowed)
+            ));
+        }
+        for caller in [
+            AuthKind::SharedToken,
+            AuthKind::DeviceToken(direct.id),
+            AuthKind::DesktopApp,
+        ] {
+            assert!(matches!(
+                group_core(state, caller, Some(phone.id), &direct.token).await,
+                Err(RouteError::NotAllowed)
+            ));
+        }
+        // A token of a device removed since.
+        direct_commands::direct_devices_remove_core(
+            &state.db.conn,
+            DirectDevices::global(),
+            None,
+            AuthKind::DesktopApp,
+            direct.id,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            group_core(
+                state,
+                AuthKind::RelayInternal,
+                Some(phone.id),
+                &direct.token
+            )
+            .await,
+            Err(RouteError::NotAllowed)
+        ));
+        assert_eq!(reload_relay(state, phone.id).await.device_group, None);
     }
 
     #[test]

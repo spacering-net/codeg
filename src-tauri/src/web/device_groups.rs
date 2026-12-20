@@ -26,6 +26,23 @@ use crate::web::direct_devices::DirectDevices;
 /// just allowed is the same phone asking.
 pub const FREE_ROUTE_WINDOW: Duration = Duration::from_secs(10 * 60);
 
+/// Held while a group is read and then written (a device joins one, one is
+/// made, two are merged): two requests of one phone at once must not each
+/// make a group of their own. Never held while the person is asked.
+static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn writing() -> tokio::sync::MutexGuard<'static, ()> {
+    WRITES.lock().await
+}
+
+/// The phone of `group` was revoked: the relay pairings handed to it and
+/// not used yet go with it.
+pub fn drop_grants(relay: Option<&RelayRuntime>, group: &str) {
+    if let Some(relay) = relay {
+        relay.drop_group_grants(group);
+    }
+}
+
 /// A fresh group id: 16 random bytes, base64url.
 pub fn new_group_id() -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};

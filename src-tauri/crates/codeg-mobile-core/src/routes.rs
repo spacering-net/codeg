@@ -149,6 +149,21 @@ pub async fn forget(tunnel: &Tunnel) -> Result<(), DirectError> {
     Ok(())
 }
 
+/// Tells the computer at the other end of `tunnel` (reached as this phone's
+/// relay device) that this phone's direct-access device is the one with
+/// `direct_token`: the computer groups the two, listing them once and
+/// revoking them together. Holding both is the proof that they are one
+/// phone. Asking again changes nothing.
+pub async fn group(tunnel: &Tunnel, direct_token: &str) -> Result<(), DirectError> {
+    const PATH: &str = "/api/native/group";
+    let body = serde_json::json!({ "directToken": direct_token });
+    let (status, body) = crate::relay::post_json(tunnel, PATH, &body).await?;
+    if status != 200 {
+        return Err(refused(PATH, status, &body));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

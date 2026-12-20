@@ -89,6 +89,7 @@ impl From<HostStoreError> for CommandError {
         let code = match err {
             HostStoreError::NotFound(_) => "not_found",
             HostStoreError::NoFreePort | HostStoreError::Io(_) => "storage",
+            HostStoreError::Changed(_) => "busy",
         };
         Self::new(code, err.to_string())
     }
@@ -243,6 +244,17 @@ async fn keep_direct(
         forget_new_device(state, &paired).await;
         return Err(CommandError::storage(err));
     }
+    if replaced.is_some() {
+        // Forgetting the replaced device below takes its whole group on the
+        // computer: the new device must not join it first. The relay route
+        // is asked for again afterwards, grouped with the new device.
+        for id in [Some(&record), by_address.as_ref(), by_computer.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            state.begin_group(&id.id);
+        }
+    }
     // The computer's other record, found by its address and by its relay
     // identity: one.
     let record = match (&by_address, &by_computer) {
@@ -291,6 +303,10 @@ async fn keep_direct(
         });
     } else if fill_relay && record.relay.is_none() {
         routes::spawn_relay_fill(state, &record.id);
+    } else {
+        // Paired with the direct code onto a computer reached through a
+        // relay: the computer does not know yet that they are one phone.
+        routes::spawn_group(state, &record);
     }
     state.serve(&record).await?;
     Ok(record)
@@ -467,9 +483,13 @@ async fn keep_relay(
     credentials: codeg_relay_client::Credentials,
     tunnel: codeg_relay_client::Tunnel,
 ) -> Result<HostRecord, CommandError> {
-    let record = routes::store_relay(state, None, credentials, tunnel).await?;
+    let record = routes::store_relay(state, None, credentials, tunnel, false).await?;
     if record.direct.is_none() {
         routes::spawn_direct_fill(state, &record.id);
+    } else {
+        // Paired with the relay's own code: the computer does not know yet
+        // that this phone's direct device is the same phone.
+        routes::spawn_group(state, &record);
     }
     Ok(record)
 }
@@ -515,8 +535,14 @@ pub async fn host_status(
                     connection.close();
                 }
             }
-            if reached.kind == RouteKind::Direct {
-                routes::learn_identity(&state, &id, reached.relay_host_id).await;
+            let id = match reached.kind {
+                RouteKind::Direct => {
+                    routes::learn_identity(&state, &id, reached.relay_host_id).await
+                }
+                RouteKind::Relay => id,
+            };
+            if let Ok(record) = state.host(&id) {
+                routes::spawn_group(&state, &record);
             }
             HostStatus {
                 online: true,
@@ -558,6 +584,9 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
         return Err(CommandError::new("cancelled", ""));
     }
     state.set_active(&id);
+    if let Ok(record) = state.host(&id) {
+        routes::spawn_group(&state, &record);
+    }
     let url = state
         .proxy()
         .enter_url(&id, "/mobile")

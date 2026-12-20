@@ -2033,6 +2033,42 @@ impl RelayRuntime {
         self.state().bound_pairings.remove(noise_pk);
     }
 
+    /// The phone of device `group` was revoked: the pairings handed to it
+    /// and not used yet go too, and a secret armed for them alone (no
+    /// "Connect a device" dialog open) is disarmed.
+    pub(crate) fn drop_group_grants(&self, group: &str) {
+        let mut state = self.state();
+        let before = state.bound_pairings.len();
+        state.bound_pairings.retain(|_, bound| bound.group != group);
+        if state.bound_pairings.len() == before {
+            return;
+        }
+        if !state.pairing_open && !bound_secret_armed(&state, now_secs()) {
+            self.close_pairing(&mut state);
+        }
+    }
+
+    /// Whether a pairing handed to device `group` is out and not used yet.
+    pub(crate) fn group_has_grant(&self, group: &str) -> bool {
+        let now = now_secs();
+        self.state()
+            .bound_pairings
+            .values()
+            .any(|bound| bound.group == group && bound.exp > now)
+    }
+
+    /// Whether a pairing handed to device `group` still has a phone to join:
+    /// the group lost every member (revoked, or removed as unused) since.
+    pub(crate) async fn group_is_live(&self, group: &str) -> bool {
+        match crate::web::device_groups::members(&self.deps.db, group).await {
+            Ok(members) => !members.direct.is_empty() || !members.relay.is_empty(),
+            Err(err) => {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] device group unreadable: {err}");
+                false
+            }
+        }
+    }
+
     /// A pairing with the secret of `generation` was refused before
     /// claiming it. The relay that let it through spent its gate on it, so
     /// the gate goes back on every online relay while the secret is still
@@ -2230,6 +2266,7 @@ impl RelayRuntime {
         if !relay.contains(&id) {
             relay.push(id);
         }
+        self.drop_group_grants(&group);
         self.remove_devices(&relay).await?;
         crate::web::device_groups::remove_direct(
             &self.deps.db,

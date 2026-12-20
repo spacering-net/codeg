@@ -9,9 +9,11 @@
 //! it keep a way in after the person at this computer removes it.
 //!
 //! The one sanctioned exception: the Codeg app may add direct access for
-//! itself (`POST /api/native/direct-route`, `web::handlers::native_routes`).
-//! What it gets joins its device group (`web::device_groups`), so removing
-//! the phone removes that way in too, and it cannot outlive the removal.
+//! itself (`POST /api/native/direct-route`, `web::handlers::native_routes`),
+//! and group the direct device it already holds with itself
+//! (`POST /api/native/group`). Either way the direct device is in its device
+//! group (`web::device_groups`), so removing the phone removes that way in
+//! too, and it cannot outlive the removal.
 
 use axum::extract::Request;
 use axum::middleware::Next;

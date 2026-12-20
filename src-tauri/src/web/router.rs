@@ -2140,6 +2140,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/native/relay-route",
             post(handlers::native_routes::relay_route),
         )
+        .route("/native/group", post(handlers::native_routes::group))
         .route("/native/forget", post(handlers::native_routes::forget))
         // ─── Relay access ───
         // Every one is refused when the request itself came in through a

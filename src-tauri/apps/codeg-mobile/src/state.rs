@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use codeg_mobile_core::hosts::{
-    HostRecord, HostStore, HostStoreError, Merged, RouteKind, RoutePlan,
+    HostRecord, HostStore, HostStoreError, MergeError, Merged, RouteKind, RoutePlan,
 };
 use codeg_mobile_core::ops::{Op, Operations};
 use codeg_mobile_core::pair_link::DirectInvite;
@@ -57,6 +57,10 @@ struct Inner {
     /// Computers a route is being added to in the background
     /// (`crate::routes`), by kind: one at a time each.
     filling: Mutex<HashSet<(String, RouteKind)>>,
+    /// Computers this run asked to group their two devices
+    /// (`crate::routes::spawn_group`): once a run each, so a computer that
+    /// cannot (an older Codeg) is not asked on every check.
+    grouping: Mutex<HashSet<String>>,
     /// One per computer reached through a relay, kept across opens so its
     /// tunnel is reused.
     relays: Mutex<HashMap<String, Arc<RelayConnection>>>,
@@ -135,6 +139,7 @@ impl MobileState {
                 user_agent,
                 chosen: Mutex::new(HashMap::new()),
                 filling: Mutex::new(HashSet::new()),
+                grouping: Mutex::new(HashSet::new()),
                 relays: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 ops: Operations::default(),
@@ -187,6 +192,12 @@ impl MobileState {
 
     pub(crate) fn end_fill(&self, host_id: &str, kind: RouteKind) {
         lock(&self.inner.filling).remove(&(host_id.to_string(), kind));
+    }
+
+    /// Marks `host_id` as asked to group its devices this run; `false` when
+    /// it already was.
+    pub(crate) fn begin_group(&self, host_id: &str) -> bool {
+        lock(&self.inner.grouping).insert(host_id.to_string())
     }
 
     /// Runs `f` on the computer list. Never held across an await.
@@ -372,33 +383,33 @@ impl MobileState {
 
     /// Makes two records of one computer one ([`HostStore::merge`]): the
     /// credentials of the routes the kept record took move to it, the other
-    /// record's listener stops and what it kept goes.
+    /// record's listener stops and what it kept goes. The credentials are
+    /// copied before the list changes, and the list changes only when every
+    /// one was copied ([`HostStore::merge_with_secrets`]): otherwise both
+    /// records stay as they were, and the next check of the computer tries
+    /// again.
     pub async fn merge_hosts(&self, a: &str, b: &str) -> Result<HostRecord, CommandError> {
-        let merged: Merged = self.with_hosts(|hosts| hosts.merge(a, b))?;
+        let merged = self.with_hosts(|hosts| hosts.merge_with_secrets(self.secrets(), a, b));
+        let merged: Merged = match merged {
+            Ok(merged) => merged,
+            Err(err) => {
+                log::warn!("{a} and {b} are one computer, left apart for now: {err}");
+                return Err(match err {
+                    MergeError::Hosts(err) => CommandError::from(err),
+                    MergeError::Secret(err) => CommandError::storage(err),
+                    MergeError::Missing(id) => CommandError::new(
+                        "storage",
+                        format!("a route of computer {id} has no credential"),
+                    ),
+                });
+            }
+        };
         let Merged {
             kept,
             gone,
-            took_direct,
             took_relay,
+            ..
         } = merged;
-        let moves = [
-            (took_direct, direct_token_key as fn(&str) -> String),
-            (took_relay, relay_credentials_key),
-        ];
-        for (took, key) in moves {
-            if !took {
-                continue;
-            }
-            match self.secrets().get(&key(&gone.id)) {
-                Ok(Some(value)) => {
-                    if let Err(err) = self.secrets().set(&key(&kept.id), &value) {
-                        log::warn!("could not move a credential of {}: {err}", gone.id);
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => log::warn!("could not read a credential of {}: {err}", gone.id),
-            }
-        }
         // A direct device the other held that the kept record does not use
         // is left to the computer's cleanup of unused devices: removing it
         // from here would remove its whole device group there, which may be
@@ -427,6 +438,8 @@ impl MobileState {
         if let Err(err) = self.serve(&kept).await {
             log::warn!("could not restart {}: {}", kept.id, err.detail);
         }
+        // Its two devices came from two records.
+        crate::routes::spawn_group(self, &kept);
         Ok(kept)
     }
 

@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::secrets::write_private_atomically;
+use crate::secrets::{
+    direct_token_key, relay_credentials_key, write_private_atomically, SecretError, SecretStore,
+};
 
 /// The loopback ports handed to computers: `PORT_FIRST ..
 /// PORT_FIRST + PORT_COUNT`.
@@ -57,6 +59,13 @@ pub struct HostRecord {
     /// every open.
     #[serde(default)]
     pub relay_fill_tried: Option<String>,
+    /// The computer knows its direct device and its relay device here are
+    /// one phone (one device group): it lists them once and revokes them
+    /// together. Cleared whenever a route's device changes; until it is set
+    /// again the phone asks the computer to group them
+    /// (`/api/native/group`).
+    #[serde(default)]
+    pub routes_grouped: bool,
 }
 
 /// One of a computer's routes.
@@ -226,8 +235,21 @@ pub enum HostStoreError {
     NotFound(String),
     #[error("every loopback port is taken")]
     NoFreePort,
+    #[error("computer {0} changed meanwhile")]
+    Changed(String),
     #[error("could not save the computer list: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Why [`HostStore::merge_with_secrets`] left two records apart.
+#[derive(Debug, thiserror::Error)]
+pub enum MergeError {
+    #[error(transparent)]
+    Hosts(#[from] HostStoreError),
+    #[error(transparent)]
+    Secret(#[from] SecretError),
+    #[error("a route of computer {0} has no credential")]
+    Missing(String),
 }
 
 pub struct HostStore {
@@ -340,6 +362,7 @@ impl HostStore {
             host_version,
             route_pref: RoutePref::Auto,
             relay_fill_tried: None,
+            routes_grouped: false,
         };
         self.data.hosts.push(record.clone());
         if let Err(err) = self.save() {
@@ -380,6 +403,15 @@ impl HostStore {
         direct: Option<DirectRoute>,
     ) -> Result<HostRecord, HostStoreError> {
         let record = self.get_mut(id)?;
+        // Another device on the computer (or none): not known to be in the
+        // relay device's group.
+        let same_device = matches!(
+            (record.direct.as_ref(), direct.as_ref()),
+            (Some(old), Some(new)) if old.device_id.is_some() && old.device_id == new.device_id
+        );
+        if !same_device {
+            record.routes_grouped = false;
+        }
         record.direct = direct;
         let record = record.clone();
         self.save()?;
@@ -392,6 +424,9 @@ impl HostStore {
         relay: Option<RelayRoute>,
     ) -> Result<HostRecord, HostStoreError> {
         let record = self.get_mut(id)?;
+        // Set only with credentials just made (or none): a device the
+        // computer has not grouped with the direct one yet.
+        record.routes_grouped = false;
         record.relay = relay;
         let record = record.clone();
         self.save()?;
@@ -412,6 +447,18 @@ impl HostStore {
 
     /// Notes that the computer was asked for a relay route under
     /// `relay_host_id`.
+    pub fn set_routes_grouped(
+        &mut self,
+        id: &str,
+        grouped: bool,
+    ) -> Result<HostRecord, HostStoreError> {
+        let record = self.get_mut(id)?;
+        record.routes_grouped = grouped;
+        let record = record.clone();
+        self.save()?;
+        Ok(record)
+    }
+
     pub fn set_relay_fill_tried(
         &mut self,
         id: &str,
@@ -430,6 +477,41 @@ impl HostStore {
     /// had a route of a kind, the older's is kept, and the other's is in
     /// [`Merged::gone`] for the caller to tidy up on the computer.
     pub fn merge(&mut self, a: &str, b: &str) -> Result<Merged, HostStoreError> {
+        let merged = self.plan_merge(a, b)?;
+        self.commit_merge(&merged)?;
+        Ok(merged)
+    }
+
+    /// [`HostStore::merge`] with the credentials of the routes the kept
+    /// record takes copied to it first, from the other record's keys
+    /// ([`crate::secrets::host_keys`]). The list changes only when every
+    /// copy went through: otherwise both records stay as they were (what was
+    /// copied is removed again), for a later try. The other record's keys
+    /// stay for the caller to remove once nothing reads them.
+    pub fn merge_with_secrets(
+        &mut self,
+        secrets: &dyn SecretStore,
+        a: &str,
+        b: &str,
+    ) -> Result<Merged, MergeError> {
+        let merged = self.plan_merge(a, b)?;
+        let mut copied = Vec::new();
+        let result = copy_credentials(secrets, &merged, &mut copied)
+            .and_then(|()| self.commit_merge(&merged).map_err(MergeError::from));
+        if let Err(err) = result {
+            // The kept record had no such route: nothing reads these.
+            for key in &copied {
+                let _ = secrets.remove(key);
+            }
+            return Err(err);
+        }
+        Ok(merged)
+    }
+
+    /// What [`HostStore::merge`] would make of `a` and `b`, changing
+    /// nothing: the caller can move the credentials first and commit only
+    /// when they all moved.
+    pub fn plan_merge(&self, a: &str, b: &str) -> Result<Merged, HostStoreError> {
         let first = self
             .get(a)
             .cloned()
@@ -451,6 +533,11 @@ impl HostStore {
         if took_relay {
             kept.relay = gone.relay.clone();
         }
+        if took_direct || took_relay {
+            // Its two devices come from two records: the computer has not
+            // been told they are one phone.
+            kept.routes_grouped = false;
+        }
         // What the other knew of the computer's identity stays known.
         if let (Some(direct), Some(relay)) = (kept.direct.as_mut(), kept.relay.as_ref()) {
             if direct.relay_host_id.is_none() {
@@ -467,6 +554,22 @@ impl HostStore {
         if kept.relay_fill_tried.is_none() {
             kept.relay_fill_tried = gone.relay_fill_tried.clone();
         }
+        Ok(Merged {
+            kept,
+            gone,
+            took_direct,
+            took_relay,
+        })
+    }
+
+    /// Carries out a merge [`HostStore::plan_merge`] planned, unless either
+    /// record changed since ([`HostStoreError::Changed`]: plan again).
+    pub fn commit_merge(&mut self, merged: &Merged) -> Result<(), HostStoreError> {
+        let now = self.plan_merge(&merged.kept.id, &merged.gone.id)?;
+        if now != *merged {
+            return Err(HostStoreError::Changed(merged.kept.id.clone()));
+        }
+        let Merged { kept, gone, .. } = merged;
         let before = self.data.clone();
         *self.get_mut(&kept.id)? = kept.clone();
         self.data.hosts.retain(|h| h.id != gone.id);
@@ -478,12 +581,7 @@ impl HostStore {
             self.data = before;
             return Err(err);
         }
-        Ok(Merged {
-            kept,
-            gone,
-            took_direct,
-            took_relay,
-        })
+        Ok(())
     }
 
     pub fn mark_opened(
@@ -547,6 +645,31 @@ impl HostStore {
 
 /// Where in the port range a computer's search starts: from its id, so
 /// adding computers in another order still mostly gives each the same port.
+/// Copies the credentials of the routes `merged.kept` takes from
+/// `merged.gone`, noting each key written in `copied`.
+fn copy_credentials(
+    secrets: &dyn SecretStore,
+    merged: &Merged,
+    copied: &mut Vec<String>,
+) -> Result<(), MergeError> {
+    let moves = [
+        (merged.took_direct, direct_token_key as fn(&str) -> String),
+        (merged.took_relay, relay_credentials_key),
+    ];
+    for (took, key) in moves {
+        if !took {
+            continue;
+        }
+        let value = secrets
+            .get(&key(&merged.gone.id))?
+            .ok_or_else(|| MergeError::Missing(merged.gone.id.clone()))?;
+        let to = key(&merged.kept.id);
+        secrets.set(&to, &value)?;
+        copied.push(to);
+    }
+    Ok(())
+}
+
 fn preferred_offset(id: &str) -> u16 {
     let digest = Sha256::digest(id.as_bytes());
     u16::from_be_bytes([digest[0], digest[1]]) % PORT_COUNT
@@ -613,6 +736,7 @@ mod tests {
             host_version: None,
             route_pref: RoutePref::Auto,
             relay_fill_tried: None,
+            routes_grouped: false,
         }
     }
 
@@ -672,6 +796,157 @@ mod tests {
         assert_eq!(hosts.find_by_computer("hid").unwrap().id, lan.id);
         assert_eq!(hosts.find_by_computer("other").unwrap().id, other.id);
         assert!(hosts.find_by_computer("nobody").is_none());
+    }
+
+    /// A secret store whose writes fail for keys starting with `failing`.
+    struct Flaky {
+        inner: crate::secrets::FileSecretStore,
+        failing: std::sync::Mutex<Option<String>>,
+    }
+
+    impl SecretStore for Flaky {
+        fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            self.inner.get(key)
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+            let failing = self.failing.lock().unwrap().clone();
+            if failing.is_some_and(|prefix| key.starts_with(&prefix)) {
+                return Err(SecretError::Storage("full".into()));
+            }
+            self.inner.set(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), SecretError> {
+            self.inner.remove(key)
+        }
+    }
+
+    #[test]
+    fn a_merge_moves_every_credential_or_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let secrets = Flaky {
+            inner: crate::secrets::FileSecretStore::new(dir.path().join("secrets.json")),
+            failing: std::sync::Mutex::new(None),
+        };
+        let lan = hosts
+            .add("Mac", direct("http://10.0.0.2:3080"), None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let relayed = hosts.add("Mac", None, relay("hid"), None).unwrap();
+        secrets.set(&direct_token_key(&lan.id), "cdt_lan").unwrap();
+
+        // The relay credentials are missing: both records stay.
+        assert!(matches!(
+            hosts.merge_with_secrets(&secrets, &lan.id, &relayed.id),
+            Err(MergeError::Missing(_))
+        ));
+        assert_eq!(hosts.hosts().len(), 2);
+
+        // They cannot be written to the kept record: both stay, and nothing
+        // copied is left behind.
+        secrets
+            .set(&relay_credentials_key(&relayed.id), "{relay}")
+            .unwrap();
+        *secrets.failing.lock().unwrap() = Some(relay_credentials_key(&lan.id));
+        assert!(matches!(
+            hosts.merge_with_secrets(&secrets, &lan.id, &relayed.id),
+            Err(MergeError::Secret(_))
+        ));
+        assert_eq!(hosts.hosts().len(), 2);
+        assert_eq!(store(&dir).hosts().len(), 2);
+        assert_eq!(secrets.get(&relay_credentials_key(&lan.id)).unwrap(), None);
+        assert_eq!(
+            secrets
+                .get(&relay_credentials_key(&relayed.id))
+                .unwrap()
+                .as_deref(),
+            Some("{relay}")
+        );
+
+        // Then it works: the kept record has both credentials.
+        *secrets.failing.lock().unwrap() = None;
+        let merged = hosts
+            .merge_with_secrets(&secrets, &lan.id, &relayed.id)
+            .unwrap();
+        assert_eq!(merged.kept.id, lan.id);
+        assert_eq!(hosts.hosts().len(), 1);
+        assert_eq!(
+            secrets
+                .get(&relay_credentials_key(&lan.id))
+                .unwrap()
+                .as_deref(),
+            Some("{relay}")
+        );
+        assert_eq!(
+            secrets.get(&direct_token_key(&lan.id)).unwrap().as_deref(),
+            Some("cdt_lan")
+        );
+    }
+
+    #[test]
+    fn a_planned_merge_changes_nothing_until_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let lan = hosts
+            .add("Mac", direct("http://10.0.0.2:3080"), None, None)
+            .unwrap();
+        let relayed = hosts.add("Mac (relay)", None, relay("hid"), None).unwrap();
+
+        let plan = hosts.plan_merge(&lan.id, &relayed.id).unwrap();
+        assert_eq!(hosts.hosts().len(), 2);
+        assert_eq!(store(&dir).hosts().len(), 2);
+
+        // A record changed since the plan: committing it would undo that.
+        hosts.set_route_pref(&relayed.id, RoutePref::Relay).unwrap();
+        assert!(matches!(
+            hosts.commit_merge(&plan),
+            Err(HostStoreError::Changed(_))
+        ));
+        assert_eq!(hosts.hosts().len(), 2);
+
+        let plan = hosts.plan_merge(&lan.id, &relayed.id).unwrap();
+        hosts.commit_merge(&plan).unwrap();
+        assert_eq!(hosts.hosts().len(), 1);
+        assert_eq!(store(&dir).hosts().len(), 1);
+    }
+
+    #[test]
+    fn routes_are_grouped_until_a_device_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let host = hosts
+            .add("Mac", direct("http://10.0.0.2:3080"), relay("hid"), None)
+            .unwrap();
+        assert!(!host.routes_grouped);
+        let host = hosts.set_routes_grouped(&host.id, true).unwrap();
+        assert!(host.routes_grouped);
+
+        // The same device under a newly learned identity stays grouped.
+        let mut route = host.direct.clone().unwrap();
+        route.relay_host_id = Some("hid".into());
+        let host = hosts.set_direct(&host.id, Some(route.clone())).unwrap();
+        assert!(host.routes_grouped);
+        assert!(store(&dir).get(&host.id).unwrap().routes_grouped);
+
+        // Another direct device is not.
+        route.device_id = Some(2);
+        let host = hosts.set_direct(&host.id, Some(route)).unwrap();
+        assert!(!host.routes_grouped);
+
+        // Nor are new relay credentials.
+        hosts.set_routes_grouped(&host.id, true).unwrap();
+        let host = hosts.set_relay(&host.id, relay("hid")).unwrap();
+        assert!(!host.routes_grouped);
+
+        // Routes from two records were never grouped by the computer.
+        hosts.set_direct(&host.id, None).unwrap();
+        hosts.set_routes_grouped(&host.id, true).unwrap();
+        let other = hosts
+            .add("Mac", direct("http://10.0.0.2:3080"), None, None)
+            .unwrap();
+        let merged = hosts.merge(&host.id, &other.id).unwrap();
+        assert!(merged.took_direct);
+        assert!(!merged.kept.routes_grouped);
     }
 
     #[test]

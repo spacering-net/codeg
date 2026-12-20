@@ -228,6 +228,14 @@ impl Session {
         // before the claim, so the phone it is meant for can still use it.
         let bound = match self.runtime.pairing_admission(generation, &noise_pk) {
             Admission::Ask => None,
+            // Its phone was revoked meanwhile (and the grant with it, unless
+            // the rows went another way, the cleanup of unused devices).
+            Admission::Bound(group) if !self.runtime.group_is_live(&group).await => {
+                self.runtime.take_bound(&noise_pk);
+                self.runtime.restore_gate(generation);
+                refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
+                return;
+            }
             Admission::Bound(group) => Some(group),
             Admission::Refuse => {
                 self.runtime.restore_gate(generation);
