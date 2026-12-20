@@ -1,0 +1,23 @@
+# Add to the node's Caddyfile (sites/relay-nodes/push/README.md).
+
+# 1. A site of its own. push.codeg.app has an A record for every node, so
+# every node holds its certificate; the DNS challenge works on all of them
+# at once, where HTTP-01 would land on whichever node a resolver picked.
+# No `log` directive: requests carry handles.
+push.codeg.app {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy codeg-push:8080
+}
+
+# 2. Inside the node's own site block (kr-1.relay.codeg.app, …), above its
+# `reverse_proxy codeg-relay:8080`: this node's gateway on its own, for
+# monitoring. Caddy runs `handle` before a bare `reverse_proxy`, so every
+# other path still goes to the relay.
+#
+#	handle /push-status {
+#		rewrite * /status
+#		reverse_proxy codeg-push:8080
+#	}

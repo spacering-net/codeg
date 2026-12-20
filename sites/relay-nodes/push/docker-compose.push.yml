@@ -1,0 +1,74 @@
+# The push gateway (push.codeg.app) on a SpaceRing relay node (kr-1, jp-1,
+# us-1), next to the relay and behind the node's Caddy. Not for self-hosting:
+# only Codeg's own APNs key and Firebase project can reach the official app.
+# Guide: sites/relay-nodes/push/README.md.
+#
+# Copy it next to the node's compose files and add it to the same project,
+# so Caddy reaches the gateway as codeg-push:8080:
+#
+#   docker compose -f docker-compose.relay.yml -f docker-compose.relay.spacering.yml \
+#     -f docker-compose.push.yml up -d --build
+#
+# .env (next to the compose files) needs APNS_KEY_ID, the Key ID of the
+# .p8 key.
+
+services:
+  codeg-push:
+    # Pin the version, and better its digest (`docker buildx imagetools
+    # inspect ghcr.io/spacering-net/codeg-push:0.1.0` shows it). Every node
+    # runs the same version.
+    image: ghcr.io/spacering-net/codeg-push:0.1.0
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:8080
+      # Caddy is the only way in (port 8080 is not published), so the client
+      # address it puts in X-Forwarded-For can be trusted for the per-address
+      # limits.
+      - --trust-proxy
+      # Prometheus metrics on a port of their own, published to this
+      # machine's loopback only (below).
+      - --metrics-listen
+      - 0.0.0.0:9091
+      - --apns-key-file
+      - /secrets/apns.p8
+      - --apns-key-id
+      - ${APNS_KEY_ID:?set APNS_KEY_ID to the Key ID of the APNs key}
+      - --apns-team-id
+      - 9L8S788XMV
+      - --apns-topic
+      - app.codeg.ios
+      - --fcm-credentials
+      - /secrets/fcm.json
+      # The same file on every node: a handle registered through one node
+      # is sent through any other.
+      - --handle-keys
+      - /secrets/handle-keys.json
+    ports:
+      - "127.0.0.1:9091:9091"
+    volumes:
+      # Read-only. The directory is 0500 and the files 0400, all owned by
+      # 10002:10002 (the image's codeg-push user): nothing else on the
+      # machine but root can read them.
+      - /opt/codeg-push/secrets:/secrets:ro
+    # It writes nothing; it needs no capability and never gains one.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "codeg-push", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+    # Requests in flight get up to 10 s after SIGTERM.
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
