@@ -21,6 +21,10 @@ import {
   useProblemText,
   useWindowLabel,
 } from "./usage-limit-card"
+import {
+  UsageReportRefreshButton,
+  useUsageLimitsRefresh,
+} from "./usage-refresh"
 
 /**
  * The composer's context popover ends with the limits of the account this
@@ -55,6 +59,7 @@ export function ComposerUsageLimits({
   const problemText = useProblemText()
   const headlineBalance = useHeadlineBalance()
   const now = useNow(30_000)
+  const { refresh, isPending } = useUsageLimitsRefresh()
 
   const report = useMemo(() => {
     if (!snapshot?.settings.enabled) return null
@@ -70,14 +75,15 @@ export function ComposerUsageLimits({
     return snapshot.reports.find((r) => r.id === id) ?? null
   }, [snapshot, agentType, sessionReportId])
   const reportId = report?.id ?? null
+  const reportRefresh = report?.refresh ?? null
 
   useEffect(() => ensure(), [ensure])
   useEffect(() => {
-    if (!reportId) return
+    if (!reportId || reportRefresh === "manual") return
     usageLimitsRefresh({ ids: [reportId] })
       .then(offer)
       .catch(() => {})
-  }, [reportId, offer])
+  }, [reportId, reportRefresh, offer])
 
   if (!report) return null
 
@@ -87,10 +93,13 @@ export function ComposerUsageLimits({
     : []
   const balance =
     figures && windows.length === 0 ? headlineBalance(figures) : null
+  const busy = report.fetching || isPending(report.id)
   const note =
     report.state.kind === "unavailable" && windows.length === 0
       ? problemText(report.state.problem, now)
-      : null
+      : report.state.kind === "not_fetched" && report.refresh === "manual"
+        ? t(busy ? "fetching" : "notFetchedManual")
+        : null
   if (windows.length === 0 && !balance && !note) return null
 
   const nearest = windows
@@ -103,14 +112,26 @@ export function ComposerUsageLimits({
       data-testid="composer-usage-limits"
     >
       <div className="flex items-center gap-1.5 text-xs leading-none font-medium">
-        <span>{t("summaryTitle")}</span>
+        <span className="truncate">{t("summaryTitle")}</span>
         {report.plan_label ? (
-          <span className="rounded border border-border px-1 text-[0.625rem] font-normal text-muted-foreground">
+          <span className="shrink-0 rounded border border-border px-1 text-[0.625rem] font-normal text-muted-foreground">
             {report.plan_label}
           </span>
         ) : null}
-        {balance ? (
-          <span className="ms-auto font-normal tabular-nums">{balance}</span>
+        {balance || report.refresh === "manual" ? (
+          <span className="ms-auto flex shrink-0 items-center gap-1">
+            {balance ? (
+              <span className="font-normal tabular-nums">{balance}</span>
+            ) : null}
+            {report.refresh === "manual" ? (
+              <UsageReportRefreshButton
+                report={report}
+                onRefresh={(id) => refresh([id])}
+                pending={isPending(report.id)}
+                compact
+              />
+            ) : null}
+          </span>
         ) : null}
       </div>
       {note ? (

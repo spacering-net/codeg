@@ -324,6 +324,17 @@ describe("UsageLimitsPanel with an extension's usage source", () => {
 })
 
 describe("ComposerUsageLimits with the session's own report", () => {
+  const antigravityBase: UsageReport = {
+    ...snapshot.reports[0],
+    id: "antigravity:1",
+    source: "antigravity",
+    account_label: "alice@gmail.com",
+    plan_label: "Pro",
+    agents: ["antigravity"],
+    refresh: "manual",
+    state: { kind: "not_fetched" },
+  }
+
   function renderFor(
     disabled: UsageLimitsSnapshot["settings"]["disabled_agents"]
   ) {
@@ -339,6 +350,28 @@ describe("ComposerUsageLimits with the session's own report", () => {
     )
   }
 
+  function renderManual(report: UsageReport) {
+    const seeded: UsageLimitsSnapshot = {
+      ...snapshot,
+      reports: [report],
+      agents: [
+        {
+          agent_type: "antigravity",
+          status: { kind: "report", report_id: report.id },
+        },
+      ],
+    }
+    useUsageLimitsStore.setState({ snapshot: seeded })
+    h.snapshot.mockResolvedValue(seeded)
+    h.refresh.mockResolvedValue(seeded)
+    const { unmount } = render(
+      withIntl(
+        <ComposerUsageLimits agentType="antigravity" reportId={report.id} />
+      )
+    )
+    return { seeded, unmount }
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
@@ -348,12 +381,191 @@ describe("ComposerUsageLimits with the session's own report", () => {
 
   it("shows the report the session draws on", () => {
     renderFor([])
-    expect(screen.getByTestId("composer-usage-limits")).toBeInTheDocument()
+    const box = screen.getByTestId("composer-usage-limits")
+    expect(box).toBeInTheDocument()
+    expect(h.refresh).toHaveBeenCalledWith({ ids: ["codex:1"] })
+    expect(within(box).queryByRole("button")).toBeNull()
   })
 
   it("shows nothing for an agent whose reads are switched off", () => {
     renderFor(["codex"])
     expect(screen.queryByTestId("composer-usage-limits")).toBeNull()
     expect(h.refresh).not.toHaveBeenCalled()
+  })
+
+  it("renders no refresh button for unavailable auto reports and hides not_fetched auto reports", async () => {
+    const unavailableAuto: UsageLimitsSnapshot = {
+      ...snapshot,
+      reports: [
+        {
+          ...snapshot.reports[0],
+          state: {
+            kind: "unavailable",
+            problem: { kind: "failed", message: "timeout" },
+            last: null,
+          },
+        },
+      ],
+    }
+    useUsageLimitsStore.setState({ snapshot: unavailableAuto })
+    h.snapshot.mockResolvedValue(unavailableAuto)
+    h.refresh.mockResolvedValue(unavailableAuto)
+    const { unmount } = render(
+      withIntl(<ComposerUsageLimits agentType="codex" reportId="codex:1" />)
+    )
+    const box = screen.getByTestId("composer-usage-limits")
+    expect(box).toHaveTextContent("Could not read the limits: timeout")
+    expect(within(box).queryByRole("button")).toBeNull()
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({ ids: ["codex:1"] })
+    )
+    unmount()
+
+    h.refresh.mockClear()
+    const unfetchedAuto: UsageLimitsSnapshot = {
+      ...snapshot,
+      reports: [{ ...snapshot.reports[0], state: { kind: "not_fetched" } }],
+    }
+    useUsageLimitsStore.setState({ snapshot: unfetchedAuto })
+    h.snapshot.mockResolvedValue(unfetchedAuto)
+    h.refresh.mockResolvedValue(unfetchedAuto)
+    render(
+      withIntl(<ComposerUsageLimits agentType="codex" reportId="codex:1" />)
+    )
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({ ids: ["codex:1"] })
+    )
+    expect(screen.queryByTestId("composer-usage-limits")).toBeNull()
+  })
+
+  it("renders not_fetched manual report with refresh button and skips mount auto-refresh", async () => {
+    const user = userEvent.setup()
+    renderManual(antigravityBase)
+    const box = screen.getByTestId("composer-usage-limits")
+    expect(
+      within(box).getByText(en.UsageLimits.notFetchedManual)
+    ).toBeInTheDocument()
+    expect(h.refresh).not.toHaveBeenCalled()
+
+    const button = within(box).getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+    await user.click(button)
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({
+        ids: ["antigravity:1"],
+        manual: true,
+      })
+    )
+  })
+
+  it("shows Checking and disabled spinning button for fetching and pending manual reports", async () => {
+    const user = userEvent.setup()
+    const { seeded } = renderManual(antigravityBase)
+    const button = screen.getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+
+    let resolveRefresh!: (value: UsageLimitsSnapshot) => void
+    h.refresh.mockImplementationOnce(
+      () =>
+        new Promise<UsageLimitsSnapshot>((resolve) => {
+          resolveRefresh = resolve
+        })
+    )
+    await user.click(button)
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("aria-busy", "true")
+    expect(button.querySelector(".animate-spin")).not.toBeNull()
+    expect(screen.getByText(en.UsageLimits.fetching)).toBeInTheDocument()
+
+    resolveRefresh({
+      ...seeded,
+      revision: 2,
+      reports: [{ ...antigravityBase, fetching: true }],
+    })
+    await waitFor(() =>
+      expect(useUsageLimitsStore.getState().snapshot?.revision).toBe(2)
+    )
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("aria-busy", "true")
+    expect(button.querySelector(".animate-spin")).not.toBeNull()
+    expect(screen.getByText(en.UsageLimits.fetching)).toBeInTheDocument()
+  })
+
+  it("shows header refresh button on available and unavailable manual reports", async () => {
+    const user = userEvent.setup()
+    const available: UsageReport = {
+      ...antigravityBase,
+      state: snapshot.reports[0].state,
+    }
+    const { unmount } = renderManual(available)
+    const availBox = screen.getByTestId("composer-usage-limits")
+    expect(within(availBox).getByText("92% used")).toBeInTheDocument()
+    const availBtn = within(availBox).getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+    await user.click(availBtn)
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({
+        ids: ["antigravity:1"],
+        manual: true,
+      })
+    )
+    unmount()
+
+    h.refresh.mockClear()
+    const unavailable: UsageReport = {
+      ...antigravityBase,
+      state: {
+        kind: "unavailable",
+        problem: { kind: "failed", message: "boom" },
+        last: null,
+      },
+    }
+    renderManual(unavailable)
+    const unavailBox = screen.getByTestId("composer-usage-limits")
+    expect(unavailBox).toHaveTextContent("Could not read the limits: boom")
+    const unavailBtn = within(unavailBox).getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+    await user.click(unavailBtn)
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({
+        ids: ["antigravity:1"],
+        manual: true,
+      })
+    )
+  })
+
+  it("shows cooldown info and error toasts for manual refresh in ComposerUsageLimits", async () => {
+    const user = userEvent.setup()
+    const { seeded } = renderManual(antigravityBase)
+    const button = screen.getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+
+    h.refresh.mockResolvedValueOnce({
+      ...seeded,
+      revision: 2,
+      reports: [
+        {
+          ...antigravityBase,
+          next_read_at: new Date(Date.now() + 39_900).toISOString(),
+        },
+      ],
+    })
+    await user.click(button)
+    await waitFor(() =>
+      expect(h.info).toHaveBeenCalledWith(
+        "Checked a moment ago. Refresh again in 40 s."
+      )
+    )
+    await waitFor(() => expect(button).not.toBeDisabled())
+
+    h.refresh.mockRejectedValueOnce(new Error("request failed"))
+    await user.click(button)
+    await waitFor(() => expect(h.error).toHaveBeenCalledWith("request failed"))
+    await waitFor(() => expect(button).not.toBeDisabled())
   })
 })

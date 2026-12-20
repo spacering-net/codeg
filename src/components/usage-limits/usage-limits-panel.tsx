@@ -3,23 +3,21 @@
 import { Gauge, RefreshCw, SlidersHorizontal } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { useEffect, useMemo, useState } from "react"
-import { toast } from "sonner"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { SegmentedFilter } from "@/components/token-usage/token-usage-filters"
 import { Button } from "@/components/ui/button"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
-import { usageLimitsRefresh } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type { AgentUsageRow } from "@/lib/types"
-import { refreshWait, sortReports, timeAgo } from "@/lib/usage-limits/format"
+import { sortReports, timeAgo } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 import { useNotApplicableText } from "./not-applicable"
 import { UsageLimitCard } from "./usage-limit-card"
 import { UsageLimitsSettingsDialog } from "./usage-limits-settings-dialog"
+import { useUsageLimitsRefresh } from "./usage-refresh"
 
 /**
  * The Subscription limits page's body: one card per account the
@@ -34,7 +32,6 @@ export function UsageLimitsPanel() {
   const locale = useLocale()
   const snapshot = useUsageLimitsStore((s) => s.snapshot)
   const watch = useUsageLimitsStore((s) => s.watch)
-  const offer = useUsageLimitsStore((s) => s.offer)
   const readout = useUsageViewPrefs((s) => s.readout)
   const setReadout = useUsageViewPrefs((s) => s.setReadout)
   const { agents } = useAcpAgents()
@@ -44,27 +41,7 @@ export function UsageLimitsPanel() {
 
   useEffect(() => watch(), [watch])
 
-  // The backend skips a location read too recently (or told to wait), and
-  // answers with nothing changed: when none of the asked-for ones started,
-  // say why and for how long rather than look dead.
-  const refresh = (ids?: string[]) => {
-    usageLimitsRefresh({ ids, manual: true })
-      .then((next) => {
-        offer(next)
-        const asked = next.reports.filter((r) => !ids || ids.includes(r.id))
-        if (asked.length === 0 || asked.some((r) => r.fetching)) return
-        const at = Date.now()
-        const wait = Math.min(...asked.map((r) => refreshWait(r, at)))
-        if (wait <= 0) return
-        const seconds = Math.ceil(wait / 1000)
-        toast.info(
-          seconds < 120
-            ? t("refreshWaitSeconds", { seconds })
-            : t("refreshWaitMinutes", { minutes: Math.ceil(seconds / 60) })
-        )
-      })
-      .catch((error) => toast.error(toErrorMessage(error)))
-  }
+  const { refresh, isPending } = useUsageLimitsRefresh()
 
   // Only agents this window lists, enabled and installed.
   const rows = useMemo(() => {
@@ -170,6 +147,7 @@ export function UsageLimitsPanel() {
                   report={report}
                   readout={readout}
                   now={now}
+                  pending={isPending(report.id)}
                   onRefresh={(id) => refresh([id])}
                 />
               ))}
