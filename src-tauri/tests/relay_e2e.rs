@@ -2009,3 +2009,44 @@ async fn a_phone_that_paired_both_codes_groups_its_two_devices() {
         .await
         .assert_status_unauthorized();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_revoked_while_its_handed_pairing_runs_is_not_let_in() {
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let direct = direct_access(&host);
+    let (id, token) = register_direct(&direct, "E2E Phone").await;
+    let phone = Device::new("E2E Phone");
+    let link = relay_route_for(&direct, &token, &phone).await;
+
+    // The pairing passes the first look, then waits before it is stored.
+    let (reached, resume) = host.runtime.pause_next_bound_admission();
+    let Opened { mut tunnel, .. } = phone
+        .begin_pairing(&link, &link.relays[0].url)
+        .await
+        .unwrap_or_else(|code| panic!("the pairing handshake ended with {code}"));
+    assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
+    within("the pairing reaches its final write", reached)
+        .await
+        .expect("paused");
+
+    // Meanwhile the person removes the phone.
+    direct
+        .post("/api/direct_devices_remove")
+        .authorization_bearer(DIRECT_TOKEN)
+        .json(&json!({ "id": id }))
+        .await
+        .assert_status_ok();
+    resume.send(()).expect("resumed");
+
+    let (controls, _) = tunnel.until_closed().await;
+    assert_eq!(
+        controls,
+        vec![Ctrl::PairDenied {
+            reason: reason::REVOKED.to_string(),
+        }]
+    );
+    assert!(host.runtime.list_approvals().is_empty());
+    until_no_devices(&host).await;
+}

@@ -312,7 +312,7 @@ impl Session {
         let (approval_id, outcome) = if bound.is_some() {
             // Its phone was let in already, by the person at this computer
             // or within its first approval's grace (`web::device_groups`).
-            self.runtime.take_bound(&noise_pk);
+            // The pairing is used up when the device is stored.
             tracing::info!(target: "codeg_lib::relay", "[RELAY] \"{device_name}\" adds its relay route to a device it already is");
             (String::new(), Outcome::Allow)
         } else {
@@ -360,10 +360,25 @@ impl Session {
             noise_pk,
             tag: random_tag(),
             token_hash: hello.token_hash,
-            device_group: bound,
+            device_group: bound.clone(),
         };
-        let row = match self.runtime.admit_device(device).await {
-            Ok(row) => row,
+        let admitted = match &bound {
+            Some(group) => self.runtime.admit_bound_device(device, group).await,
+            None => self.runtime.admit_device(device).await.map(Some),
+        };
+        let row = match admitted {
+            Ok(Some(row)) => row,
+            // Its phone was revoked since the first look.
+            Ok(None) => {
+                tracing::info!(target: "codeg_lib::relay", "[RELAY] a pairing handed to a revoked phone was refused");
+                self.runtime.restore_gate(generation);
+                tunnel.send_ctrl(Ctrl::PairDenied {
+                    reason: reason::REVOKED.into(),
+                });
+                tunnel.close(1000, reason::REVOKED);
+                self.runtime.unregister_tunnel(tunnel_id);
+                return;
+            }
             Err(error) => {
                 tracing::warn!(target: "codeg_lib::relay", "[RELAY] device not stored: {}", error.message);
                 tunnel.close(INTERNAL_ERROR, "host error");
