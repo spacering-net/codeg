@@ -529,6 +529,16 @@ ed25519-dalek = { workspace = true }
 # The Device side the mobile app uses, paired against the real host runtime
 # in `tests/relay_e2e.rs`.
 codeg-relay-client = { workspace = true }
+# The native push end-to-end tests (`tests/push_e2e.rs`) run the push gateway
+# in-process, register and subscribe with the phone's own push code, and open
+# what the fake APNs and FCM get with the phone's stored key (P-256 ECDH, which
+# ring does only with throwaway keys). Their fake APNs speaks HTTP/2. Test
+# builds only: `scripts/check-crate-boundaries.sh` keeps the gateway and the
+# phone's core out of the desktop and server builds.
+codeg-push = { path = "apps/codeg-push" }
+codeg-mobile-core = { path = "crates/codeg-mobile-core" }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
+hyper = { version = "1", features = ["server", "http2"] }
 # `tests/it/delegation_e2e_uds.rs` drives the companion in-process, and the
 # lib's own tests read its tool schema.
 codeg-mcp = { workspace = true }

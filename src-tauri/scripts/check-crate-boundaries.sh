@@ -33,15 +33,19 @@
 #
 # The push gateway (`apps/codeg-push`) is released on its own like the relay
 # and reaches no other workspace package at all: it only seals tokens and
-# forwards ciphertext to APNs and FCM. No database, no tauri.
+# forwards ciphertext to APNs and FCM. No database, no tauri. Nothing depends
+# on it but the app's package, as a dev-dependency of its end-to-end tests
+# (`tests/push_e2e.rs`, which also drive the phone's `codeg-mobile-core`):
+# neither the desktop nor the server build contains the gateway or the
+# phone's core.
 #
 # The Device side of the relay protocol (`crates/codeg-relay-client`) is
 # linked into the mobile app (iOS, Android): it builds on the protocol crate
 # (and may use `codeg-base`) and reaches no other codeg crate, no web
 # server, no database and no tauri.
 #
-# Checks the normal and build dependencies (not dev-dependencies) of every
-# target platform, so a macOS- or Windows-only edge is caught on Linux too.
+# Checks the normal and build dependencies (not dev-dependencies, but for who
+# may use the gateway) of every target platform, so a macOS- or Windows-only edge is caught on Linux too.
 # Only resolves the graph: nothing is compiled.
 #
 # Run from anywhere; CI runs it in the Linux `crates` cell.
@@ -98,6 +102,33 @@ else
   echo "codeg-push: ok"
 fi
 
+# Who depends on the gateway: through normal or build edges nobody; through a
+# dev edge only the app's package (its end-to-end tests). `-i … --depth 1`
+# lists the gateway and the packages that name it directly.
+push_rdeps="$(cargo tree --locked --workspace -i codeg-push -e normal,build --target all --prefix none --depth 1)"
+push_dev_rdeps="$(cargo tree --locked --workspace -i codeg-push -e normal,build,dev --target all --prefix none --depth 1)"
+push_users="$(grep -v '^codeg-push v' <<<"$push_rdeps" | sort -u || true)"
+push_dev_users="$(grep -Ev '^codeg(-push)? v' <<<"$push_dev_rdeps" | sort -u || true)"
+if [ -n "$push_users$push_dev_users" ]; then
+  echo "::error::only the app's package may depend on codeg-push, and only as a dev-dependency:"
+  printf '%s\n' "$push_users" "$push_dev_users" | grep -v '^$' | sort -u
+  status=1
+else
+  echo "codeg-push dependents: ok"
+fi
+
+# The desktop build (default features) contains neither the gateway nor the
+# phone's core; the server build is checked with its tauri check below.
+desktop_tree="$(cargo tree --locked -p codeg -e normal,build --target all --prefix none)"
+desktop_hits="$(grep -E '^codeg-(push|mobile-core) v' <<<"$desktop_tree" | sort -u || true)"
+if [ -n "$desktop_hits" ]; then
+  echo "::error::the desktop build (codeg) contains test-only packages:"
+  echo "$desktop_hits"
+  status=1
+else
+  echo "codeg (desktop build): ok"
+fi
+
 # The mobile app (`apps/codeg-mobile`, a Tauri app of its own) and its core
 # (`crates/codeg-mobile-core`, the loopback proxy, free of Tauri so the
 # crates cell tests it) reach no codeg crate but the relay's device side
@@ -116,11 +147,12 @@ check codeg-work '^codeg(-harness|-personal-agent)? v'
 check codeg-harness '^codeg(-work|-personal-agent)? v'
 check codeg-personal-agent '^codeg(-harness)? v'
 
-# The server build: no tauri anywhere in it.
+# The server build: no tauri anywhere in it, nor the test-only push gateway
+# and phone core.
 server_tree="$(cargo tree --locked -p codeg --no-default-features --features server-bin -e normal,build --target all --prefix none)"
-tauri_hits="$(grep -E '^(tauri|wry v)' <<<"$server_tree" | sort -u || true)"
+tauri_hits="$(grep -E '^(tauri|wry v|codeg-push v|codeg-mobile-core v)' <<<"$server_tree" | sort -u || true)"
 if [ -n "$tauri_hits" ]; then
-  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime:"
+  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime or test-only packages:"
   echo "$tauri_hits"
   status=1
 else
