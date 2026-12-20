@@ -88,9 +88,10 @@ jobs:
         # Compiles the Rust library for the phone and the app's Kotlin,
         # plugins included.
         working-directory: src-tauri/apps/codeg-mobile
-        env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
-        run: pnpm exec tauri android build --ci --debug --apk --target aarch64
+        # The runner image sets ANDROID_NDK_LATEST_HOME in the shell; the
+        # `env` expression context only sees variables this file defines.
+        shell: bash
+        run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" pnpm exec tauri android build --ci --debug --apk --target aarch64
 
       - name: cargo clippy (Android)
         working-directory: src-tauri
