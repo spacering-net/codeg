@@ -92,6 +92,7 @@ import { sharedTokenOf } from "@/lib/remote-access/direct-token"
 import { subscribe } from "@/lib/platform"
 import { ensureDeviceToken } from "@/lib/transport/web-auth"
 import {
+  DIRECT_APPROVAL_REQUESTED_EVENT,
   DIRECT_PAIRING_CODE_EVENT,
   type DirectPairingCode,
   type RelayPairing,
@@ -915,9 +916,11 @@ function isPairingCode(value: unknown): value is DirectPairingCode {
 /**
  * Holds direct-access pairing open while `active`, renewing the lease, and
  * follows the code the backend arms (after a scan, on expiry, or for another
- * dialog: they all show the same one).
+ * dialog: they all show the same one). A browser signed in as a device
+ * confirms with the access token (`confirm`) and is not sent the code
+ * events: it asks again when a device scanned the code.
  */
-function useDirectPairing(active: boolean) {
+function useDirectPairing(active: boolean, confirm: SharedTokenConfirm["run"]) {
   const t = useTranslations("RemoteAccess.connect")
   const [holder] = useState(newPairingHolder)
   const [shown, setShown] = useState<ShownCode | null>(null)
@@ -945,7 +948,7 @@ function useDirectPairing(active: boolean) {
     (session: { alive: boolean }, fresh: boolean): Promise<void> => {
       const known = fresh ? null : (shownRef.current?.generation ?? null)
       return Promise.resolve()
-        .then(() => startDirectPairing(holder, known))
+        .then(() => confirm((...o) => startDirectPairing(holder, known, ...o)))
         .then(
           (lease) => {
             if (!session.alive) {
@@ -968,12 +971,16 @@ function useDirectPairing(active: boolean) {
           },
           (e: unknown) => {
             if (session.alive) {
-              setError(t("pairingFailed", { message: toErrorMessage(e) }))
+              setError(
+                isSharedTokenCancel(e)
+                  ? t("needsAccessToken")
+                  : t("pairingFailed", { message: toErrorMessage(e) })
+              )
             }
           }
         )
     },
-    [t, holder, take]
+    [t, holder, take, confirm]
   )
 
   useEffect(() => {
@@ -993,20 +1000,28 @@ function useDirectPairing(active: boolean) {
   useEffect(() => {
     if (!active) return
     let disposed = false
-    let off: (() => void) | null = null
+    const offs: (() => void)[] = []
+    const keep = (unsubscribe: () => void) => {
+      if (disposed) unsubscribe()
+      else offs.push(unsubscribe)
+    }
     void subscribe<unknown>(DIRECT_PAIRING_CODE_EVENT, (payload) => {
       if (isPairingCode(payload)) take(payload)
     })
-      .then((unsubscribe) => {
-        if (disposed) unsubscribe()
-        else off = unsubscribe
-      })
+      .then(keep)
+      .catch(() => {})
+    // A scan used the code up: a browser that is not sent the code events
+    // (signed in as a device) asks for the one armed since.
+    void subscribe<unknown>(DIRECT_APPROVAL_REQUESTED_EVENT, () => {
+      void arm(sessionRef.current, false)
+    })
+      .then(keep)
       .catch(() => {})
     return () => {
       disposed = true
-      off?.()
+      for (const off of offs) off()
     }
-  }, [active, take])
+  }, [active, take, arm])
 
   const regenerate = async () => {
     setBusy(true)
@@ -1019,12 +1034,32 @@ function useDirectPairing(active: boolean) {
 }
 
 function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
+  // The token confirmed once is used again for the renewals while the
+  // dialog stays open (in memory only).
+  const tokenConfirm = useSharedTokenConfirm({ remember: true })
+  return (
+    <>
+      <DirectTabBody server={server} web={web} confirm={tokenConfirm.run} />
+      {tokenConfirm.dialog}
+    </>
+  )
+}
+
+function DirectTabBody({
+  server,
+  web,
+  confirm,
+}: {
+  server: boolean
+  web: LocalWebServer
+  confirm: SharedTokenConfirm["run"]
+}) {
   const t = useTranslations("RemoteAccess.connect")
   const info = useDirectInfo(server, web.status)
   const [picked, setPicked] = useState("")
   const [manual, setManual] = useState(false)
   const on = server || Boolean(info)
-  const pairing = useDirectPairing(on)
+  const pairing = useDirectPairing(on, confirm)
   const secondsLeft = useSecondsLeft(pairing.shown?.deadline ?? null)
 
   if (!server && info === undefined) {

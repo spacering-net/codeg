@@ -49,6 +49,8 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Codeg connects to Codeg on your computer over your local network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Codeg scans the pairing code your computer shows to add it.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

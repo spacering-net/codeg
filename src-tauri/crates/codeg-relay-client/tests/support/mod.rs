@@ -55,6 +55,14 @@ pub async fn start_relay() -> LocalRelay {
     start_local(config).await.expect("the relay starts")
 }
 
+/// A relay with the default per-address limits (pairing gate failures
+/// among them).
+pub async fn start_limited_relay() -> LocalRelay {
+    start_local(Config::new("http://127.0.0.1"))
+        .await
+        .expect("the relay starts")
+}
+
 pub async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     match tokio::time::timeout(STEP, future).await {
         Ok(value) => value,

@@ -11,6 +11,7 @@ import type {
   Native,
   ScanView,
 } from "./ipc.ts"
+import { scanFailure } from "./ipc.ts"
 import { Launcher, errorCopy, looksLikeLink } from "./launcher.ts"
 
 const t = nativeTranslator("en")
@@ -50,7 +51,8 @@ function fakeNative(initial: LauncherState): Native & {
     open: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),
     rename: vi.fn(),
-    scanCode: vi.fn(async () => null),
+    scanCode: vi.fn(async (): Promise<string | null> => null),
+    cancelScan: vi.fn(async () => {}),
     openSettings: vi.fn(async () => {}),
   }
   return native
@@ -60,8 +62,20 @@ function setup(native: Native, search = "") {
   const root = document.createElement("div")
   document.body.replaceChildren(root)
   const replaceUrl = vi.fn()
-  const launcher = new Launcher(root, native, t, { search, replaceUrl })
-  return { root, launcher, replaceUrl }
+  const back: { onBack: (() => void) | null; release: () => void } = {
+    onBack: null,
+    release: vi.fn(),
+  }
+  const holdBack = vi.fn((onBack: () => void) => {
+    back.onBack = onBack
+    return back.release
+  })
+  const launcher = new Launcher(root, native, t, {
+    search,
+    replaceUrl,
+    holdBack,
+  })
+  return { root, launcher, replaceUrl, back }
 }
 
 function button(root: HTMLElement, label: string): HTMLButtonElement {
@@ -113,10 +127,25 @@ describe("launcher dictionaries", () => {
       "rate_limited",
       "direct_off",
       "camera_denied",
+      "camera_unavailable",
     ]) {
       expect(errorCopy(code).title).not.toBe("error.generic.title")
     }
     expect(errorCopy("storage").title).toBe("error.generic.title")
+  })
+
+  it("reads the scanner plugin's rejections", () => {
+    expect(scanFailure({ message: "cancelled" })).toBeNull()
+    expect(
+      scanFailure({
+        message: "No camera available on this device (e.g., iOS Simulator)",
+      })
+    ).toEqual({ code: "camera_unavailable", detail: "" })
+    expect(scanFailure({ message: "denied by the user" })).toEqual({
+      code: "camera_denied",
+      detail: "",
+    })
+    expect(scanFailure("boom")).toEqual({ code: "internal", detail: "boom" })
   })
 
   it("tells pairing links from addresses", () => {
@@ -402,5 +431,87 @@ describe("Launcher", () => {
     await flush()
     expect(native.remove).toHaveBeenCalledWith("a")
     expect(names(root)).toEqual(["Mac b"])
+  })
+})
+
+describe("Launcher scanning", () => {
+  /** Starts a scan from the empty list; the camera answers `answer`. */
+  async function scanning(answer: Promise<string | null>) {
+    const native = fakeNative(state([]))
+    vi.mocked(native.scanCode).mockReturnValue(answer)
+    const view = setup(native)
+    await view.launcher.start()
+    button(view.root, t("list.scan")).click()
+    await flush()
+    return { native, ...view }
+  }
+
+  it("shows the camera through the page, with a way out", async () => {
+    let answer: (text: string | null) => void = () => {}
+    const { native, root, back } = await scanning(
+      new Promise((resolve) => (answer = resolve))
+    )
+    expect(document.documentElement.classList.contains("scanning")).toBe(true)
+    expect(root.querySelector(".scan-frame")).not.toBeNull()
+    expect(root.textContent).toContain(t("scan.hint"))
+    button(root, t("list.cancel")).click()
+    expect(native.cancelScan).toHaveBeenCalledTimes(1)
+    // The plugin answers a cancelled scan with nothing.
+    answer(null)
+    await flush()
+    expect(document.documentElement.classList.contains("scanning")).toBe(false)
+    expect(back.release).toHaveBeenCalledTimes(1)
+    expect(root.textContent).toContain(t("list.scan"))
+  })
+
+  it("cancels on the system's back", async () => {
+    const { native, back } = await scanning(new Promise(() => {}))
+    expect(back.onBack).not.toBeNull()
+    back.onBack!()
+    expect(native.cancelScan).toHaveBeenCalledTimes(1)
+  })
+
+  /** The Android plugin never answers a cancelled scan. */
+  it("leaves the camera on cancel without waiting for the plugin", async () => {
+    const { root, back } = await scanning(new Promise(() => {}))
+    button(root, t("list.cancel")).click()
+    await flush()
+    expect(document.documentElement.classList.contains("scanning")).toBe(false)
+    expect(back.release).toHaveBeenCalledTimes(1)
+    expect(root.textContent).toContain(t("list.scan"))
+  })
+
+  it("goes on with what it read", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.scanCode).mockResolvedValue("https://codeg.app/add#d=x")
+    vi.mocked(native.scan).mockReturnValue(new Promise(() => {}))
+    const { launcher, root, back } = setup(native)
+    await launcher.start()
+    button(root, t("list.scan")).click()
+    await flush()
+    expect(native.scan).toHaveBeenCalledWith("https://codeg.app/add#d=x")
+    expect(back.release).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.classList.contains("scanning")).toBe(false)
+  })
+
+  it("says when there is no camera to scan with", async () => {
+    const { root } = await scanning(
+      Promise.reject({ code: "camera_unavailable", detail: "" })
+    )
+    expect(root.textContent).toContain(t("error.cameraUnavailable.title"))
+    expect(document.documentElement.classList.contains("scanning")).toBe(false)
+  })
+})
+
+describe("Launcher row errors", () => {
+  it("says what to check for a computer reached through a relay", async () => {
+    const native = fakeNative(
+      state([host("a", { route: "relay", address: null, plaintext: false })])
+    )
+    const { launcher, root } = setup(native, "?from=a&error=unreachable")
+    await launcher.start()
+    const error = root.querySelector(".host-error")!
+    expect(error.textContent).toContain(t("error.unreachableRelay.body"))
+    expect(error.textContent).not.toContain(t("error.unreachable.body"))
   })
 })

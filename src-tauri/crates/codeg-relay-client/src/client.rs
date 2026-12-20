@@ -308,6 +308,10 @@ fn parse_link(link: &str) -> Result<(PairingLink, Option<String>), Error> {
     Ok((parsed, shell_origin))
 }
 
+/// Rounds of knocking again on a refused gate: with the first, three
+/// failures of the relay's five a minute per address (`PAIR_GATE_FAILURES_PER_MINUTE`).
+const GATE_REFUSED_RETRIES: u32 = 2;
+
 const PAIR_ERROR_ORDER: [Kind; 8] = [
     // Every relay reaches the same Host: one wrong identity means the link
     // itself is bad, whatever the other relays answered.
@@ -374,6 +378,9 @@ pub async fn begin_pairing(link: &str, opts: PairOptions) -> Result<Pairing, Err
     let relays: Vec<RelayRoute> = link.relays.iter().cloned().map(RelayRoute::from).collect();
 
     let started = tokio::time::Instant::now();
+    // Rounds in which every relay refused the gate: each counts against the
+    // relay's pairing failures per address (§7, 5 a minute, then 4429).
+    let mut refused_rounds = 0u32;
     let won = loop {
         let outcome = race(&relays, params.timings.stagger, |relay, accepted| {
             let params = &params;
@@ -384,12 +391,24 @@ pub async fn begin_pairing(link: &str, opts: PairOptions) -> Result<Pairing, Err
             Ok(won) => break won,
             Err(errors) => errors,
         };
-        let (kind, detail) = pick_pairing_kind(&errors);
+        let (mut kind, detail) = pick_pairing_kind(&errors);
+        if kind == Kind::Credential {
+            refused_rounds += 1;
+        } else if kind == Kind::RateLimited && refused_rounds > 0 {
+            // Limited for the refusals before: the link is what is wrong.
+            kind = Kind::Credential;
+        }
         // The relay learns of a freshly armed gate (and of the Host's first
-        // device list) asynchronously: knock again for a few seconds.
-        let retry = matches!(kind, Kind::Credential | Kind::HostOffline)
-            && started.elapsed() + params.timings.gate_retry_pause
-                < params.timings.gate_retry_window
+        // device list) asynchronously: knock again for a few seconds, but
+        // knock on a refused gate only a couple of times, well under the
+        // relay's limit, which would keep this network from pairing for a
+        // minute (a link whose code was replaced is refused every time).
+        let retry = match kind {
+            Kind::Credential => refused_rounds <= GATE_REFUSED_RETRIES,
+            Kind::HostOffline => true,
+            _ => false,
+        } && started.elapsed() + params.timings.gate_retry_pause
+            < params.timings.gate_retry_window
             && unix_now() < link.exp;
         if retry {
             tokio::time::sleep(params.timings.gate_retry_pause).await;

@@ -185,13 +185,20 @@ export async function removeAllDirectDevices(): Promise<DirectDevicesRemoved> {
  * renewing its lease (it lapses after five minutes). `known` is the
  * generation of the code the dialog shows: when it is not the armed one (or
  * none is shown), a fresh code is armed and returned, and every other dialog
- * hears of it (`DIRECT_PAIRING_CODE_EVENT`).
+ * hears of it (`DIRECT_PAIRING_CODE_EVENT`, not sent to a browser signed in
+ * as a device: it confirms with the access token and learns of new codes
+ * from these answers).
  */
 export async function startDirectPairing(
   holder: string,
-  known: number | null
+  known: number | null,
+  options?: CallOptions
 ): Promise<DirectPairingLease> {
-  return getTransport().call("direct_devices_pairing_start", { holder, known })
+  return getTransport().call(
+    "direct_devices_pairing_start",
+    { holder, known },
+    options
+  )
 }
 
 /** `holder` no longer needs pairing; the code goes once no holder is left. */

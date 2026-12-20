@@ -304,3 +304,51 @@ body {
   color: var(--muted-foreground);
   font-size: 13px;
 }
+
+/* Scanning: the camera shows behind the page (the plugin's windowed mode),
+   so the page is see-through but for the frame, the hint and the way out. */
+html.scanning,
+html.scanning body {
+  background: transparent !important;
+}
+
+.scan-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: calc(env(safe-area-inset-top) + 24px) 24px
+    calc(env(safe-area-inset-bottom) + 24px);
+  color: #ffffff;
+}
+
+.scan-frame {
+  width: min(68vw, 280px);
+  aspect-ratio: 1;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 24px;
+  /* Dims the camera around the frame. */
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.55);
+}
+
+/* Above the dimming the frame casts. */
+.scan-hint,
+.scan-overlay .btn {
+  position: relative;
+  z-index: 1;
+}
+
+.scan-hint {
+  max-width: 320px;
+  margin: 0;
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.scan-overlay .btn {
+  min-width: 160px;
+}

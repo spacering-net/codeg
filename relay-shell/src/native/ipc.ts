@@ -62,10 +62,25 @@ export interface Native {
   open(id: string): Promise<void>
   remove(id: string): Promise<void>
   rename(id: string, name: string): Promise<HostView>
-  /** Reads a QR code with the camera; null when the user backs out. */
+  /**
+   * Reads a QR code with the camera, behind this page (made transparent
+   * meanwhile, see `Launcher`); null when the scan is cancelled.
+   */
   scanCode(): Promise<string | null>
+  /** Stops a running `scanCode` (it answers null). */
+  cancelScan(): Promise<void>
   /** Opens the app's page in the system settings (camera permission). */
   openSettings(): Promise<void>
+}
+
+/** The text of a rejection: plugins reject with `{ message }`. */
+export function messageOf(err: unknown): string {
+  if (typeof err === "string") return err
+  if (err && typeof err === "object") {
+    const message = (err as { message?: unknown }).message
+    if (typeof message === "string") return message
+  }
+  return String(err)
 }
 
 export function asCommandError(err: unknown): CommandError {
@@ -77,7 +92,23 @@ export function asCommandError(err: unknown): CommandError {
     const { code, detail } = err as CommandError
     return { code, detail: typeof detail === "string" ? detail : "" }
   }
-  return { code: "internal", detail: String(err) }
+  return { code: "internal", detail: messageOf(err) }
+}
+
+/**
+ * What a rejected scan means: null when it was cancelled, else the error to
+ * show. The barcode scanner plugin rejects with plain messages.
+ */
+export function scanFailure(err: unknown): CommandError | null {
+  const message = messageOf(err)
+  if (/cancel/i.test(message)) return null
+  if (/no camera/i.test(message)) {
+    return { code: "camera_unavailable", detail: "" }
+  }
+  if (/denied|permission/i.test(message)) {
+    return { code: "camera_denied", detail: "" }
+  }
+  return { code: "internal", detail: message }
 }
 
 export function isCancelled(err: unknown): boolean {
@@ -104,16 +135,22 @@ async function scanCode(): Promise<string | null> {
     throw { code: "camera_denied", detail: "" } satisfies CommandError
   }
   try {
+    // Windowed: the camera goes behind this (transparent) page, which shows
+    // the frame and the way out; the plugin's own view has neither.
     const result = await invoke<{ content: string }>(
       "plugin:barcode-scanner|scan",
-      { windowed: false, formats: ["QR_CODE"] }
+      { windowed: true, formats: ["QR_CODE"] }
     )
     return result.content
   } catch (err) {
-    // Backing out of the camera view rejects the scan.
-    if (/cancel/i.test(String(err))) return null
-    throw { code: "internal", detail: String(err) } satisfies CommandError
+    const failure = scanFailure(err)
+    if (failure === null) return null
+    throw failure
   }
+}
+
+async function cancelScan(): Promise<void> {
+  await invoke("plugin:barcode-scanner|cancel")
 }
 
 export const tauriNative: Native = {
@@ -127,5 +164,6 @@ export const tauriNative: Native = {
   remove: (id) => invoke<void>("host_remove", { id }),
   rename: (id, name) => invoke<HostView>("host_rename", { id, name }),
   scanCode,
+  cancelScan,
   openSettings: () => invoke<void>("plugin:barcode-scanner|open_app_settings"),
 }

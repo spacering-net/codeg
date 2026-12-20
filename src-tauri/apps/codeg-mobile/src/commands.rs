@@ -302,7 +302,11 @@ pub async fn host_add_direct(
 
 /// What a scanned code turned out to be ([`host_scan`]).
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum ScanView {
     /// Connected to the computer through its relay: compare `sas` with the
     /// code the computer shows, then allow there.
@@ -585,4 +589,36 @@ pub fn host_rename(
 ) -> Result<HostView, CommandError> {
     let record = state.with_hosts(|hosts| hosts.rename(&id, &name))?;
     Ok(HostView::from(&record))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ScanView;
+
+    /// The launcher reads `hostName` (`relay-shell/src/native/ipc.ts`).
+    #[test]
+    fn a_scan_view_names_its_fields_as_the_launcher_reads_them() {
+        let relay = ScanView::Relay {
+            host_name: "Mac".into(),
+            sas: "123456".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(relay).unwrap(),
+            serde_json::json!({ "kind": "relay", "hostName": "Mac", "sas": "123456" })
+        );
+        let direct = ScanView::Direct {
+            host_name: "Mac".into(),
+            address: "http://192.168.1.2:3080".into(),
+            plaintext: true,
+        };
+        assert_eq!(
+            serde_json::to_value(direct).unwrap(),
+            serde_json::json!({
+                "kind": "direct",
+                "hostName": "Mac",
+                "address": "http://192.168.1.2:3080",
+                "plaintext": true
+            })
+        );
+    }
 }

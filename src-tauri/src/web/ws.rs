@@ -35,10 +35,11 @@ pub const WEB_SERVICE_CLIENTS_CHANGED_EVENT: &str = "web-service://clients-chang
 /// Prefixes of event names.
 const RELAY_HIDDEN_EVENTS: &[&str] = &["relay://approval-", "direct-pairing://"];
 
-/// Events a direct-access device's own socket is not sent: the code lets
-/// another device ask to come in, and a device does not add devices (only
-/// the shared token or the person at this computer does).
-const DEVICE_HIDDEN_EVENTS: &[&str] = &["direct-pairing://"];
+/// Events a direct-access device's own socket is not sent: the direct-access
+/// pairing code, which lets another device ask to come in. The approvals are
+/// sent, as the relay's are: a browser signed in as a device shows them, and
+/// answering one takes the shared token (`direct_devices_decide_approval`).
+const DEVICE_HIDDEN_EVENTS: &[&str] = &["direct-pairing://code"];
 
 /// Whether `event` is kept from a socket that came in through `channel`
 /// (`device`: signed in with a direct-access device's own token).
@@ -523,9 +524,20 @@ mod tests {
             DIRECT_APPROVAL_RESOLVED_EVENT,
         ] {
             assert!(hidden_from(RequestChannel::Relay, false, event), "{event}");
-            // A direct-access device does not add devices.
-            assert!(hidden_from(RequestChannel::Direct, true, event), "{event}");
             assert!(!hidden_from(RequestChannel::Direct, false, event), "{event}");
+        }
+        // A direct-access device is not sent the code that lets a device ask
+        // in; it is sent the approvals (answering one takes the token).
+        assert!(hidden_from(
+            RequestChannel::Direct,
+            true,
+            DIRECT_PAIRING_CODE_EVENT
+        ));
+        for event in [
+            DIRECT_APPROVAL_REQUESTED_EVENT,
+            DIRECT_APPROVAL_RESOLVED_EVENT,
+        ] {
+            assert!(!hidden_from(RequestChannel::Direct, true, event), "{event}");
         }
     }
 

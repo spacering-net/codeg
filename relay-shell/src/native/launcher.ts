@@ -49,6 +49,7 @@ type Screen =
   | { kind: "confirm-remove"; host: HostView }
   | { kind: "rename"; host: HostView }
   | { kind: "error"; error: CommandError; retryScan: boolean }
+  | { kind: "scanning" }
 
 /** What the list shows on a computer's row besides its name. */
 interface RowState {
@@ -159,6 +160,11 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     body: "error.cameraDenied.body",
     icon: "scan",
   },
+  camera_unavailable: {
+    title: "error.cameraUnavailable.title",
+    body: "error.cameraUnavailable.body",
+    icon: "scan",
+  },
 }
 
 const GENERIC_COPY: ErrorCopy = {
@@ -191,6 +197,11 @@ export interface LauncherEnv {
   search: string
   /** Replaces the launcher's address (no new history entry). */
   replaceUrl: (search: string) => void
+  /**
+   * Takes Android's back button while the camera is up: `onBack` runs
+   * instead of the page going back. Call the returned function when done.
+   */
+  holdBack: (onBack: () => void) => () => void
 }
 
 const EMPTY_VALUES: AddValues = { address: "", token: "", name: "" }
@@ -204,6 +215,8 @@ export class Launcher {
    * answer for an old one is dropped. Re-rendering does not bump it.
    */
   private flow = 0
+  /** Ends the running camera scan as cancelled (see `cancelScan`). */
+  private endScan: (() => void) | null = null
 
   private readonly root: HTMLElement
   private readonly native: Native
@@ -343,16 +356,58 @@ export class Launcher {
 
   // ---- Adding ------------------------------------------------------------
 
+  /**
+   * The camera shows behind this page while it scans: the page goes
+   * transparent but for the frame, a hint and the way out (the plugin's own
+   * camera view has none), and the system's back cancels too.
+   */
   private async scanWithCamera(): Promise<void> {
+    const flow = ++this.flow
+    this.show({ kind: "scanning" })
+    this.setScanning(true)
+    const release = this.env.holdBack(() => this.cancelScan())
+    const cancelled = new Promise<null>((resolve) => {
+      this.endScan = () => resolve(null)
+    })
     let text: string | null
     try {
-      text = await this.native.scanCode()
+      text = await Promise.race([this.native.scanCode(), cancelled])
     } catch (err) {
-      this.show({ kind: "error", error: asCommandError(err), retryScan: true })
+      if (flow === this.flow) {
+        this.show({
+          kind: "error",
+          error: asCommandError(err),
+          retryScan: true,
+        })
+      }
+      return
+    } finally {
+      this.endScan = null
+      release()
+      this.setScanning(false)
+    }
+    if (flow !== this.flow) return
+    if (text === null) {
+      this.showList()
       return
     }
-    if (text === null) return
     await this.pairFrom(text)
+  }
+
+  /**
+   * Stops the camera and leaves the scan without waiting for its answer:
+   * the Android plugin never answers a cancelled scan (2.4.4 forgets the
+   * call before rejecting it).
+   */
+  private cancelScan(): void {
+    if (this.screenNow.kind !== "scanning") return
+    void this.native.cancelScan().catch(() => {})
+    this.endScan?.()
+  }
+
+  /** The page lets the camera behind it show through. */
+  private setScanning(on: boolean): void {
+    this.root.ownerDocument.documentElement.classList.toggle("scanning", on)
   }
 
   /** Adds the computer of a scanned code or a pasted link. */
@@ -504,7 +559,20 @@ export class Launcher {
         return this.renderRename(screen.host)
       case "error":
         return this.renderError(screen.error, screen.retryScan)
+      case "scanning":
+        return this.renderScanning()
     }
+  }
+
+  private renderScanning(): HTMLElement {
+    const t = this.t
+    return h(
+      "main",
+      { class: "scan-overlay" },
+      h("p", { class: "scan-hint", text: t("scan.hint") }),
+      h("div", { class: "scan-frame", attrs: { "aria-hidden": "true" } }),
+      this.button(t("list.cancel"), "secondary", () => this.cancelScan())
+    )
   }
 
   private screen(...children: Node[]): HTMLElement {
@@ -710,6 +778,11 @@ export class Launcher {
     const t = this.t
     const copy = errorCopy(error.code)
     const vars = { name: host.name }
+    // Through a relay, what to check is not the computer's address.
+    const body =
+      error.code === "unreachable" && host.route === "relay"
+        ? "error.unreachableRelay.body"
+        : copy.body
     const buttons = [
       this.button(t("error.retry"), "secondary", () => void this.open(host)),
     ]
@@ -724,7 +797,7 @@ export class Launcher {
       "div",
       { class: "host-error", attrs: { role: "alert" } },
       h("p", { class: "host-error-title", text: t(copy.title, vars) }),
-      h("p", { class: "host-error-body", text: t(copy.body, vars) }),
+      h("p", { class: "host-error-body", text: t(body, vars) }),
       h("div", { class: "host-error-actions" }, ...buttons)
     )
   }

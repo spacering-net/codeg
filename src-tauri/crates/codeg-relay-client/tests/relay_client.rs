@@ -244,6 +244,26 @@ async fn a_gate_that_never_arrives_reads_as_an_expired_link() {
     assert_eq!(error, Error::LinkExpired);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_code_reads_as_expired_and_leaves_room_to_pair() {
+    // The relay's own limit: 5 refused gates a minute per address.
+    let relay = start_limited_relay().await;
+    let host = FakeHost::start(&[&relay]).await;
+    let stale = host.pairing_link().await;
+    let fresh = host.pairing_link().await;
+    // The default knocking, against a gate replaced for good (a QR code
+    // scanned as it turned over).
+    let error = begin_pairing(&stale, PairOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error, Error::LinkExpired);
+    // Scanning the new code right after still pairs from this address.
+    let pairing = begin_pairing(&fresh, PairOptions::default())
+        .await
+        .expect("the fresh code is let in");
+    assert!(!pairing.sas.is_empty());
+}
+
 // ─── HTTP ───────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

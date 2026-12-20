@@ -753,6 +753,59 @@ describe("ConnectDeviceDialog", () => {
       )
     })
 
+    /** A browser signed in as a device (codeg-server) confirms with the
+     *  access token, once for the dialog's renewals too. */
+    it("confirms with the access token when asked for it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      directOnly()
+      relayApi.startDirectPairing.mockRejectedValueOnce({
+        code: "permission_denied",
+        message: "This takes the shared access token",
+        detail: "shared_token_required",
+      })
+      mount()
+      const token = await screen.findByLabelText(
+        enMessages.RemoteAccess.sharedToken.label
+      )
+      fireEvent.change(token, { target: { value: "shared-secret" } })
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: enMessages.RemoteAccess.sharedToken.confirm,
+        })
+      )
+      await waitFor(() => expect(qrValue()).toContain("codeg.app/add"))
+      const holder = relayApi.startDirectPairing.mock.calls[0][0]
+      expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(
+        holder,
+        null,
+        { authToken: "shared-secret" }
+      )
+      await act(async () => {
+        vi.advanceTimersByTime(120_000)
+      })
+      expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1, {
+        authToken: "shared-secret",
+      })
+    })
+
+    /** Not sent the code events (a device): a scan used the code up, so it
+     *  asks for the one armed since. */
+    it("asks for the new code when a device scanned this one", async () => {
+      directOnly()
+      relayApi.startDirectPairing
+        .mockResolvedValueOnce(lease())
+        .mockResolvedValue(
+          lease({ generation: 2, code: "code-two", expiresAt: DIRECT_EXPIRES })
+        )
+      mount()
+      await waitFor(() => expect(qrValue()).toContain("codeg.app/add"))
+      const holder = relayApi.startDirectPairing.mock.calls[0][0]
+      await act(async () =>
+        emit("direct-pairing://approval-requested", directApproval("d"))
+      )
+      expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+    })
+
     it("does not hold a code while direct access is off", async () => {
       mount(true)
       fireEvent.mouseDown(screen.getByRole("tab", { name: /Direct access/ }))
