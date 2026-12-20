@@ -6208,7 +6208,12 @@
     "expired": "Das Abonnement ist abgelaufen. Schalte Push erneut ein.",
     "limitations": "iOS benötigt Version 16.4 oder neuer, und diese Seite muss zuerst zum Home-Bildschirm hinzugefügt werden. Chrome empfängt Push über FCM, das der Computer erreichen können muss; in Netzwerken in Festlandchina klappt das meist nicht.",
     "homeScreenRequired": "Auf iPhone und iPad funktioniert Push erst, wenn diese Seite auf dem Home-Bildschirm liegt: Tippe auf „Teilen“, wähle „Zum Home-Bildschirm“ und öffne Codeg von dort (iOS 16.4 oder neuer).",
-    "unsupported": "Dieser Browser kann keine Push-Benachrichtigungen empfangen."
+    "unsupported": "Dieser Browser kann keine Push-Benachrichtigungen empfangen.",
+    "nativeDescription": "Benachrichtigungen auf diesem Telefon erhalten, auch wenn die Codeg-App geschlossen ist oder im Hintergrund läuft.",
+    "nativeExpired": "Die Push-Registrierung dieses Telefons ist abgelaufen. Die App erneuert sie, wenn sie diesen Computer das nächste Mal öffnet.",
+    "nativePermissionDenied": "Benachrichtigungen für Codeg sind in den Systemeinstellungen ausgeschaltet. Schalte sie dort ein, dann läuft Push von selbst wieder.",
+    "nativeUnsupported": "Dieses Telefon hat keinen Push-Dienst von Google; Codeg kann dich daher nur benachrichtigen, solange die App geöffnet ist.",
+    "nativeLimitations": "Pushes erreichen das Telefon über den Push-Dienst von Codeg und Apple oder Google. Sie enthalten nur verschlüsselte Inhalte, die nur dieses Telefon lesen kann."
   },
   "LiveFeedback": {
     "placeholder": "Sende {agent} eine Notiz, während er arbeitet…",

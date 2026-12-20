@@ -9,7 +9,8 @@
 //! - [`srn_regions`] — SpaceRing's region config: built in, fetched, cached.
 //! - `srn_tickets` — SpaceRing pairing tickets: the account pairings of
 //!   the mobile app, checked against SpaceRing's keys and let in once.
-//! - [`push`] — Web Push to the paired devices.
+//! - [`push`] — Web Push to the paired devices, and the Codeg app's native
+//!   push through Codeg's gateway.
 //! - [`runtime`] — all of it together: links, pairing, approvals, devices,
 //!   status and events. One per process ([`runtime()`]).
 //! - `session` — one Device connection: handshake, approval, tunnel.

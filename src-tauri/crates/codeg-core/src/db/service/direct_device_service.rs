@@ -10,10 +10,12 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, DatabaseConnection, DbErr,
     EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    TransactionTrait,
 };
 
 use crate::db::entities::direct_device;
 use crate::db::error::DbError;
+use crate::db::service::push_service;
 use crate::db::service::relay_service::{self, INACTIVE_LIMIT_HOURS};
 
 /// At most this many direct-access devices; registering another is refused
@@ -135,10 +137,14 @@ pub async fn set_direct_device_group(
     Ok(result.rows_affected > 0)
 }
 
-/// Removes a device. `false` when it was not there.
+/// Removes a device and its push subscription (deleted here as well as by
+/// the foreign key's cascade). `false` when it was not there.
 #[codeg_macros::boxed_async]
 pub async fn delete_direct_device(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
-    let result = direct_device::Entity::delete_by_id(id).exec(conn).await?;
+    let txn = conn.begin().await?;
+    let result = direct_device::Entity::delete_by_id(id).exec(&txn).await?;
+    push_service::delete_for_devices(&txn, &[], &[id]).await?;
+    txn.commit().await?;
     Ok(result.rows_affected > 0)
 }
 
@@ -156,10 +162,13 @@ pub async fn delete_all_direct_devices(conn: &DatabaseConnection) -> Result<Vec<
     if ids.is_empty() {
         return Ok(ids);
     }
+    let txn = conn.begin().await?;
     direct_device::Entity::delete_many()
         .filter(direct_device::Column::Id.is_in(ids.iter().copied()))
-        .exec(conn)
+        .exec(&txn)
         .await?;
+    push_service::delete_for_devices(&txn, &[], &ids).await?;
+    txn.commit().await?;
     Ok(ids)
 }
 
@@ -272,13 +281,19 @@ pub async fn delete_stale_direct_device(
     conn: &DatabaseConnection,
     id: i32,
 ) -> Result<bool, DbError> {
+    let txn = conn.begin().await?;
     let result = direct_device::Entity::delete_many()
         .filter(direct_device::Column::Id.eq(id))
         .filter(direct_device::Column::InactiveHours.gte(INACTIVE_LIMIT_HOURS))
         .filter(direct_device_away(Utc::now()))
-        .exec(conn)
+        .exec(&txn)
         .await?;
-    Ok(result.rows_affected > 0)
+    let removed = result.rows_affected > 0;
+    if removed {
+        push_service::delete_for_devices(&txn, &[], &[id]).await?;
+    }
+    txn.commit().await?;
+    Ok(removed)
 }
 
 #[cfg(test)]

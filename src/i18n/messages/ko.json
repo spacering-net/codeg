@@ -6208,7 +6208,12 @@
     "expired": "구독이 만료되었습니다. 푸시를 다시 켜세요.",
     "limitations": "iOS는 16.4 이상이 필요하며, 먼저 이 페이지를 홈 화면에 추가해야 합니다. Chrome은 FCM을 통해 푸시를 받으므로 컴퓨터가 FCM에 연결할 수 있어야 하며, 중국 본토 네트워크에서는 대개 연결되지 않습니다.",
     "homeScreenRequired": "iPhone과 iPad에서는 이 페이지를 홈 화면에 추가해야 푸시를 받을 수 있습니다. '공유' → '홈 화면에 추가'를 누른 다음 홈 화면에서 Codeg를 여세요(iOS 16.4 이상).",
-    "unsupported": "이 브라우저는 푸시 알림을 받을 수 없습니다."
+    "unsupported": "이 브라우저는 푸시 알림을 받을 수 없습니다.",
+    "nativeDescription": "Codeg 앱이 닫혀 있거나 백그라운드에 있어도 이 휴대폰에서 알림을 받습니다.",
+    "nativeExpired": "이 휴대폰의 푸시 등록이 만료되었습니다. 앱이 다음에 이 컴퓨터를 열 때 자동으로 갱신합니다.",
+    "nativePermissionDenied": "시스템 설정에서 Codeg 알림이 꺼져 있습니다. 거기서 켜면 푸시가 자동으로 다시 시작됩니다.",
+    "nativeUnsupported": "이 휴대폰에는 Google 푸시 서비스가 없어 Codeg는 앱이 열려 있을 때만 알릴 수 있습니다.",
+    "nativeLimitations": "푸시는 Codeg 푸시 서비스와 Apple 또는 Google을 거쳐 휴대폰에 도착합니다. 내용은 암호화되어 이 휴대폰만 읽을 수 있습니다."
   },
   "LiveFeedback": {
     "placeholder": "{agent}이(가) 작업하는 동안 메모 보내기…",

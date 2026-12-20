@@ -16,7 +16,7 @@ use sea_orm::{
 
 use crate::db::entities::{direct_device, relay_device, relay_endpoint, relay_push_subscription};
 use crate::db::error::DbError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{app_metadata_service, push_service};
 
 /// `app_metadata` key of the SpaceRing-hosted relay's switch.
 pub const RELAY_SRN_ENABLED_KEY: &str = "relay_srn_enabled";
@@ -433,6 +433,7 @@ pub async fn delete_device_group(
         .filter(relay_push_subscription::Column::DeviceId.is_in(relay.clone()))
         .exec(&txn)
         .await?;
+    push_service::delete_for_devices(&txn, &relay, &direct).await?;
     txn.commit().await?;
     Ok(RemovedGroup { direct, relay })
 }
@@ -485,9 +486,10 @@ pub async fn rename_relay_device(
     Ok(active.update(conn).await?)
 }
 
-/// Removes a device and its push subscription; one that is not there is
-/// not an error. The subscription is deleted here as well as by the foreign
-/// key's cascade, so it goes even on a connection without foreign keys.
+/// Removes a device and its push subscriptions (Web Push and native); one
+/// that is not there is not an error. The subscriptions are deleted here as
+/// well as by the foreign keys' cascade, so they go even on a connection
+/// without foreign keys.
 #[codeg_macros::boxed_async]
 pub async fn delete_relay_device(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
     let txn = conn.begin().await?;
@@ -496,6 +498,7 @@ pub async fn delete_relay_device(conn: &DatabaseConnection, id: i32) -> Result<(
         .filter(relay_push_subscription::Column::DeviceId.eq(id))
         .exec(&txn)
         .await?;
+    push_service::delete_for_devices(&txn, &[id], &[]).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -612,6 +615,7 @@ pub async fn delete_stale_relay_device(
             .filter(relay_push_subscription::Column::DeviceId.eq(id))
             .exec(&txn)
             .await?;
+        push_service::delete_for_devices(&txn, &[id], &[]).await?;
     }
     txn.commit().await?;
     Ok(removed)
@@ -634,7 +638,7 @@ pub struct NewPushSubscription {
     pub hide_content: bool,
 }
 
-fn events_json(events: &[String]) -> String {
+pub(crate) fn events_json(events: &[String]) -> String {
     serde_json::to_string(events).unwrap_or_else(|_| "[]".to_string())
 }
 

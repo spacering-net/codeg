@@ -6208,7 +6208,12 @@
     "expired": "订阅已失效，请重新开启",
     "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。",
     "homeScreenRequired": "在 iPhone 和 iPad 上，要先把这个页面添加到主屏幕才能收推送：点「分享」→「添加到主屏幕」，再从主屏幕打开 Codeg（需要 iOS 16.4 以上）。",
-    "unsupported": "这个浏览器收不到推送通知。"
+    "unsupported": "这个浏览器收不到推送通知。",
+    "nativeDescription": "即使 Codeg App 已关闭或在后台，也能在这部手机上收到通知。",
+    "nativeExpired": "这部手机的推送注册已过期。App 下次打开这台电脑时会自动续上。",
+    "nativePermissionDenied": "系统设置里已关闭 Codeg 的通知。在那里重新打开后，推送会自动恢复。",
+    "nativeUnsupported": "这部手机没有 Google 推送服务，Codeg 只能在 App 打开时提醒你。",
+    "nativeLimitations": "推送经 Codeg 推送服务和 Apple 或 Google 送达手机，内容全程加密，只有这部手机能解开。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",
