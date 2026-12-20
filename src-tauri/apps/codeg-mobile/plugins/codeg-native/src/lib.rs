@@ -15,13 +15,22 @@
 //!   iOS's `ASWebAuthenticationSession` (sharing Safari's cookies), Android's
 //!   Custom Tabs with a verified App Link; and Android's "Open by default"
 //!   settings for when codeg.app links do not open the app
-//!   ([`CodegNative::open_link_settings`]).
+//!   ([`CodegNative::open_link_settings`]);
+//! - the links the system opens the app with, which the app adds computers
+//!   by ([`CodegNative::on_link`]): Android's App Links (`codeg.app/add`;
+//!   the sign-in's answer stays with `authenticate`), and iOS's Universal
+//!   Links that start a scene (those reaching a running scene come as
+//!   `tauri::RunEvent::Opened`).
+//!
+//! The build script declares those links to the system: the app's
+//! associated domains (iOS) and its activity's intent filters (Android).
 
 #![cfg(mobile)]
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{Manager, Runtime};
 
@@ -55,6 +64,17 @@ struct ThemeArgs {
 #[derive(Serialize)]
 struct UrlArgs<'a> {
     url: &'a str,
+}
+
+#[derive(Serialize)]
+struct LinkHandlerArgs {
+    handler: Channel,
+}
+
+/// What the native side sends the link handler.
+#[derive(Deserialize)]
+struct LinkEvent {
+    url: String,
 }
 
 /// How a sign-in in the system browser ended.
@@ -155,6 +175,30 @@ impl<R: Runtime> CodegNative<R> {
         let _: serde::de::IgnoredAny = self
             .0
             .run_mobile_plugin_async("openLinkSettings", ())
+            .await?;
+        Ok(())
+    }
+
+    /// Hands `on_link` the links the system opens the app with that reach
+    /// the plugin (see above) from now on, and one that came before (the
+    /// app's launch's, kept until then). The caller checks what a link is:
+    /// nothing here tells a pairing link from any other address.
+    pub async fn on_link<F>(&self, on_link: F) -> Result<(), PluginInvokeError>
+    where
+        F: Fn(String) + Send + Sync + 'static,
+    {
+        let handler = Channel::new(move |body| {
+            // The native side sends `{url}` only.
+            if let InvokeResponseBody::Json(json) = body {
+                if let Ok(event) = serde_json::from_str::<LinkEvent>(&json) {
+                    on_link(event.url);
+                }
+            }
+            Ok(())
+        });
+        let _: serde::de::IgnoredAny = self
+            .0
+            .run_mobile_plugin_async("setLinkHandler", LinkHandlerArgs { handler })
             .await?;
         Ok(())
     }

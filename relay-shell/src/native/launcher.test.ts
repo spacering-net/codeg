@@ -84,6 +84,7 @@ function fakeNative(initial: LauncherState): Native & {
     srnHosts: vi.fn(async (): Promise<SrnHost[]> => []),
     srnPair: vi.fn(),
     srnOpenLinkSettings: vi.fn(async () => {}),
+    takeLink: vi.fn(async (): Promise<string | null> => null),
   }
   return native
 }
@@ -544,6 +545,88 @@ describe("Launcher scanning", () => {
     )
     expect(root.textContent).toContain(t("error.cameraUnavailable.title"))
     expect(document.documentElement.classList.contains("scanning")).toBe(false)
+  })
+})
+
+describe("Launcher and links that open the app", () => {
+  const invite = "https://codeg.app/add#d=abc"
+
+  it("adds the computer of the link it was opened with, opening none", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    vi.mocked(native.takeLink).mockResolvedValueOnce(invite)
+    vi.mocked(native.scan).mockReturnValue(new Promise(() => {}))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    expect(native.scan).toHaveBeenCalledWith(invite)
+    expect(native.open).not.toHaveBeenCalled()
+    expect(root.textContent).toContain(t("scan.busy"))
+  })
+
+  it("takes a link that comes while it starts once it has started", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    let listed: (s: LauncherState) => void = () => {}
+    vi.mocked(native.state).mockReturnValueOnce(
+      new Promise((resolve) => {
+        listed = resolve
+      })
+    )
+    vi.mocked(native.takeLink)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(invite)
+    vi.mocked(native.scan).mockReturnValue(new Promise(() => {}))
+    const { launcher } = setup(native)
+    const started = launcher.start()
+    // The nudge comes before the start has read the list.
+    await launcher.takeLink()
+    expect(native.takeLink).not.toHaveBeenCalled()
+    listed(state([host("a")], "a"))
+    await started
+    expect(native.takeLink).toHaveBeenCalledTimes(2)
+    expect(native.scan).toHaveBeenCalledWith(invite)
+    expect(native.open).not.toHaveBeenCalled()
+  })
+
+  it("leaves the camera for a link that comes while scanning", async () => {
+    const native = fakeNative(state([]))
+    vi.mocked(native.scanCode).mockReturnValue(new Promise(() => {}))
+    vi.mocked(native.scan).mockReturnValue(new Promise(() => {}))
+    const { launcher, root, back } = setup(native)
+    await launcher.start()
+    button(root, t("list.scan")).click()
+    await flush()
+    vi.mocked(native.takeLink).mockResolvedValueOnce(invite)
+    await launcher.takeLink()
+    await flush()
+    expect(native.cancelScan).toHaveBeenCalledTimes(1)
+    expect(back.release).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.classList.contains("scanning")).toBe(false)
+    expect(native.scan).toHaveBeenCalledWith(invite)
+    expect(root.textContent).toContain(t("scan.busy"))
+  })
+
+  it("takes over from a computer being opened", async () => {
+    const native = fakeNative(state([host("a")], "a"))
+    vi.mocked(native.open).mockReturnValue(new Promise(() => {}))
+    vi.mocked(native.scan).mockReturnValue(new Promise(() => {}))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    expect(native.open).toHaveBeenCalledWith("a")
+    vi.mocked(native.takeLink).mockResolvedValueOnce(invite)
+    await launcher.takeLink()
+    expect(native.scan).toHaveBeenCalledWith(invite)
+    // Cancelled, the list no longer shows it being opened.
+    button(root, t("list.cancel")).click()
+    await flush()
+    expect(root.querySelector(".host-busy")).toBeNull()
+  })
+
+  it("does nothing when no link waits", async () => {
+    const native = fakeNative(state([host("a")]))
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    await launcher.takeLink()
+    expect(native.scan).not.toHaveBeenCalled()
+    expect(root.querySelector(".host-name")!.textContent).toBe("Mac a")
   })
 })
 

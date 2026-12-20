@@ -5,6 +5,7 @@
  * the message the launcher shows.
  */
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 
 /** Which route opens a computer that has both. */
 export type RoutePreference = "auto" | "direct" | "relay"
@@ -163,6 +164,12 @@ export interface Native {
   srnPair(hostId: string): Promise<SrnPairView>
   /** Android: where codeg.app links are let into the app. */
   srnOpenLinkSettings(): Promise<void>
+  /**
+   * The pairing link the system opened the app with (a computer's code
+   * scanned with the phone's camera app, or a link tapped), once; null when
+   * none waits.
+   */
+  takeLink(): Promise<string | null>
 }
 
 /** The text of a rejection: plugins reject with `{ message }`. */
@@ -271,4 +278,14 @@ export const tauriNative: Native = {
   srnHosts: (locale) => invoke<SrnHost[]>("srn_hosts", { locale }),
   srnPair: (hostId) => invoke<SrnPairView>("srn_pair", { hostId }),
   srnOpenLinkSettings: () => invoke<void>("srn_open_link_settings"),
+  takeLink: () => invoke<string | null>("app_link_take"),
+}
+
+/**
+ * Calls `onLink` whenever the app has a pairing link waiting for this page
+ * (`app_link::receive`): the event says only that, `takeLink` hands it out.
+ * Resolves once listening.
+ */
+export async function listenForLinks(onLink: () => void): Promise<void> {
+  await listen("app-link", () => onLink())
 }

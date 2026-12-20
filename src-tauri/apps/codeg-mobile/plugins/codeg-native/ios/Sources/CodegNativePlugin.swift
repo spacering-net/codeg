@@ -1,8 +1,10 @@
 // The Codeg mobile app's own native pieces on iOS (see `src/lib.rs`):
-// the share sheet, the save dialog, the status bar's style and signing in
-// to SpaceRing in the system browser. Called from the app's Rust only.
+// the share sheet, the save dialog, the status bar's style, signing in to
+// SpaceRing in the system browser, and the Universal Links that start a
+// scene. Called from the app's Rust only.
 
 import AuthenticationServices
+import ObjectiveC
 import Tauri
 import UIKit
 import WebKit
@@ -19,6 +21,20 @@ struct UrlArgs: Decodable {
   let url: String
 }
 
+struct LinkHandlerArgs: Decodable {
+  let handler: Channel
+}
+
+struct LinkEvent: Encodable {
+  let url: String
+}
+
+/// The scene delegate of the app's windowing library (tao): a Universal
+/// Link that starts a scene comes with the scene's connection options,
+/// which tao does not read (it hands on only the links reaching a scene
+/// already there, as `RunEvent::Opened`).
+private let sceneDelegateClass = "TaoSceneDelegate"
+
 /// Where SpaceRing sends the sign-in's answer: an address of the app's
 /// associated domain (`applinks:codeg.app`), which no other app can claim.
 private let callbackHost = "codeg.app"
@@ -34,6 +50,11 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
   /// Which sign-in `authSession` is: one ended by a newer one must not
   /// drop the newer one's session when its own answer comes.
   private var authId = UUID()
+  /// Where links that start a scene go (the app's Rust), once it is set;
+  /// on the main thread, like the scene's callbacks.
+  private var linkHandler: Channel?
+  /// A link that came before the handler was set.
+  private var pendingLink: String?
 
   /// The share sheet: with the file as a file, iOS offers sending it, the
   /// apps that open its type, and "Save to Files" (and "Save Image" for an
@@ -168,6 +189,55 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
     }
   }
 
+  /// The app's Rust takes the Universal Links that start a scene from now
+  /// on, and one that came before. Not for pages: no permission names it.
+  @objc public func setLinkHandler(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(LinkHandlerArgs.self)
+    DispatchQueue.main.async {
+      self.linkHandler = args.handler
+      if let link = self.pendingLink {
+        self.pendingLink = nil
+        self.sendLink(link)
+      }
+    }
+    invoke.resolve()
+  }
+
+  private func sendLink(_ link: String) {
+    guard let handler = linkHandler else {
+      pendingLink = link
+      return
+    }
+    try? handler.send(LinkEvent(url: link))
+  }
+
+  /// Catches the Universal Links a scene is started with: wraps the scene
+  /// delegate's `scene(_:willConnectTo:options:)`. Done once, when the
+  /// plugin is made: the app sets up on `didFinishLaunching` (it declares no
+  /// scene manifest), before any scene connects. Without scenes (an older
+  /// lifecycle), the app's delegate gets the links and tao hands them on.
+  fileprivate func catchSceneLinks() {
+    guard let delegate = NSClassFromString(sceneDelegateClass) else { return }
+    let selector = NSSelectorFromString("scene:willConnectToSession:options:")
+    guard let method = class_getInstanceMethod(delegate, selector) else { return }
+    typealias Connect = @convention(c) (
+      AnyObject, Selector, UIScene, UISceneSession, UIScene.ConnectionOptions
+    ) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Connect.self)
+    let connect: @convention(block) (
+      AnyObject, UIScene, UISceneSession, UIScene.ConnectionOptions
+    ) -> Void = { [weak self] sceneDelegate, scene, session, options in
+      original(sceneDelegate, selector, scene, session, options)
+      for activity in options.userActivities
+      where activity.activityType == NSUserActivityTypeBrowsingWeb {
+        if let url = activity.webpageURL {
+          self?.sendLink(url.absoluteString)
+        }
+      }
+    }
+    method_setImplementation(method, imp_implementationWithBlock(connect))
+  }
+
   /// Android only: iOS opens the app's associated domain links by itself.
   @objc public func openLinkSettings(_ invoke: Invoke) throws {
     invoke.resolve()
@@ -198,5 +268,7 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
 
 @_cdecl("init_plugin_codeg_native")
 func initPlugin() -> Plugin {
-  return CodegNativePlugin()
+  let plugin = CodegNativePlugin()
+  plugin.catchSceneLinks()
+  return plugin
 }

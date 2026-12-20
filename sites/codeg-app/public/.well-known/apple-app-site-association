@@ -4,7 +4,12 @@
       {
         "appIDs": ["9L8S788XMV.app.codeg.ios"],
         "components": [
-          { "/": "/srn/callback", "comment": "SpaceRing sign-in returns here" }
+          { "/": "/srn/callback", "comment": "SpaceRing sign-in returns here" },
+          {
+            "/": "/add",
+            "#": "d=*",
+            "comment": "A computer's direct-access invitation (its Add device code)"
+          }
         ]
       }
     ]

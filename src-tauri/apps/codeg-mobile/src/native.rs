@@ -164,14 +164,20 @@ pub(crate) async fn clear_page_storage(
     proxy.stop(host_id);
 }
 
-fn launcher_on_screen(app: &AppHandle) -> bool {
+pub(crate) fn launcher_on_screen(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .and_then(|window| window.url().ok())
         .is_some_and(|url| crate::is_launcher(&url))
 }
 
-/// Opens `url` in the system's browser (or mail app, dialer).
+/// Opens `url` in the system's browser (or mail app, dialer). Not a link
+/// the system would hand straight back to this app (a pairing link, the
+/// sign-in's answer): a computer's page must not start those by itself.
 pub(crate) fn open_outside(app: &AppHandle, url: &str) {
+    if url::Url::parse(url).is_ok_and(|url| crate::app_link::claimed_by_app(&url)) {
+        log::warn!("did not open a link that would come back into the app");
+        return;
+    }
     let app = app.clone();
     let url = url.to_string();
     tauri::async_runtime::spawn(async move {

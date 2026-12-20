@@ -8709,7 +8709,9 @@ dependencies = [
 name = "tauri-plugin-codeg-native"
 version = "2.0.0"
 dependencies = [
+ "plist",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-plugin",
 ]

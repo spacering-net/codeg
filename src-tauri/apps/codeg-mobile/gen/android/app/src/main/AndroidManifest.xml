@@ -22,9 +22,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- The answer of a SpaceRing sign-in (plugin codeg-native,
-                 `authenticate`): a verified App Link, so no other app can
-                 take it while codeg.app's assetlinks.json names this one. -->
+            <!-- The app's verified App Links: written by the app's plugin
+                 (plugins/codeg-native/build.rs), edit them there. -->
+            <!-- CODEG NATIVE PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
+            <!-- The answer of a SpaceRing sign-in (`authenticate`). -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -34,6 +35,18 @@
                     android:host="codeg.app"
                     android:path="/srn/callback" />
             </intent-filter>
+            <!-- A computer's direct-access invitation (`codeg.app/add#d=…`), scanned
+                 with the phone's camera app or tapped: the app adds the computer. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="codeg.app"
+                    android:path="/add" />
+            </intent-filter>
+            <!-- CODEG NATIVE PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
         <provider

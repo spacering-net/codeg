@@ -10,3 +10,8 @@
   ! Cache-Control
   Content-Security-Policy: default-src 'none'; script-src 'sha256-uYO7lfsrFETMWRAWs0n4QQov8ZWxPBwTVkmckgdr3oo='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   Cache-Control: no-store
+
+/add
+  ! Cache-Control
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-H/VaQuh6choaWvOEohMMFlNEEUVj2usDRRUPW9z7pJ4='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Cache-Control: no-store

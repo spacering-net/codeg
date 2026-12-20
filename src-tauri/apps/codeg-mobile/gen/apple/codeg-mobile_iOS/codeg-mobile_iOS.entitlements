@@ -5,6 +5,12 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:codeg.app</string>
+		<string>applinks:*.kr.relay.codeg.app</string>
+		<string>applinks:kr.relay.codeg.app</string>
+		<string>applinks:*.jp.relay.codeg.app</string>
+		<string>applinks:jp.relay.codeg.app</string>
+		<string>applinks:*.us.relay.codeg.app</string>
+		<string>applinks:us.relay.codeg.app</string>
 		<string>webcredentials:codeg.app</string>
 	</array>
 </dict>

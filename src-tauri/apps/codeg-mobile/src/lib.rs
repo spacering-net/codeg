@@ -8,7 +8,10 @@
 //! version. Only the launcher can call the app's commands: the computers'
 //! pages are remote origins, which Tauri gives no IPC (no capability names
 //! them); they reach the app through `/__codeg_native/` on their own origin.
+//! A computer's "Add device" link the system opens the app with goes to the
+//! launcher too (`app_link`).
 
+mod app_link;
 mod commands;
 mod device;
 mod legacy;
@@ -141,15 +144,19 @@ pub fn run() {
             srn::srn_hosts,
             srn::srn_pair,
             srn::srn_open_link_settings,
+            app_link::app_link_take,
         ])
         .setup(|app| {
             let state = MobileState::init(app.handle())?;
             app.manage(state.clone());
             app.manage(legacy::LegacyImports::load(app.handle())?);
+            app.manage(app_link::Inbox::default());
             // The previous native app's computers, read once (the launcher
             // adds them, `legacy::legacy_import`).
             tauri::async_runtime::spawn(legacy::take_over_at_start(app.handle().clone()));
             create_main_window(app.handle(), state.clone())?;
+            #[cfg(mobile)]
+            app_link::listen(app.handle());
             tauri::async_runtime::spawn(async move { state.start_listeners().await });
             Ok(())
         })
@@ -179,6 +186,15 @@ pub fn run() {
                 event: tauri::WindowEvent::Suspended,
                 ..
             } => state.suspend(),
+            // A Universal Link the app was opened with (a running app's
+            // scene, or the app's delegate); one opening a scene that is
+            // starting comes through the app's plugin (`app_link::listen`).
+            #[cfg(target_os = "ios")]
+            RunEvent::Opened { urls } => {
+                for url in urls {
+                    app_link::receive(handle, url.as_str());
+                }
+            }
             _ => {}
         }
     });

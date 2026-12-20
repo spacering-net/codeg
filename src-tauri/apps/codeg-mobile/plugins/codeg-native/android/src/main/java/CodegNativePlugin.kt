@@ -1,7 +1,8 @@
 // The Codeg mobile app's own native pieces on Android (see `src/lib.rs`):
 // the share sheet, the save dialog, the system bars' style and insets, the
-// back key, and signing in to SpaceRing in a Custom Tab. Called from the
-// app's Rust only, but for the launcher's `back` listener.
+// back key, signing in to SpaceRing in a Custom Tab, and the links that
+// open the app. Called from the app's Rust only, but for the launcher's
+// `back` listener.
 
 package app.codeg.nativeshell
 
@@ -30,6 +31,7 @@ import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
@@ -52,6 +54,11 @@ class UrlArgs {
   lateinit var url: String
 }
 
+@InvokeArg
+class LinkHandlerArgs {
+  lateinit var handler: Channel
+}
+
 /** The launcher's own address (Tauri serves it as plain http on Android). */
 private const val LAUNCHER_URL = "http://tauri.localhost/"
 
@@ -65,6 +72,14 @@ private const val BACK_EVENT = "back"
  */
 private const val CALLBACK_HOST = "codeg.app"
 private const val CALLBACK_PATH = "/srn/callback"
+
+/**
+ * A computer's direct-access invitation, `https://codeg.app/add#d=…`: the
+ * app's other verified App Link (relay pairing links are not claimed on
+ * Android, see the plugin's `build.rs`). Handed to the app's link handler,
+ * which adds the computer.
+ */
+private const val ADD_PATH = "/add"
 
 /**
  * Back in the app without the answer: how long to wait for it before the
@@ -84,6 +99,11 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   private var pendingAuth: Invoke? = null
   private var authLeftApp = false
   private val main = Handler(Looper.getMainLooper())
+
+  /** Where links that open the app go (the app's Rust), once it is set. */
+  private var linkHandler: Channel? = null
+  /** A link that came before the handler was set (the launch intent's). */
+  private var pendingLink: String? = null
 
   private val back = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
@@ -179,9 +199,56 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
-  /** The answer of a sign-in, as an App Link to the running app. */
+  /**
+   * The app's Rust takes the links that open the app from now on, and the
+   * one that started it. Not for pages: no permission names it.
+   */
+  @Command
+  fun setLinkHandler(invoke: Invoke) {
+    val args = invoke.parseArgs(LinkHandlerArgs::class.java)
+    activity.runOnUiThread {
+      linkHandler = args.handler
+      deliverLink(activity.intent)
+      pendingLink?.let { link ->
+        pendingLink = null
+        sendLink(link)
+      }
+      invoke.resolve()
+    }
+  }
+
+  /**
+   * An App Link to the running app: the answer of a sign-in, or an
+   * invitation to add a computer (never both: their paths differ).
+   */
   override fun onNewIntent(intent: Intent) {
-    deliverCallback(intent)
+    if (deliverCallback(intent)) return
+    deliverLink(intent)
+  }
+
+  /**
+   * Hands the invitation in `intent` to the app's link handler (kept until
+   * there is one). Other addresses are not the handler's: the sign-in's
+   * answer is `deliverCallback`'s.
+   */
+  private fun deliverLink(intent: Intent?): Boolean {
+    val data = intent?.data ?: return false
+    val isAdd = intent.action == Intent.ACTION_VIEW &&
+      data.scheme == "https" && data.host == CALLBACK_HOST && data.path == ADD_PATH
+    if (!isAdd) return false
+    // The launch intent is read once.
+    intent.data = null
+    sendLink(data.toString())
+    return true
+  }
+
+  private fun sendLink(link: String) {
+    val handler = linkHandler
+    if (handler == null) {
+      pendingLink = link
+      return
+    }
+    handler.send(JSObject().put("url", link))
   }
 
   /** Hands the callback in `intent` to the sign-in waiting for it. */
@@ -206,10 +273,12 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
    * Back in the app. With the answer, `onNewIntent` came first; without
    * it the person closed the tab (or switched back): the sign-in ends as
    * cancelled. An activity recreated meanwhile gets the answer as its
-   * launch intent.
+   * launch intent (and an invitation, likewise, goes to the link handler).
    */
   override fun onResume(activity: AppCompatActivity) {
     if (deliverCallback(activity.intent)) return
+    // An activity recreated with an invitation as its launch intent.
+    deliverLink(activity.intent)
     val pending = pendingAuth ?: return
     if (!authLeftApp) return
     main.postDelayed({

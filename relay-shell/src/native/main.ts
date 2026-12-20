@@ -6,7 +6,7 @@ import { addPluginListener, type PluginListener } from "@tauri-apps/api/core"
 
 import { browserLanguages, pickLocale } from "../i18n/index.ts"
 import { applyLocale, nativeTranslator } from "./i18n.ts"
-import { tauriNative } from "./ipc.ts"
+import { listenForLinks, tauriNative } from "./ipc.ts"
 import { Launcher } from "./launcher.ts"
 import { outdatedWebView, renderWebViewGate } from "./webview.ts"
 
@@ -65,7 +65,12 @@ function boot(): void {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) void launcher.resume()
   })
-  void launcher.start()
+  // A pairing link the system opens the app with while this page is up.
+  // Listening before starting: one that comes meanwhile is either nudged
+  // here or taken by `start`.
+  void listenForLinks(() => void launcher.takeLink())
+    .catch(() => {})
+    .finally(() => void launcher.start())
 }
 
 boot()

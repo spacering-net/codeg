@@ -11,16 +11,19 @@
  *
  * A cold start opens the computer used last (or the only one) right away,
  * from the list; coming back from a computer (`?from=<id>`, set before
- * leaving and by the computer's "switch" button) does not. A computer whose
- * page could not be loaded sends the WebView back here with
- * `?from=<id>&error=<code>`, shown on its row.
+ * leaving and by the computer's "switch" button) does not, nor does a start
+ * with a pairing link waiting. A computer whose page could not be loaded
+ * sends the WebView back here with `?from=<id>&error=<code>`, shown on its
+ * row.
  *
  * Adding a computer: scan the code its "Add device" dialog shows (or paste
  * the link), compare the verification code (relay), and allow the phone on
- * the computer; or type its address and access token. The app then adds the
- * computer's other route by itself, so a row may show both (LAN and relay);
- * its menu then picks which one opens it (automatic: the LAN when the
- * computer answers there at once).
+ * the computer; or type its address and access token. The code scanned with
+ * the phone's camera app (or the link tapped) opens the app, which hands
+ * the link here (`takeLink`): it is added the same way. The app then adds
+ * the computer's other route by itself, so a row may show both (LAN and
+ * relay); its menu then picks which one opens it (automatic: the LAN when
+ * the computer answers there at once).
  *
  * Adding from SpaceRing: after signing in to the SpaceRing account the
  * computers use for the relay (in the system browser), its computers are
@@ -356,6 +359,13 @@ export class Launcher {
   private importing = false
   /** Those being added right now: not to be forgotten meanwhile. */
   private readonly adding = new Set<string>()
+  /**
+   * `start` has taken the pairing link the app started with, if any: links
+   * are taken as they come from now on.
+   */
+  private ready = false
+  /** A link came while `start` was still deciding (see `takeLink`). */
+  private nudged = false
 
   private readonly root: HTMLElement
   private readonly native: Native
@@ -385,6 +395,16 @@ export class Launcher {
     if (from && error) this.row(from).error = { code: error, detail: "" }
     this.showList()
     void this.importPending()
+    // A pairing link the app was opened with is added instead of opening a
+    // computer; one that came while starting (`nudged`) too.
+    let took = await this.addFromLink()
+    this.ready = true
+    if (!took && this.nudged) took = await this.addFromLink()
+    this.nudged = false
+    if (took) {
+      this.checkStatuses(null)
+      return
+    }
     if (!from && state) {
       const last = state.hosts.find((host) => host.id === state.lastOpened)
       const only = state.hosts.length === 1 ? state.hosts[0] : undefined
@@ -401,12 +421,44 @@ export class Launcher {
   /** Back on the launcher through the history (the page came from bfcache). */
   async resume(): Promise<void> {
     this.flow += 1
+    this.ready = true
     for (const row of this.rows.values()) row.opening = false
     if (await this.refresh()) {
       this.showList()
       this.checkStatuses(null)
       void this.importPending()
+      await this.addFromLink()
     }
+  }
+
+  /**
+   * The app has a pairing link waiting (the system opened the app with
+   * it): its computer is added. Before `start` has decided what to show,
+   * `start` takes it.
+   */
+  async takeLink(): Promise<void> {
+    if (this.ready) await this.addFromLink()
+    else this.nudged = true
+  }
+
+  /**
+   * Adds the computer of the waiting pairing link, if any, as a scanned
+   * code: it takes over from whatever was under way (the camera, opening a
+   * computer, another pairing). Whether there was one.
+   */
+  private async addFromLink(): Promise<boolean> {
+    let link: string | null
+    try {
+      link = await this.native.takeLink()
+    } catch {
+      return false
+    }
+    if (link === null) return false
+    this.cancelScan()
+    // The app stops opening a computer when it starts reading the link.
+    for (const row of this.rows.values()) row.opening = false
+    void this.pairFrom(link)
+    return true
   }
 
   // ---- The previous app's computers --------------------------------------
