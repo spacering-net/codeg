@@ -133,6 +133,13 @@ pub const KEY_LINK_FRAGMENT: &str = "key=";
 
 /// `aud` every SRN relay token must carry.
 pub const SRN_TOKEN_AUDIENCE: &str = "codeg-relay";
+/// `aud` every SRN pairing ticket must carry (§8.5). Different from
+/// [`SRN_TOKEN_AUDIENCE`], so neither kind passes for the other.
+pub const PAIR_TICKET_AUDIENCE: &str = "codeg-relay-pair";
+/// Largest allowed `exp - iat` of a pairing ticket (5 minutes).
+pub const PAIR_TICKET_MAX_LIFETIME_SECS: i64 = 300;
+/// Longest `jti` a pairing ticket may carry.
+pub const PAIR_TICKET_JTI_MAX_LEN: usize = 64;
 /// Production SRN issuer.
 pub const SRN_ISSUER: &str = "https://spacering.net";
 /// JWKS path on the issuer.
@@ -182,6 +189,9 @@ pub mod host_cap {
     pub const DEVICES_SYNC: &str = "devices-sync";
     /// Sends the continuation key `cont` in `auth`.
     pub const CONT: &str = "cont";
+    /// Answers `conn.open` of kind `account` (§8.5). Sent on SpaceRing
+    /// links only: a relay routes account pairings to a Host that sent it.
+    pub const ACCOUNT: &str = "account";
     /// Every value above, in the order a Host sends them.
     pub const ALL: [&str; 4] = [DRAIN, AUTH_REFRESH, DEVICES_SYNC, CONT];
 }
@@ -206,6 +216,9 @@ pub mod code {
     pub const UNKNOWN_DEVICE: &str = "unknown_device";
     pub const REPLACED: &str = "replaced";
     pub const DRAINING: &str = "draining";
+    /// The Host cannot take an account pairing (§5): it did not send the
+    /// `account` cap.
+    pub const HOST_OUTDATED: &str = "host_outdated";
 }
 
 /// `reason` values of tunnel CTRL messages.
@@ -220,6 +233,8 @@ pub mod reason {
     pub const REVOKED: &str = "revoked";
     pub const UPDATE_HOST: &str = "update_host";
     pub const UPDATE_SHELL: &str = "update_shell";
+    /// Close reason of an account pairing whose ticket the Host refused.
+    pub const BAD_TICKET: &str = "bad_ticket";
 }
 
 /// WebSocket close codes.
@@ -240,6 +255,8 @@ pub mod close {
     pub const PAIR_SUPERSEDED: u16 = 4410;
     /// Over a limit.
     pub const OVER_LIMIT: u16 = 4413;
+    /// The Host is too old for what the Device asked (an account pairing).
+    pub const HOST_OUTDATED: u16 = 4426;
     /// Rate limited.
     pub const RATE_LIMITED: u16 = 4429;
     /// Relay draining.

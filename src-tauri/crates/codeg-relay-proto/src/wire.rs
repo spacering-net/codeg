@@ -77,6 +77,9 @@ pub struct DeviceEntry {
 pub enum ConnKind {
     Pair,
     Resume,
+    /// An account pairing (§8.5): the Device showed a SpaceRing pairing
+    /// ticket instead of a pairing gate.
+    Account,
 }
 
 /// Frames the Host sends on its control connection.
@@ -189,6 +192,13 @@ pub enum DeviceHello {
         /// b64u of the device token `T`.
         token: String,
     },
+    /// An account pairing (§8.5).
+    #[serde(rename = "account")]
+    Account {
+        v: u32,
+        /// The SpaceRing pairing ticket, a compact JWS.
+        ticket: String,
+    },
 }
 
 // The gate and the device token are credentials.
@@ -201,6 +211,7 @@ impl std::fmt::Debug for DeviceHello {
                 .field("v", v)
                 .field("tag", tag)
                 .finish(),
+            DeviceHello::Account { v, .. } => f.debug_struct("Account").field("v", v).finish(),
         }
     }
 }
