@@ -5,11 +5,13 @@
 //! Device written here that speaks the protocol from the other end
 //! (`docs/relay-protocol.md` §5, §9, §10).
 //!
-//! What is not real: SpaceRing (a stand-in that is always signed out; these
-//! tests only use self-hosted relays), the secret store (memory) and the
-//! database (SQLite in memory). The link factory and the relay check are thin
-//! wrappers over `RelayLink::spawn` and `probe_own_relay`, the same calls the
-//! app's own adapters make.
+//! What is not real: SpaceRing (a stand-in that is always signed out for the
+//! self-hosted relays' tests; for the account pairings, one in memory that
+//! signs relay tokens and pairing tickets with a test key and serves that
+//! key's JWKS to a relay in SpaceRing mode), the secret store (memory) and
+//! the database (SQLite in memory). The link factory and the relay check are
+//! thin wrappers over `RelayLink::spawn` and `probe_own_relay`, the same
+//! calls the app's own adapters make.
 //!
 //! The relay learns of an armed pairing gate and of the device list
 //! asynchronously, and says nothing to the Device until it has; so a Device
@@ -19,8 +21,9 @@
 
 #![cfg(feature = "test-utils")]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,30 +31,40 @@ use async_trait::async_trait;
 use axum_test::TestServer;
 use codeg_lib::app_state::AppState;
 use codeg_lib::db::test_helpers::fresh_in_memory_db;
-use codeg_lib::relay::dto::{RelayApprovalRequest, RelayLinkState, RelaySrnAccount};
+use codeg_lib::harness::origin::Origin;
+use codeg_lib::relay::dto::{
+    ApprovalSource, RelayApprovalRequest, RelayLinkState, RelaySrnAccount,
+};
 use codeg_lib::relay::identity::{IdentityStore, SecretBackend};
 use codeg_lib::relay::link::{
-    error_code, probe_own_relay, DataSocket, LinkConfig, LinkError, LinkEvent, OwnRelayProblem,
-    RelayLink,
+    error_code, probe_own_relay, DataSocket, LinkConfig, LinkCredential, LinkError, LinkEvent,
+    OwnRelayProblem, RelayLink,
 };
 use codeg_lib::relay::runtime::ports::{
     AppPort, FixedRegions, LinkFactory, LinkHandle, OwnRelayProbe, RelayRouter, SrnConnection,
     SrnPort,
 };
-use codeg_lib::relay::runtime::{RelayRuntime, RuntimeDeps, Timing};
-use codeg_lib::relay::srn::SelectedRegion;
+use codeg_lib::relay::runtime::{RelayRuntime, RuntimeDeps, Timing, SRN_LINK_ID};
+use codeg_lib::relay::srn::{BoxFuture, RelayAccount, SelectedRegion, SignIn, SrnTokenSource};
+use codeg_lib::srn::{
+    RelayApiError, RelayLimits as SrnRelayLimits, RelayRegisterRequest, RelayRegisterResponse,
+    RelayRegisterStatus, RelayTokenRequest, RelayTokenResponse,
+};
 use codeg_lib::web::event_bridge::{EventEmitter, WebEvent, WebEventBroadcaster};
 use codeg_lib::web::router::build_router;
 use codeg_lib::web::runtime::{build_relay_router, SharedWebRuntime};
 use codeg_lib::web::shutdown::ShutdownSignal;
-use codeg_relay::{start_local, Config, LocalRelay};
+use codeg_relay::{start_local, AuthMode, Config, LocalRelay};
 use codeg_relay_proto::{
     b64u_decode_array, b64u_encode, close, generate_x25519_private_key, host_id_from_pk, prologue,
-    reason, sas_code, token_hash, verify_noise_binding, Ctrl, DeviceAccepted, DeviceEntry,
-    DeviceHello, Flags, Frame, HostIdentity, HttpOpen, Jwks, LinkRelay, Msg1Pair, Msg1Resume, Msg2,
-    NoiseInitiator, NoiseTransport, Op, PairingLink, RespOpen, WsAccept, WsClose, WsOpen,
-    PROTOCOL_VERSION, WS_PATH_EVENTS,
+    reason, sas_code, sign_pair_ticket, sign_relay_token, token_hash, verify_noise_binding,
+    x25519_public_key, Audience, Ctrl, DeviceAccepted, DeviceEntry, DeviceHello, Flags, Frame,
+    HostIdentity, HttpOpen, Jwk, Jwks, Limits, LinkRelay, Msg1Account, Msg1Pair, Msg1Resume, Msg2,
+    NoiseInitiator, NoiseTransport, Op, PairTicketClaims, PairingLink, Region, RegionNode,
+    RegionsConfig, RelayClaims, RespOpen, WsAccept, WsClose, WsOpen, PAIR_TICKET_AUDIENCE,
+    PROTOCOL_VERSION, SRN_TOKEN_AUDIENCE, WS_PATH_EVENTS,
 };
+use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -277,6 +290,16 @@ struct Host {
 
 impl Host {
     async fn start() -> Host {
+        Host::start_with(
+            Arc::new(NoSpaceRing),
+            codeg_lib::relay::srn_regions::builtin_config(),
+        )
+        .await
+    }
+
+    /// A Host whose SpaceRing account is `srn`, with `regions` as SpaceRing's
+    /// region config.
+    async fn start_with(srn: Arc<dyn SrnPort>, regions: RegionsConfig) -> Host {
         let data_dir = tempfile::tempdir().expect("data dir");
         let static_dir = tempfile::tempdir().expect("static dir");
         std::fs::write(static_dir.path().join("hello.txt"), HELLO).expect("static page");
@@ -303,14 +326,12 @@ impl Host {
             emitter: EventEmitter::test_web_only(broadcaster),
             links: Arc::new(RealLinks),
             identity,
-            srn: Arc::new(NoSpaceRing),
+            srn,
             probe: Arc::new(RealProbe),
             app,
             host_name: HOST_NAME.to_string(),
             host_version: HOST_VERSION.to_string(),
-            regions: Arc::new(FixedRegions::new(
-                codeg_lib::relay::srn_regions::builtin_config(),
-            )),
+            regions: Arc::new(FixedRegions::new(regions)),
             timing: Timing::default(),
         });
         runtime.start().await;
@@ -2076,4 +2097,757 @@ async fn a_phone_revoked_while_its_handed_pairing_runs_is_not_let_in() {
     );
     assert!(host.runtime.list_approvals().is_empty());
     until_no_devices(&host).await;
+}
+
+// ─── SpaceRing accounts ─────────────────────────────────────────────────
+
+/// The SpaceRing account the Host is signed in to, and its phones.
+const ACCOUNT: u64 = 1234;
+/// Somebody else's account.
+const OTHER_ACCOUNT: u64 = 5678;
+/// The key id of the stand-in's signing key.
+const KID: &str = "e2e-k1";
+/// What the relay tokens allow: room for every device and connection here.
+const TOKEN_LIMITS: Limits = Limits {
+    hosts: 2,
+    devices: 8,
+    conns: 8,
+    bps: 0,
+};
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_secs() as i64
+}
+
+/// The `iss` of SpaceRing's tokens and tickets: the origin this build talks
+/// to, which is what the Host checks tickets against.
+fn srn_issuer() -> String {
+    codeg_lib::harness::origin::current().as_str().to_string()
+}
+
+/// A computer as SpaceRing knows it: the identity key it registered with,
+/// and the Noise key and binding its last token request told.
+#[derive(Default)]
+struct KnownComputer {
+    host_pk: Option<String>,
+    noise_pk: Option<String>,
+    noise_sig: Option<String>,
+}
+
+/// A computer of the account's list, checked as the phone app checks it
+/// (`hostId(host_pk)`, `noise_sig` over `noise_pk`).
+struct Listed {
+    host_id: String,
+    noise_pk: [u8; 32],
+}
+
+/// spacering.net, signed in as [`ACCOUNT`]: registers computers, mints
+/// relay tokens and pairing tickets with its own Ed25519 key the way
+/// SpaceRing does, lists the account's computers with their Noise keys, and
+/// serves the JWKS of its key.
+struct SpaceRing {
+    key: SigningKey,
+    computers: Mutex<HashMap<String, KnownComputer>>,
+    /// How often the Host fetched the JWKS.
+    jwks_fetches: AtomicUsize,
+}
+
+impl SpaceRing {
+    fn new() -> Arc<SpaceRing> {
+        Arc::new(SpaceRing {
+            key: SigningKey::from_bytes(&rand::random()),
+            computers: Mutex::new(HashMap::new()),
+            jwks_fetches: AtomicUsize::new(0),
+        })
+    }
+
+    fn jwks(&self) -> Jwks {
+        Jwks {
+            keys: vec![Jwk::ed25519(KID, &self.key.verifying_key())],
+        }
+    }
+
+    fn jwks_fetches(&self) -> usize {
+        self.jwks_fetches.load(Ordering::SeqCst)
+    }
+
+    fn known(&self, host_id: &str, update: impl FnOnce(&mut KnownComputer)) {
+        update(
+            self.computers
+                .lock()
+                .unwrap()
+                .entry(host_id.to_string())
+                .or_default(),
+        );
+    }
+
+    /// `GET relay/hosts`, one entry, checked as the phone app checks it.
+    fn listed(&self, host_id: &str) -> Listed {
+        let computers = self.computers.lock().unwrap();
+        let computer = computers
+            .get(host_id)
+            .expect("the account lists the computer");
+        let host_pk: [u8; 32] = b64u_decode_array(computer.host_pk.as_deref().expect("host_pk"))
+            .expect("host_pk is 32 bytes");
+        assert_eq!(host_id_from_pk(&host_pk), host_id);
+        let noise_pk: [u8; 32] = b64u_decode_array(
+            computer
+                .noise_pk
+                .as_deref()
+                .expect("the token request told the Noise key"),
+        )
+        .expect("noise_pk is 32 bytes");
+        let noise_sig: [u8; 64] =
+            b64u_decode_array(computer.noise_sig.as_deref().expect("noise_sig"))
+                .expect("noise_sig is 64 bytes");
+        assert!(
+            verify_noise_binding(&host_pk, &noise_pk, &noise_sig),
+            "the Noise key is bound to the computer's identity"
+        );
+        Listed {
+            host_id: host_id.to_string(),
+            noise_pk,
+        }
+    }
+
+    /// A relay token for `host_id`, as `POST relay/token` answers.
+    fn relay_token(&self, host_id: &str) -> RelayTokenResponse {
+        let now = unix_now();
+        let claims = RelayClaims {
+            iss: srn_issuer(),
+            aud: Audience::One(SRN_TOKEN_AUDIENCE.to_string()),
+            sub: ACCOUNT.to_string(),
+            hid: host_id.to_string(),
+            tier: "free".to_string(),
+            lim: TOKEN_LIMITS,
+            iat: now,
+            exp: now + 900,
+            jti: b64u_encode(rand::random::<[u8; 16]>()),
+        };
+        RelayTokenResponse {
+            token: sign_relay_token(&claims, KID, &self.key),
+            expires_at: claims.exp,
+            tier: claims.tier,
+            limits: SrnRelayLimits {
+                hosts: TOKEN_LIMITS.hosts,
+                devices: TOKEN_LIMITS.devices,
+                conns: TOKEN_LIMITS.conns,
+                bps: TOKEN_LIMITS.bps,
+            },
+            regions_rev: None,
+        }
+    }
+
+    /// A pairing ticket, as `POST relay/pair-ticket` answers: for the
+    /// account `sub`, the computer `host_id` and the device key `dpk`.
+    fn ticket(&self, sub: u64, host_id: &str, dpk: &str) -> String {
+        let now = unix_now();
+        let claims = PairTicketClaims {
+            iss: srn_issuer(),
+            aud: Audience::One(PAIR_TICKET_AUDIENCE.to_string()),
+            sub: sub.to_string(),
+            hid: host_id.to_string(),
+            dpk: dpk.to_string(),
+            iat: now,
+            exp: now + 300,
+            jti: b64u_encode(rand::random::<[u8; 16]>()),
+        };
+        sign_pair_ticket(&claims, KID, &self.key)
+    }
+}
+
+impl RelayAccount for SpaceRing {
+    fn wait_loaded(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn current_sign_in(&self) -> Option<SignIn> {
+        Some(SignIn {
+            srn: ACCOUNT,
+            generation: 1,
+        })
+    }
+
+    fn relay_scope_granted(&self) -> bool {
+        true
+    }
+
+    fn relay_register<'a>(
+        &'a self,
+        request: RelayRegisterRequest,
+        _region: Option<&'a Origin>,
+    ) -> BoxFuture<'a, Result<RelayRegisterResponse, RelayApiError>> {
+        self.known(&request.host_id, |computer| {
+            computer.host_pk = Some(request.host_pk.clone());
+        });
+        let answer = RelayRegisterResponse {
+            host_id: request.host_id,
+            status: RelayRegisterStatus::Created,
+        };
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn relay_token<'a>(
+        &'a self,
+        request: RelayTokenRequest,
+        _region: Option<&'a Origin>,
+    ) -> BoxFuture<'a, Result<RelayTokenResponse, RelayApiError>> {
+        self.known(&request.host_id, |computer| {
+            computer.noise_pk = Some(request.noise_pk.clone());
+            computer.noise_sig = Some(request.noise_sig.clone());
+        });
+        let answer = self.relay_token(&request.host_id);
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+/// The Host's SpaceRing account over [`SpaceRing`], as the app's adapter
+/// (`relay::runtime::adapters::SrnAccount`) does it: one token source per
+/// identity, and the JWKS straight from the stand-in.
+struct SpaceRingAccount {
+    space_ring: Arc<SpaceRing>,
+    source: Mutex<Option<Arc<SrnTokenSource>>>,
+}
+
+impl SpaceRingAccount {
+    fn source(
+        &self,
+        identity: Arc<HostIdentity>,
+        name: &str,
+        may_register: bool,
+    ) -> Arc<SrnTokenSource> {
+        let mut current = self.source.lock().unwrap();
+        if let Some(source) = current
+            .as_ref()
+            .filter(|source| source.identity().host_id() == identity.host_id())
+        {
+            source.set_register_allowed(may_register);
+            return source.clone();
+        }
+        // The nodes here are relays on loopback.
+        let source = Arc::new(
+            SrnTokenSource::with_account(self.space_ring.clone(), identity, name, may_register)
+                .with_relay_suffix("127.0.0.1"),
+        );
+        *current = Some(source.clone());
+        source
+    }
+}
+
+#[async_trait]
+impl SrnPort for SpaceRingAccount {
+    fn account(&self) -> RelaySrnAccount {
+        RelaySrnAccount {
+            signed_in: true,
+            needs_scope: false,
+            display_name: Some("E2E Account".to_string()),
+        }
+    }
+
+    async fn check(&self) -> Result<(), LinkError> {
+        Ok(())
+    }
+
+    async fn register(&self, identity: Arc<HostIdentity>, name: &str) -> Result<(), LinkError> {
+        self.source(identity, name, true)
+            .ensure_registered(name)
+            .await
+    }
+
+    async fn connect(
+        &self,
+        identity: Arc<HostIdentity>,
+        name: &str,
+        may_register: bool,
+    ) -> Result<SrnConnection, LinkError> {
+        let source = self.source(identity, name, may_register);
+        let token = source.token().await?;
+        Ok(SrnConnection {
+            tier: Some(token.tier.clone()),
+            limits: Some(token.limits.into()),
+            regions_rev: token.regions_rev,
+            credential: LinkCredential::Srn(source),
+        })
+    }
+
+    fn set_region(&self, region: Option<SelectedRegion>) {
+        if let Some(source) = self.source.lock().unwrap().as_ref() {
+            source.set_region(region);
+        }
+    }
+
+    async fn relay_jwks(&self) -> Result<Jwks, String> {
+        self.space_ring.jwks_fetches.fetch_add(1, Ordering::SeqCst);
+        Ok(self.space_ring.jwks())
+    }
+}
+
+/// Serves `space_ring`'s JWKS over HTTP on loopback, for the relays; its URL.
+async fn serve_jwks(space_ring: &SpaceRing) -> String {
+    let jwks = space_ring.jwks();
+    let app = axum::Router::new().route(
+        "/jwks.json",
+        axum::routing::get(move || {
+            let jwks = jwks.clone();
+            async move { axum::Json(jwks) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the JWKS server");
+    let addr = listener.local_addr().expect("JWKS server address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}/jwks.json")
+}
+
+/// A SpaceRing node on 127.0.0.1: relay tokens and pairing tickets checked
+/// against `jwks_url`.
+async fn start_srn_relay(jwks_url: &str) -> LocalRelay {
+    let mut config = Config::new("http://127.0.0.1");
+    config.auth = AuthMode::Srn;
+    config.jwks_url = Some(jwks_url.to_string());
+    config.issuer = srn_issuer();
+    config.tuning.preauth_concurrent_per_ip = 0;
+    config.tuning.preauth_new_per_minute_per_ip = 0;
+    config.tuning.gate_failures_per_minute_per_ip = 0;
+    start_local(config).await.expect("the relay starts")
+}
+
+/// The one node of region `region`.
+fn node_id(region: &str) -> String {
+    format!("{region}-1")
+}
+
+/// What a Device dials for the node of `region` (`srn-<nodeId>`).
+fn node_route(region: &str, relay: &LocalRelay) -> codeg_relay_client::RelayRoute {
+    codeg_relay_client::RelayRoute {
+        id: format!("srn-{}", node_id(region)),
+        url: relay.origin().to_string(),
+    }
+}
+
+/// SpaceRing's region config: one region per relay, each with that relay as
+/// its only node.
+fn srn_regions(regions: &[(&str, &LocalRelay)]) -> RegionsConfig {
+    RegionsConfig {
+        v: 1,
+        rev: 1,
+        regions: regions
+            .iter()
+            .map(|(id, relay)| Region {
+                id: id.to_string(),
+                name: id.to_uppercase(),
+                names: BTreeMap::new(),
+                api: format!("https://api-{id}.spacering.net"),
+                shell_domain: format!("{id}.relay.codeg.app"),
+                nodes: vec![RegionNode {
+                    id: node_id(id),
+                    url: relay.origin().to_string(),
+                    weight: 1,
+                }],
+                retired: false,
+            })
+            .collect(),
+    }
+}
+
+impl Host {
+    /// A Host signed in to `space_ring`'s account, with `regions`.
+    async fn start_srn(space_ring: &Arc<SpaceRing>, regions: RegionsConfig) -> Host {
+        let account = SpaceRingAccount {
+            space_ring: space_ring.clone(),
+            source: Mutex::new(None),
+        };
+        Host::start_with(Arc::new(account), regions).await
+    }
+
+    /// Chooses `region` and switches SpaceRing's relay on, as the settings
+    /// page does; waits until the link is online on the region's node.
+    async fn enable_srn(&mut self, region: &str) -> String {
+        self.runtime
+            .set_srn_region(region)
+            .await
+            .expect("the region is chosen");
+        self.runtime
+            .set_srn_enabled(true)
+            .await
+            .expect("SpaceRing's relay switches on");
+        self.wait_srn_on(region).await;
+        self.runtime.status().host_id.expect("an identity")
+    }
+
+    /// Waits until SpaceRing's link is online on the node of `region`.
+    async fn wait_srn_on(&mut self, region: &str) {
+        let node = node_id(region);
+        self.wait_until("SpaceRing's link to come online", |runtime| {
+            let status = runtime.status();
+            let online = status
+                .links
+                .iter()
+                .any(|link| link.id == SRN_LINK_ID && link.state == RelayLinkState::Online);
+            (online
+                && status.srn_region.switching.is_none()
+                && status.srn_region.node.as_deref() == Some(node.as_str()))
+            .then_some(())
+        })
+        .await;
+    }
+}
+
+/// Where an account pairing was refused.
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    /// The relay closed before `accepted`.
+    AtRelay(u16),
+    /// The connection reached the Host, which closed it instead of msg2.
+    ByHost(u16),
+}
+
+impl Device {
+    fn public_key(&self) -> String {
+        b64u_encode(x25519_public_key(&self.static_private).expect("public key"))
+    }
+
+    /// The account pairing msg1 (§9.2): `Noise_IK` to the Noise key SpaceRing
+    /// listed, carrying the ticket.
+    fn account_msg1(
+        &self,
+        computer: &Listed,
+        ticket: &str,
+        conn_id: &str,
+    ) -> (NoiseInitiator, Vec<u8>) {
+        let mut initiator = NoiseInitiator::resume(
+            &self.static_private,
+            &computer.noise_pk,
+            &prologue(&computer.host_id, conn_id),
+        )
+        .expect("Noise initiator");
+        let payload = serde_json::to_vec(&Msg1Account {
+            proto: vec![PROTOCOL_VERSION],
+            name: self.name.to_string(),
+            ua: USER_AGENT.to_string(),
+            token_hash: token_hash(&self.token),
+            ticket: ticket.to_string(),
+        })
+        .expect("msg1 payload");
+        let msg1 = initiator.write_msg1(&payload).expect("msg1");
+        (initiator, msg1)
+    }
+
+    /// Knocks with the `account` hello and `ticket` (again while the relay
+    /// has not got the Host's device list), then runs the handshake.
+    async fn begin_account(
+        &self,
+        relay_url: &str,
+        computer: &Listed,
+        ticket: &str,
+    ) -> Result<Opened, Refused> {
+        let hello = DeviceHello::Account {
+            v: PROTOCOL_VERSION,
+            ticket: ticket.to_string(),
+        };
+        let deadline = Instant::now() + STEP;
+        let (socket, conn_id) = loop {
+            match knock(relay_url, &computer.host_id, &hello).await {
+                Ok(accepted) => break accepted,
+                Err(code) if code == close::HOST_OFFLINE && Instant::now() < deadline => {
+                    tokio::time::sleep(POLL).await;
+                }
+                Err(code) => return Err(Refused::AtRelay(code)),
+            }
+        };
+        let (initiator, msg1) = self.account_msg1(computer, ticket, &conn_id);
+        handshake(socket, initiator, msg1)
+            .await
+            .map_err(Refused::ByHost)
+    }
+
+    /// [`Device::begin_account`], which must be refused: where, and how.
+    async fn account_refused(&self, relay_url: &str, computer: &Listed, ticket: &str) -> Refused {
+        match self.begin_account(relay_url, computer, ticket).await {
+            Ok(_) => panic!("the account pairing went through"),
+            Err(refused) => refused,
+        }
+    }
+}
+
+/// A phone of the account adding `computer` with the client crate, as the
+/// phone app does (a new ticket for every attempt), up to `pair.pending`.
+/// The relay answers 4404 until it has the Host's device list: tried again
+/// for a moment.
+async fn add_from_account(
+    space_ring: &SpaceRing,
+    computer: &Listed,
+    relays: &[codeg_relay_client::RelayRoute],
+    key: &codeg_relay_client::DeviceKey,
+    name: &str,
+) -> Result<codeg_relay_client::Pairing, codeg_relay_client::Error> {
+    let deadline = Instant::now() + STEP;
+    loop {
+        let target = codeg_relay_client::AccountTarget {
+            host_id: computer.host_id.clone(),
+            host_noise_pk: computer.noise_pk,
+            host_name: "Listed name".to_string(),
+            relays: relays.to_vec(),
+            ticket: space_ring.ticket(ACCOUNT, &computer.host_id, &key.public_b64u()),
+            device_key: key.clone(),
+            shell_origin: None,
+        };
+        let options = codeg_relay_client::PairOptions {
+            device_name: name.to_string(),
+            user_agent: USER_AGENT.to_string(),
+            ..codeg_relay_client::PairOptions::default()
+        };
+        let begun = within(
+            "the account pairing handshake",
+            codeg_relay_client::begin_account_pairing(target, options),
+        )
+        .await;
+        match begun {
+            Err(codeg_relay_client::Error::HostOffline) if Instant::now() < deadline => {
+                tokio::time::sleep(POLL).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_of_the_account_pairs_without_asking_when_the_computer_allows_it() {
+    use codeg_relay_client::{resume, CloseReason, DeviceKey};
+
+    let space_ring = SpaceRing::new();
+    let relay = start_srn_relay(&serve_jwks(&space_ring).await).await;
+    let mut host = Host::start_srn(&space_ring, srn_regions(&[("east", &relay)])).await;
+    let host_id = host.enable_srn("east").await;
+    assert!(
+        !host.runtime.srn_account_auto_approve().await.unwrap(),
+        "asking is the default"
+    );
+    host.runtime
+        .set_srn_account_auto_approve(true)
+        .await
+        .expect("the person lets the account's devices in");
+
+    let computer = space_ring.listed(&host_id);
+    let key = DeviceKey::generate();
+    let pairing = add_from_account(
+        &space_ring,
+        &computer,
+        &[node_route("east", &relay)],
+        &key,
+        "E2E Account Phone",
+    )
+    .await
+    .expect("the computer takes the ticket");
+    assert_eq!(pairing.host_name, HOST_NAME);
+    assert_eq!(pairing.host_id, host_id);
+    let (credentials, tunnel) = within("pair.ok", pairing.wait_approval())
+        .await
+        .expect("let in without asking");
+    assert!(host.runtime.list_approvals().is_empty(), "nobody was asked");
+    // The Host checked the ticket against SpaceRing's keys, fetched once.
+    assert_eq!(space_ring.jwks_fetches(), 1);
+    let notes = host.notes.clone();
+    host.wait_until("the note that the device was let in", |_| {
+        notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|note| note.contains("E2E Account Phone"))
+            .then_some(())
+    })
+    .await;
+
+    // Stored like any paired device, with SpaceRing's node as its relay.
+    let devices = host.runtime.list_devices().await.expect("devices");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "E2E Account Phone");
+    assert_eq!(devices[0].user_agent, USER_AGENT);
+    assert_eq!(credentials.host_id, host_id);
+    assert_eq!(credentials.host_noise_pk, computer.noise_pk);
+    assert_eq!(credentials.host_name, HOST_NAME);
+    assert_eq!(credentials.relays, vec![node_route("east", &relay)]);
+
+    // The tunnel reaches the app.
+    let (status, body) = client_fetch(&tunnel, "POST", "/api/health", Some(EMPTY_JSON)).await;
+    assert_eq!(status, 200);
+    let health: Value = serde_json::from_slice(&body).expect("JSON");
+    assert_eq!(health["relayHostId"], json!(host_id));
+
+    // It comes back with the stored credentials, like a QR-paired device.
+    tunnel.close();
+    assert_eq!(tunnel.closed().await, CloseReason::Local);
+    host.wait_until("the device to go offline", |runtime| {
+        (runtime.status().online_devices == 0).then_some(())
+    })
+    .await;
+    let tunnel = within("the resume", resume(&credentials))
+        .await
+        .expect("the device resumes");
+    let (status, page) = client_fetch(&tunnel, "GET", "/hello.txt", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(page, HELLO.as_bytes());
+    host.wait_until("the device to be online again", |runtime| {
+        (runtime.status().online_devices == 1).then_some(())
+    })
+    .await;
+    assert_eq!(host.runtime.list_devices().await.expect("devices").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_of_the_account_is_asked_about_without_a_code_and_can_be_denied() {
+    use codeg_relay_client::{DeviceKey, Error};
+
+    let space_ring = SpaceRing::new();
+    let relay = start_srn_relay(&serve_jwks(&space_ring).await).await;
+    let mut host = Host::start_srn(&space_ring, srn_regions(&[("east", &relay)])).await;
+    let host_id = host.enable_srn("east").await;
+    let computer = space_ring.listed(&host_id);
+    let relays = [node_route("east", &relay)];
+
+    // Asked, as an account device: no code to compare.
+    let phone = DeviceKey::generate();
+    let pairing = add_from_account(&space_ring, &computer, &relays, &phone, "E2E Phone")
+        .await
+        .expect("the computer takes the ticket");
+    let approval = host.approval().await;
+    assert_eq!(approval.source, ApprovalSource::Account);
+    assert_eq!(approval.sas, None);
+    assert_eq!(approval.device_name, "E2E Phone");
+    assert_eq!(approval.user_agent, USER_AGENT);
+    assert_eq!(approval.relay_id, SRN_LINK_ID);
+    let wire = serde_json::to_value(&approval).expect("approval request");
+    assert_eq!(wire["source"], "account");
+    assert!(wire.get("sas").is_none(), "{wire}");
+    host.runtime
+        .decide_approval(&approval.id, true)
+        .expect("the person allows the device");
+    let (_credentials, tunnel) = within("pair.ok", pairing.wait_approval())
+        .await
+        .expect("allowed");
+    let (status, _) = client_fetch(&tunnel, "POST", "/api/health", Some(EMPTY_JSON)).await;
+    assert_eq!(status, 200);
+    let devices = host.runtime.list_devices().await.expect("devices");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "E2E Phone");
+
+    // Denied: told so, and not stored.
+    let tablet = DeviceKey::generate();
+    let pairing = add_from_account(&space_ring, &computer, &relays, &tablet, "E2E Tablet")
+        .await
+        .expect("the computer takes the ticket");
+    let approval = host.approval().await;
+    assert_eq!(approval.source, ApprovalSource::Account);
+    assert_eq!(approval.device_name, "E2E Tablet");
+    host.runtime
+        .decide_approval(&approval.id, false)
+        .expect("the person denies the device");
+    match within("pair.denied", pairing.wait_approval()).await {
+        Err(Error::Denied { reason }) => assert_eq!(reason, reason::DENIED),
+        Err(other) => panic!("expected a denial, got {other}"),
+        Ok(_) => panic!("a denied device was let in"),
+    }
+    assert!(host.runtime.list_approvals().is_empty());
+    let devices = host.runtime.list_devices().await.expect("devices");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "E2E Phone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn account_tickets_for_another_account_or_key_or_used_before_are_refused() {
+    let space_ring = SpaceRing::new();
+    let jwks_url = serve_jwks(&space_ring).await;
+    let east = start_srn_relay(&jwks_url).await;
+    let west = start_srn_relay(&jwks_url).await;
+    let mut host = Host::start_srn(
+        &space_ring,
+        srn_regions(&[("east", &east), ("west", &west)]),
+    )
+    .await;
+    let host_id = host.enable_srn("east").await;
+    // Whatever gets through is let in at once: nothing waits on a person.
+    host.runtime
+        .set_srn_account_auto_approve(true)
+        .await
+        .expect("the setting is stored");
+    let computer = space_ring.listed(&host_id);
+    let phone = Device::new("E2E Phone");
+
+    // Another account's ticket: the relay refuses it (its sub is not the
+    // account the computer logged in with).
+    let elsewhere = space_ring.ticket(OTHER_ACCOUNT, &host_id, &phone.public_key());
+    assert_eq!(
+        phone
+            .account_refused(east.origin(), &computer, &elsewhere)
+            .await,
+        Refused::AtRelay(close::BAD_CREDENTIAL)
+    );
+
+    // A ticket for another device's key: only the computer can tell, and it
+    // refuses before msg2.
+    let stranger = Device::new("E2E Stranger");
+    let rebound = space_ring.ticket(ACCOUNT, &host_id, &stranger.public_key());
+    assert_eq!(
+        phone
+            .account_refused(east.origin(), &computer, &rebound)
+            .await,
+        Refused::ByHost(close::BAD_CREDENTIAL)
+    );
+
+    // Its own ticket goes through, once.
+    let ticket = space_ring.ticket(ACCOUNT, &host_id, &phone.public_key());
+    let Opened {
+        mut tunnel, msg2, ..
+    } = match phone.begin_account(east.origin(), &computer, &ticket).await {
+        Ok(opened) => opened,
+        Err(refused) => panic!("the account pairing was refused: {refused:?}"),
+    };
+    let host_pk: [u8; 32] = b64u_decode_array(&msg2.host_pk).expect("hostPk is 32 bytes");
+    assert_eq!(host_id_from_pk(&host_pk), host_id);
+    assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);
+    match tunnel.ctrl().await {
+        Ctrl::PairOk { .. } => {}
+        other => panic!("expected pair.ok, got {other:?}"),
+    }
+    tunnel.expect_ready().await;
+    let health = tunnel
+        .fetch(
+            "POST",
+            "/api/health",
+            &[("content-type", "application/json")],
+            Some(EMPTY_JSON),
+        )
+        .await;
+    assert_eq!(health.status, 200);
+
+    // The same ticket again: the relay has seen it.
+    assert_eq!(
+        phone
+            .account_refused(east.origin(), &computer, &ticket)
+            .await,
+        Refused::AtRelay(close::BAD_CREDENTIAL)
+    );
+    // On a node that has not, the computer refuses it itself.
+    host.runtime
+        .set_srn_region("west")
+        .await
+        .expect("the region switches");
+    host.wait_srn_on("west").await;
+    assert_eq!(
+        phone
+            .account_refused(west.origin(), &computer, &ticket)
+            .await,
+        Refused::ByHost(close::BAD_CREDENTIAL)
+    );
+
+    assert!(host.runtime.list_approvals().is_empty());
+    let devices = host.runtime.list_devices().await.expect("devices");
+    assert_eq!(devices.len(), 1, "only the good ticket stored a device");
+    assert_eq!(devices[0].name, "E2E Phone");
 }
