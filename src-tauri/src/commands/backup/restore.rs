@@ -1100,15 +1100,17 @@ const TOKENS_SECTION_ID: &str = "tokens.json";
 
 /// What decides who may come in to this computer, and through what: the
 /// relays it uses, the devices paired through them and their push
-/// subscriptions, the direct-access devices. A restore never takes these
-/// from the backup — it would bring back a device removed since, or a relay
-/// whose key is gone — but carries them over from the database it replaces.
-/// Parents before children.
+/// subscriptions, the direct-access devices, and the Codeg app's push
+/// subscriptions made through either. A restore never takes these from the
+/// backup — it would bring back a device removed since, or a relay whose key
+/// is gone — but carries them over from the database it replaces. Parents
+/// before children.
 const ACCESS_TABLES: &[&str] = &[
     "relay_endpoint",
     "relay_device",
     "relay_push_subscription",
     "direct_device",
+    "native_push_subscription",
 ];
 
 /// `app_metadata` keys carried the same way, by prefix: the direct-access
@@ -2349,14 +2351,19 @@ mod tests {
                  AUTOINCREMENT, device_id INTEGER NOT NULL REFERENCES relay_device(id) \
                  ON DELETE CASCADE, endpoint TEXT NOT NULL); \
                  CREATE TABLE IF NOT EXISTS direct_device (id INTEGER PRIMARY KEY \
-                 AUTOINCREMENT, name TEXT NOT NULL);",
+                 AUTOINCREMENT, name TEXT NOT NULL); \
+                 CREATE TABLE IF NOT EXISTS native_push_subscription (id INTEGER PRIMARY KEY \
+                 AUTOINCREMENT, relay_device_id INTEGER REFERENCES relay_device(id) \
+                 ON DELETE CASCADE, direct_device_id INTEGER REFERENCES direct_device(id) \
+                 ON DELETE CASCADE, handle TEXT NOT NULL, \
+                 CHECK ((relay_device_id IS NULL) <> (direct_device_id IS NULL)));",
             )
             .unwrap();
     }
 
     /// A database with the access tables and `app_metadata`: one relay
     /// device named `device` with a push subscription, one direct device of
-    /// that name, the given metadata.
+    /// that name with a native one, the given metadata.
     fn access_db(path: &Path, device: &str, metadata: &[(&str, &str)]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         metadata_db_table(path);
@@ -2372,6 +2379,12 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO direct_device (name) VALUES (?1)", [device])
             .unwrap();
+        conn.execute(
+            "INSERT INTO native_push_subscription (direct_device_id, handle) \
+             VALUES (last_insert_rowid(), ?1)",
+            [format!("h1.{device}")],
+        )
+        .unwrap();
         for (key, value) in metadata {
             conn.execute(
                 "INSERT INTO app_metadata (key, value, created_at, updated_at) \
@@ -2459,6 +2472,10 @@ mod tests {
             ["https://push.example/kept"]
         );
         assert_eq!(
+            strings(&live_db, "SELECT handle FROM native_push_subscription"),
+            ["h1.kept"]
+        );
+        assert_eq!(
             strings(
                 &live_db,
                 "SELECT key || '=' || value FROM app_metadata ORDER BY key"
@@ -2496,6 +2513,10 @@ mod tests {
         assert_eq!(
             strings(&live_db, "SELECT endpoint FROM relay_push_subscription"),
             ["https://push.example/kept"]
+        );
+        assert_eq!(
+            strings(&live_db, "SELECT handle FROM native_push_subscription"),
+            ["h1.kept"]
         );
         assert_eq!(
             strings(

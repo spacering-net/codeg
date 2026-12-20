@@ -22,6 +22,7 @@ pub mod folder_command;
 pub mod folder_group;
 pub mod folder_link;
 pub mod model_provider;
+pub mod native_push_subscription;
 pub mod opened_tab;
 pub mod personal_agent;
 pub mod personal_agent_action;

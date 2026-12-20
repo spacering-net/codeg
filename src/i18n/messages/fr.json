@@ -6208,7 +6208,12 @@
     "expired": "L’abonnement a expiré. Réactivez le push.",
     "limitations": "iOS nécessite la version 16.4 ou ultérieure, et cette page doit d’abord être ajoutée à l’écran d’accueil. Chrome reçoit le push via FCM, que l’ordinateur doit pouvoir joindre ; sur les réseaux de Chine continentale, ce n’est généralement pas le cas.",
     "homeScreenRequired": "Sur iPhone et iPad, le push ne fonctionne qu’une fois cette page sur l’écran d’accueil : touchez Partager, choisissez « Sur l’écran d’accueil », puis ouvrez Codeg depuis celui-ci (iOS 16.4 ou ultérieur).",
-    "unsupported": "Ce navigateur ne peut pas recevoir de notifications push."
+    "unsupported": "Ce navigateur ne peut pas recevoir de notifications push.",
+    "nativeDescription": "Recevez des notifications sur ce téléphone même lorsque l’app Codeg est fermée ou en arrière-plan.",
+    "nativeExpired": "L’inscription push de ce téléphone a expiré. L’app la renouvelle la prochaine fois qu’elle ouvre cet ordinateur.",
+    "nativePermissionDenied": "Les notifications de Codeg sont désactivées dans les réglages du système. Réactivez-les là-bas et le push reprendra de lui-même.",
+    "nativeUnsupported": "Ce téléphone n’a pas le service push de Google : Codeg ne peut vous alerter que lorsque l’app est ouverte.",
+    "nativeLimitations": "Les push arrivent sur le téléphone via le service push de Codeg et Apple ou Google. Ils ne transportent qu’un contenu chiffré que seul ce téléphone peut lire."
   },
   "LiveFeedback": {
     "placeholder": "Envoyez une note à {agent} pendant qu'il travaille…",

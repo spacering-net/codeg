@@ -541,35 +541,25 @@ async fn group_core(
     let Some(direct_row) = direct_device_service::get_direct_device(db, direct_id).await? else {
         return Err(RouteError::NotAllowed);
     };
-    let group = match (relay_row.device_group, direct_row.device_group) {
+    let (group, relay_ids, direct_ids) = match (relay_row.device_group, direct_row.device_group) {
         (Some(ours), Some(theirs)) if ours == theirs => return Ok(json!({})),
         (Some(ours), Some(theirs)) => {
             // Two groups of one phone: the direct device's joins the relay
             // device's, every member of it.
             let members = device_groups::members(db, &theirs).await?;
-            for id in members.direct {
-                direct_device_service::set_direct_device_group(db, id, &ours).await?;
-            }
-            for id in members.relay {
-                relay_service::set_relay_device_group(db, id, &ours).await?;
-            }
-            ours
+            (ours, members.relay, members.direct)
         }
-        (Some(ours), None) => {
-            direct_device_service::set_direct_device_group(db, direct_id, &ours).await?;
-            ours
-        }
-        (None, Some(theirs)) => {
-            relay_service::set_relay_device_group(db, relay_id, &theirs).await?;
-            theirs
-        }
-        (None, None) => {
-            let group = device_groups::new_group_id();
-            relay_service::set_relay_device_group(db, relay_id, &group).await?;
-            direct_device_service::set_direct_device_group(db, direct_id, &group).await?;
-            group
-        }
+        (Some(ours), None) => (ours, Vec::new(), vec![direct_id]),
+        (None, Some(theirs)) => (theirs, vec![relay_id], Vec::new()),
+        (None, None) => (
+            device_groups::new_group_id(),
+            vec![relay_id],
+            vec![direct_id],
+        ),
     };
+    // Each side may have subscribed to pushes as a phone of its own: the
+    // phone they now are keeps one subscription.
+    relay_service::join_device_group(db, &relay_ids, &direct_ids, &group).await?;
     if let Some(relay) = state.relay() {
         relay.groups_changed().await;
     }
@@ -1065,6 +1055,75 @@ mod tests {
             .unwrap()
             .direct
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn grouping_leaves_the_phone_one_push_subscription() {
+        use crate::db::entities::native_push_subscription;
+        use crate::db::service::push_service::{self, NewNativeSubscription, PushDevice};
+        use crate::db::service::relay_service::NewPushSubscription;
+        use sea_orm::EntityTrait;
+
+        const P256DH: &str =
+            "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+        let subscription = |device, handle: &str| NewNativeSubscription {
+            device,
+            platform: "apns".into(),
+            handle: handle.into(),
+            p256dh: P256DH.into(),
+            auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+            events: vec!["error".into()],
+            hide_content: false,
+        };
+        let computer = computer("192.168.1.5", LONG).await;
+        let state = &computer.state;
+        let db = &state.db.conn;
+        // Both halves subscribed as phones of their own, the relay one to Web
+        // Push as well (as a browser).
+        let phone = relay_device(state, "Phone").await;
+        let direct = direct_device(state, "Phone", None).await;
+        push_service::upsert_subscription(db, subscription(PushDevice::Relay(phone.id), "h1.a"))
+            .await
+            .unwrap();
+        relay_service::upsert_push_subscription(
+            db,
+            NewPushSubscription {
+                device_id: phone.id,
+                endpoint: "https://fcm.googleapis.com/fcm/send/x".into(),
+                p256dh: P256DH.into(),
+                auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+                events: vec!["error".into()],
+                hide_content: false,
+            },
+        )
+        .await
+        .unwrap();
+        push_service::upsert_subscription(db, subscription(PushDevice::Direct(direct.id), "h1.b"))
+            .await
+            .unwrap();
+
+        group_core(
+            state,
+            AuthKind::RelayInternal,
+            Some(phone.id),
+            &direct.token,
+        )
+        .await
+        .unwrap();
+        let handles: Vec<String> = native_push_subscription::Entity::find()
+            .all(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.handle)
+            .collect();
+        assert_eq!(handles, ["h1.b"]);
+        assert_eq!(
+            relay_service::get_push_subscription(db, phone.id)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

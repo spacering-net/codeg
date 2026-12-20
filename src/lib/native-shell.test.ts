@@ -9,7 +9,9 @@ import {
 } from "vitest"
 
 import {
+  NativePushError,
   applyNativeInsets,
+  fetchNativePush,
   hasNativeFeature,
   installNativeDownloads,
   loadNativeShellInfo,
@@ -18,6 +20,7 @@ import {
   openExternalNatively,
   resetNativeShellForTests,
   saveFileNatively,
+  setNativePush,
   shareFileNatively,
   subscribeNativeEvents,
 } from "./native-shell"
@@ -300,5 +303,42 @@ describe("in the mobile app", () => {
     } finally {
       undo()
     }
+  })
+
+  it("asks the app for push only when it offers push", async () => {
+    stubApp(["events"])
+    expect(await fetchNativePush()).toBeNull()
+
+    resetNativeShellForTests()
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/info")) return json(info(["push"]))
+      if (init?.method === "POST") {
+        const { enabled } = JSON.parse(String(init.body)) as {
+          enabled: boolean
+        }
+        return enabled
+          ? json({ subscribed: true, kind: "native" })
+          : json({ error: "not_reachable" }, 502)
+      }
+      return json({ permission: "prompt", enabled: false })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    expect(await fetchNativePush()).toEqual({
+      permission: "prompt",
+      enabled: false,
+    })
+    expect(await setNativePush(true)).toEqual({
+      subscribed: true,
+      kind: "native",
+    })
+    const posted = callsTo(fetchMock, "/v1/push").find(
+      ([, init]) => (init as RequestInit | undefined)?.method === "POST"
+    )
+    expect(JSON.parse(String((posted?.[1] as RequestInit).body))).toEqual({
+      enabled: true,
+    })
+    const failure = await setNativePush(false).catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(NativePushError)
+    expect((failure as NativePushError).reason).toBe("not_reachable")
   })
 })

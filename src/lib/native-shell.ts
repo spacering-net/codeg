@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from "react"
 
+import type { PushStatus } from "@/lib/relay/push-api"
 import { isNativeShell } from "@/lib/transport/detect"
 
 const NATIVE_PATH = "/__codeg_native/v1"
@@ -21,6 +22,7 @@ export type NativeFeature =
   | "haptics"
   | "theme"
   | "insets"
+  | "push"
 
 export interface NativeShellInfo {
   contract: number
@@ -337,6 +339,70 @@ export function applyNativeInsets(insets: NativeInsets): void {
     const value = Number.isFinite(insets[side]) ? Math.max(0, insets[side]) : 0
     style.setProperty(`--native-safe-${side}`, `${value}px`)
   }
+}
+
+// ---- Push ------------------------------------------------------------------
+
+/**
+ * Whether the system lets the app notify: `prompt` until the person was
+ * asked, `unsupported` where the phone has no push service the app can use
+ * (an Android phone without Google's).
+ */
+export type NativePushPermission =
+  | "granted"
+  | "denied"
+  | "prompt"
+  | "unsupported"
+
+/** The app's push switch for this computer. */
+export interface NativePushState {
+  permission: NativePushPermission
+  /** The person turned push on for this computer (in the app). */
+  enabled: boolean
+}
+
+/** Why the app could not do what was asked, from its `{error}` answer. */
+export class NativePushError extends Error {
+  constructor(readonly reason: string) {
+    super(`The app could not change push notifications (${reason})`)
+    this.name = "NativePushError"
+  }
+}
+
+async function nativeFailure(res: Response): Promise<NativePushError> {
+  let reason = `${res.status}`
+  try {
+    const body = (await res.json()) as { error?: string }
+    if (body.error) reason = body.error
+  } catch {
+    // Not JSON: the status says enough.
+  }
+  return new NativePushError(reason)
+}
+
+/**
+ * The app's push switch and the system's permission for this computer;
+ * `null` when the app offers no push (an older app, or outside it).
+ */
+export async function fetchNativePush(): Promise<NativePushState | null> {
+  if (!(await hasNativeFeature("push"))) return null
+  const res = await fetch(`${NATIVE_PATH}/push`, {
+    credentials: "same-origin",
+  })
+  if (!res.ok) throw await nativeFailure(res)
+  return (await res.json()) as NativePushState
+}
+
+/**
+ * Turns the app's push for this computer on or off. The app asks the system
+ * for permission first if need be, subscribes this phone with the computer
+ * (or unsubscribes it), and answers with the computer's push status. The
+ * keys stay in the app: the page only flips the switch.
+ */
+export async function setNativePush(enabled: boolean): Promise<PushStatus> {
+  const res = await post("push", { enabled })
+  if (!res.ok) throw await nativeFailure(res)
+  return (await res.json()) as PushStatus
 }
 
 // ---- Events ----------------------------------------------------------------

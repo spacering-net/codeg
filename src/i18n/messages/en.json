@@ -6208,7 +6208,12 @@
     "expired": "The subscription has expired. Turn push on again.",
     "limitations": "iOS needs 16.4 or later, with this page added to the Home Screen first. Chrome receives push through FCM, which the computer must be able to reach; on networks in mainland China it usually can't.",
     "homeScreenRequired": "On iPhone and iPad, push works only once this page is on the Home Screen: tap Share, choose “Add to Home Screen”, then open Codeg from there (iOS 16.4 or later).",
-    "unsupported": "This browser can't receive push notifications."
+    "unsupported": "This browser can't receive push notifications.",
+    "nativeDescription": "Get notified on this phone even when the Codeg app is closed or in the background.",
+    "nativeExpired": "This phone's push registration has expired. The app renews it the next time it opens this computer.",
+    "nativePermissionDenied": "Notifications for Codeg are turned off in the system settings. Turn them on there and push resumes by itself.",
+    "nativeUnsupported": "This phone has no Google push service, so Codeg can alert you only while the app is open.",
+    "nativeLimitations": "Pushes reach the phone through Codeg's push service and Apple or Google. They carry only encrypted contents that only this phone can read."
   },
   "LiveFeedback": {
     "placeholder": "Send a note to {agent} while it works…",

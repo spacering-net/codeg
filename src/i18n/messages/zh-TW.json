@@ -6208,7 +6208,12 @@
     "expired": "訂閱已失效，請重新開啟",
     "limitations": "iOS 需要 16.4 以上並先加入主畫面；Chrome 的推播走 FCM，電腦的網路要能存取它，中國大陸的網路下通常用不了。",
     "homeScreenRequired": "在 iPhone 和 iPad 上，要先把這個頁面加入主畫面才能收推播：點「分享」→「加入主畫面」，再從主畫面開啟 Codeg（需要 iOS 16.4 以上）。",
-    "unsupported": "這個瀏覽器收不到推播通知。"
+    "unsupported": "這個瀏覽器收不到推播通知。",
+    "nativeDescription": "即使 Codeg App 已關閉或在背景，也能在這支手機上收到通知。",
+    "nativeExpired": "這支手機的推播註冊已過期。App 下次開啟這台電腦時會自動續上。",
+    "nativePermissionDenied": "系統設定中已關閉 Codeg 的通知。在那裡重新開啟後，推播會自動恢復。",
+    "nativeUnsupported": "這支手機沒有 Google 推播服務，Codeg 只能在 App 開啟時提醒你。",
+    "nativeLimitations": "推播經由 Codeg 推播服務及 Apple 或 Google 送達手機，內容全程加密，只有這支手機能解開。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作時給它留言…",

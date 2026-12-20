@@ -2205,13 +2205,19 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/relay_reset_identity",
             post(handlers::relay::relay_reset_identity),
         )
-        // ─── Web Push to relay-paired devices ───
-        // Only for requests that came in through a relay tunnel: the handlers
-        // answer 403 without the tunnel's device. Not under `relay_*`, which
-        // the tunnel refuses.
+        // ─── Push to paired devices ───
+        // Only for a request from a device: through a relay tunnel, or with
+        // a direct-access device token (the Codeg app's native push); the
+        // handlers answer 403 to anyone else. Web Push (`push_vapid_key`,
+        // `push_subscribe`) is for relay devices alone. Not under `relay_*`,
+        // which the tunnel refuses.
         .route("/push_get_status", post(handlers::push::push_get_status))
         .route("/push_vapid_key", post(handlers::push::push_vapid_key))
         .route("/push_subscribe", post(handlers::push::push_subscribe))
+        .route(
+            "/push_native_subscribe",
+            post(handlers::push::push_native_subscribe),
+        )
         .route("/push_unsubscribe", post(handlers::push::push_unsubscribe))
         .route("/push_settings", post(handlers::push::push_settings))
         .route("/push_test", post(handlers::push::push_test))
@@ -3227,14 +3233,16 @@ mod tests {
         }
     }
 
-    /// Push serves only requests that came in through a relay tunnel, so the
-    /// tunnel must let it through.
+    /// Push serves requests from devices, those that came in through a
+    /// relay tunnel among them, so the tunnel must let it through. (Direct
+    /// access reaches every route; the handlers tell the devices apart.)
     #[test]
     fn push_routes_are_reachable_through_a_relay() {
         let names = [
             "push_get_status",
             "push_vapid_key",
             "push_subscribe",
+            "push_native_subscribe",
             "push_unsubscribe",
             "push_settings",
             "push_test",
