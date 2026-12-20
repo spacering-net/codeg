@@ -6,7 +6,9 @@
 //! body streams both ways: uploads are not buffered, and the answer goes to
 //! the WebView as it arrives (event streams, long downloads). A WebSocket
 //! handshake is forwarded as one; once the computer switches protocols, the
-//! two connections are spliced byte for byte.
+//! two connections are spliced byte for byte. Static files go through the
+//! proxy's own cache ([`cache`]), which also reads the build of the
+//! `/mobile` document on its way.
 
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -17,6 +19,7 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use url::Url;
 
+use super::cache::{self, Fetcher, Route, StaticCache};
 use super::guard::{is_websocket_upgrade, own_origin};
 use super::{
     cookies, full, is_document_navigation, native, AppInfo, Body, BoxError, Clients, Target,
@@ -51,15 +54,32 @@ pub(super) fn is_hop_by_hop(name: &HeaderName) -> bool {
 pub(super) async fn forward(
     app: &AppInfo,
     clients: &Clients,
+    cache: &StaticCache,
     target: &Target,
     port: u16,
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
 ) -> Response<Body> {
-    match &target.upstream {
+    let fetcher = || Fetcher {
+        clients: clients.clone(),
+        target: target.clone(),
+        port,
+    };
+    let route = cache.route(req.method(), req.uri(), req.headers(), target);
+    match route {
+        Route::Asset => return cache.serve_asset(app, fetcher(), req).await,
+        Route::Page => cache::ask_for_whole_page(req.headers_mut()),
+        Route::UncachedAsset | Route::Other => {}
+    }
+    let res = match &target.upstream {
         Upstream::Direct { base, token } => {
             direct(app, clients, target, base, token, port, req).await
         }
         Upstream::Relay { connection } => super::tunnel::forward(app, connection, target, req).await,
+    };
+    match route {
+        Route::Page => cache.watch_page(fetcher(), res),
+        Route::UncachedAsset => cache.uncached_asset(target, res),
+        Route::Asset | Route::Other => res,
     }
 }
 
@@ -131,7 +151,12 @@ fn rewrite_location(location: &str, base: &str, own: &str) -> Option<String> {
 }
 
 /// The response headers the WebView gets.
-fn downstream_headers(incoming: &HeaderMap, host_id: &str, base: &Url, port: u16) -> HeaderMap {
+pub(super) fn downstream_headers(
+    incoming: &HeaderMap,
+    host_id: &str,
+    base: &Url,
+    port: u16,
+) -> HeaderMap {
     let own = own_origin(port);
     let base = base_string(base);
     let mut headers = HeaderMap::with_capacity(incoming.len());
@@ -176,17 +201,26 @@ pub(super) fn unreachable(
     headers: &HeaderMap,
     code: &'static str,
 ) -> Response<Body> {
-    if is_document_navigation(headers) {
-        return native::to_launcher_with_error(app, &target.host_id, code);
-    }
-    Response::builder()
-        .status(StatusCode::BAD_GATEWAY)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("x-codeg-native-error", code)
-        .body(full("The computer could not be reached"))
-        .expect("static response")
+    let mut res = if is_document_navigation(headers) {
+        native::to_launcher_with_error(app, &target.host_id, code)
+    } else {
+        Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("x-codeg-native-error", code)
+            .body(full("The computer could not be reached"))
+            .expect("static response")
+    };
+    res.extensions_mut().insert(NotFromComputer);
+    res
 }
+
+/// Marks an answer the proxy made up in place of the computer's: the
+/// launcher page that stands in for an unreachable computer's document is
+/// not that computer's build.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NotFromComputer;
 
 fn bad_gateway(
     app: &AppInfo,
