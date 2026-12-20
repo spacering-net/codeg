@@ -227,13 +227,14 @@ pub async fn direct_devices_remove_core(
     let group = direct_device_service::get_direct_device(db, id)
         .await?
         .and_then(|device| device.device_group);
-    direct_device_service::delete_direct_device(db, id).await?;
-    registry.device_removed(id);
-    if let Some(group) = group {
-        device_groups::drop_grants(relay, &group);
-        let members = device_groups::members(db, &group).await?;
-        device_groups::remove_direct(db, registry, &members.direct).await?;
-        device_groups::remove_relay(db, relay, &members.relay).await?;
+    match group {
+        Some(group) => {
+            device_groups::revoke_group(db, registry, relay, &group).await?;
+        }
+        None => {
+            direct_device_service::delete_direct_device(db, id).await?;
+            registry.device_removed(id);
+        }
     }
     Ok(())
 }
@@ -247,20 +248,22 @@ pub async fn direct_devices_remove_all_core(
     refuse_relay(caller)?;
     let _writing = device_groups::writing().await;
     // Their phones' relay devices go with them.
-    let groups: Vec<String> = direct_device_service::list_direct_devices(db)
+    let mut groups: Vec<String> = direct_device_service::list_direct_devices(db)
         .await?
         .into_iter()
         .filter_map(|device| device.device_group)
         .collect();
-    let removed = direct_device_service::delete_all_direct_devices(db).await?;
-    for id in &removed {
+    groups.sort();
+    groups.dedup();
+    let mut removed = Vec::new();
+    for group in &groups {
+        removed.extend(device_groups::revoke_group(db, registry, relay, group).await?);
+    }
+    let rest = direct_device_service::delete_all_direct_devices(db).await?;
+    for id in &rest {
         registry.device_removed(*id);
     }
-    for group in &groups {
-        device_groups::drop_grants(relay, group);
-    }
-    let siblings = device_groups::relay_siblings(db, &groups).await?;
-    device_groups::remove_relay(db, relay, &siblings).await?;
+    removed.extend(rest);
     Ok(RemovedAllDirectDevices {
         removed_self: caller.device_id().is_some_and(|id| removed.contains(&id)),
     })
