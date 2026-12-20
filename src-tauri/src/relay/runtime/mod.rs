@@ -543,6 +543,17 @@ pub struct RelayRuntime {
     /// driver then asks for a token again at once, its wait reset.
     kick: watch::Sender<u64>,
     me: Weak<RelayRuntime>,
+    /// Holds the next bound admission before it takes the group lock
+    /// ([`RelayRuntime::pause_next_bound_admission`]).
+    #[cfg(any(test, feature = "test-utils"))]
+    admit_pause: Mutex<Option<AdmitPause>>,
+}
+
+/// See [`RelayRuntime::pause_next_bound_admission`].
+#[cfg(any(test, feature = "test-utils"))]
+struct AdmitPause {
+    reached: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
 }
 
 impl RelayRuntime {
@@ -594,6 +605,8 @@ impl RelayRuntime {
             account_pending: AtomicBool::new(false),
             kick: watch::Sender::new(0),
             me: me.clone(),
+            #[cfg(any(test, feature = "test-utils"))]
+            admit_pause: Mutex::new(None),
         });
         tokio::spawn(run_events(Arc::downgrade(&runtime), rx));
         runtime
@@ -1218,17 +1231,22 @@ impl RelayRuntime {
             }
             self.state().pairing_open
         };
-        let devices = relay_service::list_relay_devices(&self.deps.db)
-            .await
-            .map_err(db_error)?;
-        for device in &devices {
-            relay_service::delete_relay_device(&self.deps.db, device.id)
+        {
+            // Under the group lock, as a pairing's final write.
+            let _writing = crate::web::device_groups::writing().await;
+            let devices = relay_service::list_relay_devices(&self.deps.db)
                 .await
                 .map_err(db_error)?;
-        }
-        // Every device is revoked: so are the other ways in of their phones.
-        for group in devices.iter().filter_map(|d| d.device_group.as_deref()) {
-            self.remove_group_direct(group).await?;
+            for device in &devices {
+                relay_service::delete_relay_device(&self.deps.db, device.id)
+                    .await
+                    .map_err(db_error)?;
+            }
+            // Every device is revoked: so are the other ways in of their
+            // phones.
+            for group in devices.iter().filter_map(|d| d.device_group.as_deref()) {
+                self.remove_group_direct(group).await?;
+            }
         }
         self.reconcile().await?;
         if pairing_was_open {
@@ -2048,6 +2066,61 @@ impl RelayRuntime {
         }
     }
 
+    /// The last step of a pairing handed to a phone (`bind_pairing`):
+    /// stores `device` in `group` while the pairing is still out and the
+    /// group still has a member. Checked and written under
+    /// [`crate::web::device_groups::writing`], which every revocation takes
+    /// around its removal: a phone revoked after the first look at the
+    /// pairing (`pairing_admission`) is not let in. `None`: refused, the
+    /// pairing used up.
+    pub(crate) async fn admit_bound_device(
+        &self,
+        device: NewRelayDevice,
+        group: &str,
+    ) -> Result<Option<relay_device::Model>, AppCommandError> {
+        self.before_bound_admission().await;
+        let _writing = crate::web::device_groups::writing().await;
+        let noise_pk = device.noise_pk.clone();
+        let out = {
+            let now = now_secs();
+            self.state()
+                .bound_pairings
+                .get(&noise_pk)
+                .is_some_and(|bound| bound.group == group && bound.exp + BOUND_GRACE_SECS >= now)
+        };
+        if !out || !self.group_is_live(group).await {
+            self.take_bound(&noise_pk);
+            return Ok(None);
+        }
+        let row = self.admit_device(device).await?;
+        self.take_bound(&noise_pk);
+        Ok(Some(row))
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    async fn before_bound_admission(&self) {
+        let pause = lock_pause(&self.admit_pause).take();
+        if let Some(AdmitPause { reached, resume }) = pause {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
+    }
+
+    #[cfg(not(any(test, feature = "test-utils")))]
+    async fn before_bound_admission(&self) {}
+
+    /// Holds the next pairing handed to a phone right before its final
+    /// check and write ([`RelayRuntime::admit_bound_device`]): the first
+    /// receiver hears it got there, and it goes on once the sender is used
+    /// or dropped. For tests that change things in between.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn pause_next_bound_admission(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, reached_rx) = oneshot::channel();
+        let (resume_tx, resume) = oneshot::channel();
+        *lock_pause(&self.admit_pause) = Some(AdmitPause { reached, resume });
+        (reached_rx, resume_tx)
+    }
+
     /// Whether a pairing handed to device `group` is out and not used yet.
     pub(crate) fn group_has_grant(&self, group: &str) -> bool {
         let now = now_secs();
@@ -2252,6 +2325,9 @@ impl RelayRuntime {
     /// Forgets a device and ends its tunnels at once, along with the other
     /// ways in of its phone (its device group, `web::device_groups`).
     pub async fn remove_device(&self, id: i32) -> Result<(), AppCommandError> {
+        // With the pairings handed to its phone: under the group lock, as a
+        // pairing's final write (`admit_bound_device`).
+        let _writing = crate::web::device_groups::writing().await;
         let group = relay_service::get_relay_device(&self.deps.db, id)
             .await
             .map_err(db_error)?
@@ -2956,6 +3032,13 @@ fn valid_pairing_holder(holder: &str) -> bool {
         && holder
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn lock_pause(pause: &Mutex<Option<AdmitPause>>) -> MutexGuard<'_, Option<AdmitPause>> {
+    pause
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Drops the holders whose lease ran out by `now`.

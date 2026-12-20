@@ -221,6 +221,9 @@ pub async fn direct_devices_remove_core(
     id: i32,
 ) -> Result<(), AppCommandError> {
     refuse_relay(caller)?;
+    // With the relay pairings handed to its phone: under the group lock, as
+    // a pairing's final write (`RelayRuntime::admit_bound_device`).
+    let _writing = device_groups::writing().await;
     let group = direct_device_service::get_direct_device(db, id)
         .await?
         .and_then(|device| device.device_group);
@@ -242,6 +245,7 @@ pub async fn direct_devices_remove_all_core(
     caller: AuthKind,
 ) -> Result<RemovedAllDirectDevices, AppCommandError> {
     refuse_relay(caller)?;
+    let _writing = device_groups::writing().await;
     // Their phones' relay devices go with them.
     let groups: Vec<String> = direct_device_service::list_direct_devices(db)
         .await?
