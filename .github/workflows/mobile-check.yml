@@ -1,0 +1,150 @@
+name: Mobile check
+
+# The mobile app (`src-tauri/apps/codeg-mobile`) is a Tauri app for iOS and
+# Android: test.yml's cells leave it out (`--exclude codeg-mobile`). Its core
+# (`crates/codeg-mobile-core`) and the relay client are tested there, in the
+# crates cell; the launcher's vitest runs in the frontend job. This workflow
+# builds the app itself for both platforms — the Rust code for the phone
+# targets (`cfg(target_os = "ios" / "android")`) and the Swift and Kotlin
+# plugin code no other job compiles — and runs its own unit tests and clippy.
+#
+# Only when something the app is built from changes: the runners (macOS
+# especially) are expensive, and nothing else can break these builds.
+on:
+  push:
+    branches:
+      - main
+    paths: &mobile_paths
+      - ".github/workflows/mobile-check.yml"
+      - "src-tauri/apps/codeg-mobile/**"
+      - "src-tauri/crates/codeg-mobile-core/**"
+      - "src-tauri/crates/codeg-relay-client/**"
+      - "src-tauri/crates/codeg-relay-proto/**"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "relay-shell/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+  pull_request:
+    paths: *mobile_paths
+
+env:
+  RUST_BACKTRACE: short
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+concurrency:
+  group: mobile-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: mobile-check-android
+
+      - name: Build (debug, arm64)
+        # Compiles the Rust library for the phone and the app's Kotlin,
+        # plugins included.
+        working-directory: src-tauri/apps/codeg-mobile
+        env:
+          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: pnpm exec tauri android build --ci --debug --apk --target aarch64
+
+      - name: cargo clippy (Android)
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android30-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo clippy --locked -p codeg-mobile --target aarch64-linux-android -- -D warnings
+
+  ios:
+    name: iOS build, app tests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: mobile-check-ios
+
+      - name: Build (debug, simulator)
+        # Compiles the Rust library for the phone and the app's Swift,
+        # plugins included. A simulator build needs no signing.
+        working-directory: src-tauri/apps/codeg-mobile
+        run: pnpm exec tauri ios build --ci --debug --target aarch64-sim
+
+      - name: cargo clippy (iOS)
+        working-directory: src-tauri
+        run: cargo clippy --locked -p codeg-mobile --target aarch64-apple-ios -- -D warnings
+
+      - name: App unit tests and clippy (host)
+        # The app's platform-independent parts (commands' wire shapes, the
+        # navigation rules) build and run on the desktop too.
+        working-directory: src-tauri
+        run: |
+          cargo test --locked -p codeg-mobile
+          cargo clippy --locked -p codeg-mobile --all-targets -- -D warnings
