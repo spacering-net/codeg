@@ -21,7 +21,8 @@ name: Mobile release
 #   ANDROID_RELEASE_KEY_ALIAS, ANDROID_RELEASE_KEY_PASSWORD (the names the
 #   earlier codeg-android repository used).
 # - iOS: APPLE_API_ISSUER, APPLE_API_KEY (the key id), APPLE_API_KEY_P8 (the
-#   .p8 private key's contents), APPLE_DEVELOPMENT_TEAM. Xcode signs
+#   .p8 private key's contents), and APPLE_TEAM_ID (shared with the desktop
+#   release, same team). Xcode signs
 #   automatically with the App Store Connect API key.
 on:
   push:
@@ -290,7 +291,7 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           for value in "$APPLE_API_KEY_P8" "$APPLE_API_KEY" "$APPLE_API_ISSUER" "$APPLE_DEVELOPMENT_TEAM"; do
@@ -312,7 +313,7 @@ jobs:
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
         # The build number is the run number: App Store Connect wants it to
         # grow with every upload of the same version.
         run: pnpm exec tauri ios build --ci --export-method app-store-connect --build-number ${{ github.run_number }}
