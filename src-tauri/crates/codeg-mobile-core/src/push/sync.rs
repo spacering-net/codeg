@@ -390,46 +390,31 @@ impl PushSync {
                     return Err(PushError::PermissionDenied)
                 }
             };
-            let on = HostPush {
-                enabled: true,
-                synced: mark.clone(),
+            // While the computer is asked, the switch stays as it was (off,
+            // unless it was on already) with the mark: should anything
+            // after this fail, saves included, the next sync takes back
+            // what the computer may have taken. On once the computer said
+            // yes and that is kept.
+            let asking = HostPush {
+                enabled: record.push.enabled,
+                synced: mark,
             };
-            hosts.save_push(id, on.clone())?;
+            hosts.save_push(id, asking.clone())?;
             let on = HostRecord {
-                push: on,
+                push: HostPush {
+                    enabled: true,
+                    ..asking
+                },
                 ..record.clone()
             };
-            let outcome = match hosts.link(&record).await {
-                Ok(link) => {
-                    let outcome = self
-                        .bring_in_line(hosts, &on, &Goal::Subscribed(token), &link)
-                        .await;
-                    hosts.release(&record);
-                    outcome
-                }
-                Err(err) => Err(err),
-            };
-            let saved = match outcome {
-                Ok((push, status)) => hosts
-                    .save_push(id, push)
-                    .map_err(PushError::from)
-                    .and_then(|()| status.ok_or_else(|| PushError::Gateway("no answer".into()))),
-                Err(err) => Err(err),
-            };
-            if saved.is_err() {
-                // Back to what it was, the mark kept.
-                let back = HostPush {
-                    enabled: record.push.enabled,
-                    synced: mark,
-                };
-                if let Err(err) = hosts.save_push(id, back) {
-                    tracing::warn!(
-                        target: "codeg_mobile::push",
-                        "could not note that push for {id} stays off: {err}"
-                    );
-                }
-            }
-            return saved;
+            let link = hosts.link(&record).await?;
+            let outcome = self
+                .bring_in_line(hosts, &on, &Goal::Subscribed(token), &link)
+                .await;
+            hosts.release(&record);
+            let (push, status) = outcome?;
+            hosts.save_push(id, push)?;
+            return status.ok_or_else(|| PushError::Gateway("no answer".into()));
         }
         // Off here first; the mark stays until the computer has let go.
         hosts.save_push(

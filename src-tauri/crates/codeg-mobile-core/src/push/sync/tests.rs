@@ -176,13 +176,22 @@ struct Hosts {
     base: Mutex<Url>,
     client: reqwest::Client,
     released: AtomicUsize,
-    /// The save that fails (0: the next one), once.
-    failing_save: Mutex<Option<usize>>,
+    /// The save that fails (0: the next one), and whether every later one
+    /// fails too.
+    failing_save: Mutex<Option<(usize, bool)>>,
 }
 
 impl Hosts {
     fn fail_save(&self, nth: usize) {
-        *lock(&self.failing_save) = Some(nth);
+        *lock(&self.failing_save) = Some((nth, false));
+    }
+
+    fn fail_saves_from(&self, nth: usize) {
+        *lock(&self.failing_save) = Some((nth, true));
+    }
+
+    fn heal(&self) {
+        *lock(&self.failing_save) = None;
     }
 }
 
@@ -195,11 +204,13 @@ impl PushHosts for Hosts {
         {
             let mut failing = lock(&self.failing_save);
             match *failing {
-                Some(0) => {
-                    *failing = None;
+                Some((0, sticky)) => {
+                    if !sticky {
+                        *failing = None;
+                    }
                     return Err(HostStoreError::Io(std::io::Error::other("disk full")));
                 }
-                Some(n) => *failing = Some(n - 1),
+                Some((n, sticky)) => *failing = Some((n - 1, sticky)),
                 None => {}
             }
         }
@@ -624,4 +635,49 @@ async fn a_subscription_whose_answer_was_lost_is_still_taken_back() {
     w.sync_all(&denied()).await;
     assert_eq!(w.computer.held(), None);
     assert_eq!(w.record().push.synced, None);
+}
+
+#[tokio::test]
+async fn turning_on_ends_off_even_when_no_save_after_the_first_goes_through() {
+    let w = world().await;
+    let phone = allowed("aa01");
+
+    // The computer subscribed; neither its answer nor anything after could
+    // be kept.
+    w.hosts.fail_saves_from(1);
+    w.sync
+        .set_enabled(&w.hosts, &w.id, true, &phone)
+        .await
+        .unwrap_err();
+    assert!(w.computer.held().is_some());
+    let record = w.record();
+    assert!(!record.push.enabled);
+    assert!(record.push.synced.is_some());
+    w.hosts.heal();
+    w.sync_all(&phone).await;
+    assert_eq!(w.computer.held(), None);
+    assert_eq!(w.record().push, HostPush::default());
+    assert_eq!(w.sync.stored_key(&w.id), None);
+    assert_eq!(w.subscribes(), 1);
+
+    // The computer could not be reached, and nothing after could be kept
+    // either: off, and the computer is asked to let go once it answers.
+    *lock(&w.hosts.base) = Url::parse("http://127.0.0.1:9").unwrap();
+    w.hosts.fail_saves_from(1);
+    let err = w
+        .sync
+        .set_enabled(&w.hosts, &w.id, true, &phone)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "unreachable");
+    let record = w.record();
+    assert!(!record.push.enabled);
+    assert!(record.push.synced.is_some());
+    w.hosts.heal();
+    *lock(&w.hosts.base) = w.computer_url.clone();
+    w.sync_all(&phone).await;
+    assert_eq!(w.computer.held(), None);
+    assert_eq!(w.record().push, HostPush::default());
+    assert_eq!(w.sync.stored_key(&w.id), None);
+    assert_eq!(w.subscribes(), 1);
 }
