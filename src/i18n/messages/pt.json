@@ -805,6 +805,14 @@
     "selectLeftMcp": "Selecione um MCP à esquerda."
   },
   "AcpAgentSettings": {
+    "agentProxy": {
+      "enable": "Usar um proxy para o agente",
+      "description": "Quando ativado, usa este proxy SOCKS5. Quando desativado, usa o proxy global.",
+      "showAddress": "Mostrar endereço do proxy",
+      "hideAddress": "Ocultar endereço do proxy",
+      "loadError": "Não foi possível carregar as configurações de proxy do agente.",
+      "retry": "Tentar novamente"
+    },
     "title": "Gerenciamento do SDK de agentes",
     "description": "Gerencie a conexão do SDK, estado, variáveis de ambiente, configuração e preflight de versão de cada agente.",
     "loadingAgents": "Carregando lista de agentes...",

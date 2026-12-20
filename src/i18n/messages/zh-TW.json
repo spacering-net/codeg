@@ -805,6 +805,14 @@
     "selectLeftMcp": "請選擇左側 MCP。"
   },
   "AcpAgentSettings": {
+    "agentProxy": {
+      "enable": "啟用獨立代理",
+      "description": "開啟時使用此 SOCKS5 代理，關閉時使用全域代理。",
+      "showAddress": "顯示代理位址",
+      "hideAddress": "隱藏代理位址",
+      "loadError": "無法載入智慧體代理設定。",
+      "retry": "重試"
+    },
     "title": "Agent SDK管理",
     "description": "管理各 Agent 的 SDK 連接、啟用狀態、環境變數、配置與版本預檢。",
     "loadingAgents": "載入 Agent 列表中...",

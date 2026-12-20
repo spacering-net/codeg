@@ -45,6 +45,9 @@ pub struct GeminiLocation {
     /// The sign-in is in the CLI's encrypted storage, not in a file codeg
     /// reads.
     pub encrypted_storage: bool,
+    /// The agent's own proxy, which the quota requests take as the CLI would
+    /// (`network::agent_proxy`). `None`: the global one.
+    pub proxy: Option<String>,
 }
 
 impl GeminiLocation {
@@ -55,6 +58,7 @@ impl GeminiLocation {
                 env.overrides(),
             )?,
             encrypted_storage: env.get(ENCRYPTED_STORAGE_ENV) == Some("true"),
+            proxy: crate::network::agent_proxy::launch_proxy(env.overrides()).map(str::to_owned),
         })
     }
 
@@ -333,11 +337,12 @@ async fn read_quota(
     now: DateTime<Utc>,
 ) -> Result<Fetched, Failure> {
     let token = credentials.access_token.as_str();
-    let load = post(LOAD_URL, load_request(), token, now).await?;
+    let proxy = location.proxy.as_deref();
+    let load = post(proxy, LOAD_URL, load_request(), token, now).await?;
     let project = project_of(&load).ok_or_else(|| {
         Failure::failed("Gemini reported no Code Assist project for this account")
     })?;
-    let quota = post(QUOTA_URL, json!({ "project": project }), token, now).await?;
+    let quota = post(proxy, QUOTA_URL, json!({ "project": project }), token, now).await?;
     let figures = parse_quota(&quota);
     if figures.is_empty() {
         return Err(Failure::failed("Gemini reported no quota"));
@@ -354,12 +359,19 @@ fn load_request() -> Value {
     json!({ "metadata": { "ideType": "GEMINI_CLI", "pluginType": "GEMINI" } })
 }
 
-async fn post(url: &str, body: Value, token: &str, now: DateTime<Utc>) -> Result<Value, Failure> {
+async fn post(
+    proxy: Option<&str>,
+    url: &str,
+    body: Value,
+    token: &str,
+    now: DateTime<Utc>,
+) -> Result<Value, Failure> {
     let headers = [
         ("Authorization", format!("Bearer {token}")),
         ("Content-Type", "application/json".to_string()),
     ];
-    let answer = http::send(
+    let answer = http::send_via(
+        proxy,
         reqwest::Method::POST,
         url,
         HOSTS,

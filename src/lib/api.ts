@@ -50,6 +50,7 @@ import type {
   CliToolStatus,
   AgentDelegationDefaults,
   AgentOptionsSnapshot,
+  AgentProxySettings,
   AssistantInfo,
   AskAnswerOutcome,
   AskPlanDecision,
@@ -851,6 +852,19 @@ export async function acpUpdateAgentEnv(
     modelProviderProtocol: params.binding?.modelProviderProtocol ?? null,
     modelProviderModel: params.binding?.modelProviderModel ?? null,
   })
+}
+
+export async function acpGetAgentProxy(
+  agentType: AgentType
+): Promise<AgentProxySettings | null> {
+  return getTransport().call("acp_get_agent_proxy", { agentType })
+}
+
+export async function acpUpdateAgentProxy(
+  agentType: AgentType,
+  settings: AgentProxySettings
+): Promise<AgentProxySettings> {
+  return getTransport().call("acp_update_agent_proxy", { agentType, settings })
 }
 
 /** A provider binding as `acp_update_agent_env` takes it: the provider, the

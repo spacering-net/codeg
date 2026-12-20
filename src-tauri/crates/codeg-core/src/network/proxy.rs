@@ -5,7 +5,7 @@ use sea_orm::DatabaseConnection;
 use crate::app_error::AppCommandError;
 use crate::models::SystemProxySettings;
 
-const PROXY_ENV_KEYS: [&str; 6] = [
+pub(crate) const PROXY_ENV_KEYS: [&str; 6] = [
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",

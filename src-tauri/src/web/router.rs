@@ -1640,6 +1640,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_update_agent_env),
         )
         .route(
+            "/acp_get_agent_proxy",
+            post(handlers::acp::acp_get_agent_proxy),
+        )
+        .route(
+            "/acp_update_agent_proxy",
+            post(handlers::acp::acp_update_agent_proxy),
+        )
+        .route(
             "/acp_update_agent_config",
             post(handlers::acp::acp_update_agent_config),
         )

@@ -54,6 +54,7 @@ import {
   AgentPanelGroup,
   AgentPanelSaveBar,
 } from "@/components/settings/agent-panel-layout"
+import { AgentProxySettingsPanel } from "@/components/settings/agent-proxy-settings"
 import { CustomAgentMcpToggle } from "@/components/settings/custom-agent-mcp-toggle"
 import { CustomAgentSkillsToggle } from "@/components/settings/custom-agent-skills-toggle"
 import {
@@ -9372,6 +9373,13 @@ export function AcpAgentSettings() {
                       </div>
                     )}
                 </div>
+
+                {selectedAgent.agent_proxy_capable && (
+                  <AgentProxySettingsPanel
+                    key={selectedAgent.agent_type}
+                    agentType={selectedAgent.agent_type}
+                  />
+                )}
 
                 <AgentPanelGroup
                   title={t("envVars")}

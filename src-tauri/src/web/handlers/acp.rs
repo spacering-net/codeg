@@ -25,6 +25,36 @@ pub struct AgentTypeParams {
     pub agent_type: AgentType,
 }
 
+pub async fn acp_get_agent_proxy(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AgentTypeParams>,
+) -> Result<Json<Option<crate::network::agent_proxy::AgentProxySettings>>, AppCommandError> {
+    let settings = crate::network::agent_proxy::load(&state.db.conn, params.agent_type).await?;
+    Ok(Json(settings))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUpdateAgentProxyParams {
+    pub agent_type: AgentType,
+    pub settings: crate::network::agent_proxy::AgentProxySettings,
+}
+
+pub async fn acp_update_agent_proxy(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpUpdateAgentProxyParams>,
+) -> Result<Json<crate::network::agent_proxy::AgentProxySettings>, AppCommandError> {
+    let settings = acp_commands::acp_update_agent_proxy_core(
+        params.agent_type,
+        params.settings,
+        &state.db,
+        &state.connection_manager,
+        &state.data_dir,
+    )
+    .await?;
+    Ok(Json(settings))
+}
+
 pub async fn acp_get_agent_status(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AgentTypeParams>,
@@ -1665,8 +1695,9 @@ pub async fn opencode_remove_plugin(
 }
 
 pub async fn codex_request_device_code(
+    Extension(state): Extension<Arc<AppState>>,
 ) -> Result<Json<acp_commands::CodexDeviceCodeResponse>, AppCommandError> {
-    let result = acp_commands::codex_request_device_code_core()
+    let result = acp_commands::codex_request_device_code_core(&state.db)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(result))
@@ -1680,11 +1711,16 @@ pub struct CodexPollDeviceCodeParams {
 }
 
 pub async fn codex_poll_device_code(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<CodexPollDeviceCodeParams>,
 ) -> Result<Json<acp_commands::CodexDeviceCodePollResult>, AppCommandError> {
-    let result = acp_commands::codex_poll_device_code_core(params.device_auth_id, params.user_code)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    let result = acp_commands::codex_poll_device_code_core(
+        &state.db,
+        params.device_auth_id,
+        params.user_code,
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(result))
 }
 

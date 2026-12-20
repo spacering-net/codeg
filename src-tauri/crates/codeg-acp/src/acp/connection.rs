@@ -237,10 +237,12 @@ fn merge_agent_env_with_color(
         merged.insert(key.clone(), value.clone());
     }
 
-    for (key, value) in proxy::current_proxy_env_vars() {
-        merged.insert(key, value);
+    if !crate::network::agent_proxy::apply_launch_proxy(runtime_env, &mut merged) {
+        for (key, value) in proxy::current_proxy_env_vars() {
+            merged.insert(key, value);
+        }
+        proxy::add_no_proxy_to_launch_env(&mut merged, &proxy::current_no_proxy_env_vars());
     }
-    proxy::add_no_proxy_to_launch_env(&mut merged, &proxy::current_no_proxy_env_vars());
 
     // Ensure agent-invoked `officecli …` (from an enabled office skill) resolves
     // even when codeg installed the binary outside the user's shell PATH — the
@@ -1395,15 +1397,18 @@ pub enum ConnectionCommand {
 /// uses, while unrelated secrets stay scoped to the agent and out of arbitrary
 /// shell commands it runs. The connection's id travels too, so a `codeg-cli`
 /// run from such a command names the same caller as one the agent process
-/// starts itself.
+/// starts itself. So does the agent's own proxy (`network::agent_proxy`), as
+/// the local relay's address: the SOCKS5 credentials stay in codeg.
 fn terminal_env_from_runtime(runtime_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    runtime_env
+    let mut env = runtime_env
         .iter()
         .filter(|(k, _)| {
             k.starts_with("GIT_CONFIG_") || k.as_str() == crate::cli_run::CLI_CALLER_ENV
         })
         .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+        .collect();
+    crate::network::agent_proxy::apply_launch_proxy(runtime_env, &mut env);
+    env
 }
 
 /// What a `SetMode` / `SetConfigOption` sent with a reply learned from the

@@ -159,6 +159,7 @@ pub async fn fetch(location: &CodexLocation, now: DateTime<Utc>) -> Attempt {
             match auth.as_ref().and_then(|a| a.access_token.clone()) {
                 Some(token) => {
                     wham(
+                        crate::network::agent_proxy::launch_proxy(&location.overrides),
                         &token,
                         auth.as_ref().and_then(|a| a.account_id.as_deref()),
                         now,
@@ -272,9 +273,19 @@ async fn spawn(location: &CodexLocation) -> Result<Rpc, String> {
     let mut command = crate::process::tokio_command(&program);
     command.args(prefix).arg("app-server");
     for (key, value) in &location.overrides {
+        if crate::acp::connection::is_launch_only_key(key) {
+            continue;
+        }
         if value.is_empty() {
             command.env_remove(key);
         } else {
+            command.env(key, value);
+        }
+    }
+    // The agent's own proxy, as its sessions get it (`merge_agent_env`).
+    let mut proxy_env = BTreeMap::new();
+    if crate::network::agent_proxy::apply_launch_proxy(&location.overrides, &mut proxy_env) {
+        for (key, value) in proxy_env {
             command.env(key, value);
         }
     }
@@ -698,6 +709,7 @@ pub fn parse_wham(body: &Value) -> (UsageFigures, Option<String>, Option<String>
 }
 
 pub(crate) async fn wham(
+    proxy: Option<&str>,
     token: &str,
     account_id: Option<&str>,
     now: DateTime<Utc>,
@@ -713,7 +725,7 @@ pub(crate) async fn wham(
     if let Some(account) = account_id {
         headers.push(("ChatGPT-Account-Id", account.to_string()));
     }
-    let answer = http::get(WHAM_URL, WHAM_HOSTS, &headers, token, WHAM_TIMEOUT)
+    let answer = http::get_via(proxy, WHAM_URL, WHAM_HOSTS, &headers, token, WHAM_TIMEOUT)
         .await
         .map_err(Failure::new)?;
     if answer.status == 429 {

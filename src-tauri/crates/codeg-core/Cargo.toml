@@ -30,11 +30,14 @@ cron = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 iana-time-zone = { workspace = true }
 ignore = { workspace = true }
 image = { workspace = true }
 keyring = { workspace = true, optional = true }
 kill_tree = { workspace = true }
+percent-encoding = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
 sea-orm = { workspace = true }
@@ -44,6 +47,7 @@ serde_json = { workspace = true }
 tauri = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-socks = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
