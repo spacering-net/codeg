@@ -5306,7 +5306,8 @@
       "fr": "Französisch",
       "pt": "Portugiesisch",
       "ar": "Arabisch"
-    }
+    },
+    "moreActions": "Weitere Aktionen für {name}"
   },
   "ModelProviderSettings": {
     "sectionTitle": "Modellanbieter",
@@ -5610,7 +5611,9 @@
       "save": "Speichern",
       "delete": "Löschen",
       "dragSort": "Zum Neuordnen ziehen",
-      "dragSortMessage": "Schnellnachricht neu ordnen: {name}"
+      "dragSortMessage": "Schnellnachricht neu ordnen: {name}",
+      "editOrder": "Reihenfolge bearbeiten",
+      "doneOrder": "Fertig"
     },
     "fields": {
       "title": "Titel",
@@ -5633,7 +5636,8 @@
       "created": "Schnellnachricht erstellt",
       "saved": "Schnellnachricht gespeichert",
       "deleted": "Schnellnachricht gelöscht"
-    }
+    },
+    "noMatch": "Keine Schnellnachrichten passen zur Suche."
   },
   "ConversationTags": {
     "tags": "Tags",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "Ereignisse",
     "eventsHint": "Schalte Ereignisse ab, die dich nicht unterbrechen sollen. Wiederholungen desselben Ereignisses innerhalb weniger Sekunden werden zu einer Benachrichtigung zusammengefasst. Berechtigungsanfragen umfassen auch Plan-Genehmigungen.",
     "eventBackgroundTask": "Hintergrundaufgabe",
-    "eventWorkTask": "Arbeitsaufgabe"
+    "eventWorkTask": "Arbeitsaufgabe",
+    "nativeAppNote": "In der Codeg-App erreichen Hinweise dieses Telefon als Push-Benachrichtigungen der App; Browser-Benachrichtigungen werden hier nicht verwendet."
   },
   "WindowAttentionSettings": {
     "title": "Taskleisten- und Dock-Hinweise",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "Verwalte das SpaceRing-Konto auf dem Computer",
       "text": "An- und Abmelden bei SpaceRing geht nur in direkt geöffnetem Codeg (auf dem Computer, auf dem es läuft, oder per Direktzugriff) – nicht über ein Relay oder ein Remote-Fenster."
+    },
+    "readOnly": {
+      "signedOut": "Dieser Computer ist nicht bei SRN angemeldet",
+      "pending": "Auf dem Computer läuft gerade eine Anmeldung",
+      "unreadable": "Melde dich auf dem Computer erneut an",
+      "manageOnComputer": "Anmelden oder verwalten auf dem Computer"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "Sitzungen",
       "assistant": "Assistent",
       "tasks": "Aufgaben",
-      "settings": "Navigation"
+      "settings": "Einstellungen"
     },
     "tabBar": "Hauptnavigation",
     "back": "Zurück",
@@ -15151,7 +15162,7 @@
       "close": "Schließen"
     },
     "me": {
-      "machine": "Rechner",
+      "machine": "Computer",
       "thisMachine": "Dieser Rechner",
       "current": "Aktuell",
       "addMachine": "Weiteren Rechner hinzufügen",
@@ -15164,8 +15175,8 @@
       "status": "Dienststatus",
       "projects": "Projekte",
       "system": "System",
-      "switchToDesktop": "Zur Desktop-Ansicht wechseln",
-      "switchToDesktopHint": "Für das vollständige Desktop-Layout"
+      "agentsModels": "Agenten & Modelle",
+      "preferences": "Präferenzen"
     },
     "newConversation": "Neue Unterhaltung",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "Seite auswählen",
       "emptySettingsHint": "Wähle eine Seite aus der Liste, um sie hier zu öffnen."
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "Reihenfolge bearbeiten",
+    "done": "Fertig",
+    "chooseAgent": "Wähle einen Agenten, um seine Details zu sehen."
   }
 }

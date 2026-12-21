@@ -5306,7 +5306,8 @@
       "fr": "フランス語",
       "pt": "ポルトガル語",
       "ar": "アラビア語"
-    }
+    },
+    "moreActions": "{name} のその他の操作"
   },
   "ModelProviderSettings": {
     "sectionTitle": "モデルプロバイダー",
@@ -5610,7 +5611,9 @@
       "save": "保存",
       "delete": "削除",
       "dragSort": "ドラッグして並べ替え",
-      "dragSortMessage": "クイックメッセージを並べ替え: {name}"
+      "dragSortMessage": "クイックメッセージを並べ替え: {name}",
+      "editOrder": "並べ替え",
+      "doneOrder": "完了"
     },
     "fields": {
       "title": "タイトル",
@@ -5633,7 +5636,8 @@
       "created": "クイックメッセージを作成しました",
       "saved": "クイックメッセージを保存しました",
       "deleted": "クイックメッセージを削除しました"
-    }
+    },
+    "noMatch": "一致するクイックメッセージはありません。"
   },
   "ConversationTags": {
     "tags": "タグ",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "イベント",
     "eventsHint": "邪魔してほしくないイベントをオフにします。数秒以内の同じイベントは 1 つにまとめられます。権限リクエストには計画の承認も含まれます。",
     "eventBackgroundTask": "バックグラウンドタスク",
-    "eventWorkTask": "ワークタスク"
+    "eventWorkTask": "ワークタスク",
+    "nativeAppNote": "Codeg アプリでは、通知はアプリのプッシュ通知としてこのスマートフォンに届きます。ここではブラウザ通知は使いません。"
   },
   "WindowAttentionSettings": {
     "title": "タスクバー / Dock のアラート",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "SpaceRing アカウントはコンピューター上で管理してください",
       "text": "SpaceRing へのサインイン・サインアウトは、直接開いた Codeg（Codeg が動いているコンピューター上、または直接アクセス）でのみ行えます。リレーやリモートウィンドウからは行えません。"
+    },
+    "readOnly": {
+      "signedOut": "このコンピューターは SRN にサインインしていません",
+      "pending": "コンピューターでサインイン中です",
+      "unreadable": "コンピューターでもう一度サインインしてください",
+      "manageOnComputer": "サインインと管理はコンピューターで行います"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "セッション",
       "assistant": "アシスタント",
       "tasks": "タスク",
-      "settings": "ナビ"
+      "settings": "設定"
     },
     "tabBar": "メインナビゲーション",
     "back": "戻る",
@@ -15151,7 +15162,7 @@
       "close": "閉じる"
     },
     "me": {
-      "machine": "マシン",
+      "machine": "コンピューター",
       "thisMachine": "このマシン",
       "current": "現在",
       "addMachine": "ほかのマシンを追加",
@@ -15164,8 +15175,8 @@
       "status": "サービスの状態",
       "projects": "プロジェクト",
       "system": "システム",
-      "switchToDesktop": "デスクトップ版の画面に切り替える",
-      "switchToDesktopHint": "デスクトップの完全なレイアウトを使いたいときに"
+      "agentsModels": "エージェントとモデル",
+      "preferences": "環境設定"
     },
     "newConversation": "新しい会話",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "ページを選択",
       "emptySettingsHint": "リストからページを選ぶと、ここに開きます。"
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "並べ替え",
+    "done": "完了",
+    "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
   }
 }

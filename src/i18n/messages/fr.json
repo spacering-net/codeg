@@ -5306,7 +5306,8 @@
       "fr": "Français",
       "pt": "Portugais",
       "ar": "Arabe"
-    }
+    },
+    "moreActions": "Autres actions pour {name}"
   },
   "ModelProviderSettings": {
     "sectionTitle": "Fournisseurs de Modèles",
@@ -5610,7 +5611,9 @@
       "save": "Enregistrer",
       "delete": "Supprimer",
       "dragSort": "Glisser pour réorganiser",
-      "dragSortMessage": "Réorganiser le message rapide : {name}"
+      "dragSortMessage": "Réorganiser le message rapide : {name}",
+      "editOrder": "Modifier l’ordre",
+      "doneOrder": "Terminé"
     },
     "fields": {
       "title": "Titre",
@@ -5633,7 +5636,8 @@
       "created": "Message rapide créé",
       "saved": "Message rapide enregistré",
       "deleted": "Message rapide supprimé"
-    }
+    },
+    "noMatch": "Aucun message rapide ne correspond à la recherche."
   },
   "ConversationTags": {
     "tags": "Étiquettes",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "Événements",
     "eventsHint": "Désactivez les événements qui ne doivent pas vous interrompre. Les répétitions d'un même événement en quelques secondes sont regroupées en une seule notification. Les demandes d'autorisation incluent les validations de plan.",
     "eventBackgroundTask": "Tâche en arrière-plan",
-    "eventWorkTask": "Tâche de travail"
+    "eventWorkTask": "Tâche de travail",
+    "nativeAppNote": "Dans l'app Codeg, les alertes arrivent sur ce téléphone sous forme de notifications push de l'app ; les notifications du navigateur ne sont pas utilisées ici."
   },
   "WindowAttentionSettings": {
     "title": "Alertes de la barre des tâches et du Dock",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "Gérez le compte SpaceRing sur l’ordinateur",
       "text": "La connexion à SpaceRing et la déconnexion ne se font que dans Codeg ouvert directement (sur l’ordinateur où il tourne, ou par l’accès direct), pas via un relais ni une fenêtre distante."
+    },
+    "readOnly": {
+      "signedOut": "Cet ordinateur n’est pas connecté à SRN",
+      "pending": "Une connexion est en cours sur l’ordinateur",
+      "unreadable": "Reconnectez-vous sur l’ordinateur",
+      "manageOnComputer": "Connectez-vous ou gérez-le sur l’ordinateur"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "Sessions",
       "assistant": "Assistant",
       "tasks": "Tâches",
-      "settings": "Navigation"
+      "settings": "Paramètres"
     },
     "tabBar": "Navigation principale",
     "back": "Retour",
@@ -15151,7 +15162,7 @@
       "close": "Fermer"
     },
     "me": {
-      "machine": "Machine",
+      "machine": "Ordinateur",
       "thisMachine": "Cette machine",
       "current": "Actuelle",
       "addMachine": "Ajouter une autre machine",
@@ -15164,8 +15175,8 @@
       "status": "État des services",
       "projects": "Projets",
       "system": "Système",
-      "switchToDesktop": "Passer à l’interface de bureau",
-      "switchToDesktopHint": "Pour la mise en page de bureau complète"
+      "agentsModels": "Agents et modèles",
+      "preferences": "Préférences"
     },
     "newConversation": "Nouvelle conversation",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "Choisissez une page",
       "emptySettingsHint": "Choisissez une page dans la liste pour l'ouvrir ici."
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "Modifier l’ordre",
+    "done": "Terminé",
+    "chooseAgent": "Choisissez un agent pour voir ses détails."
   }
 }

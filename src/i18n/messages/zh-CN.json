@@ -5326,7 +5326,8 @@
       "fr": "法语",
       "pt": "葡萄牙语",
       "ar": "阿拉伯语"
-    }
+    },
+    "moreActions": "{name} 的更多操作"
   },
   "ModelProviderSettings": {
     "sectionTitle": "模型供应商",
@@ -5630,7 +5631,9 @@
       "save": "保存",
       "delete": "删除",
       "dragSort": "拖拽排序",
-      "dragSortMessage": "拖拽排序快捷消息：{name}"
+      "dragSortMessage": "拖拽排序快捷消息：{name}",
+      "editOrder": "编辑顺序",
+      "doneOrder": "完成"
     },
     "fields": {
       "title": "标题",
@@ -5653,7 +5656,8 @@
       "created": "已创建快捷消息",
       "saved": "已保存快捷消息",
       "deleted": "已删除快捷消息"
-    }
+    },
+    "noMatch": "没有匹配的快捷消息。"
   },
   "ConversationTags": {
     "tags": "标签",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "事件",
     "eventsHint": "关掉不想被打断的事件。同一事件在数秒内重复触发时只通知一次。权限请求包含计划审批。",
     "eventBackgroundTask": "后台任务",
-    "eventWorkTask": "待办任务"
+    "eventWorkTask": "待办任务",
+    "nativeAppNote": "在 Codeg App 里，提醒以 App 推送通知的形式发到这部手机，这里不使用浏览器通知。"
   },
   "WindowAttentionSettings": {
     "title": "任务栏 / Dock 提醒",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "SpaceRing 账号请在电脑上管理",
       "text": "登录、退出 SpaceRing 只能在直接打开的 Codeg 里操作（在运行它的电脑上，或通过直接访问），经中继或远程窗口访问时不可用。"
+    },
+    "readOnly": {
+      "signedOut": "这台电脑未登录 SRN",
+      "pending": "电脑上正在登录",
+      "unreadable": "请在电脑上重新登录",
+      "manageOnComputer": "在电脑上登录或管理"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "会话",
       "assistant": "助手",
       "tasks": "任务",
-      "settings": "导航"
+      "settings": "设置"
     },
     "tabBar": "主导航",
     "back": "返回",
@@ -15151,7 +15162,7 @@
       "close": "关闭"
     },
     "me": {
-      "machine": "机器",
+      "machine": "电脑",
       "thisMachine": "这台机器",
       "current": "当前",
       "addMachine": "添加其它机器",
@@ -15164,8 +15175,8 @@
       "status": "服务状态",
       "projects": "项目",
       "system": "系统",
-      "switchToDesktop": "切换到桌面版界面",
-      "switchToDesktopHint": "想用完整的桌面布局时"
+      "agentsModels": "智能体与模型",
+      "preferences": "偏好"
     },
     "newConversation": "新会话",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "选择一个页面",
       "emptySettingsHint": "从列表中选一个页面，在这里打开。"
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "编辑顺序",
+    "done": "完成",
+    "chooseAgent": "选择一个智能体查看详情。"
   }
 }

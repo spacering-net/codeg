@@ -5306,7 +5306,8 @@
       "fr": "프랑스어",
       "pt": "포르투갈어",
       "ar": "아랍어"
-    }
+    },
+    "moreActions": "{name} 추가 작업"
   },
   "ModelProviderSettings": {
     "sectionTitle": "모델 제공업체",
@@ -5610,7 +5611,9 @@
       "save": "저장",
       "delete": "삭제",
       "dragSort": "드래그하여 순서 변경",
-      "dragSortMessage": "빠른 메시지 순서 변경: {name}"
+      "dragSortMessage": "빠른 메시지 순서 변경: {name}",
+      "editOrder": "순서 편집",
+      "doneOrder": "완료"
     },
     "fields": {
       "title": "제목",
@@ -5633,7 +5636,8 @@
       "created": "빠른 메시지가 생성되었습니다",
       "saved": "빠른 메시지가 저장되었습니다",
       "deleted": "빠른 메시지가 삭제되었습니다"
-    }
+    },
+    "noMatch": "검색과 일치하는 빠른 메시지가 없습니다."
   },
   "ConversationTags": {
     "tags": "태그",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "이벤트",
     "eventsHint": "방해받고 싶지 않은 이벤트를 끕니다. 몇 초 이내의 동일 이벤트는 하나로 합쳐집니다. 권한 요청에는 계획 승인도 포함됩니다.",
     "eventBackgroundTask": "백그라운드 작업",
-    "eventWorkTask": "작업 항목"
+    "eventWorkTask": "작업 항목",
+    "nativeAppNote": "Codeg 앱에서는 알림이 앱 푸시 알림으로 이 휴대폰에 전달되며, 여기서는 브라우저 알림을 사용하지 않습니다."
   },
   "WindowAttentionSettings": {
     "title": "작업 표시줄 / Dock 알림",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "SpaceRing 계정은 컴퓨터에서 관리하세요",
       "text": "SpaceRing 로그인과 로그아웃은 직접 연 Codeg(실행 중인 컴퓨터 또는 직접 액세스)에서만 할 수 있으며, 릴레이나 원격 창에서는 할 수 없습니다."
+    },
+    "readOnly": {
+      "signedOut": "이 컴퓨터는 SRN에 로그인되어 있지 않습니다",
+      "pending": "컴퓨터에서 로그인하는 중입니다",
+      "unreadable": "컴퓨터에서 다시 로그인하세요",
+      "manageOnComputer": "로그인과 관리는 컴퓨터에서 하세요"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "세션",
       "assistant": "어시스턴트",
       "tasks": "작업",
-      "settings": "탐색"
+      "settings": "설정"
     },
     "tabBar": "기본 탐색",
     "back": "뒤로",
@@ -15151,7 +15162,7 @@
       "close": "닫기"
     },
     "me": {
-      "machine": "머신",
+      "machine": "컴퓨터",
       "thisMachine": "이 머신",
       "current": "현재",
       "addMachine": "다른 머신 추가",
@@ -15164,8 +15175,8 @@
       "status": "서비스 상태",
       "projects": "프로젝트",
       "system": "시스템",
-      "switchToDesktop": "데스크톱 화면으로 전환",
-      "switchToDesktopHint": "전체 데스크톱 레이아웃이 필요할 때"
+      "agentsModels": "에이전트 및 모델",
+      "preferences": "환경설정"
     },
     "newConversation": "새 대화",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "페이지 선택",
       "emptySettingsHint": "목록에서 페이지를 고르면 여기에 열립니다."
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "순서 편집",
+    "done": "완료",
+    "chooseAgent": "에이전트를 선택하면 세부 정보가 표시됩니다."
   }
 }

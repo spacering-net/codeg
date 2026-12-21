@@ -5306,7 +5306,8 @@
       "fr": "法語",
       "pt": "葡萄牙語",
       "ar": "阿拉伯語"
-    }
+    },
+    "moreActions": "{name} 的更多操作"
   },
   "ModelProviderSettings": {
     "sectionTitle": "模型供應商",
@@ -5610,7 +5611,9 @@
       "save": "儲存",
       "delete": "刪除",
       "dragSort": "拖曳排序",
-      "dragSortMessage": "拖曳排序快捷訊息：{name}"
+      "dragSortMessage": "拖曳排序快捷訊息：{name}",
+      "editOrder": "編輯順序",
+      "doneOrder": "完成"
     },
     "fields": {
       "title": "標題",
@@ -5633,7 +5636,8 @@
       "created": "已建立快捷訊息",
       "saved": "已儲存快捷訊息",
       "deleted": "已刪除快捷訊息"
-    }
+    },
+    "noMatch": "沒有符合的快捷訊息。"
   },
   "ConversationTags": {
     "tags": "標籤",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "事件",
     "eventsHint": "關掉不想被打斷的事件。同一事件在數秒內重複觸發時只通知一次。權限請求包含計畫核准。",
     "eventBackgroundTask": "背景任務",
-    "eventWorkTask": "待辦任務"
+    "eventWorkTask": "待辦任務",
+    "nativeAppNote": "在 Codeg App 裡，提醒以 App 推播通知的形式送到這支手機，這裡不使用瀏覽器通知。"
   },
   "WindowAttentionSettings": {
     "title": "工作列 / Dock 提醒",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "SpaceRing 帳號請在電腦上管理",
       "text": "登入、登出 SpaceRing 只能在直接開啟的 Codeg 裡操作（在執行它的電腦上，或透過直接存取），經中繼或遠端視窗存取時無法使用。"
+    },
+    "readOnly": {
+      "signedOut": "這台電腦未登入 SRN",
+      "pending": "電腦上正在登入",
+      "unreadable": "請在電腦上重新登入",
+      "manageOnComputer": "在電腦上登入或管理"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "工作階段",
       "assistant": "助理",
       "tasks": "任務",
-      "settings": "導覽"
+      "settings": "設定"
     },
     "tabBar": "主導覽",
     "back": "返回",
@@ -15151,7 +15162,7 @@
       "close": "關閉"
     },
     "me": {
-      "machine": "機器",
+      "machine": "電腦",
       "thisMachine": "這台機器",
       "current": "目前",
       "addMachine": "新增其他機器",
@@ -15164,8 +15175,8 @@
       "status": "服務狀態",
       "projects": "專案",
       "system": "系統",
-      "switchToDesktop": "切換到桌面版介面",
-      "switchToDesktopHint": "想用完整的桌面版面時"
+      "agentsModels": "智能體與模型",
+      "preferences": "偏好"
     },
     "newConversation": "新對話",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "選擇一個頁面",
       "emptySettingsHint": "從列表中選一個頁面，在這裡開啟。"
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "編輯順序",
+    "done": "完成",
+    "chooseAgent": "選擇一個智能體查看詳情。"
   }
 }

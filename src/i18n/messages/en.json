@@ -5326,7 +5326,8 @@
       "fr": "French",
       "pt": "Portuguese",
       "ar": "Arabic"
-    }
+    },
+    "moreActions": "More actions for {name}"
   },
   "ModelProviderSettings": {
     "sectionTitle": "Model Providers",
@@ -5630,7 +5631,9 @@
       "save": "Save",
       "delete": "Delete",
       "dragSort": "Drag to reorder",
-      "dragSortMessage": "Drag to reorder quick message: {name}"
+      "dragSortMessage": "Drag to reorder quick message: {name}",
+      "editOrder": "Edit order",
+      "doneOrder": "Done"
     },
     "fields": {
       "title": "Title",
@@ -5653,7 +5656,8 @@
       "created": "Quick message created",
       "saved": "Quick message saved",
       "deleted": "Quick message deleted"
-    }
+    },
+    "noMatch": "No quick messages match your search."
   },
   "ConversationTags": {
     "tags": "Tags",
@@ -6330,7 +6334,8 @@
     "eventsTitle": "Events",
     "eventsHint": "Turn off any event that should not interrupt you. Repeats of the same event within a few seconds collapse into one notification. Permission requests include plan approvals.",
     "eventBackgroundTask": "Background task",
-    "eventWorkTask": "Work task"
+    "eventWorkTask": "Work task",
+    "nativeAppNote": "In the Codeg app, alerts reach this phone as the app's push notifications; browser notifications aren't used here."
   },
   "WindowAttentionSettings": {
     "title": "Taskbar and Dock alerts",
@@ -14171,6 +14176,12 @@
     "manageOnComputer": {
       "title": "Manage the SpaceRing account on the computer",
       "text": "Signing in to or out of SpaceRing only works in Codeg opened directly (on the computer it runs on, or by direct access), not through a relay or a remote window."
+    },
+    "readOnly": {
+      "signedOut": "This computer isn't signed in to SRN",
+      "pending": "A sign-in is under way on the computer",
+      "unreadable": "Sign in again on the computer",
+      "manageOnComputer": "Sign in or manage on the computer"
     }
   },
   "SrnCallback": {
@@ -15090,7 +15101,7 @@
       "conversations": "Sessions",
       "assistant": "Assistant",
       "tasks": "Tasks",
-      "settings": "Navigation"
+      "settings": "Settings"
     },
     "tabBar": "Main",
     "back": "Back",
@@ -15151,7 +15162,7 @@
       "close": "Close"
     },
     "me": {
-      "machine": "Machine",
+      "machine": "Computer",
       "thisMachine": "This machine",
       "current": "Current",
       "addMachine": "Add another machine",
@@ -15164,8 +15175,8 @@
       "status": "Service status",
       "projects": "Projects",
       "system": "System",
-      "switchToDesktop": "Switch to the desktop layout",
-      "switchToDesktopHint": "For the full desktop layout"
+      "agentsModels": "Agents & models",
+      "preferences": "Preferences"
     },
     "newConversation": "New conversation",
     "row": {
@@ -15206,5 +15217,10 @@
       "emptySettings": "Choose a page",
       "emptySettingsHint": "Pick a page from the list to open it here."
     }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "Edit order",
+    "done": "Done",
+    "chooseAgent": "Choose an agent to see its details."
   }
 }
