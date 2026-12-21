@@ -21,13 +21,18 @@ env:
   # link codeg_lib each map their own view, in parallel.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# The release commit (`# Release version x.y.z`, only the version bump) runs
+# no job: what it ships was checked on the commits before it, and its own run
+# blocks nothing. It also takes a group of its own, so it cancels no run still
+# checking the commits before it.
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.ref }}${{ startsWith(github.event.head_commit.message, '# Release version') && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:
   frontend:
     name: Frontend (lint + vitest + build)
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     # Frontend tests are OS-independent (jsdom + pure TS), keep on Linux
     # to save CI minutes.
     runs-on: ubuntu-22.04
@@ -85,6 +90,7 @@ jobs:
 
   rust:
     name: Rust ${{ matrix.mode }} on ${{ matrix.os }}
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

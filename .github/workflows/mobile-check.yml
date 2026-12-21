@@ -39,13 +39,16 @@ env:
   RUST_BACKTRACE: short
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# The release commit (`# Release version x.y.z`) runs no job and cancels no
+# run, as in test.yml.
 concurrency:
-  group: mobile-check-${{ github.ref }}
+  group: mobile-check-${{ github.ref }}${{ startsWith(github.event.head_commit.message, '# Release version') && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:
   android:
     name: Android build
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -125,6 +128,7 @@ jobs:
 
   ios:
     name: iOS build, app tests
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
