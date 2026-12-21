@@ -49,6 +49,7 @@ import { chartBox } from "@/lib/json-render/chart-data"
 import type { ChartType } from "@/lib/json-render/charts"
 import {
   compileSpec,
+  compileWholeSpec,
   hasChildCycle,
   isSpecStream,
 } from "@/lib/json-render/spec"
@@ -214,17 +215,32 @@ const { registry } = defineRegistry(jsonRenderCatalog, {
   components: jsonRenderComponents,
 })
 
-/** The fence's spec, or `null` when it is not one json-render can render
- *  (then it stays code). */
+/** The fence's spec — a patch stream, or one whole spec as a JSON
+ *  document — or `null` when it is not one json-render can render (then it
+ *  stays code). */
 export function renderableSpec(source: string): Spec | null {
-  if (!isSpecStream(source)) return null
-  try {
-    const compiled = compileSpec(source)
-    return hasChildCycle(compiled) ? null : compiled
-  } catch {
-    // A `test` patch that fails throws; the fence stays code.
-    return null
+  let compiled: Spec | null
+  if (isSpecStream(source)) {
+    try {
+      compiled = compileSpec(source)
+    } catch {
+      // A `test` patch that fails throws; the fence stays code.
+      return null
+    }
+  } else {
+    compiled = compileWholeSpec(source)
+    // Other JSON in a spec fence — a JSON Schema's `{"type": "object"}` —
+    // stays code: a whole document is a card only when its root is a
+    // component a card can hold.
+    const rootType = compiled?.elements[compiled.root]?.type
+    if (
+      !rootType ||
+      !Object.prototype.hasOwnProperty.call(jsonRenderComponents, rootType)
+    ) {
+      return null
+    }
   }
+  return compiled && !hasChildCycle(compiled) ? compiled : null
 }
 
 export default function JsonRenderBlock({
