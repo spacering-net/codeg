@@ -44,6 +44,8 @@
   "error.devicesFull.body": "コンピューターの Codeg の Web サービス設定でデバイスを削除してから、もう一度お試しください。",
   "error.hostTooOld.title": "{name} の Codeg が古すぎます",
   "error.hostTooOld.body": "コンピューターの Codeg を最新バージョンに更新してから、もう一度お試しください。",
+  "error.pageTimeout.title": "{name} のページを読み込めませんでした",
+  "error.pageTimeout.body": "ネットワークが遅いか、コンピューターの Codeg に問題があります。もう一度お試しください。",
   "error.notCodeg.title": "Codeg ではないようです",
   "error.notCodeg.body": "アドレスを確認してください。コンピューターの Codeg の Web サービスのアドレスである必要があります。",
   "error.invalidUrl.title": "アドレスを確認してください",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "ここではサインインできません",
   "error.srnUnsupported.body": "スマートフォンの Codeg アプリで SpaceRing にサインインしてください。",
   "error.srnHostNotFound.title": "{name} は SpaceRing アカウントにありません",
-  "error.srnHostNotFound.body": "SpaceRing からサインアウトした可能性があります。一覧を更新するか、コンピューターの Codeg のリレー設定でもう一度サインインしてください。"
+  "error.srnHostNotFound.body": "SpaceRing からサインアウトした可能性があります。一覧を更新するか、コンピューターの Codeg のリレー設定でもう一度サインインしてください。",
+  "opening.connecting": "{name} に接続中…",
+  "opening.list": "コンピューター一覧"
 }

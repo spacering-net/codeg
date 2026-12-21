@@ -44,6 +44,8 @@
   "error.devicesFull.body": "Quita un dispositivo en los ajustes del servicio web de Codeg en el ordenador y vuelve a intentarlo.",
   "error.hostTooOld.title": "Codeg en {name} es demasiado antiguo",
   "error.hostTooOld.body": "Actualiza Codeg en el ordenador a la última versión y vuelve a intentarlo.",
+  "error.pageTimeout.title": "La página de {name} no se cargó",
+  "error.pageTimeout.body": "Puede que la red sea lenta o que Codeg tenga un problema en el ordenador. Inténtalo de nuevo.",
   "error.notCodeg.title": "Esto no parece Codeg",
   "error.notCodeg.body": "Revisa la dirección: debe ser el servicio web de Codeg del ordenador.",
   "error.invalidUrl.title": "Revisa la dirección",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "No se puede iniciar sesión aquí",
   "error.srnUnsupported.body": "Inicia sesión en SpaceRing desde la app de Codeg en tu teléfono.",
   "error.srnHostNotFound.title": "{name} no está en tu cuenta de SpaceRing",
-  "error.srnHostNotFound.body": "Puede que haya cerrado sesión en SpaceRing. Actualiza la lista o vuelve a iniciar sesión en los ajustes de relay de Codeg en el ordenador."
+  "error.srnHostNotFound.body": "Puede que haya cerrado sesión en SpaceRing. Actualiza la lista o vuelve a iniciar sesión en los ajustes de relay de Codeg en el ordenador.",
+  "opening.connecting": "Conectando con {name}…",
+  "opening.list": "Todos los ordenadores"
 }

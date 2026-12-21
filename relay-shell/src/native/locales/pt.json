@@ -44,6 +44,8 @@
   "error.devicesFull.body": "Remova um dispositivo nas configurações do serviço web do Codeg no computador e tente de novo.",
   "error.hostTooOld.title": "O Codeg em {name} é antigo demais",
   "error.hostTooOld.body": "Atualize o Codeg no computador para a versão mais recente e tente de novo.",
+  "error.pageTimeout.title": "A página de {name} não carregou",
+  "error.pageTimeout.body": "A rede pode estar lenta ou o Codeg está com um problema no computador. Tente novamente.",
   "error.notCodeg.title": "Isto não parece ser o Codeg",
   "error.notCodeg.body": "Verifique o endereço: deve ser o serviço web do Codeg no computador.",
   "error.invalidUrl.title": "Verifique o endereço",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "Não é possível entrar aqui",
   "error.srnUnsupported.body": "Entre no SpaceRing pelo app Codeg no seu telefone.",
   "error.srnHostNotFound.title": "{name} não está na sua conta do SpaceRing",
-  "error.srnHostNotFound.body": "Ele pode ter saído do SpaceRing. Atualize a lista ou entre de novo nos ajustes de relay do Codeg no computador."
+  "error.srnHostNotFound.body": "Ele pode ter saído do SpaceRing. Atualize a lista ou entre de novo nos ajustes de relay do Codeg no computador.",
+  "opening.connecting": "Conectando a {name}…",
+  "opening.list": "Todos os computadores"
 }

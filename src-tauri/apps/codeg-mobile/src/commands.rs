@@ -148,6 +148,9 @@ pub struct LauncherState {
     /// Most recently used first.
     pub hosts: Vec<HostView>,
     pub last_opened: Option<String>,
+    /// The computer to open at a cold start (the last one, if its page
+    /// loaded then: `HostStore::auto_open`).
+    pub auto_open: Option<String>,
     pub version: String,
     pub platform: String,
 }
@@ -164,6 +167,7 @@ pub fn launcher_state(state: State<'_, MobileState>) -> LauncherState {
         LauncherState {
             hosts: views,
             last_opened: hosts.last_opened().map(|h| h.id.clone()),
+            auto_open: hosts.auto_open().map(|h| h.id.clone()),
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: crate::platform().to_string(),
         }
@@ -580,6 +584,8 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
         RouteKind::Relay => id,
     };
     state.with_hosts(|hosts| hosts.mark_opened(&id, reached.version))?;
+    // This opening's mark: a later one of the same computer has its own.
+    let opened_at = state.host(&id).ok().and_then(|record| record.last_opened_at);
     if !state.is_current(op) {
         return Err(CommandError::new("cancelled", ""));
     }
@@ -591,7 +597,62 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
         .proxy()
         .enter_url(&id, "/mobile")
         .ok_or_else(|| CommandError::internal("the computer's listener is not running"))?;
-    navigate(state.app(), &url)
+    navigate(state.app(), &url)?;
+    watch_page(state, id, opened_at);
+    Ok(())
+}
+
+/// How long a computer's page may take to load (to ask the app what it is,
+/// `/__codeg_native/v1/info`) before the app gives up on it. Generous: a
+/// first visit through a relay brings megabytes of scripts.
+const PAGE_READY_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Back to the list, the error on the computer's row, when its page has not
+/// loaded by [`PAGE_READY_TIMEOUT`] and is still the one on screen: a page
+/// may hang on a blank screen (one too old for the app), a script may fail,
+/// a network may stall. Nothing else would take the person out of it.
+///
+/// Whether that page is on screen is read off the WebView, not from the
+/// operation: a cancel that came after the check in `host_open` still lets
+/// the navigation through.
+fn watch_page(state: MobileState, id: String, opened_at: Option<i64>) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(PAGE_READY_TIMEOUT).await;
+        // Still this opening's page, not loaded (not a later opening's).
+        let waiting = state.with_hosts(|hosts| {
+            hosts.awaiting_confirmation() == Some(id.as_str())
+                && hosts.get(&id).map(|record| record.last_opened_at) == Some(opened_at)
+        });
+        if !waiting || !shows_page_of(&state, &id) {
+            return;
+        }
+        log::warn!("the page of {id} did not load in {PAGE_READY_TIMEOUT:?}");
+        let query: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("from", &id)
+            .append_pair("error", "page_timeout")
+            .finish();
+        if let Err(err) = navigate(state.app(), &format!("{}?{query}", crate::LAUNCHER_URL)) {
+            log::warn!("could not show the launcher: {}", err.detail);
+        }
+    });
+}
+
+/// Whether the WebView is on `id`'s listener (its page, or the enter page
+/// before it), not the launcher or another computer.
+fn shows_page_of(state: &MobileState, id: &str) -> bool {
+    use tauri::Manager;
+    let Some(port) = state.proxy().port_of(id) else {
+        return false;
+    };
+    state
+        .app()
+        .get_webview_window("main")
+        .and_then(|window| window.url().ok())
+        .is_some_and(|url| url.origin().ascii_serialization() == proxy_origin(port))
+}
+
+fn proxy_origin(port: u16) -> String {
+    codeg_mobile_core::proxy::guard::own_origin(port)
 }
 
 /// Sets which route opens a computer that has both: `auto`, `direct` or

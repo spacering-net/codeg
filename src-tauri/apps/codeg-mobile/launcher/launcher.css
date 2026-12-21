@@ -329,17 +329,19 @@ body {
   color: var(--danger);
 }
 
+/* Under the name, lined up with it (14px padding + 40px icon + 12px gap). */
 .pending-actions {
   display: flex;
-  flex: none;
-  align-items: stretch;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 0 12px;
+  padding-inline: 66px 14px;
 }
 
 .pending-actions > .btn {
   flex: none;
   width: auto;
-  height: auto;
+  height: 34px;
   padding: 0 14px;
   font-size: 14px;
 }
@@ -490,4 +492,71 @@ html.scanning body {
 
 .host-open:disabled:active {
   background: transparent;
+}
+
+/* A computer opened on its own (and the page before the launcher's script
+   runs): what its page starts with, the spinner and "codeg" of the app's
+   `AppBootLoading`, so the waits read as one. After 2 s, which computer it
+   is and the way to the list. */
+.boot {
+  position: relative;
+  display: flex;
+  min-height: 100dvh;
+  align-items: center;
+  justify-content: center;
+}
+
+.boot-mark {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.boot-spinner {
+  width: 16px;
+  height: 16px;
+  animation: boot-spin 1s linear infinite;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.boot-more {
+  position: absolute;
+  inset-inline: 24px;
+  top: calc(50% + 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+  visibility: hidden;
+  opacity: 0;
+  animation: boot-reveal 0.2s ease-out 2s forwards;
+}
+
+.boot-text {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+
+.boot-more .btn {
+  width: auto;
+  height: 36px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+@keyframes boot-reveal {
+  to {
+    visibility: visible;
+    opacity: 1;
+  }
 }

@@ -118,11 +118,37 @@ fn replace_with(url: &str) -> String {
 
 /// `replace_with`, running the fixed script `before` first.
 fn replace_after(url: &str, before: &str) -> String {
+    replace_showing(url, before, "")
+}
+
+/// `replace_after`, with the fixed markup `shown` on screen meanwhile.
+fn replace_showing(url: &str, before: &str, shown: &str) -> String {
     let literal = script_string(url);
     format!(
-        "<!doctype html><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><script>{before}location.replace({literal})</script>"
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\">{shown}<script>{before}location.replace({literal})</script>"
     )
 }
+
+/// What the enter page shows: the computer's page keeps it on screen until it
+/// paints something itself (WebKit and Chromium both hold the last frame
+/// across a navigation), which on a first visit, the page's styles and
+/// scripts coming over the relay, takes seconds. Drawn like the loading
+/// state the page starts with (`AppBootLoading`), so one leads into the other.
+const LOADING: &str = concat!(
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">",
+    "<style>",
+    "html,body{height:100%;margin:0}",
+    "body{display:flex;align-items:center;justify-content:center;gap:12px;",
+    "background:#fff;color:#09090b;",
+    "font:500 14px -apple-system,BlinkMacSystemFont,system-ui,Roboto,sans-serif}",
+    "@media(prefers-color-scheme:dark){body{background:#09090b;color:#fafafa}}",
+    "svg{width:16px;height:16px;animation:s 1s linear infinite}",
+    "@keyframes s{to{transform:rotate(360deg)}}",
+    "</style>",
+    "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" ",
+    "stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-6.219-8.56\"/></svg>",
+    "<span>codeg</span>",
+);
 
 /// `text` as a string literal in a script. `text` is a path from
 /// `safe_path` or an address the app made; JSON-encoded, `<` escaped, it
@@ -192,7 +218,7 @@ pub(super) fn enter(
         "try{{sessionStorage.setItem(\"{ROUTE_STORAGE_KEY}\",\"{}\")}}catch(e){{}}",
         route_name(target)
     );
-    html(replace_after(to, &note), Some(cookie))
+    html(replace_showing(to, &note, LOADING), Some(cookie))
 }
 
 /// The script of the forget page: clears the origin's storage (each part on
@@ -341,6 +367,7 @@ pub(super) async fn handle(
     let offers = |feature: &str| offered.contains(&feature);
     match (req.method(), req.uri().path()) {
         (&Method::GET, "/__codeg_native/v1/info") => {
+            hooks.page_ready(&target.host_id);
             let mut features: Vec<&str> = FEATURES.to_vec();
             features.extend(offered.iter().copied().filter(|f| !FEATURES.contains(f)));
             let info = serde_json::json!({

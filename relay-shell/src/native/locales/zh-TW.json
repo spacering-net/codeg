@@ -44,6 +44,8 @@
   "error.devicesFull.body": "請在電腦上 Codeg 的 Web 服務設定中移除一台裝置，然後重試。",
   "error.hostTooOld.title": "{name} 上的 Codeg 版本太舊",
   "error.hostTooOld.body": "請將電腦上的 Codeg 更新到最新版本，然後重試。",
+  "error.pageTimeout.title": "{name} 的頁面沒有載入",
+  "error.pageTimeout.body": "網路可能較慢，或電腦上的 Codeg 發生問題。請重試。",
   "error.notCodeg.title": "這看起來不是 Codeg",
   "error.notCodeg.body": "請檢查位址：應為電腦上 Codeg 的 Web 服務位址。",
   "error.invalidUrl.title": "請檢查位址",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "這裡無法登入",
   "error.srnUnsupported.body": "請在手機上的 Codeg 應用程式登入 SpaceRing。",
   "error.srnHostNotFound.title": "{name} 不在你的 SpaceRing 帳號中",
-  "error.srnHostNotFound.body": "它可能已登出 SpaceRing。請重新整理清單，或在電腦上 Codeg 的中繼設定裡重新登入。"
+  "error.srnHostNotFound.body": "它可能已登出 SpaceRing。請重新整理清單，或在電腦上 Codeg 的中繼設定裡重新登入。",
+  "opening.connecting": "正在連線至 {name}…",
+  "opening.list": "電腦列表"
 }

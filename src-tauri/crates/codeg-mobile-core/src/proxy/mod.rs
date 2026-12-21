@@ -137,6 +137,10 @@ pub trait NativeHooks: Send + Sync + 'static {
     /// The page asked to switch computers: show the launcher's switcher.
     fn open_switcher(&self, host_id: &str);
 
+    /// `host_id`'s page has loaded far enough to ask what the app is
+    /// (`/__codeg_native/v1/info`, which every page asks as it starts).
+    fn page_ready(&self, _host_id: &str) {}
+
     /// The capabilities of this build of the app on top of the proxy's own
     /// ([`FEATURES`]): `open-external`, `share-file`, `save-file`,
     /// `haptics`, `theme`, `insets`, `push`.

@@ -43,11 +43,13 @@ function host(id: string, extra: Partial<HostView> = {}): HostView {
   }
 }
 
+/** `autoOpen`: the last one opened, unless said otherwise. */
 function state(
   hosts: HostView[],
-  lastOpened: string | null = null
+  lastOpened: string | null = null,
+  autoOpen: string | null = lastOpened
 ): LauncherState {
-  return { hosts, lastOpened, version: "2.0.0", platform: "ios" }
+  return { hosts, lastOpened, autoOpen, version: "2.0.0", platform: "ios" }
 }
 
 function fakeNative(initial: LauncherState): Native & {
@@ -145,6 +147,7 @@ describe("launcher dictionaries", () => {
       "unauthorized",
       "devices_full",
       "host_too_old",
+      "page_timeout",
       "not_codeg",
       "invalid_url",
       "host_offline",
@@ -205,7 +208,7 @@ describe("Launcher", () => {
   const names = (root: HTMLElement) =>
     [...root.querySelectorAll(".host-name")].map((n) => n.textContent)
 
-  it("opens the computer used last on a cold start, from the list", async () => {
+  it("opens the computer used last on a cold start, without the list", async () => {
     const native = fakeNative(state([host("a"), host("b")], "b"))
     vi.mocked(native.open).mockReturnValue(new Promise(() => {}))
     const { launcher, replaceUrl, root } = setup(native)
@@ -213,14 +216,57 @@ describe("Launcher", () => {
     expect(native.open).toHaveBeenCalledWith("b")
     // Going back from the computer lands on the list.
     expect(replaceUrl).toHaveBeenCalledWith("?from=b")
-    // The list stays, the row being opened shows it, the other is tappable.
-    expect(names(root)).toEqual(["Mac a", "Mac b"])
-    const busy = root.querySelectorAll(".host-busy")
-    expect(busy).toHaveLength(1)
-    expect(busy[0].textContent).toContain("Mac b")
+    // The opening screen, naming it, with the way to the list.
+    expect(names(root)).toEqual([])
+    expect(root.querySelector(".boot")).not.toBeNull()
+    expect(root.textContent).toContain(
+      t("opening.connecting", { name: "Mac b" })
+    )
     // The computer being opened is not asked separately.
     expect(native.status).toHaveBeenCalledTimes(1)
     expect(native.status).toHaveBeenCalledWith("a")
+    button(root, t("opening.list")).click()
+    expect(native.cancel).toHaveBeenCalled()
+    expect(names(root)).toEqual(["Mac a", "Mac b"])
+  })
+
+  it("ends a cold start's opening on the list, the error on its row", async () => {
+    const native = fakeNative(state([host("a"), host("b")], "b"))
+    vi.mocked(native.open).mockRejectedValueOnce(rejection("unreachable"))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    await flush()
+    expect(names(root)).toEqual(["Mac a", "Mac b"])
+    expect(root.querySelector(".host-error")!.textContent).toContain(
+      t("error.unreachable.title", { name: "Mac b" })
+    )
+  })
+
+  it("shows the list, not the last computer, when its page did not load", async () => {
+    // It failed, hung or was left loading: `autoOpen` is not it.
+    const native = fakeNative(state([host("a"), host("b")], "b", null))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    await flush()
+    expect(native.open).not.toHaveBeenCalled()
+    expect(names(root)).toEqual(["Mac a", "Mac b"])
+  })
+
+  it("does not open the only computer again when its page did not load", async () => {
+    const native = fakeNative(state([host("a")], "a", null))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    expect(native.open).not.toHaveBeenCalled()
+    expect(names(root)).toEqual(["Mac a"])
+  })
+
+  it("tells a page that did not load on its row", async () => {
+    const native = fakeNative(state([host("a")], "a", null))
+    const { launcher, root } = setup(native, "?from=a&error=page_timeout")
+    await launcher.start()
+    expect(root.querySelector(".host-error")!.textContent).toContain(
+      t("error.pageTimeout.title", { name: "Mac a" })
+    )
   })
 
   it("opens the only computer even if none was opened before", async () => {
@@ -284,8 +330,9 @@ describe("Launcher", () => {
         reject = r
       })
     )
-    const { launcher, root } = setup(native)
+    const { launcher, root } = setup(native, "?from=a")
     await launcher.start()
+    root.querySelector<HTMLButtonElement>(".host-open")!.click()
     button(root, t("list.cancel")).click()
     expect(native.cancel).toHaveBeenCalled()
     expect(root.querySelector(".host-busy")).toBeNull()
@@ -700,7 +747,7 @@ describe("Launcher and tapped notifications", () => {
     expect(back.release).toHaveBeenCalledTimes(1)
     expect(document.documentElement.classList.contains("scanning")).toBe(false)
     expect(native.open).toHaveBeenCalledWith("a")
-    expect(root.querySelector(".host-busy")).not.toBeNull()
+    expect(root.querySelector(".boot")).not.toBeNull()
   })
 
   it("opens the tapped computer when the page comes back from history", async () => {

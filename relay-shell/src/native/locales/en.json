@@ -44,6 +44,8 @@
   "error.devicesFull.body": "Remove a device in Codeg's web service settings on the computer, then try again.",
   "error.hostTooOld.title": "Codeg on {name} is too old",
   "error.hostTooOld.body": "Update Codeg on the computer to the latest version, then try again.",
+  "error.pageTimeout.title": "{name}'s page didn't load",
+  "error.pageTimeout.body": "The network may be slow, or Codeg on the computer has a problem. Try again.",
   "error.notCodeg.title": "This doesn't look like Codeg",
   "error.notCodeg.body": "Check the address: it should be the computer's Codeg web service.",
   "error.invalidUrl.title": "Check the address",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "Signing in isn't available here",
   "error.srnUnsupported.body": "Sign in to SpaceRing from the Codeg app on your phone.",
   "error.srnHostNotFound.title": "{name} isn't in your SpaceRing account",
-  "error.srnHostNotFound.body": "It may have signed out of SpaceRing. Refresh the list, or sign it in again in Codeg's relay settings on the computer."
+  "error.srnHostNotFound.body": "It may have signed out of SpaceRing. Refresh the list, or sign it in again in Codeg's relay settings on the computer.",
+  "opening.connecting": "Connecting to {name}…",
+  "opening.list": "All computers"
 }

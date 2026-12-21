@@ -44,6 +44,8 @@
   "error.devicesFull.body": "컴퓨터의 Codeg 웹 서비스 설정에서 기기를 하나 제거한 뒤 다시 시도하세요.",
   "error.hostTooOld.title": "{name}의 Codeg가 너무 오래되었습니다",
   "error.hostTooOld.body": "컴퓨터의 Codeg를 최신 버전으로 업데이트한 뒤 다시 시도하세요.",
+  "error.pageTimeout.title": "{name}의 페이지를 불러오지 못했습니다",
+  "error.pageTimeout.body": "네트워크가 느리거나 컴퓨터의 Codeg에 문제가 있습니다. 다시 시도해 주세요.",
   "error.notCodeg.title": "Codeg가 아닌 것 같습니다",
   "error.notCodeg.body": "주소를 확인하세요. 컴퓨터의 Codeg 웹 서비스 주소여야 합니다.",
   "error.invalidUrl.title": "주소를 확인하세요",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "여기서는 로그인할 수 없습니다",
   "error.srnUnsupported.body": "휴대폰의 Codeg 앱에서 SpaceRing에 로그인하세요.",
   "error.srnHostNotFound.title": "{name}이(가) SpaceRing 계정에 없습니다",
-  "error.srnHostNotFound.body": "SpaceRing에서 로그아웃했을 수 있습니다. 목록을 새로 고치거나 컴퓨터의 Codeg 릴레이 설정에서 다시 로그인하세요."
+  "error.srnHostNotFound.body": "SpaceRing에서 로그아웃했을 수 있습니다. 목록을 새로 고치거나 컴퓨터의 Codeg 릴레이 설정에서 다시 로그인하세요.",
+  "opening.connecting": "{name}에 연결하는 중…",
+  "opening.list": "컴퓨터 목록"
 }

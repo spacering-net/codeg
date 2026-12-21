@@ -5,13 +5,21 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg"
 
-export type IconName = "laptop" | "lock" | "alert" | "scan" | "tabs" | "wifiOff"
+export type IconName =
+  | "laptop"
+  | "lock"
+  | "alert"
+  | "scan"
+  | "tabs"
+  | "wifiOff"
+  | "loader"
 
 type Shape = [tag: "path" | "rect" | "circle", attrs: Record<string, string>]
 
 const p = (d: string): Shape => ["path", { d }]
 
 const ICONS: Record<IconName, Shape[]> = {
+  loader: [p("M21 12a9 9 0 1 1-6.219-8.56")],
   laptop: [
     p(
       "M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"

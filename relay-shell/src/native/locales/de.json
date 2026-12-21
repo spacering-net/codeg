@@ -44,6 +44,8 @@
   "error.devicesFull.body": "Entferne in den Webdienst-Einstellungen von Codeg auf dem Computer ein Gerät und versuche es erneut.",
   "error.hostTooOld.title": "Codeg auf {name} ist zu alt",
   "error.hostTooOld.body": "Aktualisiere Codeg auf dem Computer auf die neueste Version und versuche es erneut.",
+  "error.pageTimeout.title": "Die Seite von {name} wurde nicht geladen",
+  "error.pageTimeout.body": "Das Netzwerk ist vielleicht langsam, oder Codeg hat auf dem Computer ein Problem. Versuche es erneut.",
   "error.notCodeg.title": "Das scheint nicht Codeg zu sein",
   "error.notCodeg.body": "Prüfe die Adresse: Es sollte der Codeg-Webdienst des Computers sein.",
   "error.invalidUrl.title": "Prüfe die Adresse",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "Anmelden ist hier nicht möglich",
   "error.srnUnsupported.body": "Melde dich in der Codeg-App auf deinem Telefon bei SpaceRing an.",
   "error.srnHostNotFound.title": "{name} ist nicht in deinem SpaceRing-Konto",
-  "error.srnHostNotFound.body": "Er hat sich vielleicht von SpaceRing abgemeldet. Aktualisiere die Liste oder melde ihn in den Relay-Einstellungen von Codeg auf dem Computer erneut an."
+  "error.srnHostNotFound.body": "Er hat sich vielleicht von SpaceRing abgemeldet. Aktualisiere die Liste oder melde ihn in den Relay-Einstellungen von Codeg auf dem Computer erneut an.",
+  "opening.connecting": "Verbinde mit {name}…",
+  "opening.list": "Alle Computer"
 }

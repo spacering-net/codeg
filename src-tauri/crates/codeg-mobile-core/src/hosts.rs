@@ -251,6 +251,12 @@ struct HostsFile {
     /// The computer opened last, which a cold start opens again.
     #[serde(default)]
     last_opened: Option<String>,
+    /// Its page has not shown it loaded since it was opened (it failed,
+    /// hung, or the app was closed while it loaded): a cold start shows the
+    /// list instead, so a computer that breaks the app is not opened again
+    /// and again.
+    #[serde(default)]
+    last_opened_unconfirmed: bool,
 }
 
 /// What [`HostStore::merge`] did.
@@ -351,6 +357,36 @@ impl HostStore {
         self.data.last_opened.as_deref().and_then(|id| self.get(id))
     }
 
+    /// The computer a cold start opens on its own: the last one opened, if
+    /// its page loaded then ([`Self::confirm_opened`]).
+    pub fn auto_open(&self) -> Option<&HostRecord> {
+        if self.data.last_opened_unconfirmed {
+            return None;
+        }
+        self.last_opened()
+    }
+
+    /// The computer opened last while its page has not loaded yet.
+    pub fn awaiting_confirmation(&self) -> Option<&str> {
+        self.data
+            .last_opened
+            .as_deref()
+            .filter(|_| self.data.last_opened_unconfirmed)
+    }
+
+    /// `id`'s page loaded after it was opened. `Ok(false)` when there was
+    /// nothing to note (it is not the one opened last, or noted already).
+    /// Noted here even when it cannot be saved: only a later cold start
+    /// would think otherwise.
+    pub fn confirm_opened(&mut self, id: &str) -> Result<bool, HostStoreError> {
+        if self.awaiting_confirmation() != Some(id) {
+            return Ok(false);
+        }
+        self.data.last_opened_unconfirmed = false;
+        self.save()?;
+        Ok(true)
+    }
+
     /// The computer whose relay identity is `relay_host_id`.
     pub fn find_by_relay(&self, relay_host_id: &str) -> Option<&HostRecord> {
         self.data
@@ -422,6 +458,7 @@ impl HostStore {
         self.retire(record.port);
         if self.data.last_opened.as_deref() == Some(id) {
             self.data.last_opened = None;
+            self.data.last_opened_unconfirmed = false;
         }
         self.save()?;
         Ok(record)
@@ -663,6 +700,7 @@ impl HostStore {
             record.host_version = host_version;
         }
         self.data.last_opened = Some(id.to_string());
+        self.data.last_opened_unconfirmed = true;
         self.save()
     }
 
@@ -1188,6 +1226,29 @@ mod tests {
         assert_eq!(hosts.get(&a.id).unwrap().port, moved);
         let b = hosts.add("B", None, None, None).unwrap();
         assert_ne!(b.port, a.port);
+    }
+
+    #[test]
+    fn a_cold_start_opens_the_last_computer_only_once_its_page_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = store(&dir);
+        let a = hosts.add("A", None, None, None).unwrap();
+        let b = hosts.add("B", None, None, None).unwrap();
+        hosts.mark_opened(&a.id, None).unwrap();
+        // Opened, its page not loaded yet (or never: it hung, the app was
+        // closed meanwhile).
+        assert!(store(&dir).auto_open().is_none());
+        assert_eq!(hosts.awaiting_confirmation(), Some(a.id.as_str()));
+        // Another computer's page says nothing of this one.
+        assert!(!hosts.confirm_opened(&b.id).unwrap());
+        assert!(hosts.confirm_opened(&a.id).unwrap());
+        assert!(!hosts.confirm_opened(&a.id).unwrap());
+        assert_eq!(hosts.awaiting_confirmation(), None);
+        assert_eq!(store(&dir).auto_open().unwrap().id, a.id);
+        // Opening another starts over.
+        hosts.mark_opened(&b.id, None).unwrap();
+        assert!(store(&dir).auto_open().is_none());
+        assert_eq!(store(&dir).last_opened().unwrap().id, b.id);
     }
 
     #[test]

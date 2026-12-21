@@ -42,6 +42,8 @@ struct Hooks {
     features: Vec<&'static str>,
     share_dir: tempfile::TempDir,
     switcher: AtomicUsize,
+    /// `page_ready` calls (all for `HOST_ID`).
+    ready: AtomicUsize,
     opened: Mutex<Vec<String>>,
     handed: Mutex<Vec<Handed>>,
     haptics: Mutex<Vec<Haptic>>,
@@ -58,6 +60,7 @@ impl Hooks {
             features: features.to_vec(),
             share_dir: tempfile::tempdir().unwrap(),
             switcher: AtomicUsize::new(0),
+            ready: AtomicUsize::new(0),
             opened: Mutex::default(),
             handed: Mutex::default(),
             haptics: Mutex::default(),
@@ -72,6 +75,11 @@ impl NativeHooks for Hooks {
     fn open_switcher(&self, host_id: &str) {
         assert_eq!(host_id, HOST_ID);
         self.switcher.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn page_ready(&self, host_id: &str) {
+        assert_eq!(host_id, HOST_ID);
+        self.ready.fetch_add(1, Ordering::SeqCst);
     }
 
     fn features(&self) -> Vec<&'static str> {
@@ -329,6 +337,8 @@ impl Setup {
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
         let body = res.text().await.unwrap();
         assert!(body.contains("location.replace(\"/mobile\")"), "{body}");
+        // It shows the page's loading state until the page paints.
+        assert!(body.contains("<svg") && body.contains("<span>codeg</span>"), "{body}");
         cookie.split(';').next().unwrap().to_string()
     }
 
@@ -577,6 +587,7 @@ async fn a_websocket_from_another_origin_is_refused() {
 async fn answers_the_apps_own_paths() {
     let s = setup().await;
     let session = s.enter().await;
+    assert_eq!(s.hooks.ready.load(Ordering::SeqCst), 0);
     let info: serde_json::Value = s
         .same_origin(s.client.get(s.url("/__codeg_native/v1/info")), &session)
         .send()
@@ -588,6 +599,8 @@ async fn answers_the_apps_own_paths() {
     assert_eq!(info["contract"], crate::NATIVE_CONTRACT);
     assert_eq!(info["host"]["id"], HOST_ID);
     assert_eq!(info["app"]["platform"], "ios");
+    // Asking is the page saying it has loaded.
+    assert_eq!(s.hooks.ready.load(Ordering::SeqCst), 1);
     let res = s
         .same_origin(
             s.client.post(s.url("/__codeg_native/v1/switcher")),

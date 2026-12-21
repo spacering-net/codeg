@@ -58,6 +58,13 @@ impl NativeHooks for Hooks {
         }
     }
 
+    fn page_ready(&self, host_id: &str) {
+        let state = self.app.state::<crate::state::MobileState>();
+        if let Err(err) = state.with_hosts(|hosts| hosts.confirm_opened(host_id)) {
+            log::warn!("could not note that {host_id}'s page loaded: {err}");
+        }
+    }
+
     fn features(&self) -> Vec<&'static str> {
         features()
     }

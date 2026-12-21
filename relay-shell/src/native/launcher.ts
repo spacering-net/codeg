@@ -69,6 +69,7 @@ interface AddValues {
 
 type Screen =
   | { kind: "busy"; text: string; cancel: boolean }
+  | { kind: "opening"; host: HostView }
   | { kind: "list"; menu: string | null }
   | { kind: "add"; values: AddValues; error: CommandError | null }
   | { kind: "plaintext"; values: AddValues }
@@ -128,6 +129,11 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
   devices_full: {
     title: "error.devicesFull.title",
     body: "error.devicesFull.body",
+    icon: "alert",
+  },
+  page_timeout: {
+    title: "error.pageTimeout.title",
+    body: "error.pageTimeout.body",
     icon: "alert",
   },
   host_too_old: {
@@ -400,7 +406,8 @@ export class Launcher {
     await this.loadPending()
     const state = this.state
     if (from && error) this.row(from).error = { code: error, detail: "" }
-    this.showList()
+    // Nothing is drawn until it is clear what the start opens (the page's
+    // own loading state stays meanwhile): the list shows only if it stays.
     void this.importPending()
     // A pairing link the app was opened with is added instead of opening a
     // computer; one that came while starting (`nudged`) too.
@@ -421,15 +428,21 @@ export class Launcher {
       return
     }
     if (!from && state) {
-      const last = state.hosts.find((host) => host.id === state.lastOpened)
-      const only = state.hosts.length === 1 ? state.hosts[0] : undefined
+      // The last computer, if its page loaded then; else the only one, if
+      // none was ever opened.
+      const last = state.hosts.find((host) => host.id === state.autoOpen)
+      const only =
+        state.hosts.length === 1 && state.lastOpened === null
+          ? state.hosts[0]
+          : undefined
       const target = last ?? only
       if (target) {
-        void this.open(target)
+        void this.open(target, true)
         this.checkStatuses(target.id)
         return
       }
     }
+    this.showList()
     this.checkStatuses(null)
   }
 
@@ -481,8 +494,7 @@ export class Launcher {
     const host = this.state?.hosts.find((h) => h.id === id)
     if (!host) return null
     this.cancelScan()
-    this.showList()
-    void this.open(host)
+    void this.open(host, true)
     return host.id
   }
 
@@ -640,7 +652,12 @@ export class Launcher {
 
   // ---- Opening -----------------------------------------------------------
 
-  async open(host: HostView): Promise<void> {
+  /**
+   * Opens `host`: on its row in the list, or, opened on its own (`alone`: a
+   * cold start, a tapped notification), on the opening screen instead of
+   * the list. Either way a failure ends on the list, the error on its row.
+   */
+  async open(host: HostView, alone = false): Promise<void> {
     // Going back from the computer's page lands on the list, not on
     // another automatic open.
     this.env.replaceUrl(`?from=${encodeURIComponent(host.id)}`)
@@ -649,7 +666,8 @@ export class Launcher {
     const row = this.row(host.id)
     row.opening = true
     row.error = null
-    this.redrawList()
+    if (alone) this.show({ kind: "opening", host })
+    else this.redrawList()
     try {
       // On success the app takes the WebView to the computer's page.
       await this.native.open(host.id)
@@ -659,7 +677,7 @@ export class Launcher {
       const error = asCommandError(err)
       row.error = error
       row.status = "offline"
-      this.redrawList()
+      this.backToList()
     }
   }
 
@@ -667,7 +685,13 @@ export class Launcher {
     this.flow += 1
     this.row(host.id).opening = false
     void this.native.cancel()
-    this.redrawList()
+    this.backToList()
+  }
+
+  /** The list again: from the opening screen, or redrawn if it is shown. */
+  private backToList(): void {
+    if (this.screenNow.kind === "opening") this.showList()
+    else this.redrawList()
   }
 
   // ---- Adding ------------------------------------------------------------
@@ -1007,6 +1031,8 @@ export class Launcher {
     switch (screen.kind) {
       case "busy":
         return this.renderBusy(screen.text, screen.cancel)
+      case "opening":
+        return this.renderOpening(screen.host)
       case "list":
         return this.renderList(screen.menu)
       case "add":
@@ -1120,6 +1146,35 @@ export class Launcher {
               )
             )
           : null
+      )
+    )
+  }
+
+  /**
+   * A computer opened on its own: the loading state its page starts with
+   * (the launcher's `index.html` and the app's `AppBootLoading` look the
+   * same), so they read as one wait. After a moment, which computer it is
+   * and the way to the list (CSS shows them).
+   */
+  private renderOpening(host: HostView): HTMLElement {
+    const t = this.t
+    return h(
+      "main",
+      { class: "boot" },
+      h(
+        "div",
+        { class: "boot-mark" },
+        icon("loader", "boot-spinner"),
+        h("span", { text: "codeg" })
+      ),
+      h(
+        "div",
+        { class: "boot-more" },
+        h("p", {
+          class: "boot-text",
+          text: t("opening.connecting", { name: host.name }),
+        }),
+        this.button(t("opening.list"), "secondary", () => this.cancelOpen(host))
       )
     )
   }
@@ -1291,10 +1346,11 @@ export class Launcher {
         { class: "host-sub" },
         h("span", { class: "host-address", text: pending.address })
       )
-      if (pending.plaintext) {
+      const adding = this.adding.has(pending.id)
+      // While it waits for "Use anyway", the status says it already.
+      if (pending.plaintext && !(pending.needsConsent && !pending.failed)) {
         sub.append(h("span", { class: "badge", text: t("list.plaintext") }))
       }
-      const adding = this.adding.has(pending.id)
       // A refused permission: the user can fix that in Settings.
       const refused =
         pending.lastError && needsSettings(pending.lastError)
@@ -1329,6 +1385,8 @@ export class Launcher {
       )
       forget.disabled = adding
       actions.push(forget)
+      // The actions go under the text: beside it they leave the name and
+      // address a third of a phone's width.
       return h(
         "li",
         { class: "host" },
@@ -1352,9 +1410,9 @@ export class Launcher {
                 text: status,
               })
             )
-          ),
-          h("span", { class: "pending-actions" }, ...actions)
-        )
+          )
+        ),
+        h("div", { class: "pending-actions" }, ...actions)
       )
     })
     return h(

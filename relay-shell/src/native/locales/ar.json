@@ -44,6 +44,8 @@
   "error.devicesFull.body": "أزل جهازًا من إعدادات خدمة الويب في Codeg على الكمبيوتر، ثم أعد المحاولة.",
   "error.hostTooOld.title": "إصدار Codeg على {name} قديم جدًا",
   "error.hostTooOld.body": "حدّث Codeg على الكمبيوتر إلى أحدث إصدار، ثم أعد المحاولة.",
+  "error.pageTimeout.title": "لم يتم تحميل صفحة {name}",
+  "error.pageTimeout.body": "قد تكون الشبكة بطيئة، أو أن Codeg على الكمبيوتر يواجه مشكلة. أعد المحاولة.",
   "error.notCodeg.title": "لا يبدو أن هذا Codeg",
   "error.notCodeg.body": "تحقق من العنوان: يجب أن يكون عنوان خدمة الويب في Codeg على الكمبيوتر.",
   "error.invalidUrl.title": "تحقق من العنوان",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "تسجيل الدخول غير متاح هنا",
   "error.srnUnsupported.body": "سجّل الدخول إلى SpaceRing من تطبيق Codeg على هاتفك.",
   "error.srnHostNotFound.title": "{name} ليس في حساب SpaceRing الخاص بك",
-  "error.srnHostNotFound.body": "ربما سجّل الخروج من SpaceRing. حدّث القائمة، أو سجّل دخوله مرة أخرى من إعدادات المُرحِّل في Codeg على الحاسوب."
+  "error.srnHostNotFound.body": "ربما سجّل الخروج من SpaceRing. حدّث القائمة، أو سجّل دخوله مرة أخرى من إعدادات المُرحِّل في Codeg على الحاسوب.",
+  "opening.connecting": "جارٍ الاتصال بـ {name}…",
+  "opening.list": "كل أجهزة الكمبيوتر"
 }

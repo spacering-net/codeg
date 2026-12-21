@@ -44,6 +44,8 @@
   "error.devicesFull.body": "Retirez un appareil dans les réglages du service web de Codeg sur l'ordinateur, puis réessayez.",
   "error.hostTooOld.title": "Codeg sur {name} est trop ancien",
   "error.hostTooOld.body": "Mettez Codeg à jour vers la dernière version sur l'ordinateur, puis réessayez.",
+  "error.pageTimeout.title": "La page de {name} ne s’est pas chargée",
+  "error.pageTimeout.body": "Le réseau est peut-être lent, ou Codeg rencontre un problème sur l’ordinateur. Réessayez.",
   "error.notCodeg.title": "Ce n'est apparemment pas Codeg",
   "error.notCodeg.body": "Vérifiez l'adresse : ce doit être le service web Codeg de l'ordinateur.",
   "error.invalidUrl.title": "Vérifiez l'adresse",
@@ -163,5 +165,7 @@
   "error.srnUnsupported.title": "Connexion impossible ici",
   "error.srnUnsupported.body": "Connectez-vous à SpaceRing depuis l'app Codeg sur votre téléphone.",
   "error.srnHostNotFound.title": "{name} n'est pas dans votre compte SpaceRing",
-  "error.srnHostNotFound.body": "Il s'est peut-être déconnecté de SpaceRing. Actualisez la liste, ou reconnectez-le dans les réglages de relais de Codeg sur l'ordinateur."
+  "error.srnHostNotFound.body": "Il s'est peut-être déconnecté de SpaceRing. Actualisez la liste, ou reconnectez-le dans les réglages de relais de Codeg sur l'ordinateur.",
+  "opening.connecting": "Connexion à {name}…",
+  "opening.list": "Tous les ordinateurs"
 }

@@ -35,6 +35,11 @@ export interface LauncherState {
   /** Most recently used first. */
   hosts: HostView[]
   lastOpened: string | null
+  /**
+   * The computer a cold start opens: the last one, if its page loaded
+   * then (one that failed, hung or was left loading is not opened again).
+   */
+  autoOpen: string | null
   version: string
   platform: string
 }
