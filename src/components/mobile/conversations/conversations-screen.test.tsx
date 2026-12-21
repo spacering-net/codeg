@@ -117,6 +117,7 @@ beforeEach(() => {
     allFolders: [FOLDER] as never,
     foldersHydrated: true,
     conversations: [],
+    conversationsHydrated: true,
   })
   window.localStorage.clear()
   h.markConversationRead.mockReset()
@@ -205,6 +206,15 @@ describe("ConversationsScreen", () => {
   it("says so when there is nothing at all", () => {
     renderConversations()
     publish([])
+    expect(screen.getByText(I.empty)).toBeTruthy()
+  })
+
+  it("waits for the conversations before saying there are none", () => {
+    act(() => useAppWorkspaceStore.setState({ conversationsHydrated: false }))
+    renderConversations()
+    publish([])
+    expect(screen.queryByText(I.empty)).toBeNull()
+    act(() => useAppWorkspaceStore.setState({ conversationsHydrated: true }))
     expect(screen.getByText(I.empty)).toBeTruthy()
   })
 

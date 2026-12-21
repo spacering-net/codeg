@@ -60,6 +60,9 @@ export interface AppWorkspaceStoreState {
 
   conversations: DbConversationSummary[]
   conversationsLoading: boolean
+  /** The first fetch of `conversations` has finished (either way): before
+   * it, an empty list means "not known yet", not "none". */
+  conversationsHydrated: boolean
   conversationsError: string | null
 
   /**
@@ -338,6 +341,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
 
     conversations: [],
     conversationsLoading: true,
+    conversationsHydrated: false,
     conversationsError: null,
 
     branches: new Map(),
@@ -418,7 +422,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       } catch (err) {
         set({ conversationsError: toErrorMessage(err) })
       } finally {
-        set({ conversationsLoading: false })
+        set({ conversationsLoading: false, conversationsHydrated: true })
       }
     },
 

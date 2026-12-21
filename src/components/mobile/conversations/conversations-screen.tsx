@@ -116,6 +116,9 @@ export function ConversationsScreen() {
   const summary = useInboxStore((s) => s.summary)
   const failed = useInboxStore((s) => s.failed)
   const conversations = useAppWorkspaceStore((s) => s.conversations)
+  const conversationsHydrated = useAppWorkspaceStore(
+    (s) => s.conversationsHydrated
+  )
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const folders = useAppWorkspaceStore((s) => s.folders)
   const foldersHydrated = useAppWorkspaceStore((s) => s.foldersHydrated)
@@ -285,7 +288,9 @@ export function ConversationsScreen() {
         </Button>
       </div>
     )
-  } else if (summary === null) {
+  } else if (summary === null || (!anything && !conversationsHydrated)) {
+    // Nothing to show until both have come: "no conversations" before the
+    // list has is only a flash of something untrue.
     body = (
       <div className="flex justify-center py-16 text-muted-foreground">
         <Loader2 className="size-5 animate-spin" aria-hidden />
