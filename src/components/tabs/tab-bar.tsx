@@ -398,12 +398,11 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           collapsing to 0 and clipping the buttons. */}
       <div
         // `relative` anchors the `tab-strip-tail` `::before` vertical separator
-        // shown between the last NON-active tab and the new-conversation button. Inter-tab separators sit on each tab's
-        // LEFT edge (`.browser-tab-item::before`), so the last tab's RIGHT edge —
-        // where this flush-pinned button begins — otherwise has none. Only the
-        // conversation strip carries `tab-strip-tail`: the file strip pins an
-        // add-tab button in the same place but stays divider-free, so its "+"
-        // reads as belonging to the empty run of strip rather than to the tabs.
+        // shown between the last NON-active tab and the new-conversation
+        // button. Inter-tab separators sit on each tab's LEFT edge
+        // (`.browser-tab-item::before`), so the last tab's RIGHT edge — where
+        // this flush-pinned button begins — otherwise has none. The file strip's
+        // trailing wrapper carries it too, before its "+".
         className="tab-strip-tail relative flex h-full flex-1 items-stretch"
       >
         <button

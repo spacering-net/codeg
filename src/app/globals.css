@@ -4102,8 +4102,9 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   opacity: 0;
 }
 
-/* Trailing separator between the last tab and the new-conversation button (the
-   conversation strip only — see tab-bar.tsx `tab-strip-tail`). Inter-tab
+/* Trailing separator between the last tab and the button after it (the
+   conversation strip's new-conversation button, the file strip's "+" — see
+   `tab-strip-tail` in tab-bar.tsx and file-workspace-tab-bar.tsx). Inter-tab
    separators sit on each tab's LEFT edge, so the last tab's RIGHT edge, where
    the flush-pinned button wrapper begins, has none. Same hairline geometry as
    `.browser-tab-item::before` (the wrapper shares the tabs' flex box, so the
@@ -4111,7 +4112,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    same tone (`--border` off-image, `--ws-chrome-border` on — see below), so it
    reads as just another inter-tab separator. Suppressed when the last tab is
    active or hovered, mirroring how a tab drops the separators flanking the
-   active/hovered tab. */
+   active/hovered tab, and with no tab before it at all. */
 .tab-strip-tail::before {
   content: "";
   position: absolute;
@@ -4126,7 +4127,8 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   pointer-events: none;
 }
 .browser-tab-item[data-active="true"] + .tab-strip-tail::before,
-.browser-tab-item:hover + .tab-strip-tail::before {
+.browser-tab-item:hover + .tab-strip-tail::before,
+.tab-strip-tail:first-child::before {
   opacity: 0;
 }
 

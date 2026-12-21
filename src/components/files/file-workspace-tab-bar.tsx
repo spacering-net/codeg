@@ -154,8 +154,9 @@ export function FileWorkspaceTabBar() {
           tabs. Wrapped in one `flex-1` box. NO `min-w-0`: the wrapper's
           min-content (the spacer's `min-w-10` + the shrink-0 button) is its floor,
           so under many-tab overflow the tabs shrink to reserve them instead of the
-          wrapper collapsing to 0. */}
-      <div className="relative flex h-full flex-1 items-stretch">
+          wrapper collapsing to 0. `tab-strip-tail` draws the separator between
+          the last tab and the "+", as on the conversation strip (globals.css). */}
+      <div className="tab-strip-tail relative flex h-full flex-1 items-stretch">
         {/* "+" sits flush against the last tab (before the drag spacer), the
             way the conversation strip's new-tab button follows its tabs. */}
         <FileTabAddMenu />
