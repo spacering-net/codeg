@@ -2790,7 +2790,7 @@ export function MessageListView({
       >
         {/* A query container: the rows' `chat-row-w` sizes the column
             against this, the transcript's full width, and a narrow one
-            tightens the rows and the scrollbar (`chat-thread`). */}
+            tightens the rows (`chat-thread`). */}
         <MessageThread
           className="@container/chat-thread flex-1 min-h-0"
           resize={

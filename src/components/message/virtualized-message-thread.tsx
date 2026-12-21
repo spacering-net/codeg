@@ -46,9 +46,9 @@ const VIEWPORT_END_SLACK_PX = 2
  * reserved on both sides, so `chat-content-w` here took the gutter off it a
  * second time, and a narrow transcript left the text a wide blank strip on
  * each side, inset further than the composer below it. A narrow transcript
- * (a small window, a phone) also trims the row's own padding, and the
- * scrollbar slims down there (`.chat-scroll-port` in globals.css), so the text
- * sits just inside the composer's edge instead of behind a wide margin.
+ * (a small window, a phone) also trims the row's own padding, so the text
+ * sits just inside the composer's edge instead of behind a wide margin; the
+ * scrollbar keeps the same look at every width.
  */
 const THREAD_ROW = "mx-auto chat-row-w px-4 @max-[40rem]/chat-thread:px-1"
 

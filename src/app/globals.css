@@ -2053,32 +2053,6 @@
   scrollbar-color: var(--border) transparent;
 }
 
-/* A narrow transcript (a small window, a phone): the scrollport keeps room for
-   its scrollbar on BOTH sides (`scrollbar-gutter: stable both-edges`, so the
-   column stays centred over the composer), and a platform bar's ~15px each
-   side is a wide blank strip there. A 6px bar drawn through the scrollbar
-   pseudo-elements instead, which Chromium only honours while the standard
-   properties are unset — hence `auto` for both. Engines without the
-   pseudo-elements keep `.scrollbar-thin`. */
-@supports selector(::-webkit-scrollbar) {
-  @container chat-thread (width < 40rem) {
-    .chat-scroll-port {
-      scrollbar-width: auto;
-      scrollbar-color: auto;
-    }
-    .chat-scroll-port::-webkit-scrollbar {
-      width: 6px;
-    }
-    .chat-scroll-port::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    .chat-scroll-port::-webkit-scrollbar-thumb {
-      border-radius: 999px;
-      background-color: var(--border);
-    }
-  }
-}
-
 /* A text field that scrolls inside its own box (a commit message): the
    OverlayScrollbars look — a 6px rounded thumb on a clear track, 8px under the
    pointer — instead of the platform's boxy bar, which squares off a rounded
