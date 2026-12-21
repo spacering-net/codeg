@@ -61,7 +61,7 @@ export function MobileTabRail({
                 )}
               >
                 <span className="relative">
-                  <Icon className={MOBILE_TAB_ICON_SIZE[tab]} />
+                  <Icon className={MOBILE_TAB_ICON_SIZE} />
                   <MobileTabBadge value={badges?.[tab]} />
                 </span>
                 <span className="max-w-full truncate px-0.5">

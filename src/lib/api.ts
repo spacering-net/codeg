@@ -19,6 +19,7 @@ import { shellUpload, type ShellUploadRequest } from "./relay/shell-upload"
 import { openAppPath, opensAppPagesInPlace } from "./relay/open-app-path"
 import { randomUUID } from "./utils"
 import { getCurrentEffectiveAppLocale } from "./i18n"
+import { openInMobileSettings } from "./mobile-settings-opener"
 import {
   DEFAULT_FORGE_COMMENT_PAGE_SIZE,
   DEFAULT_FORGE_FILES_PAGE_SIZE,
@@ -4718,6 +4719,9 @@ export async function openSettingsWindow(
       remoteConnectionId: getActiveRemoteConnectionId(),
     })
   }
+  // The phone UI has no Settings window: its Settings tab opens the page.
+  const agentType = options?.agentType ?? null
+  if (openInMobileSettings({ section: section ?? null, agentType })) return
   // Web mode: open in new window
   return openAppWindow(`settings-${section ?? "general"}`, () =>
     getTransport().call<{ path: string }>("open_settings_window", {

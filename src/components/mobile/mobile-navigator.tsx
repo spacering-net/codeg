@@ -106,11 +106,17 @@ export interface MobileNavigator {
 }
 
 /** What a tab shows beside its list again when it is switched back to: a
- *  conversation, an assistant, a page. Not a draft or the task settings,
- *  whose addresses may no longer hold (a draft since sent, say) — the
- *  browser's history still has them. */
+ *  conversation, an assistant, a page, a Settings page (with its drill-down
+ *  — the page checks it, and falls back to its list). Not a draft or the
+ *  task settings, whose addresses may no longer hold (a draft since sent,
+ *  say) — the browser's history still has them. */
 function restorable(view: MobileView): boolean {
-  return view.v === "conv" || view.v === "bot" || view.v === "page"
+  return (
+    view.v === "conv" ||
+    view.v === "bot" ||
+    view.v === "page" ||
+    view.v === "settings"
+  )
 }
 
 /** The navigator's moves, without the place. */

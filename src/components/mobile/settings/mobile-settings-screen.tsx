@@ -21,8 +21,6 @@ import {
   Puzzle,
   QrCode,
   Rocket,
-  Settings,
-  Smartphone,
   Zap,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -43,17 +41,20 @@ import {
 import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
 import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
 import { StatusBarRemoteAccess } from "@/components/layout/status-bar-remote-access"
-import { SrnAccountCard } from "@/components/layout/status-bar-srn"
 import { StatusBarStats } from "@/components/layout/status-bar-stats"
 import { StatusBarTasks } from "@/components/layout/status-bar-tasks"
 import { StatusBarUpdate } from "@/components/layout/status-bar-update"
+import {
+  phoneSettingsGroup,
+  type PhoneSettingsEntry,
+  type PhoneSettingsGroup,
+  type PhoneSettingsSectionId,
+} from "@/components/settings/settings-catalog"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useHarnessView } from "@/contexts/harness-view-context"
 import { useAutomationsView } from "@/contexts/automations-view-context"
-import { DESKTOP_UI_PATH, goToUi, writeUiModePref } from "@/lib/mobile-ui"
 import { openNativeSwitcher, useNativeShellInfo } from "@/lib/native-shell"
-import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import { isNativeShell } from "@/lib/transport/detect"
 import { cn } from "@/lib/utils"
 
@@ -64,10 +65,7 @@ import {
   useMobileNavActions,
 } from "../mobile-navigator"
 import { MobileTabHeader } from "../mobile-tab-header"
-
-/** Where the phone's settings open: the settings pages, told to lead back
- *  here (plan §2.4, seam S8). A full load, as every move between the UIs. */
-export const MOBILE_SETTINGS_HREF = "/settings/appearance?from=mobile"
+import { MobileSrnAccountCard } from "./mobile-srn-account-card"
 
 const noSubscribe = () => () => {}
 
@@ -175,6 +173,47 @@ function useShownPage(): { route: MobilePageRoute; ext: string | null } | null {
   return route === null ? null : { route, ext }
 }
 
+/** The Settings page open beside the list (a wide screen), to mark its
+ *  row — a primitive, as `useShownPage`'s. */
+function useShownSettings(): PhoneSettingsSectionId | null {
+  const compact = useMobileLayout() === "compact"
+  return useMobileLocationSelect(({ view }) =>
+    !compact && view?.v === "settings" ? view.section : null
+  )
+}
+
+/** A group of Settings pages, from the one list of them
+ *  (`settings-catalog`), titled by its id under `Mobile.me`: each row
+ *  pushes its page. */
+function SettingsGroup({
+  group,
+  entries,
+  shown,
+  onOpen,
+}: {
+  group: PhoneSettingsGroup
+  entries: readonly PhoneSettingsEntry[]
+  shown: PhoneSettingsSectionId | null
+  onOpen: (section: PhoneSettingsSectionId) => void
+}) {
+  const tMe = useTranslations("Mobile.me")
+  const tSettings = useTranslations("SettingsShell")
+  if (entries.length === 0) return null
+  return (
+    <Section title={tMe(group)}>
+      {entries.map((entry) => (
+        <Row
+          key={entry.id}
+          icon={entry.icon}
+          label={tSettings(`nav.${entry.labelKey}` as const)}
+          onClick={() => onOpen(entry.id)}
+          selected={shown === entry.id}
+        />
+      ))}
+    </Section>
+  )
+}
+
 function Tag({ children }: { children: ReactNode }) {
   return (
     <span className="shrink-0 rounded-4xl bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
@@ -232,12 +271,12 @@ function ExtensionSection({
 }
 
 /**
- * The navigation tab (plan §6.6; id `settings`, "me" before), under the
- * SpaceRing ring: the SpaceRing account, this machine (and the
- * others it will reach), the workbench's pages, the extensions' pages, how
- * the services are, the project actions, the settings and the way back to
- * the desktop layout. Everything here opens
- * what the desktop has — its pages pushed as screens, its status items and
+ * The Settings tab (id `settings`; "me", then the navigation, before): this
+ * computer's SRN account, the computer (and the others the app reaches),
+ * the agents and models, the workbench's pages, the extensions' pages, how
+ * the services are, the project actions, the preferences and the system.
+ * Everything here opens what the desktop has — its pages and every Settings
+ * page but the keyboard shortcuts pushed as screens, its status items and
  * their popovers, its dialogs.
  */
 export function MobileSettingsScreen() {
@@ -247,7 +286,6 @@ export function MobileSettingsScreen() {
   const tFolder = useTranslations("Folder.folderNameDropdown")
   const tTokens = useTranslations("TokenUsage")
   const tLimits = useTranslations("UsageLimits")
-  const tSettings = useTranslations("SettingsShell")
   const { push } = useMobileNavActions()
   const quick = useQuickActions()
   const { updatesCount: harnessUpdates } = useHarnessView()
@@ -263,9 +301,6 @@ export function MobileSettingsScreen() {
     setFolderDialogOpen(false)
     setCloneOpen(false)
   }, [hidden, setFolderDialogOpen, setCloneOpen])
-  // Through a relay the account is out of reach (the Host refuses its
-  // commands to relayed callers), as the status bar's capsule knows too.
-  const [relayed] = useState(isReachedThroughRelay)
   const address = useSyncExternalStore(
     noSubscribe,
     () => window.location.host,
@@ -284,17 +319,35 @@ export function MobileSettingsScreen() {
     onClick: page(route),
     selected: shownPage?.route === route,
   })
+  // The groups of Settings pages, read once: which pages this window lists
+  // does not change while it is open.
+  const [settingsGroups] = useState(() => ({
+    agentsModels: phoneSettingsGroup("agentsModels"),
+    preferences: phoneSettingsGroup("preferences"),
+    system: phoneSettingsGroup("system"),
+  }))
+  const shownSettings = useShownSettings()
+  const openSettings = (section: PhoneSettingsSectionId) =>
+    push({ v: "settings", section, sub: null })
+  const settingsGroup = (group: PhoneSettingsGroup) => (
+    <SettingsGroup
+      group={group}
+      entries={settingsGroups[group]}
+      shown={shownSettings}
+      onOpen={openSettings}
+    />
+  )
 
   return (
     <>
       <MobileTabHeader title={t("tabs.settings")} />
       <ScrollArea className="min-h-0 flex-1">
         <div className="pb-[var(--mobile-tabbar-inset,1.5rem)]">
-          {relayed ? null : (
-            <div className="min-h-[4.375rem] px-4 pt-4">
-              {hidden ? null : <SrnAccountCard />}
-            </div>
-          )}
+          {/* This computer's account — read-only where it cannot be
+              managed from here (a relay, the app) — in every mode. */}
+          <div className="min-h-[4.375rem] px-4 pt-4">
+            {hidden ? null : <MobileSrnAccountCard />}
+          </div>
 
           <Section title={tMe("machine")}>
             <Row
@@ -320,6 +373,8 @@ export function MobileSettingsScreen() {
               />
             )}
           </Section>
+
+          {settingsGroup("agentsModels")}
 
           <Section title={tMe("workbench")}>
             <Row
@@ -420,26 +475,9 @@ export function MobileSettingsScreen() {
             />
           </Section>
 
-          <Section title={tMe("system")}>
-            <Row
-              icon={Settings}
-              label={tSettings("title")}
-              onClick={() => goToUi(MOBILE_SETTINGS_HREF)}
-            />
-            {/* The app shows the phone UI only: the desktop UI there would
-                leave no way back to the computers. */}
-            {native ? null : (
-              <Row
-                icon={Smartphone}
-                label={tMe("switchToDesktop")}
-                hint={tMe("switchToDesktopHint")}
-                onClick={() => {
-                  writeUiModePref("desktop")
-                  goToUi(DESKTOP_UI_PATH)
-                }}
-              />
-            )}
-          </Section>
+          {settingsGroup("preferences")}
+
+          {settingsGroup("system")}
         </div>
       </ScrollArea>
       <QuickActionsDialogs actions={quick} />

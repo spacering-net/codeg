@@ -1,3 +1,7 @@
+import {
+  phoneSettingsSectionOf,
+  type PhoneSettingsSectionId,
+} from "@/components/settings/settings-catalog"
 import type { WorkbenchRouteId } from "@/contexts/workbench-route-context"
 import { MOBILE_UI_PATH } from "@/lib/mobile-ui"
 
@@ -50,6 +54,11 @@ export type MobileView =
   | { v: "bot"; id: number | null }
   | { v: "page"; route: MobilePageRoute; ext: string | null }
   | { v: "task-settings"; folderId: number | "global" }
+  /** A Settings page (`settings-catalog`), on the Settings tab. `sub` is the
+   *  page's own drill-down — an agent's details, a quick message's editor —
+   *  passed through as it is; the page checks it. A drill-down is another
+   *  history entry over the same screen, never a second screen. */
+  | { v: "settings"; section: PhoneSettingsSectionId; sub: string | null }
 
 export interface MobileLocation {
   tab: MobileTab
@@ -100,6 +109,12 @@ function viewOf(params: URLSearchParams): MobileView | null {
       const folderId = idOf(raw)
       return folderId == null ? null : { v: "task-settings", folderId }
     }
+    case "settings": {
+      // A page the phone leaves out or this window hides: the tab root.
+      const section = phoneSettingsSectionOf(params.get("s"))
+      if (section == null) return null
+      return { v: "settings", section, sub: params.get("sub") || null }
+    }
     default:
       return null
   }
@@ -132,7 +147,18 @@ const ASSISTANT_ENTRY_PARAM = "pa"
 const HARNESS_ENTRY_PARAM = "harness"
 
 /** The parameters `mobileHref` writes for any location. */
-const PLACE_PARAMS = ["tab", "v", "id", "chat", "folderId", "t", "route", "ext"]
+const PLACE_PARAMS = [
+  "tab",
+  "v",
+  "id",
+  "chat",
+  "folderId",
+  "t",
+  "route",
+  "ext",
+  "s",
+  "sub",
+]
 
 /**
  * The address the phone UI was opened on, with its place written out — the
@@ -182,6 +208,10 @@ export function mobileHref(location: MobileLocation): string {
         break
       case "task-settings":
         params.set("folderId", String(view.folderId))
+        break
+      case "settings":
+        params.set("s", view.section)
+        if (view.sub) params.set("sub", view.sub)
         break
     }
   }

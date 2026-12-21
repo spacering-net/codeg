@@ -88,6 +88,8 @@ describe("MobileRouteBridge", () => {
     expect(route().routeId).toBe("tasks")
     go("?tab=tasks&v=conv&id=5")
     expect(route().routeId).toBe("conversations")
+    go("?tab=settings&v=settings&s=agents&sub=codex")
+    expect(route().routeId).toBe("away")
     go("?tab=settings&v=page&route=forge")
     expect(route().routeId).toBe("forge")
     expect(search()).toBe("?tab=settings&v=page&route=forge")

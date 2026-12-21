@@ -45,6 +45,8 @@ function routeOfMobileLocation({
   if (view.v === "bot") return "personalAgent"
   if (view.v === "page") return view.route
   if (view.v === "task-settings") return "tasks"
+  // A Settings page is the phone's own screen too.
+  if (view.v === "settings") return "away"
   return "conversations"
 }
 

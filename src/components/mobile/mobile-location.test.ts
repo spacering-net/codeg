@@ -60,6 +60,25 @@ describe("parseMobileLocation", () => {
         view: { v: "task-settings", folderId: "global" },
       },
     ],
+    [
+      "?tab=settings&v=settings&s=logs",
+      { tab: "settings", view: { v: "settings", section: "logs", sub: null } },
+    ],
+    // A drill-down is passed through unchecked; the page checks it.
+    [
+      "?tab=settings&v=settings&s=agents&sub=claude_code",
+      {
+        tab: "settings",
+        view: { v: "settings", section: "agents", sub: "claude_code" },
+      },
+    ],
+    [
+      "?tab=settings&v=settings&s=quick-messages&sub=",
+      {
+        tab: "settings",
+        view: { v: "settings", section: "quick-messages", sub: null },
+      },
+    ],
   ])("reads %s", (search, expected) => {
     expect(parseMobileLocation(search)).toEqual(expected)
   })
@@ -78,6 +97,12 @@ describe("parseMobileLocation", () => {
     "?v=page&route=personalAgent",
     "?v=task-settings&folderId=x",
     "?v=settings",
+    "?v=settings&s=",
+    "?v=settings&s=nope",
+    "?v=settings&s=toString",
+    // Keyboard shortcuts are not on the phone.
+    "?v=settings&s=shortcuts",
+    "?v=settings&s=shortcuts&sub=x",
   ])("falls back to the tab root on %s", (search) => {
     expect(parseMobileLocation(search).view).toBeNull()
   })
@@ -112,6 +137,9 @@ describe("mobileHref", () => {
     "?tab=assistant&v=bot&id=5",
     "?tab=settings&v=page&route=extension&ext=x.y",
     "?tab=tasks&v=task-settings&folderId=global",
+    "?tab=settings&v=settings&s=system",
+    "?tab=settings&v=settings&s=agents&sub=claude_code",
+    "?tab=conversations&v=settings&s=agents&sub=a%2Fb",
   ])("writes back what it read: %s", (search) => {
     expect(mobileHref(parseMobileLocation(search))).toBe(`/mobile${search}`)
   })
@@ -153,5 +181,18 @@ describe("entry parameters", () => {
   it("leaves an address that already says where it is", () => {
     expect(explicitEntrySearch("?tab=settings&v=conv&id=2")).toBeNull()
     expect(explicitEntrySearch("?tab=assistant&pa=x")).toBeNull()
+    expect(
+      explicitEntrySearch("?tab=settings&v=settings&s=agents&sub=codex")
+    ).toBeNull()
+  })
+
+  it("keeps a Settings page's place and drops what is not one", () => {
+    expect(explicitEntrySearch("?v=settings&s=general&sub=x&srn=ok")).toBe(
+      "?tab=conversations&v=settings&s=general&sub=x&srn=ok"
+    )
+    // Not a page here: the parameters go with the place they did not make.
+    expect(explicitEntrySearch("?tab=settings&v=settings&s=shortcuts")).toBe(
+      "?tab=settings"
+    )
   })
 })

@@ -167,6 +167,34 @@ describe("useMobileNavigator, side by side", () => {
     expect(address()).toBe("/mobile?tab=settings&v=page&route=forge")
   })
 
+  it("brings back the Settings page a tab showed last, drill-down and all", () => {
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.switchTab("settings"))
+    act(() =>
+      result.current.push({ v: "settings", section: "agents", sub: null })
+    )
+    act(() =>
+      result.current.push({
+        v: "settings",
+        section: "agents",
+        sub: "claude_code",
+      })
+    )
+    act(() => result.current.switchTab("conversations"))
+    expect(address()).toBe("/mobile?tab=conversations")
+    act(() => result.current.switchTab("settings"))
+    expect(address()).toBe(
+      "/mobile?tab=settings&v=settings&s=agents&sub=claude_code"
+    )
+    expect(result.current.location.view).toEqual({
+      v: "settings",
+      section: "agents",
+      sub: "claude_code",
+    })
+  })
+
   it("leaves the tab shown as it is — the screen's own, whatever the address's", () => {
     window.history.replaceState(null, "", "/mobile?tab=tasks&v=conv&id=7")
     const { result } = renderHook(useMobileNavigator, {

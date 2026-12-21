@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react"
 
+import { phoneSettingsSectionOf } from "@/components/settings/settings-catalog"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useAssistantsBadge } from "@/components/personal-agent/use-assistants-badge"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -17,8 +18,8 @@ import { usePrimaryAgent } from "@/contexts/personal-agent-context"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { DESKTOP_UI_PATH } from "@/lib/mobile-ui"
+import { setMobileSettingsOpener } from "@/lib/mobile-settings-opener"
 import { isDesktop } from "@/lib/platform"
-import { claimSrnResultFromAddress } from "@/lib/srn-account/web-result"
 import { cn } from "@/lib/utils"
 import { useInboxStore } from "@/stores/inbox-store"
 
@@ -46,10 +47,15 @@ import {
   type MobileTab,
   type MobileView,
 } from "./mobile-location"
-import { MobileNavigatorProvider, useMobileNavigator } from "./mobile-navigator"
+import {
+  MobileNavigatorProvider,
+  useMobileNavActions,
+  useMobileNavigator,
+} from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
+import { MobileSettingsSectionScreen } from "./settings/mobile-settings-section-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
 import { MobileAssistantChatScreen } from "./workbench/mobile-assistant-chat-screen"
 import { MobileAssistantScreen } from "./workbench/mobile-assistant-screen"
@@ -82,12 +88,7 @@ export function MobileShell() {
     // brought a window here anyway goes on to the workspace, query and all.
     if (isDesktop()) {
       window.location.replace(DESKTOP_UI_PATH + window.location.search)
-      return
     }
-    // A sign-in's result, which the root page carried over from the
-    // address, is held (outside React) for the "me" tab's account entry —
-    // before the navigator's first `replace` rewrites the address without it.
-    claimSrnResultFromAddress()
   }, [])
   const layout = useMobileLayoutQuery()
   return (
@@ -95,11 +96,39 @@ export function MobileShell() {
       <MobileNavigatorProvider>
         <MobileShellLayout />
         <MobileDeepLink />
+        <MobileSettingsOpener />
         <MobileRouteBridge />
         <InboxSync />
       </MobileNavigatorProvider>
     </MobileLayoutProvider>
   )
+}
+
+/**
+ * "Open Settings" while the phone UI is here (`openSettingsWindow`, and a
+ * page leading to another): there is no Settings window to open, so the
+ * page is pushed over what is shown — back returns to it — with the agent
+ * asked for opened on the agents page. A page the phone leaves out (the
+ * keyboard shortcuts), one hidden here or one it does not know opens the
+ * Settings tab itself.
+ */
+function MobileSettingsOpener() {
+  const { push, switchTab } = useMobileNavActions()
+  useEffect(() => {
+    return setMobileSettingsOpener(({ section, agentType }) => {
+      const id = phoneSettingsSectionOf(section ?? null)
+      if (id === null) {
+        switchTab("settings")
+        return
+      }
+      push({
+        v: "settings",
+        section: id,
+        sub: id === "agents" ? agentType || null : null,
+      })
+    })
+  }, [push, switchTab])
+  return null
 }
 
 /** The list beside a screen put away, remembered on this device. */
@@ -365,6 +394,9 @@ function MobilePushedScreen({ view }: { view: MobileView }) {
       return <MobileTaskSettingsScreen view={view} />
     case "bot":
       return <MobileAssistantChatScreen view={view} />
+    case "settings":
+      // Not keyed: a drill-down (`sub`) keeps the page's instance.
+      return <MobileSettingsSectionScreen view={view} />
     case "conv":
     case "new":
       // The conversation host's, never pushed here.

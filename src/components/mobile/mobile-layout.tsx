@@ -55,8 +55,8 @@ export function useMobileLayout(): MobileLayout {
 
 /** The tab a screen belongs to, when it is shown beside a tab's list: a
  *  conversation or a draft beside the conversations, an assistant beside
- *  the assistants, a page beside the navigation, the task settings over
- *  the tasks. */
+ *  the assistants, a page or a Settings page beside the settings, the task
+ *  settings over the tasks. */
 export function ownerTabOf(view: MobileView): MobileTab {
   switch (view.v) {
     case "conv":
@@ -65,6 +65,7 @@ export function ownerTabOf(view: MobileView): MobileTab {
     case "bot":
       return "assistant"
     case "page":
+    case "settings":
       return "settings"
     case "task-settings":
       return "tasks"

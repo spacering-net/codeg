@@ -1,10 +1,15 @@
 "use client"
 
 import type { ComponentType, ReactNode } from "react"
-import { Bot, ListTodo, MessagesSquare, SquarePen } from "lucide-react"
+import {
+  Bot,
+  ListTodo,
+  MessagesSquare,
+  Settings,
+  SquarePen,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { cn } from "@/lib/utils"
 
 import { MOBILE_TABS, type MobileTab } from "./mobile-location"
@@ -16,20 +21,13 @@ export const MOBILE_TAB_ICONS: Record<
   conversations: MessagesSquare,
   assistant: Bot,
   tasks: ListTodo,
-  // The navigation tab, under the SpaceRing ring: the account, the
-  // machines, the rest of the app.
-  settings: SrnRingIcon,
+  // The account, the computers, the workbench's pages and every Settings
+  // page.
+  settings: Settings,
 }
 
-/** Each icon's size: on a 1.4375rem square, as drawn. A lucide glyph keeps
- *  1/12 of its box clear on every side; the ring fills its own edge to edge,
- *  so it is drawn on the lucide glyph's 5/6 of the square, in its middle. */
-export const MOBILE_TAB_ICON_SIZE: Record<MobileTab, string> = {
-  conversations: "size-[1.4375rem]",
-  assistant: "size-[1.4375rem]",
-  tasks: "size-[1.4375rem]",
-  settings: "m-[0.1171875rem] size-[1.203125rem]",
-}
+/** A tab's icon, on a 1.4375rem square. */
+export const MOBILE_TAB_ICON_SIZE = "size-[1.4375rem]"
 
 /** How far a tab root's list must keep its last row above the bar's top
  *  edge: the bar floats over the list, which scrolls on under it. */
@@ -101,7 +99,7 @@ export function MobileTabBar({
                 )}
               >
                 <span className="relative">
-                  <Icon className={MOBILE_TAB_ICON_SIZE[tab]} />
+                  <Icon className={MOBILE_TAB_ICON_SIZE} />
                   <MobileTabBadge value={badges?.[tab]} />
                 </span>
                 <span

@@ -50,7 +50,14 @@ vi.mock("./workbench/mobile-assistant-screen", () => ({
   MobileAssistantScreen: () => <h1>assistant-screen</h1>,
 }))
 vi.mock("./settings/mobile-settings-screen", () => ({
-  MobileSettingsScreen: () => <h1>Navigation</h1>,
+  MobileSettingsScreen: () => <h1>settings-screen</h1>,
+}))
+vi.mock("./settings/mobile-settings-section-screen", () => ({
+  MobileSettingsSectionScreen: ({
+    view,
+  }: {
+    view: { section: string; sub: string | null }
+  }) => <h1>{`settings-page:${view.section}:${view.sub ?? ""}`}</h1>,
 }))
 vi.mock("./workbench/mobile-tasks-screen", () => ({
   MobileTasksScreen: () => <h1>tasks-screen</h1>,
@@ -70,6 +77,8 @@ import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
+
+import { openInMobileSettings } from "@/lib/mobile-settings-opener"
 
 import { MobileShell } from "./mobile-shell"
 
@@ -159,7 +168,9 @@ describe("MobileShell", () => {
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: M.tabs.settings }))
     expect(address()).toBe("/mobile?tab=settings")
-    expect(screen.getByRole("heading", { name: M.tabs.settings })).toBeVisible()
+    expect(
+      screen.getByRole("heading", { name: "settings-screen" })
+    ).toBeVisible()
     // The conversations stay mounted, hidden.
     expect(
       screen.getByRole("heading", { name: M.tabs.conversations, hidden: true })
@@ -233,6 +244,33 @@ describe("MobileShell", () => {
     expect(address()).toBe("/mobile?tab=conversations")
   })
 
+  it("opens a Settings page in place of a Settings window, while it is here", () => {
+    const { unmount } = renderShell()
+    let opened = false
+    act(() => {
+      opened = openInMobileSettings({ section: "agents", agentType: "codex" })
+    })
+    expect(opened).toBe(true)
+    expect(address()).toBe(
+      "/mobile?tab=conversations&v=settings&s=agents&sub=codex"
+    )
+    expect(
+      screen.getByRole("heading", { name: "settings-page:agents:codex" })
+    ).toBeVisible()
+    // Only the agents page takes an agent.
+    act(() => {
+      openInMobileSettings({ section: "system", agentType: "codex" })
+    })
+    expect(address()).toBe("/mobile?tab=conversations&v=settings&s=system")
+    // A page the phone leaves out, or none named: the Settings tab.
+    act(() => {
+      openInMobileSettings({ section: "shortcuts" })
+    })
+    expect(address()).toBe("/mobile?tab=settings")
+    unmount()
+    expect(openInMobileSettings({ section: "agents" })).toBe(false)
+  })
+
   it("keeps --kb-inset on the root", () => {
     renderShell()
     expect(document.documentElement.style.getPropertyValue("--kb-inset")).toBe(
@@ -276,10 +314,12 @@ describe("MobileShell, side by side", () => {
       "/mobile?tab=assistant&v=page&route=forge"
     )
     renderShell()
-    expect(screen.getByRole("heading", { name: "Navigation" })).toBeVisible()
+    expect(
+      screen.getByRole("heading", { name: "settings-screen" })
+    ).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: M.split.hideList }))
     expect(
-      screen.getByRole("heading", { name: "Navigation", hidden: true })
+      screen.getByRole("heading", { name: "settings-screen", hidden: true })
     ).not.toBeVisible()
     expect(localStorage.getItem("codeg:mobile-list-hidden")).toBe("1")
     // Nothing beside it: the list is the way in.
@@ -287,7 +327,9 @@ describe("MobileShell, side by side", () => {
       window.history.replaceState(null, "", "/mobile?tab=settings")
       window.dispatchEvent(new PopStateEvent("popstate"))
     })
-    expect(screen.getByRole("heading", { name: "Navigation" })).toBeVisible()
+    expect(
+      screen.getByRole("heading", { name: "settings-screen" })
+    ).toBeVisible()
   })
 
   it("gives the tasks the width, their settings over it with ←", () => {

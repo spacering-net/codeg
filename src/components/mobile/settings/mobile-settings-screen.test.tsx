@@ -1,10 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const h = vi.hoisted(() => ({
-  goToUi: vi.fn(),
-  writePref: vi.fn(),
   openPage: vi.fn(),
   setFolderDialogOpen: vi.fn(),
   setCloneOpen: vi.fn(),
@@ -13,10 +11,11 @@ const h = vi.hoisted(() => ({
   rows: [] as unknown[],
   nothing: () => null,
   relayed: false,
+  remoteAccess: true,
 }))
 
-vi.mock("@/components/layout/status-bar-srn", () => ({
-  SrnAccountCard: () => <div data-testid="account" />,
+vi.mock("./mobile-srn-account-card", () => ({
+  MobileSrnAccountCard: () => <div data-testid="account" />,
 }))
 vi.mock("@/components/layout/status-bar-stats", () => ({
   StatusBarStats: () => <span data-testid="stats" />,
@@ -36,6 +35,12 @@ vi.mock("@/components/layout/status-bar-remote-access", () => ({
 vi.mock("@/lib/relay/embedded", () => ({
   isRelayEmbedded: () => h.relayed,
   isReachedThroughRelay: () => h.relayed,
+}))
+vi.mock("@/lib/remote-access/use-remote-access", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/remote-access/use-remote-access")
+  >()),
+  hasRemoteAccessUi: () => h.remoteAccess,
 }))
 vi.mock("@/components/layout/status-bar-alerts", () => ({
   StatusBarAlerts: () => <span data-testid="alerts" />,
@@ -71,27 +76,33 @@ vi.mock("@/contexts/automations-view-context", () => ({
 vi.mock("@/components/ui/overlay-host-hidden", () => ({
   useOverlayHostHidden: () => h.hidden,
 }))
-vi.mock("@/lib/mobile-ui", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/mobile-ui")>()),
-  goToUi: h.goToUi,
-  writeUiModePref: h.writePref,
-}))
 
 import enMessages from "@/i18n/messages/en.json"
 
+import { MobileLayoutProvider, type MobileLayout } from "../mobile-layout"
 import { MobileNavigatorProvider } from "../mobile-navigator"
 import { MobileSettingsScreen } from "./mobile-settings-screen"
 
 const M = enMessages.Mobile.me
+const NAV = enMessages.SettingsShell.nav
 
-function renderMe() {
+function renderMe(layout: MobileLayout = "compact") {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <MobileNavigatorProvider>
-        <MobileSettingsScreen />
-      </MobileNavigatorProvider>
+      <MobileLayoutProvider layout={layout}>
+        <MobileNavigatorProvider>
+          <MobileSettingsScreen />
+        </MobileNavigatorProvider>
+      </MobileLayoutProvider>
     </NextIntlClientProvider>
   )
+}
+
+/** The rows of the group titled `title`. */
+function groupRows(title: string): string[] {
+  const group = screen.getByRole("heading", { name: title }).parentElement!
+  const rows = within(group).getAllByRole("button")
+  return rows.map((row) => row.textContent ?? "")
 }
 
 beforeEach(() => {
@@ -99,13 +110,13 @@ beforeEach(() => {
   h.rows = []
   h.hidden = false
   h.relayed = false
+  h.remoteAccess = true
   window.history.replaceState(null, "", "/mobile?tab=settings")
 })
 
 describe("MobileSettingsScreen", () => {
   it("pushes the workbench's pages", () => {
     renderMe()
-    expect(screen.getByText(M.switchToDesktop)).toBeTruthy()
     fireEvent.click(
       screen.getByRole("button", { name: enMessages.Folder.sidebar.forge })
     )
@@ -139,8 +150,6 @@ describe("MobileSettingsScreen", () => {
       renderMe()
       expect(await screen.findByText("Studio")).toBeTruthy()
       expect(screen.queryByText(M.comingSoon)).toBeNull()
-      // The app shows the phone UI only.
-      expect(screen.queryByText(M.switchToDesktop)).toBeNull()
       fireEvent.click(
         screen.getByRole("button", { name: new RegExp(M.switchMachine) })
       )
@@ -190,17 +199,75 @@ describe("MobileSettingsScreen", () => {
     expect(h.setCloneOpen).toHaveBeenCalledWith(true)
   })
 
-  it("goes to settings and to the desktop layout by a full load", () => {
+  it("lists the groups in order, with no way to the desktop layout", () => {
     renderMe()
-    fireEvent.click(
-      screen.getByRole("button", { name: enMessages.SettingsShell.title })
+    const titles = screen.getAllByRole("heading", { level: 2 })
+    expect(titles.map((title) => title.textContent)).toEqual([
+      M.machine,
+      M.agentsModels,
+      M.workbench,
+      M.status,
+      M.projects,
+      M.preferences,
+      M.system,
+    ])
+    expect(screen.queryByRole("button", { name: /desktop/i })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: enMessages.SettingsShell.title })
+    ).toBeNull()
+  })
+
+  it("lists every Settings page but the keyboard shortcuts", () => {
+    renderMe()
+    expect(groupRows(M.agentsModels)).toEqual([
+      NAV.agents,
+      NAV.model_providers,
+      NAV.collaboration,
+      NAV.quick_messages,
+      NAV.chat_channels,
+    ])
+    expect(groupRows(M.preferences)).toEqual([
+      NAV.appearance,
+      NAV.general,
+      NAV.version_control,
+      NAV.browser,
+      NAV.computer_use,
+    ])
+    expect(groupRows(M.system)).toEqual([
+      NAV.remote_access,
+      NAV.system,
+      NAV.logs,
+    ])
+    expect(screen.queryByRole("button", { name: NAV.shortcuts })).toBeNull()
+  })
+
+  it("leaves Remote access out where this window does not list it", () => {
+    h.remoteAccess = false
+    renderMe()
+    expect(groupRows(M.system)).toEqual([NAV.system, NAV.logs])
+  })
+
+  it("pushes a Settings page", () => {
+    renderMe()
+    fireEvent.click(screen.getByRole("button", { name: NAV.agents }))
+    expect(window.location.search).toBe("?tab=settings&v=settings&s=agents")
+    window.history.replaceState(null, "", "/mobile?tab=settings")
+    fireEvent.click(screen.getByRole("button", { name: NAV.logs }))
+    expect(window.location.search).toBe("?tab=settings&v=settings&s=logs")
+  })
+
+  it("marks the Settings page open beside the list", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=settings&v=settings&s=general"
     )
-    expect(h.goToUi).toHaveBeenLastCalledWith(
-      "/settings/appearance?from=mobile"
-    )
-    fireEvent.click(screen.getByRole("button", { name: /desktop layout/ }))
-    expect(h.writePref).toHaveBeenCalledWith("desktop")
-    expect(h.goToUi).toHaveBeenLastCalledWith("/workspace")
+    renderMe("wide")
+    expect(
+      screen.getByRole("button", { name: NAV.general, current: "page" })
+    ).toBeTruthy()
+    const appearance = screen.getByRole("button", { name: NAV.appearance })
+    expect(appearance.getAttribute("aria-current")).toBeNull()
   })
 
   it("shows the account and the status items", () => {
@@ -222,10 +289,10 @@ describe("MobileSettingsScreen", () => {
       expect(services.contains(screen.getByTestId(id))).toBe(true)
   })
 
-  it("leaves the account out inside the relay Shell", () => {
+  it("shows the account inside the relay Shell too", () => {
     h.relayed = true
     renderMe()
-    expect(screen.queryByTestId("account")).toBeNull()
+    expect(screen.getByTestId("account")).toBeTruthy()
     expect(screen.getByTestId("mcp")).toBeTruthy()
   })
 
