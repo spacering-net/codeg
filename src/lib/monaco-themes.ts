@@ -760,14 +760,15 @@ export function defineCustomCanvasTheme(
 // the frosted chrome — headers, toolbars, composer — not this canvas.)
 const WSBG_CANVAS_ALPHA = 0
 
-// The island colour (`--island-surface`, a color-mix in dark mode) as #rrggbb:
-// a hidden probe resolves the mix to a concrete colour, then the canvas
+// The island colour (`--island-surface`, the theme's `--card` in dark mode) as
+// #rrggbb: a hidden probe resolves it to a concrete colour, then the canvas
 // conversion turns it into hex. It follows the theme and the custom palette,
 // which live on <html>'s class / style / data-theme, so that's what is
 // watched. <html>'s style also carries values that have nothing to do with
 // the colour (`--chat-content-width`, rewritten on every move of the chat
 // width handle), so the cache is keyed on what does decide it — the root's
-// own `--island-surface` and the two tokens it mixes — and the probe only
+// own `--island-surface` (resolved, so a palette change shows in it) and the
+// page's background and foreground — and the probe only
 // runs when those change. getSnapshot runs on every render and every <html>
 // mutation, so the key read stays cheap: three custom properties.
 let islandSurfaceCache: { key: string; hex: string | null } | null = null
@@ -831,9 +832,9 @@ export function useMonacoWorkspaceTheme(monaco: Monaco | null): string {
   const { activeTokenOverrides } = useCustomStyle()
   const isMobile = useIsMobile()
   const pathname = usePathname()
-  // 桌面工作区暗色下编辑器都在岛里，岛色（--island-surface）比预设的卡片色亮，画布跟着
-  // 岛走，不然编辑器是岛里一块更暗的矩形。亮色岛色就是页面底色，与预设画布一致；窄屏
-  // 和独立的推送/提交/合并窗口没有岛。
+  // 桌面工作区暗色下编辑器都在岛里，画布跟着岛色（--island-surface，暗色是主题的
+  // --card）走，不然编辑器和岛不是同一块颜色。亮色岛色就是页面底色，与预设画布一致；
+  // 窄屏和独立的推送/提交/合并窗口没有岛。
   const islandCanvas = useIslandSurfaceHex(
     !isMobile &&
       (pathname?.startsWith("/workspace") ?? false) &&

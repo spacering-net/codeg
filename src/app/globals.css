@@ -1709,8 +1709,11 @@
    侧栏、标签条、状态栏直接画在底色上；右栏图标栏和右栏同在一座岛里，中间一道分割线。
 
    - 岛 = 原来内容区的 --background，岛里的组件（输入框、吸顶头、消息卡）照旧用 bg-background。
-   - 底色直接用主题色板里的颜色：亮色 --muted（改造前标签条、状态栏的颜色），暗色
-     --background（暗色的岛往上提，见 --island-surface）。每套主题、明暗、自定义配色都跟着走。
+   - 颜色全取主题色板，按层级往上走：亮色底色 --muted（改造前标签条、状态栏的颜色）、岛
+     --background；暗色底色 --background、岛 --card（见 --island-surface），和弹层 --popover
+     同一层。每套主题、明暗、自定义配色都跟着走。
+   - 岛描一圈 --border 细边（--island-edge，见下方描边一节）：底色和岛只差一档，单靠明暗
+     分不清轮廓，加深底色又显得沉；边线和卡片、分割线是同一种线。
      var() 在声明它的元素上代入：主题变量写在根元素上，这几行也写在根元素上，所以能跟随。
    - 缝在悬停 / 拖动时正中浮出一枚小握把（--gap-hover / --gap-drag），缝本身不染色、不画线。
    - 岛的圆角是 --radius-xl，跟随外观里的圆角滑块（0 时是方角）。
@@ -1718,6 +1721,8 @@
 :root {
   --island-gap: 0.375rem;
   --canvas: var(--muted);
+  /* 岛的描边。在根上代入，开背景图时岛里把 --border 换成半透明线也不影响它。 */
+  --island-edge: var(--border);
   --gap-hover: color-mix(in oklch, var(--foreground) 22%, transparent);
   --gap-drag: color-mix(in oklch, var(--foreground) 40%, transparent);
   /* Under a background image: the islands' outline, and the dividers and
@@ -1729,7 +1734,8 @@
   --island-gap: 0.625rem;
 }
 /* 暗色的 --background 本身已经接近黑（L≈0.13–0.15），再往黑里压拉不开差距——岛和底色
-   几乎同色。所以暗色反过来：岛往前景色提一档（比卡片还亮一点），底色就是 --background。
+   几乎同色。所以暗色反过来：底色就是 --background，岛往上一层用 --card（和弹层、卡片
+   同一层，菜单浮在岛上不会显得比岛还暗）。
    岛里的东西照旧画 --background：岛上把它指向岛色（见下），输入框、吸顶头、渐隐
    这些都跟着岛走；编辑器画布只认 hex，由 monaco-themes 解析岛色后跟上。亮色岛色就是
    --background。 */
@@ -1738,11 +1744,7 @@
 }
 .dark {
   --canvas: var(--background);
-  --island-surface: color-mix(
-    in oklch,
-    var(--background) 90%,
-    var(--foreground)
-  );
+  --island-surface: var(--card);
 }
 
 /* 岛的底色。挂在岛本身和选中的会话/文件标签上（标签的反向圆角脚见 .browser-tab-seat），
@@ -1846,30 +1848,35 @@
   -webkit-backdrop-filter: blur(var(--ws-surface-blur));
   backdrop-filter: blur(var(--ws-surface-blur));
 }
-/* 开背景图时岛描一圈边：图上的岛只靠清晰和磨砂分开，图淡或图花时边界就没了。
-   描边画在 ::after 上（::before 是重画的图），压在岛的内容上面，不吃指针。
+/* 岛描一圈边（--island-edge）：底色和岛只差一档明暗，轮廓要靠这条线。开背景图时图上的岛
+   只靠清晰和磨砂分开，图淡或图花时边界就没了，线换成随前景色的半透明加强色
+   （--ws-island-edge）。
+   描边画在 ::after 上（开图时 ::before 是重画的图），压在岛的内容上面，不吃指针。
    - 分组会话的岛是上下两块（会话头 + 内容，data-island-part），各自在相接的那条边上
      不描：伸出去的那截被岛的 overflow: clip 裁掉。
    - 选中的标签和岛连成一块：标签描上、左、右三边（底下伸出去裁掉，脚那一截遮掉），
      脚上沿着反向圆角描一段弧（.browser-tab-seat），标签条压住岛的最上一排像素
      （.island-strip），岛顶上那条边在标签和脚底下就被盖住了，外轮廓是一整条线。
-   岛里的分割线、卡片边框（--border，原来是不透明的浅灰，半透明一用就看不见了）一起换成
-   随前景色的半透明加强色。 */
-[data-workspace-bg="on"] .island-bg::after {
+   开图时岛里的分割线、卡片边框（--border，原来是不透明的浅灰，半透明一用就看不见了）
+   一起换成随前景色的半透明加强色。 */
+[data-workspace-bg="on"] {
+  --island-edge: var(--ws-island-edge);
+}
+.island-bg::after {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: inset 0 0 0 1px var(--ws-island-edge);
+  box-shadow: inset 0 0 0 1px var(--island-edge);
 }
-[data-workspace-bg="on"] .island-bg[data-island-part="top"]::after {
+.island-bg[data-island-part="top"]::after {
   bottom: -2px;
 }
-[data-workspace-bg="on"] .island-bg[data-island-part="bottom"]::after {
+.island-bg[data-island-part="bottom"]::after {
   top: -2px;
 }
-[data-workspace-bg="on"] .browser-tab-content.island-bg::after {
+.browser-tab-content.island-bg::after {
   bottom: -2px;
   -webkit-mask-image: linear-gradient(
     #000 calc(100% - 2px - var(--radius-md)),
@@ -1880,7 +1887,7 @@
     transparent 0
   );
 }
-[data-workspace-bg="on"] .island-strip {
+.island-strip {
   position: relative;
   z-index: 1;
   margin-bottom: -1px;
@@ -1987,13 +1994,17 @@
     :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]) {
     background-color: var(--accent);
   }
-  /* 岛：缝的握把退回纯色，岛色就是 --background，开图时岛不透明。 */
+  /* 岛：缝的握把退回纯色，开图时岛不透明。岛色（亮 --background、暗 --card）本来就是
+     主题色，不用 color-mix，照旧。 */
   :root,
   .dark,
   [data-workspace-bg="on"] {
     --gap-hover: var(--border);
     --gap-drag: var(--muted-foreground);
-    --island-surface: var(--background);
+  }
+  /* 开图时岛的描边是半透明的 color-mix，这里退回不透明的 --border。 */
+  [data-workspace-bg="on"] {
+    --island-edge: var(--border);
   }
   [data-workspace-bg="on"] .island-bg {
     background-color: var(--background);
@@ -4301,23 +4312,19 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   padding-inline-start: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
 }
 
-/* Under a workspace background image the island and the active tab redraw
-   the veiled image (`.island-bg::before`); the feet take the same redraw, so
-   tab, feet and island read as one surface. The image's blur would soften a
-   foot's edges into the panel around it, so the box grows by twice the blur
-   on every side and the mask — applied after the filter — is pinned to the
-   original foot square inside it.
-   The seat itself reaches out over both feet and draws their arc of the
-   outline (see `.island-bg::after`): a ring just outside each foot's curve,
-   the curve's centre one pixel up so the arc lands on the island's top edge
-   (the strip overlaps the island by a pixel) and on the tab's side line. */
-[data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat {
+/* On the islands the seat reaches out over both feet and draws their arc of
+   the island's outline (see `.island-bg::after`): a ring just outside each
+   foot's curve, the curve's centre one pixel up so the arc lands on the
+   island's top edge (the strip overlaps the island by a pixel) and on the
+   tab's side line. The feet's masks below follow the same centre. Only an
+   island strip's tabs: elsewhere the active tab has no outline to join. */
+.island-strip .browser-tab-strip .browser-tab-seat {
   left: calc(var(--tab-foot) * -1);
   right: calc(var(--tab-foot) * -1);
   --tab-foot-ring:
     transparent calc(var(--tab-foot) - 0.25px),
-    var(--ws-island-edge) calc(var(--tab-foot) + 0.25px),
-    var(--ws-island-edge) calc(var(--tab-foot) + 0.75px),
+    var(--island-edge) calc(var(--tab-foot) + 0.25px),
+    var(--island-edge) calc(var(--tab-foot) + 0.75px),
     transparent calc(var(--tab-foot) + 1.25px);
   background-image:
     radial-gradient(circle at 0 -1px, var(--tab-foot-ring)),
@@ -4328,6 +4335,12 @@ div.monaco-diff-editor.side-by-side .editor.modified {
     right top;
   background-repeat: no-repeat;
 }
+/* Under a workspace background image the island and the active tab redraw
+   the veiled image (`.island-bg::before`); the feet take the same redraw, so
+   tab, feet and island read as one surface. The image's blur would soften a
+   foot's edges into the panel around it, so the box grows by twice the blur
+   on every side and the mask — applied after the filter — is pinned to the
+   original foot square inside it. */
 [data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::before,
 [data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::after {
   --tab-foot-bleed: 0px;
@@ -4370,8 +4383,8 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   background-color: var(--ws-veil, var(--island-surface));
   background-image: none;
 }
-[data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::before {
-  left: calc(var(--tab-foot-bleed) * -1);
+.island-strip .browser-tab-strip .browser-tab-seat::before {
+  left: calc(var(--tab-foot-bleed, 0px) * -1);
   -webkit-mask-image: radial-gradient(
     circle at 0 -1px,
     transparent calc(var(--tab-foot) + 0.75px),
@@ -4383,8 +4396,8 @@ div.monaco-diff-editor.side-by-side .editor.modified {
     #000 calc(var(--tab-foot) + 1.25px)
   );
 }
-[data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::after {
-  right: calc(var(--tab-foot-bleed) * -1);
+.island-strip .browser-tab-strip .browser-tab-seat::after {
+  right: calc(var(--tab-foot-bleed, 0px) * -1);
   -webkit-mask-image: radial-gradient(
     circle at 100% -1px,
     transparent calc(var(--tab-foot) + 0.75px),
