@@ -440,6 +440,12 @@ impl AccountService {
         public_state(&self.lock())
     }
 
+    /// How this account's sign-in comes back: only [`ReturnMode::WebPage`]
+    /// lets a web page sign in.
+    pub fn return_mode(&self) -> ReturnMode {
+        self.config.return_mode
+    }
+
     /// At startup: read the keychain, then check online.
     pub async fn startup(self: &Arc<Self>) {
         self.load_started.store(true, Ordering::SeqCst);

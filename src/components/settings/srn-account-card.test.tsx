@@ -327,6 +327,81 @@ describe("SrnAccountCard", () => {
     )
   })
 
+  /** A browser signed in as a direct-access device: the server refuses its
+   *  own token for signing out, and the access token confirms it. */
+  it("confirms signing out with the access token when asked for it", async () => {
+    api.getSrnInstanceAccount.mockResolvedValue(signedIn({}))
+    api.signOutSrnInstance
+      .mockRejectedValueOnce({
+        code: "permission_denied",
+        message: "Only the access token can manage who may come in",
+        detail: "shared_token_required",
+      })
+      .mockResolvedValueOnce({
+        state: { status: "signedOut" },
+        remote: "confirmed",
+      })
+    renderCard()
+    const user = userEvent.setup()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Account actions" })
+    )
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }))
+    const token = await screen.findByLabelText(
+      enMessages.RemoteAccess.sharedToken.label
+    )
+    await user.type(token, "shared-secret")
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.RemoteAccess.sharedToken.confirm,
+      })
+    )
+    await waitFor(() =>
+      expect(api.signOutSrnInstance).toHaveBeenLastCalledWith(10086, {
+        authToken: "shared-secret",
+      })
+    )
+    expect(
+      await screen.findByRole("button", { name: "Sign in to SpaceRing" })
+    ).toBeInTheDocument()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("confirms ending a sign-in with the access token when asked for it", async () => {
+    api.getSrnInstanceAccount.mockResolvedValue({
+      status: "pending",
+      authorizationUrl: "https://srn.example/authorize",
+      expiresAt: "2026-12-17T00:00:00Z",
+      completing: false,
+    })
+    api.cancelSrnInstanceSignIn
+      .mockRejectedValueOnce({
+        code: "permission_denied",
+        message: "Only the access token can manage who may come in",
+        detail: "shared_token_required",
+      })
+      .mockResolvedValueOnce({ status: "signedOut" })
+    renderCard()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole("button", { name: "Cancel" }))
+    const token = await screen.findByLabelText(
+      enMessages.RemoteAccess.sharedToken.label
+    )
+    await user.type(token, "shared-secret")
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.RemoteAccess.sharedToken.confirm,
+      })
+    )
+    await waitFor(() =>
+      expect(api.cancelSrnInstanceSignIn).toHaveBeenLastCalledWith({
+        authToken: "shared-secret",
+      })
+    )
+  })
+
   it("sends the person to the computer through a relay", async () => {
     instance.way = "elsewhere"
     renderCard()

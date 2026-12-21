@@ -118,6 +118,102 @@ pub enum SrnAccountState {
     CredentialUnreadable { problem: AppCommandError },
 }
 
+impl SrnAccountState {
+    /// The status as serialized (`status`), as the event names it too.
+    pub fn status_name(&self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::SignedOut { .. } => "signedOut",
+            Self::Pending { .. } => "pending",
+            Self::SignedIn { .. } => "signedIn",
+            Self::CredentialUnreadable { .. } => "credentialUnreadable",
+        }
+    }
+}
+
+/// Where the account may be managed from, for the caller that asked for a
+/// [`SrnAccountSummary`]. Decided by the server, from how the request came
+/// in and who made it (`web::handlers::srn_account` in the root package).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SrnManage {
+    /// Right here: signing in and out works as it is.
+    Here,
+    /// Here, confirmed with the access token: a direct-access browser
+    /// signed in with its own device token, which the account's commands
+    /// refuse (`shared_token_required`) unless the token comes with them.
+    WithAccessToken,
+    /// Only on the computer: through a relay, from a desktop app's web
+    /// service (its sign-in opens the computer's own browser), or where the
+    /// process has no account at all.
+    OnComputer,
+}
+
+/// The online check, as the summary shows it: no times, no problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SrnSummaryOnline {
+    pub status: OnlineStatus,
+    pub checking: bool,
+}
+
+/// The account as anyone signed in to this Codeg may see it — a device
+/// paired through a relay included (`srn_account_summary`): who, and
+/// whether SpaceRing has confirmed it. Unlike [`SrnAccountState`] it holds
+/// no authorization page, no scopes, no problem and no times.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SrnAccountSummary {
+    /// As in [`SrnAccountState`]: `loading`, `signedOut`, `pending`,
+    /// `signedIn`, `credentialUnreadable`.
+    pub status: &'static str,
+    /// Who, when `signedIn`.
+    pub account: Option<SrnIdentity>,
+    /// The online check, when `signedIn`.
+    pub online: Option<SrnSummaryOnline>,
+    pub manage: SrnManage,
+}
+
+impl SrnAccountSummary {
+    /// The summary of `state`, for a caller that may manage it as `manage`
+    /// says.
+    pub fn of(state: &SrnAccountState, manage: SrnManage) -> Self {
+        let (account, online) = match state {
+            SrnAccountState::SignedIn {
+                account,
+                online,
+                relay_scope: _,
+            } => (
+                Some(account.clone()),
+                Some(SrnSummaryOnline {
+                    status: online.status,
+                    checking: online.checking,
+                }),
+            ),
+            SrnAccountState::Loading
+            | SrnAccountState::SignedOut { .. }
+            | SrnAccountState::Pending { .. }
+            | SrnAccountState::CredentialUnreadable { .. } => (None, None),
+        };
+        Self {
+            status: state.status_name(),
+            account,
+            online,
+            manage,
+        }
+    }
+
+    /// A process with no account: nobody is signed in.
+    pub fn without_account(manage: SrnManage) -> Self {
+        Self {
+            status: "signedOut",
+            account: None,
+            online: None,
+            manage,
+        }
+    }
+}
+
 /// What the event carries: the status and who, nothing more.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,4 +255,155 @@ pub struct SrnSignOutResult {
     /// `unconfirmed` only: `signedOutLocally`, with `url` and the `reason`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<AppCommandError>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn problem() -> AppCommandError {
+        AppCommandError::network("offline").with_detail("dns: no such host")
+    }
+
+    fn identity() -> SrnIdentity {
+        SrnIdentity {
+            srn: 10086,
+            name: "Xintao".into(),
+            avatar_path: Some("/api/avatars/u/1.png".into()),
+        }
+    }
+
+    fn signed_in() -> SrnAccountState {
+        SrnAccountState::SignedIn {
+            account: identity(),
+            online: SrnOnline {
+                status: OnlineStatus::Unconfirmed,
+                checking: true,
+                checked_at: Some("2026-12-21T08:00:00Z".into()),
+                confirmed_at: Some("2026-12-20T08:00:00Z".into()),
+                problem: Some(problem()),
+            },
+            relay_scope: true,
+        }
+    }
+
+    fn every_state() -> Vec<SrnAccountState> {
+        vec![
+            SrnAccountState::Loading,
+            SrnAccountState::SignedOut { problem: None },
+            SrnAccountState::SignedOut {
+                problem: Some(problem()),
+            },
+            SrnAccountState::Pending {
+                authorization_url: "https://spacering.net/authorize/#request=secret".into(),
+                expires_at: "2026-12-21T08:10:00Z".into(),
+                completing: false,
+                problem: Some(problem()),
+            },
+            signed_in(),
+            SrnAccountState::CredentialUnreadable { problem: problem() },
+        ]
+    }
+
+    /// Every key anywhere in `value`.
+    fn keys(value: &Value, into: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    into.push(key.clone());
+                    keys(inner, into);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| keys(item, into)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_status_name_is_the_serialized_status() {
+        for state in every_state() {
+            let serialized = serde_json::to_value(&state).unwrap();
+            assert_eq!(serialized["status"], state.status_name());
+        }
+    }
+
+    #[test]
+    fn a_signed_in_summary_is_who_and_whether_confirmed() {
+        let summary = SrnAccountSummary::of(&signed_in(), SrnManage::WithAccessToken);
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            json!({
+                "status": "signedIn",
+                "account": {
+                    "srn": 10086,
+                    "name": "Xintao",
+                    "avatarPath": "/api/avatars/u/1.png",
+                },
+                "online": { "status": "unconfirmed", "checking": true },
+                "manage": "withAccessToken",
+            })
+        );
+    }
+
+    /// No authorization page, no relay scope, no problem and no times — in
+    /// any state.
+    #[test]
+    fn a_summary_carries_no_secret_problem_or_time() {
+        for state in every_state() {
+            let summary = SrnAccountSummary::of(&state, SrnManage::OnComputer);
+            let serialized = serde_json::to_value(&summary).unwrap();
+            assert_eq!(serialized["status"], state.status_name());
+            let mut found = Vec::new();
+            keys(&serialized, &mut found);
+            for forbidden in [
+                "authorizationUrl",
+                "relayScope",
+                "problem",
+                "detail",
+                "expiresAt",
+                "checkedAt",
+                "confirmedAt",
+                "completing",
+            ] {
+                assert!(
+                    !found.iter().any(|key| key == forbidden),
+                    "{forbidden} in {serialized}"
+                );
+            }
+            let text = serialized.to_string();
+            assert!(!text.contains("secret"), "{text}");
+            assert!(!text.contains("no such host"), "{text}");
+            if state.status_name() != "signedIn" {
+                assert_eq!(serialized["account"], Value::Null);
+                assert_eq!(serialized["online"], Value::Null);
+            }
+        }
+    }
+
+    #[test]
+    fn the_manage_values_are_camel_case() {
+        for (manage, name) in [
+            (SrnManage::Here, "here"),
+            (SrnManage::WithAccessToken, "withAccessToken"),
+            (SrnManage::OnComputer, "onComputer"),
+        ] {
+            assert_eq!(serde_json::to_value(manage).unwrap(), json!(name));
+        }
+    }
+
+    #[test]
+    fn no_account_is_signed_out() {
+        let summary = SrnAccountSummary::without_account(SrnManage::OnComputer);
+        assert_eq!(
+            serde_json::to_value(summary).unwrap(),
+            json!({
+                "status": "signedOut",
+                "account": null,
+                "online": null,
+                "manage": "onComputer",
+            })
+        );
+    }
 }

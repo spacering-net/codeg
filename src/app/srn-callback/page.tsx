@@ -8,6 +8,10 @@
 // API call — and says how it ended. The server accepts them only for the
 // sign-in it is waiting for, once.
 //
+// Its "back" leads to where the sign-in started: Settings → System, or the
+// phone UI's settings tab (`lib/srn-account/return-to.ts`). It does not go
+// there by itself.
+//
 // A static page: no cookie, nothing that needs HTTPS, so a server reached
 // over plain HTTP on a local network address signs in the same way.
 
@@ -24,8 +28,8 @@ import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { Button } from "@/components/ui/button"
 import { completeSrnInstanceLogin } from "@/lib/api"
 import { parseSrnCallbackFragment } from "@/lib/srn-account/callback-fragment"
-import { SRN_ACCOUNT_SETTINGS_PATH } from "@/lib/srn-account/instance"
 import { srnProblemOf, type SrnProblem } from "@/lib/srn-account/problems"
+import { takeSignInReturnPath } from "@/lib/srn-account/return-to"
 import { asSrnAccountState } from "@/lib/srn-account/source"
 import { useSrnProblemText } from "@/lib/srn-account/use-srn-problem-text"
 
@@ -153,7 +157,7 @@ export default function SrnCallbackPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => window.location.assign(SRN_ACCOUNT_SETTINGS_PATH)}
+            onClick={() => window.location.assign(takeSignInReturnPath())}
           >
             {t("backToSettings")}
           </Button>

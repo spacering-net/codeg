@@ -1352,8 +1352,12 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route("/harness_prompt", post(handlers::harness::harness_prompt))
         .route("/harness_blob", post(handlers::harness::harness_blob))
         .route("/srn_asset", post(handlers::harness::srn_asset))
-        // ─── SpaceRing account (this Codeg's, both runtimes; refused through a relay) ───
+        // ─── SpaceRing account (this Codeg's, both runtimes; refused through a relay but the summary) ───
         .route("/srn_account", post(handlers::srn_account::srn_account))
+        .route(
+            "/srn_account_summary",
+            post(handlers::srn_account::srn_account_summary),
+        )
         .route(
             "/srn_check_online",
             post(handlers::srn_account::srn_check_online),

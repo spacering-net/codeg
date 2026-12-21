@@ -75,6 +75,31 @@ export interface SrnSignOutResult {
   problem?: AppCommandError
 }
 
+/** Where this page may manage this Codeg's own account, as the server
+ *  decides it (`srn_account_summary`): `here` as it is, `withAccessToken`
+ *  confirmed with the access token (a direct-access browser signed in as a
+ *  device), `onComputer` not from here (through a relay, a desktop app's
+ *  web service, no account in the process). */
+export type SrnManage = "here" | "withAccessToken" | "onComputer"
+
+/** This Codeg's own account as anyone signed in to it may see it, a device
+ *  paired through a relay included (`srn_account_summary`): no
+ *  authorization page, no scopes, no problem, no times. Mirrors
+ *  `SrnAccountSummary` in `crates/codeg-harness/src/srn/types.rs`. */
+export interface SrnAccountSummary {
+  status:
+    | "loading"
+    | "signedOut"
+    | "pending"
+    | "signedIn"
+    | "credentialUnreadable"
+  /** Who, when `signedIn`. */
+  account: SrnIdentity | null
+  /** The online check, when `signedIn`. */
+  online: { status: SrnOnlineStatus; checking: boolean } | null
+  manage: SrnManage
+}
+
 /** `srn_check_online`'s reason: `foreground` is the backend's own (window
  *  focus, startup), `online` the webview's `online` event, `user` the
  *  person's "check again" (and, on an unreadable sign-in, "try again"). */

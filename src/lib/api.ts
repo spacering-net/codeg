@@ -40,6 +40,7 @@ import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
   SrnAccountState,
+  SrnAccountSummary,
   SrnCheckTrigger,
   SrnSignOutResult,
 } from "./srn-account/types"
@@ -7113,20 +7114,37 @@ export async function checkSrnInstanceOnline(
   return getTransport().call("srn_check_online", { trigger })
 }
 
-/** Ends the sign-in waiting for the browser, if any. */
-export async function cancelSrnInstanceSignIn(): Promise<SrnAccountState> {
-  return getTransport().call("srn_cancel_sign_in")
+/** Who is signed in, and where this page may manage the account
+ *  (`manage`) — the one account route a relay lets through. No
+ *  authorization page, no scopes, no problem: the phone UI's account card
+ *  reads it. */
+export async function srnAccountSummary(): Promise<SrnAccountSummary> {
+  return getTransport().call("srn_account_summary")
+}
+
+/** Ends the sign-in waiting for the browser, if any. `options`: a typed
+ *  access token confirming it (a device token is refused). */
+export async function cancelSrnInstanceSignIn(
+  options?: CallOptions
+): Promise<SrnAccountState> {
+  return getTransport().call("srn_cancel_sign_in", undefined, options)
 }
 
 /** Signs out. `expectedSrn`: the account shown — nothing happens if another
- *  one is signed in by then. */
+ *  one is signed in by then. `options`: a typed access token confirming it
+ *  (a device token is refused). */
 export async function signOutSrnInstance(
-  expectedSrn?: number
+  expectedSrn?: number,
+  options?: CallOptions
 ): Promise<SrnSignOutResult> {
-  return getTransport().call("srn_sign_out", {
-    expectedSrn,
-    locale: getCurrentEffectiveAppLocale(),
-  })
+  return getTransport().call(
+    "srn_sign_out",
+    {
+      expectedSrn,
+      locale: getCurrentEffectiveAppLocale(),
+    },
+    options
+  )
 }
 
 /** Desktop: starts a sign-in in the system browser (loopback return). */
