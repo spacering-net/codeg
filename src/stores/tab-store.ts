@@ -329,7 +329,7 @@ export interface TabStoreState {
   ) => void
   setTabRuntimeConversationId: (
     tabId: string,
-    runtimeConversationId: number
+    runtimeConversationId: number | undefined
   ) => void
   reorderTabs: (reorderedTabs: TabItem[]) => void
   consumeRemoteActivation: () => boolean
@@ -732,30 +732,27 @@ export function trackConversationView(
 }
 
 /**
- * Mount-side counterpart of `isReparentUnmount`: the runtime session key a
- * conversation view arriving for `tabId` must inherit from the view it
- * replaces, or null when a fresh key is right.
+ * The runtime session key a conversation view arriving for `tabId` must
+ * inherit from the view it replaces, or null when a fresh key is right.
  *
  * React renders the arriving view BEFORE the departing one's cleanup runs, so
- * at this view's first render its predecessor is still registered, and that
- * cleanup is about to ask `isReparentUnmount` about its own group. This asks the
- * same question first. Yes means the session is kept, and the arriving view has
- * to carry on with it rather than key itself by the tab's row id — a tab that
- * started as a draft keeps its transcript under a virtual key for good. No
- * means the session is about to be removed (the desktop/mobile layout swap
- * remounts every view in one commit without moving any), so inheriting it
- * would strand the view on a key with nothing behind it; a virtual key never
- * fetches.
+ * at this view's first render its predecessor is still registered: this is a
+ * remount of the same tab's view in one commit. That is a reparent (a move to
+ * another group, which keeps the session) or the desktop/mobile layout swap
+ * (which moves nothing, so the predecessor releases its session — and the view
+ * mounting straight back onto that key claims it, see `claimRuntimeSession`).
+ * Either way the session survives, and the arriving view has to carry on with
+ * it rather than key itself by the tab's row id: a tab that started as a draft
+ * keeps its whole transcript under a virtual key, which never fetches. Keyed
+ * by the row instead, the swap stranded that transcript in the released
+ * session, left the tab's `runtimeConversationId` (what session details and
+ * message navigation read) pointing at it, and — with a live connection
+ * replaying its reply into the new key first — never loaded the history.
  */
-export function reparentedViewRuntimeConversationId(
-  state: GroupResolutionState,
+export function remountedViewRuntimeConversationId(
   tabId: string
 ): number | null {
-  const predecessor = mountedConversationViews.get(tabId)
-  if (!predecessor) return null
-  return isReparentUnmount(state, tabId, predecessor.groupId)
-    ? predecessor.runtimeConversationId
-    : null
+  return mountedConversationViews.get(tabId)?.runtimeConversationId ?? null
 }
 
 /** Where a new tab should land: the explicit target when it's a live group,

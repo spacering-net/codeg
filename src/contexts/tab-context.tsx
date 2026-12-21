@@ -332,7 +332,7 @@ export interface TabContextValue {
   ) => void
   setTabRuntimeConversationId: (
     tabId: string,
-    runtimeConversationId: number
+    runtimeConversationId: number | undefined
   ) => void
   reorderTabs: (reorderedTabs: TabItem[]) => void
   onPreviewTabReplaced: (callback: (tabId: string) => void) => () => void
