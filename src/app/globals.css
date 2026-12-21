@@ -1857,6 +1857,9 @@
    - 选中的标签和岛连成一块：标签描上、左、右三边（底下伸出去裁掉，脚那一截遮掉），
      脚上沿着反向圆角描一段弧（.browser-tab-seat），标签条压住岛的最上一排像素
      （.island-strip），岛顶上那条边在标签和脚底下就被盖住了，外轮廓是一整条线。
+     弧的圆心比脚高 1px，要往下约 2px 才走出标签的边（标签盖在脚的弧上面），所以标签
+     两侧的线比脚顶再多描 2px（遮罩停在离底 --radius-md 处，盒子本身往下伸了 2px），
+     不然高分屏上两边各露一道缺口。
    开图时岛里的分割线、卡片边框（--border，原来是不透明的浅灰，半透明一用就看不见了）
    一起换成随前景色的半透明加强色。 */
 [data-workspace-bg="on"] {
@@ -1879,11 +1882,11 @@
 .browser-tab-content.island-bg::after {
   bottom: -2px;
   -webkit-mask-image: linear-gradient(
-    #000 calc(100% - 2px - var(--radius-md)),
+    #000 calc(100% - var(--radius-md)),
     transparent 0
   );
   mask-image: linear-gradient(
-    #000 calc(100% - 2px - var(--radius-md)),
+    #000 calc(100% - var(--radius-md)),
     transparent 0
   );
 }
