@@ -4352,9 +4352,32 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     second Claude Code process; codeg opens each session once.
             //     #1832 shows the model the CLI runs on a fresh session started
             //     with an SDK `model` option, which codeg never passes.
+            //
+            // 0.119.0 (2026-12-21) moves the SDK 0.3.347 → 0.3.353 (Claude Code
+            // 2.1.353); `engines.node` stays ">=22". Measured against 0.118.1
+            // over stdio with a fake Anthropic API (narrate):
+            //   * #1885 sends narration (a `thinking` block whose signature
+            //     names it, field 2.1.8 = "narration": the server's summary of
+            //     the prose between tool calls, the only thinking with text on
+            //     claude-opus-5-5) as `agent_message_chunk`, live and in a
+            //     `session/load` replay, where 0.118.1 sent
+            //     `agent_thought_chunk`. Claude Code still writes it to the
+            //     transcript as that `thinking` block, so
+            //     `parsers::claude::is_narration` reads it back as reply text
+            //     (and as a sub-agent timeline's `text`); a reopened conversation
+            //     shows what the live turn showed. A thinking block now goes out
+            //     whole at its end, not delta by delta.
+            //   * #1884 declares `minimumClaudeCodeVersion` (2.1.327) in
+            //     `package.json`; the too-old `CLAUDE_CODE_EXECUTABLE` refusal
+            //     keeps its wording (`connection::claude_executable_too_old`).
+            //   * #1879/#1822 (`session/list` cwds) and #1883 (helper commands
+            //     off in `session/options`) touch methods codeg never calls.
+            //   * Claude Code 2.1.348–2.1.353 writes the same transcript record
+            //     shapes in the narrate run. A `find` with `-prune` and `-delete`
+            //     is now refused, which shows as any failed call.
             distribution: AgentDistribution::Npx {
-                version: "0.118.1",
-                package: "@agentclientprotocol/claude-agent-acp@0.118.1",
+                version: "0.119.0",
+                package: "@agentclientprotocol/claude-agent-acp@0.119.0",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -14193,8 +14216,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.118.1",
-            "@agentclientprotocol/claude-agent-acp@0.118.1",
+            "0.119.0",
+            "@agentclientprotocol/claude-agent-acp@0.119.0",
             Some("22.0.0"),
         );
         assert_npx_version(
