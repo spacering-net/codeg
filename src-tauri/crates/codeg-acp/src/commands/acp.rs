@@ -6241,8 +6241,10 @@ const KIMI_SYNTHETIC_TOKEN_ACCESS: &str = "codeg-local-gate";
 /// into the request's output cap (`llm.request.maxTokens = 262144`), which an
 /// OpenAI-compatible server rejects when it is above the model's own output limit.
 /// From 2.2.0 it no longer sets the cap: an `openai` / `openai_responses` block
-/// sends none, and a `kimi` block caps output at this window minus the context in
-/// use. Users on a bigger window raise it in the config panel.
+/// sends none. A `kimi` block capped output at this window minus the context in
+/// use through 2.10.1, and from 2.10.2 sends the whole window
+/// (`max_completion_tokens = 262144`). Users on a bigger window raise it in the
+/// config panel.
 const KIMI_DEFAULT_MAX_CONTEXT_SIZE: i64 = 262_144;
 /// The six native provider `type` values Kimi accepts in `[providers.<name>]`.
 const KIMI_INTERFACE_TYPES: &[&str] = &[

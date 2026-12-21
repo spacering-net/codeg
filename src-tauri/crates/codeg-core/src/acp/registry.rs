@@ -9493,9 +9493,67 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // not run; the lock module only lost a registration line. An
             // approved plan review still settles `ExitPlanMode` `completed` and
             // a dismissed one `failed`, so the workaround stays.
+            //
+            // 2.10.2 is a patch release, and the mandated check passes
+            // verbatim: `acpMcpServersToConfigRecord` is byte-identical and
+            // still serves `newSession`, `loadSession` and `resumeSession`, and
+            // neither `acpMcpServersToConfigs` nor the "does not declare a
+            // runtime identity" throw is in the bundle. `engines.node`
+            // (`>=24.15.0`), `bin`, the postinstall and the runtime
+            // dependencies are unchanged. 27 of 4414 modules changed beyond
+            // bundler renumbering, none in `packages/acp-server` (all 25 are
+            // byte-identical); two only refresh the models.dev catalog (the
+            // `moonshotai` and `kimi-code-plan-*` rows are untouched), and 11
+            // serve only `kimi web`, the TUI, print mode or the SDK. The
+            // config.toml provider and model schemas, the `mcp.json` schema,
+            // the four skill roots, the auth gate, the session lock, the plan
+            // review tool and the image path from 2.10.1 are unchanged. What
+            // reaches codeg:
+            //
+            // - A `kimi` provider now caps output at the whole declared
+            //   `max_context_size` (`max_completion_tokens: 262144` with
+            //   codeg's default, on every request) where 2.10.1 sent the
+            //   window minus the context in use (240715 on a first turn), and
+            //   a compaction request still sends 131072 (#6707). `openai`
+            //   sends no cap on either version. See
+            //   `KIMI_DEFAULT_MAX_CONTEXT_SIZE`.
+            // - An empty or thinking-only response that stops on `length`
+            //   within 1000 tokens of the window is no longer retried: where
+            //   2.10.1 sent two "Model request failed; retrying" notices
+            //   (`empty_response`), 2.10.2 compacts and goes on, streaming
+            //   "Compacting conversation context…", "Compaction is blocked by
+            //   the current turn; retry when the turn is idle." and
+            //   "Compaction completed. …" as reply text before the answer,
+            //   and the turn ends `end_turn`. `wire.jsonl` gains the usual
+            //   `full_compaction.*` and `context.apply_compaction` records,
+            //   which the parser skips. Far from the window, both versions
+            //   retry alike.
+            // - A prompt now waits for the agent's startup barrier, MCP
+            //   startup included, before it is queued (#6697), so the first
+            //   `available_commands_update` can arrive before the title; a
+            //   stdio server slower than the wait still misses the first
+            //   turn, and a later one, as on 2.10.1.
+            // - A tool that changes only its description no longer gets a
+            //   `<system-reminder>` (#6713), and Anthropic `redacted_thinking`
+            //   is sent back as such (#6716; a think part gains `redacted`,
+            //   which the parser does not read).
+            //
+            // A live A/B against a fresh 2.10.1 matched on `initialize`
+            // (`protocolVersion: 1`), `session/new` (the model, thinking and
+            // mode values, the 14 slash commands), text, Bash, MCP, question,
+            // Edit, Skill, deny-rule, plan, image, sub-agent, fork and
+            // mid-turn switch turns, invalid tool arguments, provider errors
+            // with `session.notices`, a background task's own turn, a
+            // blocking Stop hook, servers handed over late or on resume, a
+            // Stop sent 0, 20 or 150 ms after a prompt and the `wire.jsonl`
+            // record types and keys, and 2.10.2 loads and resumes a session
+            // 2.10.1 wrote with the same replay. The session-lock probes were
+            // not run; no lock module changed. An approved plan review still
+            // settles `ExitPlanMode` `completed` and a dismissed one `failed`,
+            // so the workaround stays.
             distribution: AgentDistribution::Npx {
-                version: "2.10.1",
-                package: "@moonshot-ai/kimi-code@2.10.1",
+                version: "2.10.2",
+                package: "@moonshot-ai/kimi-code@2.10.2",
                 cmd: "kimi",
                 args: &["acp"],
                 env: &[],
@@ -14229,8 +14287,8 @@ mod tests {
         // range dies on the codeg-mcp stdio entry (see the registry entry).
         assert_npx_version(
             AgentType::KimiCode,
-            "2.10.1",
-            "@moonshot-ai/kimi-code@2.10.1",
+            "2.10.2",
+            "@moonshot-ai/kimi-code@2.10.2",
             Some("24.15.0"),
         );
         assert_npx_version(
