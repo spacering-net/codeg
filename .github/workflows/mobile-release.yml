@@ -335,23 +335,122 @@ jobs:
           chmod 600 "$key_path"
           echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
-      - name: Build
+      - name: Archive
         working-directory: src-tauri/apps/codeg-mobile
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
-        # The build number is the run number: App Store Connect wants it to
-        # grow with every upload of the same version.
-        run: pnpm exec tauri ios build --ci --export-method app-store-connect --build-number ${{ github.run_number }}
+        # With an API key the Tauri CLI archives without signing, and its own
+        # export would then sign the app with the entitlements file as
+        # written (`$(CODEG_APS_ENVIRONMENT)` unresolved, so no push) and the
+        # notification extension with none (no keychain group). So it only
+        # archives here; the steps below sign and export.
+        #
+        # The build number (CFBundleVersion) is the run number, an integer:
+        # App Store Connect wants it to grow with every upload of a version,
+        # and takes at most three parts (`--build-number` would append it to
+        # the version: 2.0.0.N).
+        run: >-
+          pnpm exec tauri ios build --ci --archive-only
+          --config '{"bundle":{"iOS":{"bundleVersion":"${{ github.run_number }}"}}}'
 
-      - name: Find the IPA
+      - name: Sign the archive with its entitlements
+        shell: bash
+        run: |
+          set -euo pipefail
+          apple=src-tauri/apps/codeg-mobile/gen/apple
+          archive=$(find "$apple/build" -maxdepth 1 -name 'codeg-mobile_iOS.xcarchive' | head -n 1)
+          test -n "$archive"
+          app="$archive/Products/Applications/Codeg.app"
+          extension="$app/PlugIns/NotificationService.appex"
+          test -d "$extension"
+          # The export re-signs every bundle for the App Store and keeps the
+          # entitlements its signature carries, so each is signed here (ad hoc)
+          # with its own: the extension's keychain group, the app's with
+          # `aps-environment` resolved as the release configuration has it.
+          entitlements="$RUNNER_TEMP/codeg-mobile_iOS.entitlements"
+          sed 's/\$(CODEG_APS_ENVIRONMENT)/production/' \
+            "$apple/codeg-mobile_iOS/codeg-mobile_iOS.entitlements" > "$entitlements"
+          if grep -q '\$(' "$entitlements"; then
+            echo "The app's entitlements still name a build setting:" >&2
+            cat "$entitlements" >&2
+            exit 1
+          fi
+          codesign --force --sign - --entitlements "$apple/NotificationService/NotificationService.entitlements" "$extension"
+          codesign --force --sign - --entitlements "$entitlements" "$app"
+          echo "archive=$archive" >> "$GITHUB_ENV"
+
+      - name: Export for App Store Connect
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          options="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$options" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_DEVELOPMENT_TEAM}</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$archive" \
+            -exportOptionsPlist "$options" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$APPLE_API_KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+
+      - name: Find and check the IPA
         id: ipa
         shell: bash
         run: |
           set -euo pipefail
-          ipa=$(find src-tauri/apps/codeg-mobile/gen/apple/build -name '*.ipa' | head -n 1)
+          ipa=$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)
           test -f "$ipa"
+          # A build without these has no push: check what was signed.
+          unpacked="$RUNNER_TEMP/ipa"
+          rm -rf "$unpacked"
+          mkdir -p "$unpacked"
+          unzip -q "$ipa" -d "$unpacked"
+          app="$unpacked/Payload/Codeg.app"
+          app_entitlements=$(codesign -d --entitlements :- "$app" 2>/dev/null)
+          extension_entitlements=$(codesign -d --entitlements :- "$app/PlugIns/NotificationService.appex" 2>/dev/null)
+          aps=$(plutil -extract aps-environment raw - <<< "$app_entitlements" || true)
+          if [[ "$aps" != "production" ]]; then
+            echo "The app is signed without aps-environment=production (got '${aps}')." >&2
+            exit 1
+          fi
+          for signed in "$app_entitlements" "$extension_entitlements"; do
+            if ! grep -q '9L8S788XMV.app.codeg.ios.shared' <<< "$signed"; then
+              echo "A bundle is signed without the shared keychain group:" >&2
+              echo "$signed" >&2
+              exit 1
+            fi
+          done
+          build=$(plutil -extract CFBundleVersion raw "$app/Info.plist")
+          if [[ "$build" != "${{ github.run_number }}" ]]; then
+            echo "CFBundleVersion is '${build}', not the run number." >&2
+            exit 1
+          fi
           echo "path=$ipa" >> "$GITHUB_OUTPUT"
 
       - name: Upload to TestFlight
