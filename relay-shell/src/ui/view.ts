@@ -385,15 +385,14 @@ export class ShellView {
       case "chooser": {
         const rows = screen.hosts.map((host) => {
           const isLast = host.hostId === screen.lastHostId
-          const pick = h(
-            "button",
-            {
-              class: isLast ? "btn btn-primary chooser-pick" : "btn btn-secondary chooser-pick",
-              text: host.hostName,
-              attrs: { type: "button" },
-              onClick: () => screen.onSelect(host.hostId),
-            }
-          )
+          const pick = h("button", {
+            class: isLast
+              ? "btn btn-primary chooser-pick"
+              : "btn btn-secondary chooser-pick",
+            text: host.hostName,
+            attrs: { type: "button" },
+            onClick: () => screen.onSelect(host.hostId),
+          })
           const remove = h("button", {
             class: "chooser-remove",
             text: t("action.removeComputer"),
@@ -428,7 +427,11 @@ export class ShellView {
         )
         const stored = screen.storedHostName
         const connect: Action[] = []
-        if (screen.storedHosts && screen.storedHosts.length > 0 && screen.onSelectHost) {
+        if (
+          screen.storedHosts &&
+          screen.storedHosts.length > 0 &&
+          screen.onSelectHost
+        ) {
           const onSelectHost = screen.onSelectHost
           for (const host of screen.storedHosts) {
             connect.push({

@@ -281,9 +281,9 @@ describe("multi-host storage", () => {
     expect((await loadHost())?.hostId).toBe(firstId)
 
     await updateHostName(firstId, "t1", "MBP Renamed")
-    expect((await loadHosts()).find((h) => h.hostId === firstId)?.hostName).toBe(
-      "MBP Renamed"
-    )
+    expect(
+      (await loadHosts()).find((h) => h.hostId === firstId)?.hostName
+    ).toBe("MBP Renamed")
 
     expect(await forgetHost({ hostId: firstId, tag: "t1" })).toBe(true)
     expect((await loadHosts()).map((h) => h.hostId)).toEqual([secondId])
