@@ -162,7 +162,6 @@ export const ActivityTimeline = memo(function ActivityTimeline({
   model,
   isStreaming,
   renderPart,
-  pinnedOnly = false,
   foot,
   headed = false,
   nested = false,
@@ -175,7 +174,6 @@ export const ActivityTimeline = memo(function ActivityTimeline({
     key: string,
     live?: boolean
   ) => ReactNode
-  pinnedOnly?: boolean
   /** The list folds away with its host — the reply, a sub-agent's row, a
    *  goal's card: the rail runs on past the last row to a foot, the turning
    *  ring while the steps go on and then a row that folds them. */
@@ -199,7 +197,6 @@ export const ActivityTimeline = memo(function ActivityTimeline({
       renderPart,
       isStreaming,
       recoveredKeys: model.summary.recoveredKeys,
-      pinnedOnly,
       nested,
       renderNested: (
         nestedModel: ActivityModel,
@@ -215,7 +212,7 @@ export const ActivityTimeline = memo(function ActivityTimeline({
         />
       ),
     }),
-    [renderPart, isStreaming, model.summary.recoveredKeys, pinnedOnly, nested]
+    [renderPart, isStreaming, model.summary.recoveredKeys, nested]
   )
   // Decided by the extensions' declarations, never by their answers: the
   // grouping holds while answers come in.
@@ -226,13 +223,12 @@ export const ActivityTimeline = memo(function ActivityTimeline({
   )
   // Calls an extension hides take no row, so no room in a windowed list.
   const { conversationId } = useTurnAgent()
-  // Not for a folded list, which draws none of these rows.
   const extensionCalls = useMemo(
     () =>
-      extensionTakes && !pinnedOnly
+      extensionTakes
         ? extensionToolCallsOf(splitItems, conversationId)
         : NO_EXTENSION_CALLS,
-    [extensionTakes, pinnedOnly, splitItems, conversationId]
+    [extensionTakes, splitItems, conversationId]
   )
   const omittedCalls = useExtensionOmittedToolCalls(extensionCalls)
   const items = useMemo(
@@ -252,20 +248,17 @@ export const ActivityTimeline = memo(function ActivityTimeline({
   const listRef = useRef<HTMLOListElement>(null)
   // Under the header, the list is there from the start: with no step yet,
   // it is the rail down to its turning foot (see `headed`).
-  const standing = headed && !pinnedOnly && foot?.working === true
+  const standing = headed && foot?.working === true
   // Still going, its rail grows down to each step that joins it — the first
   // one too, when the list was standing for it.
-  useRailGrowth(
-    listRef,
-    !pinnedOnly && isStreaming && (items.length > 0 || standing)
-  )
+  useRailGrowth(listRef, isStreaming && (items.length > 0 || standing))
   // A nested list's rows are marked by the list it is nested in. Keyed on
   // the list being drawn at all, so it listens once the list mounts.
   useRowPointing(listRef, !nested && (items.length > 0 || standing))
   // A long reply (an agent loop of hundreds of calls) draws the rows near the
   // view, the rest a scroll away; live, a view resting at its end keeps up
   // with the rows that join there.
-  const windowed = !pinnedOnly && !nested && items.length > WINDOWED_ROWS
+  const windowed = !nested && items.length > WINDOWED_ROWS
   const { span, reveal } = useTimelineWindow({
     listRef,
     scope: "item",
@@ -321,20 +314,21 @@ export const ActivityTimeline = memo(function ActivityTimeline({
             key={rowIdentity(item.key)}
             item={item}
             followed={
-              item.type === "group" && (item.key !== lastKey || answerFollows)
+              (item.type === "group" ||
+                item.step.type === "delegation-polls") &&
+              (item.key !== lastKey || answerFollows)
             }
             // The list's last step while the reply is written: if it is
             // prose, it is the prose being written now.
-            tail={isStreaming && !pinnedOnly && item.key === lastKey}
+            tail={isStreaming && item.key === lastKey}
           />
         ))}
         {span && span.end < items.length ? (
           <WindowSpacer key={AFTER} height={span.after} />
         ) : null}
         {/* Last, so the rows that join go in above it: the last row's segment
-            runs on to it like to a row's ring. The rows still running under
-            a folded reply are no list to fold. */}
-        {foot && !pinnedOnly ? (
+            runs on to it like to a row's ring. */}
+        {foot ? (
           <TimelineFoot
             key={FOOT}
             working={foot.working}
@@ -355,23 +349,6 @@ export const ActivityTimeline = memo(function ActivityTimeline({
     </TimelineRevealContext.Provider>
   )
 })
-
-/** Rows that can outlive their turn — kept in view when the turn folds (each
- *  says itself whether it is still live). */
-function canOutliveTurn(item: ActivityItem): boolean {
-  if (item.type !== "step") return false
-  const { step } = item
-  if (step.type === "background-tasks" || step.type === "delegation-polls") {
-    return true
-  }
-  return (
-    step.type === "tool" &&
-    (step.tool.kind === "delegation" ||
-      step.tool.kind === "delegation-resume" ||
-      step.tool.kind === "delegation-status" ||
-      step.tool.kind === "agent")
-  )
-}
 
 /**
  * The list's items with each group that holds a call an extension could
@@ -448,13 +425,12 @@ const ActivityItemView = memo(function ActivityItemView({
   tail,
 }: {
   item: ActivityItem
-  /** A group with something after it in the reply (see `useGroupPlace`). */
+  /** A group — or a delegation's checks, which may draw as one — with
+   *  something after it in the reply (see `useGroupPlace`). */
   followed: boolean
   /** The last step of a list still being written. */
   tail: boolean
 }) {
-  const { pinnedOnly } = useActivityRender()
-  if (pinnedOnly && !canOutliveTurn(item)) return null
   if (item.type === "group") {
     return item.kind === "explore" ? (
       <ExploreGroupRow
@@ -472,7 +448,7 @@ const ActivityItemView = memo(function ActivityItemView({
       />
     )
   }
-  return <StepView step={item.step} tail={tail} />
+  return <StepView step={item.step} tail={tail} followed={followed} />
 })
 
 /** A note's motion key: the prose it holds, by its place in the reply —
@@ -482,7 +458,17 @@ function proseMotionKey(noteKey: string): string {
   return `prose:${noteKey.slice(noteKey.lastIndexOf(":") + 1)}`
 }
 
-function StepView({ step, tail }: { step: ActivityStep; tail: boolean }) {
+function StepView({
+  step,
+  tail,
+  followed,
+}: {
+  step: ActivityStep
+  tail: boolean
+  /** A row follows it in the reply, or the answer does (a delegation's
+   *  checks drawn as a group, see `useGroupPlace`). */
+  followed: boolean
+}) {
   const t = useTranslations("Folder.chat.activity")
   const { renderPart, renderNested, nested } = useActivityRender()
   switch (step.type) {
@@ -521,7 +507,7 @@ function StepView({ step, tail }: { step: ActivityStep; tail: boolean }) {
         </HostedRow>
       )
     case "delegation-polls":
-      return <DelegationPollsRow step={step} />
+      return <DelegationPollsRow step={step} followed={followed} />
     case "background-tasks":
       return <BackgroundTaskRows step={step} />
     case "goal":

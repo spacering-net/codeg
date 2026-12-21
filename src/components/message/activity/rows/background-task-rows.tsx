@@ -11,7 +11,6 @@ import {
   buildBackgroundTaskRows,
   type BackgroundTaskRow,
 } from "@/lib/background-task"
-import { useActivityRender } from "../activity-context"
 import { ActivityRow } from "../activity-row"
 import { CopyAction, DetailBox } from "../detail-box"
 import { useDisclosure } from "../disclosure-store"
@@ -46,22 +45,17 @@ export const BackgroundTaskRows = memo(function BackgroundTaskRows({
 }: {
   step: BackgroundTasksStep
 }) {
-  const { pinnedOnly } = useActivityRender()
   const rows = useMemo(() => buildBackgroundTaskRows(step.polls), [step.polls])
   return (
     <>
-      {rows
-        .filter(
-          (row) => !pinnedOnly || (row.badge === "running" && row.isInFlight)
-        )
-        .map((row) => (
-          <BackgroundTaskRowView
-            key={row.key}
-            stepKey={`${step.key}:${row.key}`}
-            row={row}
-            launch={row.taskId ? step.launches[row.taskId] : undefined}
-          />
-        ))}
+      {rows.map((row) => (
+        <BackgroundTaskRowView
+          key={row.key}
+          stepKey={`${step.key}:${row.key}`}
+          row={row}
+          launch={row.taskId ? step.launches[row.taskId] : undefined}
+        />
+      ))}
     </>
   )
 })

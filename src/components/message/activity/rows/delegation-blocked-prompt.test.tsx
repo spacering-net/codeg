@@ -786,11 +786,19 @@ describe("status checks of one transcript — one prompt per task", () => {
       structuredContent: { tasks: reports },
     })
     renderTranscript([[both], [inflightPoll(TASK, "p2")]])
+    // The two tasks of the first card fold into a group.
+    fireEvent.click(
+      card("p1").getByRole("button", { name: /results of 2 tasks/ })
+    )
 
     expect(screen.getAllByTestId("permission-dialog")).toHaveLength(2)
     expect(card("p2").getByText("permission req-1")).toBeInTheDocument()
     expect(card("p1").getByText("permission req-other")).toBeInTheDocument()
     expect(card("p1").queryByText("permission req-1")).not.toBeInTheDocument()
+    // The group says one of its tasks needs the user; the superseded check
+    // reads "checked".
+    expect(card("p1").getByText("needs you")).toBeInTheDocument()
+    expect(card("p1").getByText("checked")).toBeInTheDocument()
   })
 
   it("never reaches a sub-agent no poll of the transcript found running", () => {

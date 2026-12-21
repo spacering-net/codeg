@@ -99,10 +99,7 @@ function useExploreSummary(steps: ToolStep[]): string {
 /**
  * "Explored · 3 files, 1 search": a run of reads and searches. Folded unless a
  * member failed without being redone. Open, its members end on a foot that
- * turns while more may join the run, then folds it. Folded while the run is
- * the reply's last row, the member that is running shows under the header,
- * so the current step is never hidden; once the reply has moved past, a
- * member still running stays inside.
+ * turns while more may join the run, then folds it.
  */
 export const ExploreGroupRow = memo(function ExploreGroupRow({
   groupKey,
@@ -132,10 +129,7 @@ export const ExploreGroupRow = memo(function ExploreGroupRow({
   })
   const status = awaited ? "awaiting" : given
   const live = status === "running" || status === "pending"
-  const { current, going } = useGroupPlace(followed)
-  const liveStep = open
-    ? null
-    : (awaited ?? (current && live ? lastLiveTool(steps) : null))
+  const { going } = useGroupPlace(followed)
 
   return (
     <ActivityRow
@@ -152,13 +146,6 @@ export const ExploreGroupRow = memo(function ExploreGroupRow({
       expandable
       expanded={open}
       onExpandedChange={setOpen}
-      addon={
-        liveStep ? (
-          <ActivityMembers>
-            <ExploreChildRow step={liveStep} />
-          </ActivityMembers>
-        ) : null
-      }
       trailing={
         failedOpen ? (
           <span className="text-tone-danger">
@@ -202,16 +189,6 @@ export const ExploreGroupRow = memo(function ExploreGroupRow({
     </ActivityRow>
   )
 })
-
-function lastLiveTool(steps: ToolStep[]): ToolStep | null {
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const step = steps[i]!
-    if (step.tool.status === "running" || step.tool.status === "pending") {
-      return step
-    }
-  }
-  return null
-}
 
 const STEP_VERB_KEY = {
   read: "stepVerb.read",

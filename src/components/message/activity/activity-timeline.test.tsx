@@ -1408,7 +1408,7 @@ describe("activity timeline: where the rail ends", () => {
     ).toHaveAttribute("data-body")
   })
 
-  it("turns a running group's foot, and draws none under its folded member", () => {
+  it("turns a running group's foot, and draws nothing under it folded", () => {
     const LIVE: MessageTurn = {
       id: "turn-g",
       role: "assistant",
@@ -1428,11 +1428,9 @@ describe("activity timeline: where the rail ends", () => {
     const working = workingOf(members())!
     expect(working.querySelector(".animate-spin")).toBeTruthy()
     expect(footOf(members())).toBeNull()
-    // Folded, the running member shows under the header: one row, no foot.
+    // Folded, no member stays under the header, the running one included.
     fireEvent.click(within(group).getAllByRole("button")[0]!)
-    expect(members().querySelectorAll(":scope > li")).toHaveLength(1)
-    expect(workingOf(members())).toBeNull()
-    expect(footOf(members())).toBeNull()
+    expect(group.querySelector(".activity-children")).toBeNull()
   })
 })
 

@@ -102,6 +102,15 @@ function batchPoll(
   }
 }
 
+/** Opens the group checks on several tasks fold into. */
+function openGroup(count: number) {
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: new RegExp(`(Waited for|Waiting for) results of ${count} tasks`),
+    })
+  )
+}
+
 describe("delegation status checks", () => {
   it("collapses N polls of one task into a single row with its final outcome", () => {
     renderWithIntl(
@@ -123,6 +132,8 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    // One task: its own row, not a group.
+    expect(screen.queryByText(/results of/)).not.toBeInTheDocument()
     // All polls collapse into a single row per task.
     expect(
       screen.getAllByText("Waiting for task #abc12345 result")
@@ -238,13 +249,95 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    // Folded into one group, which says how they all ended.
+    expect(
+      screen.getByText("Waited for results of 2 tasks")
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText("Waiting for task #aaaa1111 result")
+    ).not.toBeInTheDocument()
+    expect(screen.getByText("done")).toBeInTheDocument()
+    openGroup(2)
     expect(
       screen.getByText("Waiting for task #aaaa1111 result")
     ).toBeInTheDocument()
     expect(
       screen.getByText("Waiting for task #bbbb2222 result")
     ).toBeInTheDocument()
-    expect(screen.getAllByText("done")).toHaveLength(2)
+    // The group's word and each row's.
+    expect(screen.getAllByText("done")).toHaveLength(3)
+  })
+
+  it("folds checks on several tasks into a group of dot rows", () => {
+    const { container } = renderWithIntl(
+      <PollRows
+        polls={[
+          batchPoll(
+            ["aaaa1111", "bbbb2222", "cccc3333"],
+            [
+              { task_id: "aaaa1111", status: "completed", text: "A done" },
+              { task_id: "bbbb2222", status: "completed", text: "B done" },
+              { task_id: "cccc3333", status: "completed", text: "C done" },
+            ]
+          ),
+        ]}
+      />
+    )
+    // Reopened, nothing in flight: folded, one rail ring for them all.
+    expect(container.querySelectorAll(".activity-item")).toHaveLength(1)
+    expect(container.querySelector(".activity-child")).toBeNull()
+    openGroup(3)
+    const members = container.querySelectorAll(
+      '.activity-child[data-marker="dot"]'
+    )
+    expect(members).toHaveLength(3)
+    expect(members[0]).toHaveAttribute("data-status", "succeeded")
+    expect(screen.getByText("Waiting for task #cccc3333 result")).toHaveClass(
+      "text-activity-secondary"
+    )
+    // A member still opens its own result.
+    fireEvent.click(screen.getByText("Waiting for task #bbbb2222 result"))
+    expect(screen.getByText("B done")).toBeInTheDocument()
+    expect(members[1]).toHaveAttribute("data-body", "")
+  })
+
+  it("reads newer polls once its members are folded away", () => {
+    const inflight = {
+      type: "tool-call" as const,
+      toolCallId: "folding-batch",
+      toolName: "get_delegation_status",
+      input: JSON.stringify({ task_ids: ["aaaa1111", "bbbb2222"] }),
+      state: "input-available" as const,
+      output: null,
+    }
+    const { rerender } = renderWithIntl(<PollRows polls={[inflight]} />)
+    openGroup(2)
+    expect(
+      screen.getByText("Waiting for results of 2 tasks")
+    ).toBeInTheDocument()
+    // Folded: the rows that said "running" are gone…
+    openGroup(2)
+    // …and the poll comes back with both tasks done.
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PollRows
+          polls={[
+            {
+              ...inflight,
+              state: "output-available",
+              output: batchEnvelope([
+                { task_id: "aaaa1111", status: "completed", text: "A" },
+                { task_id: "bbbb2222", status: "completed", text: "B" },
+              ]),
+            },
+          ]}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByText("Waited for results of 2 tasks")
+    ).toBeInTheDocument()
+    expect(screen.getByText("done")).toBeInTheDocument()
   })
 
   it("expands a single batch poll into one row per task", () => {
@@ -261,6 +354,7 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    openGroup(2)
     expect(
       screen.getByText("Waiting for task #aaaa1111 result")
     ).toBeInTheDocument()
@@ -319,6 +413,7 @@ describe("delegation status checks", () => {
       />
     )
     // Two rows; task A was checked twice (batch + single) → ×2 and completed.
+    openGroup(2)
     expect(
       screen.getByText("Waiting for task #aaaa1111 result")
     ).toBeInTheDocument()
@@ -355,6 +450,9 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    // One done, one failed: the group counts the failure.
+    expect(screen.getByText("1 failed")).toBeInTheDocument()
+    openGroup(2)
     expect(screen.getAllByText("Waiting for task result")).toHaveLength(2)
   })
 
@@ -376,6 +474,10 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    expect(
+      screen.getByText("Waiting for results of 2 tasks")
+    ).toBeInTheDocument()
+    openGroup(2)
     expect(
       screen.getByText("Waiting for task #aaaa1111 result")
     ).toBeInTheDocument()
@@ -426,6 +528,7 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    openGroup(2)
     expect(
       screen.getByText("Waiting for task #aaaa1111 result")
     ).toBeInTheDocument()
@@ -446,6 +549,7 @@ describe("delegation status checks", () => {
         ]}
       />
     )
+    openGroup(2)
     expect(screen.getAllByText("Waiting for task result")).toHaveLength(2)
   })
 

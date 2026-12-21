@@ -912,6 +912,63 @@ const BACKGROUND_GROUP_TURN: MessageTurn = {
   ],
 }
 
+/** The agent waiting on five delegations it handed out, one check each. */
+const CHECK_TASK_IDS = [
+  "59338746-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+  "3cb9d268-2b3c-4d4e-9f5a-6b7c8d9e0f1a",
+  "dd585568-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+  "f1f2eddc-4d5e-4f6a-9b7c-8d9e0f1a2b3c",
+  "d6892d83-5e6f-4a7b-8c8d-9e0f1a2b3c4d",
+]
+const checkOf = (id: string, taskId: string) =>
+  toolUse(id, "mcp__codeg-mcp__get_delegation_status", { task_id: taskId })
+const checkDone = (id: string, taskId: string, i: number) =>
+  toolResult(
+    id,
+    JSON.stringify({
+      task_id: taskId,
+      status: "completed",
+      duration_ms: 42000 + i * 7000,
+      text: `Reviewed part ${i + 1}: no blocking issues.`,
+    })
+  )
+const DELEGATION_CHECKS_TURN: MessageTurn = {
+  id: "turn-delegation-checks",
+  role: "assistant",
+  timestamp: "2026-12-21T10:00:00Z",
+  duration_ms: 95000,
+  blocks: [
+    ...CHECK_TASK_IDS.flatMap((taskId, i) => [
+      checkOf(`dc${i}`, taskId),
+      checkDone(`dc${i}`, taskId, i),
+    ]),
+    { type: "text", text: "All five reviews came back clean." },
+  ],
+}
+/** Three checks still out, nothing after them yet. */
+const DELEGATION_CHECKS_LIVE_TURN: MessageTurn = {
+  id: "turn-delegation-checks-live",
+  role: "assistant",
+  timestamp: "2026-12-21T10:05:00Z",
+  blocks: [
+    checkOf("dl0", CHECK_TASK_IDS[0]!),
+    checkDone("dl0", CHECK_TASK_IDS[0]!, 0),
+    checkOf("dl1", CHECK_TASK_IDS[1]!),
+    checkOf("dl2", CHECK_TASK_IDS[2]!),
+  ],
+}
+/** Checks still out, the reply gone on past them. */
+const DELEGATION_CHECKS_PAST_TURN: MessageTurn = {
+  id: "turn-delegation-checks-past",
+  role: "assistant",
+  timestamp: "2026-12-21T10:06:00Z",
+  blocks: [
+    checkOf("dp0", CHECK_TASK_IDS[3]!),
+    checkOf("dp1", CHECK_TASK_IDS[4]!),
+    toolUse("dp2", "Read", { file_path: `${MOCKUP_REPO}/web/app/layout.tsx` }),
+  ],
+}
+
 /** Every Markdown block a reply carries, the wide ones wider than the column. */
 const MARKDOWN_TURN: MessageTurn = {
   id: "turn-markdown",
@@ -1475,6 +1532,25 @@ const SCENARIOS: Scenario[] = [
     inProgress: ["bg2"],
   },
   { id: "markdown", title: "Markdown", turn: MARKDOWN_TURN },
+  {
+    id: "delegation-checks",
+    title: "Checks on several delegations",
+    turn: DELEGATION_CHECKS_TURN,
+  },
+  {
+    id: "delegation-checks-live",
+    title: "Checks on several delegations, still out",
+    turn: DELEGATION_CHECKS_LIVE_TURN,
+    live: true,
+    inProgress: ["dl1", "dl2"],
+  },
+  {
+    id: "delegation-checks-past",
+    title: "Checks still out, the reply gone on past them",
+    turn: DELEGATION_CHECKS_PAST_TURN,
+    live: true,
+    inProgress: ["dp0", "dp1", "dp2"],
+  },
 ]
 
 function ScenarioView({

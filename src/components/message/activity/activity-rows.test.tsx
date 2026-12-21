@@ -212,7 +212,7 @@ describe("a folded turn", () => {
     toolResult(id, JSON.stringify(report)),
   ]
 
-  it("keeps the check whose sub-agent waits on the user under its header", () => {
+  it("hides every step under its header, a check waiting on the user too", () => {
     renderUi(
       <Round
         parts={parts(
@@ -235,20 +235,9 @@ describe("a folded turn", () => {
     )
     expect(screen.getAllByText(/^Waiting for task/)).toHaveLength(2)
     fireEvent.click(screen.getByRole("button", { name: "Activity" }))
-    expect(screen.getByText("#aaaa1111")).toBeTruthy()
-    expect(
-      rowOf("Waiting for task #aaaa1111 result").getAttribute("data-status")
-    ).toBe("awaiting")
-    expect(screen.queryByText("#bbbb2222")).toBeNull()
-    expect(screen.queryByText("Waiting for task #bbbb2222 result")).toBeNull()
-    // What stays in view is no list of the turn's steps: it has no end mark.
-    const lists = document.querySelectorAll(".activity-timeline")
-    expect(lists).toHaveLength(1)
-    expect(lists[0]).not.toHaveAttribute("data-end")
-    // It hangs under the header as the open list does: a step's gap below
-    // it, the rail running up to it (globals.css), no margin of its own.
-    expect(lists[0]).toHaveAttribute("data-headed")
-    expect(lists[0]!.className.split(/\s+/)).not.toContain("mt-2")
+    expect(screen.queryByText(/^Waiting for task/)).toBeNull()
+    expect(screen.queryByText("#aaaa1111")).toBeNull()
+    expect(document.querySelector(".activity-timeline")).toBeNull()
   })
 })
 
@@ -988,15 +977,14 @@ describe("a command group in a reply being written", () => {
         )
       })
 
-      it("turns at its foot, folded shows the command, while it is still the reply's last row", () => {
-        // Nothing after it yet: the next command may join it, and the one
-        // running is the step under way.
+      it("turns at its foot while it is still the reply's last row; folded, shows nothing under its header", () => {
+        // Nothing after it yet: the next command may join it.
         renderUi(
           <Round parts={parts(live(BACKGROUNDED), true)} completed={false} />
         )
         expect(footOf()).toHaveAttribute("data-marker", "working")
         fireEvent.click(header())
-        expect(rowOf("pnpm test")).toHaveAttribute("data-status", "running")
+        expect(screen.queryByText("pnpm test")).toBeNull()
         expect(screen.queryByText("pnpm lint")).toBeNull()
       })
 
@@ -1020,7 +1008,7 @@ describe("a command group in a reply being written", () => {
     })
   })
 
-  it("folded, shows the member that needs the user under its header", () => {
+  it("folded, keeps the member that needs the user inside", () => {
     renderUi(
       <Round parts={parts(LIVE, true, ["c3"])} completed={false} />,
       "c3"
@@ -1029,10 +1017,131 @@ describe("a command group in a reply being written", () => {
     fireEvent.click(header)
     const group = rowOf("Running 3 commands")
     expect(group.getAttribute("data-status")).toBe("awaiting")
-    const member = rowOf("rm -rf build")
-    expect(member.getAttribute("data-status")).toBe("awaiting")
-    expect(within(member).getByText("needs you")).toBeTruthy()
+    expect(screen.queryByText("rm -rf build")).toBeNull()
     expect(screen.queryByText("pnpm lint")).toBeNull()
+  })
+})
+
+describe("checks on several delegations in a reply being written", () => {
+  const live = (blocks: ContentBlock[]): MessageTurn => ({
+    id: "t-checks",
+    role: "assistant",
+    timestamp: "2026-10-23T10:00:00Z",
+    blocks,
+  })
+  const TASKS = ["aaaa1111", "bbbb2222"]
+  const CHECK = toolUse("p1", "mcp__codeg-mcp__get_delegation_status", {
+    task_ids: TASKS,
+  })
+  const DONE = toolResult(
+    "p1",
+    JSON.stringify({
+      tasks: TASKS.map((task_id) => ({
+        task_id,
+        status: "completed",
+        text: `Report ${task_id}`,
+      })),
+    })
+  )
+  const READ = toolUse("r1", "Read", { file_path: "/r/a.ts" })
+  const header = () =>
+    screen.getByRole("button", { name: /results of 2 tasks/ })
+  const member = (taskId: string) =>
+    screen.queryByText(`Waiting for task #${taskId} result`)
+  const footOf = () =>
+    document.querySelector<HTMLElement>(
+      '.activity-children > li[data-marker="working"], .activity-children > li[data-marker="foot"]'
+    )
+
+  it("lists its tasks while they are checked, then folds by itself once the reply moves past", () => {
+    const view = renderUi(
+      <Round parts={parts(live([CHECK]), true, ["p1"])} completed={false} />
+    )
+    expect(header()).toHaveAttribute("aria-expanded", "true")
+    expect(header()).toHaveTextContent("Waiting for results of 2 tasks")
+    expect(member("aaaa1111")).toBeTruthy()
+    expect(member("bbbb2222")).toBeTruthy()
+    expect(footOf()).toHaveAttribute("data-marker", "working")
+
+    view.rerender(
+      withProviders(
+        <Round
+          parts={parts(live([CHECK, DONE, READ]), true, ["r1"])}
+          completed={false}
+        />
+      )
+    )
+    expect(header()).toHaveAttribute("aria-expanded", "false")
+    expect(header()).toHaveTextContent("Waited for results of 2 tasks")
+    expect(within(rowOf(/results of 2 tasks/)).getByText("done")).toBeTruthy()
+    expect(member("aaaa1111")).toBeNull()
+  })
+
+  it("stays open while its checks are still out, the reply gone on past it", () => {
+    renderUi(
+      <Round
+        parts={parts(live([CHECK, READ]), true, ["p1", "r1"])}
+        completed={false}
+      />
+    )
+    expect(header()).toHaveAttribute("aria-expanded", "true")
+    expect(member("aaaa1111")).toBeTruthy()
+    // Nothing joins it now: its members end on the row that folds it.
+    expect(footOf()).toHaveAttribute("data-marker", "foot")
+  })
+
+  it("folded by hand while the checks run, stays folded with nothing under it, and still says how they ended", () => {
+    const view = renderUi(
+      <Round parts={parts(live([CHECK]), true, ["p1"])} completed={false} />
+    )
+    fireEvent.click(header())
+    expect(header()).toHaveAttribute("aria-expanded", "false")
+    expect(member("aaaa1111")).toBeNull()
+    expect(rowOf(/results of 2 tasks/)).toHaveAttribute(
+      "data-status",
+      "running"
+    )
+
+    view.rerender(
+      withProviders(
+        <Round parts={parts(live([CHECK, DONE]), true)} completed={false} />
+      )
+    )
+    expect(header()).toHaveAttribute("aria-expanded", "false")
+    expect(header()).toHaveTextContent("Waited for results of 2 tasks")
+    expect(rowOf(/results of 2 tasks/)).toHaveAttribute(
+      "data-status",
+      "succeeded"
+    )
+    expect(member("aaaa1111")).toBeNull()
+  })
+
+  it("stays open once the reader has opened it", () => {
+    const view = renderUi(
+      <Round parts={parts(live([CHECK]), true, ["p1"])} completed={false} />
+    )
+    // Folded, then opened again by hand.
+    fireEvent.click(header())
+    fireEvent.click(header())
+    view.rerender(
+      withProviders(<Round parts={parts(live([CHECK, DONE, READ]))} />)
+    )
+    expect(header()).toHaveAttribute("aria-expanded", "true")
+    expect(member("bbbb2222")).toBeTruthy()
+  })
+
+  it("goes with the turn when the turn folds, and comes back as it was", () => {
+    renderUi(
+      <Round parts={parts(live([CHECK]), true, ["p1"])} completed={false} />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Working" }))
+    expect(
+      screen.queryByRole("button", { name: /results of 2 tasks/ })
+    ).toBeNull()
+    expect(member("aaaa1111")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Working" }))
+    expect(header()).toHaveAttribute("aria-expanded", "true")
+    expect(member("aaaa1111")).toBeTruthy()
   })
 })
 
@@ -1060,12 +1169,13 @@ describe("an exploration group in a reply being written", () => {
       '.activity-children > li[data-marker="working"], .activity-children > li[data-marker="foot"]'
     )
 
-  it("shows the read under way under its folded header while it is the reply's last row", () => {
+  it("draws nothing under its folded header while it is the reply's last row", () => {
     renderUi(<Round parts={parts(live(READS), true)} completed={false} />)
     expect(header()).toHaveAttribute("aria-expanded", "false")
-    expect(read("r2")).toHaveAttribute("data-status", "running")
+    expect(read("r2")).toBeNull()
     expect(read("r1")).toBeNull()
     fireEvent.click(header())
+    expect(read("r2")).toHaveAttribute("data-status", "running")
     expect(footOf()).toHaveAttribute("data-marker", "working")
   })
 

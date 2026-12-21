@@ -99,8 +99,7 @@ export function ActivityRow({
   /** The panel under the header; only called (and mounted) while open, or
    *  sliding shut. */
   detail?: () => ReactNode
-  /** Always shown under the header, open or not (a folded group's live
-   *  member, a live output tail). */
+  /** Always shown under the header, open or not (a live output tail). */
   addon?: ReactNode
   /** Full text of anything the header truncates. */
   title?: string
@@ -284,26 +283,20 @@ export function RowChevron({
 }
 
 /**
- * Where a group stands in its reply. `current`: the reply is still being
- * written with the group its last row, where the next step may join it.
- * `going`: its foot turns — while it is current and the agent is not waiting
- * on the user — from the group's first command to its last rather than
- * flickering between commands. Folded while current, its running member shows
- * under its header, so the step under way is never hidden.
+ * Where a group stands in its reply. `going`: the reply is still being
+ * written with the group its last row, where the next step may join it, and
+ * the agent is not waiting on the user — its foot turns from the group's
+ * first command to its last rather than flickering between commands.
  *
  * Once the reply has moved past it — a row follows, or the answer does — or
  * is done, nothing joins it: a member still running there (a command moved to
  * the background, a call going on beside the steps after it) says so on its
  * own row, inside the group, and the foot is the row that folds the group.
  */
-export function useGroupPlace(followed: boolean): {
-  current: boolean
-  going: boolean
-} {
+export function useGroupPlace(followed: boolean): { going: boolean } {
   const { isStreaming } = useActivityRender()
   const { awaitingUser } = useActivityLive()
-  const current = isStreaming && !followed
-  return { current, going: current && !awaitingUser }
+  return { going: isStreaming && !followed && !awaitingUser }
 }
 
 /** The foot an open group's members end on (see `TimelineFoot`). */
@@ -328,8 +321,7 @@ function estimateMemberHeight(_member: WindowRow, { rem }: ListMetrics) {
 /**
  * An open group's members, on their own dashed rail, ending on a foot
  * (`foot`): the turning ring while the group is still going, then a row that
- * folds it; a folded group's live member under its header has none. Folded
- * from its foot, the group's header comes back into view and takes the focus
+ * folds it. Folded from its foot, the group's header comes back into view and takes the focus
  * the foot had. While the reply is written, the rail grows down to each
  * member that joins.
  *
@@ -340,28 +332,22 @@ function estimateMemberHeight(_member: WindowRow, { rem }: ListMetrics) {
  */
 export function ActivityMembers<T extends WindowRow>({
   foot,
-  children,
   members,
   renderMember,
 }: {
-  foot?: MembersFoot
-  /** Rows drawn as they are: a folded group's live member. */
-  children?: ReactNode
-  members?: readonly T[]
-  renderMember?: (member: T) => ReactNode
+  foot: MembersFoot
+  members: readonly T[]
+  renderMember: (member: T) => ReactNode
 }) {
   const { isStreaming } = useActivityRender()
   const listRef = useRef<HTMLUListElement>(null)
   const foldRow = useFoldRow()
-  useRailGrowth(listRef, foot !== undefined && isStreaming)
-  const windowed =
-    members !== undefined && renderMember !== undefined
-      ? members.length > WINDOWED_ROWS
-      : false
+  useRailGrowth(listRef, isStreaming)
+  const windowed = members.length > WINDOWED_ROWS
   const { span, reveal } = useTimelineWindow({
     listRef,
     scope: "member",
-    rows: windowed ? members! : null,
+    rows: windowed ? members : null,
     estimate: estimateMemberHeight,
     follow: isStreaming,
   })
@@ -374,7 +360,7 @@ export function ActivityMembers<T extends WindowRow>({
   })
   const take = useCallback(() => {
     const { windowed, members, reveal } = latest.current
-    if (!requests || !windowed || !members) return
+    if (!requests || !windowed) return
     const wanted = requests.take((key) =>
       members.some((member) => member.key === key)
     )
@@ -386,7 +372,7 @@ export function ActivityMembers<T extends WindowRow>({
     take()
     return requests.listen(take)
   }, [requests, take])
-  const drawn = members && span ? members.slice(span.start, span.end) : members
+  const drawn = span ? members.slice(span.start, span.end) : members
   return (
     <ul
       ref={listRef}
@@ -398,31 +384,27 @@ export function ActivityMembers<T extends WindowRow>({
         <MembersSpacer
           key="window-before"
           height={span.before}
-          after={foot?.after ?? "ring"}
+          after={foot.after}
         />
       ) : null}
-      {drawn && renderMember
-        ? drawn.map((member) => (
-            <Fragment key={member.key}>{renderMember(member)}</Fragment>
-          ))
-        : children}
-      {span && members && span.end < members.length ? (
+      {drawn.map((member) => (
+        <Fragment key={member.key}>{renderMember(member)}</Fragment>
+      ))}
+      {span && span.end < members.length ? (
         <MembersSpacer
           key="window-after"
           height={span.after}
-          after={foot?.after ?? "ring"}
-        />
-      ) : null}
-      {foot ? (
-        <TimelineFoot
-          variant="child"
           after={foot.after}
-          working={foot.working}
-          what={foot.what}
-          onFold={(control) => foldRow(control, foot.onFold)}
-          motionScope={foot.motionScope}
         />
       ) : null}
+      <TimelineFoot
+        variant="child"
+        after={foot.after}
+        working={foot.working}
+        what={foot.what}
+        onFold={(control) => foldRow(control, foot.onFold)}
+        motionScope={foot.motionScope}
+      />
     </ul>
   )
 }

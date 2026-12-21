@@ -637,10 +637,7 @@ export const CommandRow = memo(function CommandRow({
  * red — and what the reader chose stands. Open, its commands end on a foot
  * that turns while more may join the group, then folds it (`Collapse 3
  * commands`) — even with a command moved to the background still running in
- * it, which its own row shows. Folded, the member waiting on the user shows
- * under the header, and so does the one running while the group is the
- * reply's last row; once the reply has moved past, a member still running
- * stays inside.
+ * it, which its own row shows.
  */
 export const CommandGroupRow = memo(function CommandGroupRow({
   groupKey,
@@ -664,23 +661,10 @@ export const CommandGroupRow = memo(function CommandGroupRow({
   const status = awaited ? "awaiting" : given
   const live = status === "running" || status === "pending"
   const ended = followed && !live && !awaited
-  const { current, going } = useGroupPlace(followed)
+  const { going } = useGroupPlace(followed)
   const [open, setOpen] = useDisclosure(`group:${groupKey}`, {
     defaultOpen: isStreaming && !ended,
   })
-  // Folded, the member that needs the user — or else, while the group is the
-  // reply's current row, the one running — shows under the header, so the
-  // current step is never hidden.
-  const liveStep = open
-    ? null
-    : (awaited ??
-      (current && live
-        ? ([...steps]
-            .reverse()
-            .find(
-              (s) => s.tool.status === "running" || s.tool.status === "pending"
-            ) ?? null)
-        : null))
   const allSucceeded = steps.every((s) => s.tool.status === "succeeded")
 
   return (
@@ -706,13 +690,6 @@ export const CommandGroupRow = memo(function CommandGroupRow({
           </span>
         ) : allSucceeded ? (
           t("metric.allPassed")
-        ) : null
-      }
-      addon={
-        liveStep ? (
-          <ActivityMembers>
-            <CommandRow step={liveStep} inGroup />
-          </ActivityMembers>
         ) : null
       }
       detail={() => (

@@ -33,9 +33,6 @@ export interface ActivityRenderContextValue {
     isStreaming: boolean,
     foot?: ActivityFoot
   ) => ReactNode
-  /** Only rows still running are drawn — the folded turn's long-lived rows
-   *  (delegations, sub-agents, background tasks that outlive the turn). */
-  pinnedOnly: boolean
   /** A list inside a step (a sub-agent's, a goal's): its prose and its foot
    *  are not the reply's own, so they carry no motion keys (`ReplyMotion`). */
   nested: boolean
