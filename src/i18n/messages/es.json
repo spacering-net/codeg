@@ -2860,6 +2860,14 @@
       "processExited": "Proceso finalizado",
       "processExitedWithCode": "Proceso finalizado (código {code})",
       "unavailable": "La sesión de terminal no está disponible. Puede haber terminado o el servidor se ha reiniciado.",
+      "clipboard": {
+        "copy": "Copiar",
+        "paste": "Pegar",
+        "copyTitle": "Copiar salida del terminal",
+        "pasteTitle": "Pegar en el terminal",
+        "copyHint": "Selecciona el texto que necesitas o toca Copiar para copiar todo el texto que se muestra aquí. También puedes mantener pulsado para abrir el menú de copia del sistema.",
+        "pasteHint": "Mantén pulsado el campo para pegar texto del portapapeles."
+      },
       "keybar": {
         "label": "Teclas virtuales del terminal",
         "show": "Mostrar teclas virtuales",
