@@ -1,6 +1,8 @@
-//! The `PushNotifier`: agent events off the ACP bus, turned into Web Push
-//! messages for the relay devices that asked for them and are not looking
-//! at Codeg right now. Nothing goes out while relay access is off.
+//! The `PushNotifier`: agent events off the ACP bus, turned into push
+//! messages for the devices that asked for them and are not looking at
+//! Codeg right now: Web Push to relay Shells, native pushes to the Codeg
+//! app. Nothing goes to a device whose way in is closed (`ways`): Web Push
+//! needs relay access on, a native subscription one of its phone's ways in.
 //!
 //! Which events notify follows the Codeg page's own notifications
 //! (`desktop-notification.ts` and the ACP event handlers): a turn that ended
@@ -14,26 +16,27 @@
 //! task) pushes only what waits on the person.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use std::hash::Hash;
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, Statement};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::Receiver;
 
-use super::sender::{self, HttpTransport, PushOptions, RetryPolicy};
-use super::{build_payload, subject, wants, PushKind};
+use super::sender::{self, PushOptions, RetryPolicy};
+use super::ways::{OpenWays, PushEnv, Snapshot, SubKey, Subscription};
+use super::{build_payload, subject, PushKind};
 use crate::acp::types::{AcpEvent, AskDelegate, ConnectionStatus, EventEnvelope, PlanPermission};
-use crate::db::entities::{conversation, relay_push_subscription};
-use crate::db::service::relay_service;
+use crate::db::entities::conversation;
 use crate::models::agent::AgentType;
-use crate::relay::runtime::RelayRuntime;
 
-/// One push per device, kind and conversation in this window.
+/// One push per subscription, kind and conversation in this window.
 pub const PER_KIND_GAP: Duration = Duration::from_secs(3);
-/// And a turn's end or error no closer than this to the device's previous
-/// push, whatever kind. A permission or question request is not held back
-/// by it.
+/// And a turn's end or error no closer than this to the subscription's
+/// previous push, whatever kind. A permission or question request is not
+/// held back by it.
 pub const ANY_GAP: Duration = Duration::from_millis(400);
 /// A held push whose subscriptions could not be read is tried again this
 /// much later, doubling, at most [`RELEASE_TRIES`] times in all.
@@ -55,7 +58,7 @@ const QUIET_ERROR_CODES: &[&str] = &[
 
 /// Runs until the bus closes or the runtime is gone.
 pub(super) async fn run(
-    runtime: Weak<RelayRuntime>,
+    env: PushEnv,
     db: DatabaseConnection,
     mut events: Receiver<Arc<EventEnvelope>>,
 ) {
@@ -67,7 +70,7 @@ pub(super) async fn run(
             received = events.recv() => Some(received),
             () = until(next) => None,
         };
-        if runtime.strong_count() == 0 {
+        if !env.ways.alive() {
             return;
         }
         let envelope = match received {
@@ -76,14 +79,14 @@ pub(super) async fn run(
             Some(Err(RecvError::Lagged(_))) => continue,
             Some(Err(RecvError::Closed)) => return,
             None => {
-                release(&runtime, &db, &mut throttle).await;
+                release(&env, &db, &mut throttle).await;
                 continue;
             }
         };
         let Some(trigger) = tracker.observe(&envelope) else {
             continue;
         };
-        dispatch(&runtime, &db, &mut tracker, &mut throttle, trigger).await;
+        dispatch(&env, &db, &mut tracker, &mut throttle, trigger).await;
     }
 }
 
@@ -96,44 +99,40 @@ async fn until(deadline: Option<Instant>) {
 }
 
 async fn dispatch(
-    runtime: &Weak<RelayRuntime>,
+    env: &PushEnv,
     db: &DatabaseConnection,
     tracker: &mut Tracker,
-    throttle: &mut Throttle<Push>,
+    throttle: &mut Throttle<SubKey, Push>,
     trigger: Trigger,
 ) {
     let kind = trigger.kind;
-    // Relay access is off: the devices cannot open what they would be told
+    // Every way in is closed: no device could open what it would be told
     // about.
-    if !runtime
-        .upgrade()
-        .is_some_and(|runtime| runtime.relay_enabled())
-    {
+    let open = OpenWays::of(env.ways.as_ref());
+    if !open.any() {
         return;
     }
-    let subscriptions = match relay_service::list_push_subscriptions(db).await {
-        Ok(subscriptions) => subscriptions,
+    let snapshot = match Snapshot::read(db).await {
+        Ok(snapshot) => snapshot,
         Err(error) => {
             tracing::warn!("[relay] push subscriptions not read: {error}");
             return;
         }
     };
-    let Some(runtime) = runtime.upgrade() else {
-        return;
-    };
-    let targets: Vec<_> = subscriptions
-        .into_iter()
-        .filter(|sub| sub.expired_at.is_none() && wants(&sub.events, kind))
-        .filter(|sub| !runtime.device_visible(sub.device_id))
+    // Web Push names this Host by its relay identity; a native push does
+    // without one.
+    let host_id = env.ways.host_id();
+    let visible = |id: i32| env.ways.relay_device_visible(id);
+    let targets: Vec<Subscription> = snapshot
+        .subscriptions
+        .iter()
+        .filter(|sub| sub.is_native() || host_id.is_some())
+        .filter(|sub| snapshot.takes(sub, kind, open, &visible))
+        .cloned()
         .collect();
     if targets.is_empty() {
         return;
     }
-    let Some(host_id) = runtime.host_id() else {
-        return;
-    };
-    let page_origin = runtime.page_origin();
-    drop(runtime);
 
     let conversation_id = match trigger.conversation_id {
         Some(id) => id,
@@ -162,18 +161,23 @@ async fn dispatch(
             Err(error) => tracing::warn!("[relay] push: conversation origin not read: {error}"),
         }
     }
-    let subject = subject(db, page_origin).await;
+    // The VAPID contact, which only Web Push uses.
+    let vapid_subject = if targets.iter().any(|sub| !sub.is_native()) {
+        subject(db, env.ways.page_origin()).await
+    } else {
+        String::new()
+    };
     let title = row.as_ref().and_then(|row| row.title.clone());
     let agent = row.as_ref().map(|row| agent_name(&row.agent_type));
     let now = Instant::now();
     let at = chrono::Utc::now().timestamp();
 
     for subscription in targets {
-        let device_id = subscription.device_id;
+        let key = subscription.key();
         let push = Push {
             subscription,
             host_id: host_id.clone(),
-            subject: subject.clone(),
+            subject: vapid_subject.clone(),
             kind,
             conversation_id,
             title: title.clone(),
@@ -181,27 +185,23 @@ async fn dispatch(
             at,
             release_tries: 0,
         };
-        if let Some(push) = throttle.offer(device_id, kind, Some(conversation_id), push, now) {
-            spawn_send(db, push);
+        if let Some(push) = throttle.offer(key, kind, Some(conversation_id), push, now) {
+            spawn_send(env, db, push);
         }
     }
 }
 
 /// Sends the held pushes whose gap has passed, to the subscription each was
 /// meant for as it stands now: not one replaced, expired or narrowed
-/// meanwhile, nor to a device now looking at Codeg, nor with relay access
-/// switched off.
-async fn release(
-    runtime: &Weak<RelayRuntime>,
-    db: &DatabaseConnection,
-    throttle: &mut Throttle<Push>,
-) {
+/// meanwhile, nor to a phone now looking at Codeg, nor once the way to it
+/// closed.
+async fn release(env: &PushEnv, db: &DatabaseConnection, throttle: &mut Throttle<SubKey, Push>) {
     let due = throttle.take_due(Instant::now());
     if due.is_empty() {
         return;
     }
-    let subscriptions = match relay_service::list_push_subscriptions(db).await {
-        Ok(subscriptions) => subscriptions,
+    let snapshot = match Snapshot::read(db).await {
+        Ok(snapshot) => snapshot,
         Err(error) => {
             tracing::warn!("[relay] push subscriptions not read: {error}");
             // Hold them a little longer rather than lose them.
@@ -212,56 +212,61 @@ async fn release(
                     continue;
                 }
                 let later = now + RELEASE_RETRY * (1 << push.release_tries);
-                let key = (push.subscription.device_id, push.kind, Some(push.conversation_id));
+                let key = (push.subscription.key(), push.kind, Some(push.conversation_id));
                 throttle.hold(key, push, later);
             }
             return;
         }
     };
-    let Some(runtime) = runtime.upgrade() else {
-        return;
-    };
-    if !runtime.relay_enabled() {
+    let open = OpenWays::of(env.ways.as_ref());
+    if !env.ways.alive() || !open.any() {
         return;
     }
+    let visible = |id: i32| env.ways.relay_device_visible(id);
     for push in due {
-        let held = &push.subscription;
-        let Some(current) = subscriptions.iter().find(|sub| {
-            sub.device_id == held.device_id && sub.created_at == held.created_at
-        }) else {
+        let Some(current) = snapshot.current(&push.subscription) else {
             continue;
         };
-        if current.expired_at.is_some()
-            || !wants(&current.events, push.kind)
-            || runtime.device_visible(current.device_id)
-        {
+        if !snapshot.takes(current, push.kind, open, &visible) {
             continue;
         }
         let push = Push {
             subscription: current.clone(),
             ..push
         };
-        spawn_send(db, push);
+        spawn_send(env, db, push);
     }
+}
+
+/// The options of `push`: its urgency, and a topic per kind and
+/// conversation, keyed by this Host for Web Push and by the subscription's
+/// own secret for a native push (`sender::topic`).
+fn options_of(push: &Push) -> PushOptions {
+    let topic_key = match &push.subscription {
+        Subscription::Web(_) => push.host_id.as_deref().unwrap_or_default(),
+        Subscription::Native(row) => row.auth.as_str(),
+    };
+    PushOptions::event(topic_key, push.kind, push.conversation_id)
 }
 
 /// Builds the payload for the subscription's settings and posts it in the
 /// background.
-fn spawn_send(db: &DatabaseConnection, push: Push) {
+fn spawn_send(env: &PushEnv, db: &DatabaseConnection, push: Push) {
     let payload = build_payload(
-        &push.host_id,
+        push.host_id.as_deref(),
         push.kind,
         Some(push.conversation_id),
         push.title.as_deref(),
         push.agent.as_deref(),
-        push.subscription.hide_content,
+        push.subscription.hide_content(),
         push.at,
     );
-    let options = PushOptions::event(&push.host_id, push.kind, push.conversation_id);
+    let options = options_of(&push);
+    let env = env.clone();
     let db = db.clone();
     tokio::spawn(async move {
         sender::send_with(
-            &HttpTransport,
+            &env,
             &db,
             &push.subscription,
             &payload,
@@ -273,11 +278,13 @@ fn spawn_send(db: &DatabaseConnection, push: Push) {
     });
 }
 
-/// One push to one device, as decided when its event came.
+/// One push to one subscription, as decided when its event came.
 #[derive(Debug, Clone)]
 struct Push {
-    subscription: relay_push_subscription::Model,
-    host_id: String,
+    subscription: Subscription,
+    /// This Host's relay identity, if it had one: always for Web Push.
+    host_id: Option<String>,
+    /// The VAPID contact (Web Push only).
     subject: String,
     kind: PushKind,
     conversation_id: i32,
@@ -458,8 +465,9 @@ fn event_kind(connection: &mut Connection, event: &AcpEvent) -> Option<PushKind>
     }
 }
 
-/// Which pushes a gap is kept between.
-type GapKey = (i32, PushKind, Option<i32>);
+/// Which pushes a gap is kept between: per subscription (`K`), kind and
+/// conversation.
+type GapKey<K> = (K, PushKind, Option<i32>);
 
 /// A push held until its gap has passed.
 #[derive(Debug)]
@@ -468,19 +476,19 @@ struct Held<T> {
     push: T,
 }
 
-/// The send gaps, per device: one push per kind and conversation in
+/// The send gaps, per subscription: one push per kind and conversation in
 /// [`PER_KIND_GAP`], and a turn's end or error not within [`ANY_GAP`] of
 /// the previous push. A push that does not fit is held, not dropped, and
-/// goes out when the gap has passed; a newer one for the same device, kind
-/// and conversation replaces it (it says the same, later).
+/// goes out when the gap has passed; a newer one for the same subscription,
+/// kind and conversation replaces it (it says the same, later).
 #[derive(Debug)]
-pub(super) struct Throttle<T> {
-    last: HashMap<GapKey, Instant>,
-    any: HashMap<i32, Instant>,
-    held: HashMap<GapKey, Held<T>>,
+pub(super) struct Throttle<K, T> {
+    last: HashMap<GapKey<K>, Instant>,
+    any: HashMap<K, Instant>,
+    held: HashMap<GapKey<K>, Held<T>>,
 }
 
-impl<T> Default for Throttle<T> {
+impl<K, T> Default for Throttle<K, T> {
     fn default() -> Self {
         Self {
             last: HashMap::new(),
@@ -490,18 +498,18 @@ impl<T> Default for Throttle<T> {
     }
 }
 
-impl<T> Throttle<T> {
-    /// A push of `kind` about `conversation_id` to `device_id`: given back
-    /// when it may go now (its slot claimed), otherwise held.
+impl<K: Copy + Eq + Hash + Ord, T> Throttle<K, T> {
+    /// A push of `kind` about `conversation_id` to `sub`: given back when it
+    /// may go now (its slot claimed), otherwise held.
     pub(super) fn offer(
         &mut self,
-        device_id: i32,
+        sub: K,
         kind: PushKind,
         conversation_id: Option<i32>,
         push: T,
         now: Instant,
     ) -> Option<T> {
-        let key = (device_id, kind, conversation_id);
+        let key = (sub, kind, conversation_id);
         if let Some(held) = self.held.get_mut(&key) {
             held.push = push;
             return None;
@@ -520,7 +528,7 @@ impl<T> Throttle<T> {
 
     /// Holds `push` under `key` until `due`, unless a newer push already
     /// waits there (it says the same, later).
-    pub(super) fn hold(&mut self, key: GapKey, push: T, due: Instant) {
+    pub(super) fn hold(&mut self, key: GapKey<K>, push: T, due: Instant) {
         self.held.entry(key).or_insert(Held { due, push });
     }
 
@@ -533,14 +541,14 @@ impl<T> Throttle<T> {
     /// fell due (a permission or question first). One that a push released
     /// just before it now holds back waits on.
     pub(super) fn take_due(&mut self, now: Instant) -> Vec<T> {
-        let mut due: Vec<(Instant, bool, GapKey)> = self
+        let mut due: Vec<(Instant, bool, GapKey<K>)> = self
             .held
             .iter()
             .filter(|(_, held)| held.due <= now)
             .map(|(key, held)| (held.due, !key.1.urgent(), *key))
             .collect();
-        due.sort_by_key(|(at, routine, (device_id, _, conversation_id))| {
-            (*at, *routine, *device_id, *conversation_id)
+        due.sort_by_key(|(at, routine, (sub, _, conversation_id))| {
+            (*at, *routine, *sub, *conversation_id)
         });
         let mut released = Vec::new();
         for (_, _, key) in due {
@@ -562,16 +570,16 @@ impl<T> Throttle<T> {
     }
 
     /// When a push under `key` may go; `None` for now.
-    fn free_at(&self, key: GapKey, now: Instant) -> Option<Instant> {
-        let (device_id, kind, _) = key;
+    fn free_at(&self, key: GapKey<K>, now: Instant) -> Option<Instant> {
+        let (sub, kind, _) = key;
         let mut due = self.last.get(&key).map(|last| *last + PER_KIND_GAP);
         if !kind.urgent() {
-            due = due.max(self.any.get(&device_id).map(|last| *last + ANY_GAP));
+            due = due.max(self.any.get(&sub).map(|last| *last + ANY_GAP));
         }
         due.filter(|due| *due > now)
     }
 
-    fn claim(&mut self, key: GapKey, now: Instant) {
+    fn claim(&mut self, key: GapKey<K>, now: Instant) {
         // Forget what can no longer hold anything back.
         if self.last.len() > 256 {
             self.last
@@ -980,5 +988,375 @@ mod tests {
             agent_name(id.as_str().unwrap()),
             AgentType::ClaudeCode.to_string()
         );
+    }
+
+    // ─── Gating per kind of subscription ────────────────────────────────
+
+    mod gating {
+        use std::sync::Mutex;
+
+        use async_trait::async_trait;
+
+        use super::*;
+        use crate::db::entities::native_push_subscription;
+        use crate::db::service::direct_device_service::{self, NewDirectDevice};
+        use crate::db::service::push_service::{self, NewNativeSubscription, PushDevice};
+        use crate::db::service::relay_service::{self, NewPushSubscription, NewRelayDevice};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+        use crate::relay::push::sender::{
+            may_post_to, topic, PushRequest, PushResponse, PushTarget, PushTransport,
+        };
+        use crate::relay::push::ways::Ways;
+
+        const P256DH: &str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+        const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
+
+        /// The ways in, as a test sets them.
+        #[derive(Default)]
+        struct TestWays {
+            relay: bool,
+            direct: bool,
+            host_id: Option<String>,
+            visible: Vec<i32>,
+        }
+
+        impl Ways for TestWays {
+            fn relay_on(&self) -> bool {
+                self.relay
+            }
+            fn direct_on(&self) -> bool {
+                self.direct
+            }
+            fn relay_device_visible(&self, device_id: i32) -> bool {
+                self.visible.contains(&device_id)
+            }
+            fn host_id(&self) -> Option<String> {
+                self.host_id.clone()
+            }
+            fn page_origin(&self) -> Option<String> {
+                None
+            }
+        }
+
+        /// Accepts every request, keeping it.
+        #[derive(Default)]
+        struct Recording {
+            requests: Mutex<Vec<PushRequest>>,
+        }
+
+        impl Recording {
+            fn handles(&self) -> Vec<String> {
+                self.requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|request| match &request.target {
+                        PushTarget::Gateway { handle } => handle.clone(),
+                        PushTarget::WebPush { endpoint, .. } => endpoint.clone(),
+                    })
+                    .collect()
+            }
+        }
+
+        #[async_trait]
+        impl PushTransport for Recording {
+            async fn post(&self, request: &PushRequest) -> Result<PushResponse, String> {
+                self.requests.lock().unwrap().push(request.clone());
+                Ok(PushResponse::from(201))
+            }
+        }
+
+        struct World {
+            db: crate::db::AppDatabase,
+            web: Arc<Recording>,
+            gateway: Arc<Recording>,
+            conversation_id: i32,
+            /// A phone reached only directly, subscribed natively.
+            direct_native: native_push_subscription::Model,
+            /// A phone reached only through a relay, subscribed natively.
+            relay_native: native_push_subscription::Model,
+        }
+
+        impl World {
+            async fn new(web_push: bool) -> Self {
+                let db = fresh_in_memory_db().await;
+                let conn = &db.conn;
+                let folder = seed_folder(&db, "/tmp/push-gating").await;
+                let conversation_id = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+                let direct = direct_device_service::insert_direct_device(
+                    conn,
+                    NewDirectDevice {
+                        name: "Direct phone".into(),
+                        user_agent: "CodegMobile".into(),
+                        token_hash: "hash-direct".into(),
+                        device_group: None,
+                    },
+                )
+                .await
+                .unwrap()
+                .id;
+                let relay = |n: u8| NewRelayDevice {
+                    name: format!("Relay phone {n}"),
+                    user_agent: "CodegMobile".into(),
+                    noise_pk: format!("pk-{n}"),
+                    tag: format!("tag-{n}"),
+                    token_hash: format!("hash-{n}"),
+                    device_group: None,
+                };
+                let relay_app = relay_service::insert_relay_device(conn, relay(1))
+                    .await
+                    .unwrap()
+                    .id;
+                let subscribe = |device, handle: &str| NewNativeSubscription {
+                    device,
+                    platform: "apns".into(),
+                    handle: handle.into(),
+                    p256dh: P256DH.into(),
+                    auth: AUTH.into(),
+                    events: vec!["turn_complete".into(), "permission_request".into()],
+                    hide_content: false,
+                };
+                let direct_native = push_service::upsert_subscription(
+                    conn,
+                    subscribe(PushDevice::Direct(direct), "h1.direct"),
+                )
+                .await
+                .unwrap();
+                let relay_native = push_service::upsert_subscription(
+                    conn,
+                    subscribe(PushDevice::Relay(relay_app), "h1.relay"),
+                )
+                .await
+                .unwrap();
+                if web_push {
+                    let shell = relay_service::insert_relay_device(conn, relay(2))
+                        .await
+                        .unwrap()
+                        .id;
+                    relay_service::upsert_push_subscription(
+                        conn,
+                        NewPushSubscription {
+                            device_id: shell,
+                            endpoint: "https://fcm.googleapis.com/fcm/send/shell".into(),
+                            p256dh: P256DH.into(),
+                            auth: AUTH.into(),
+                            events: vec!["turn_complete".into()],
+                            hide_content: false,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+                Self {
+                    db,
+                    web: Arc::default(),
+                    gateway: Arc::default(),
+                    conversation_id,
+                    direct_native,
+                    relay_native,
+                }
+            }
+
+            fn env(&self, ways: TestWays) -> PushEnv {
+                PushEnv {
+                    ways: Arc::new(ways),
+                    web: self.web.clone(),
+                    gateway: self.gateway.clone(),
+                }
+            }
+
+            fn trigger(&self, kind: PushKind) -> Trigger {
+                Trigger {
+                    connection_id: "c".into(),
+                    kind,
+                    conversation_id: Some(self.conversation_id),
+                }
+            }
+
+            async fn dispatch(&self, env: &PushEnv, kind: PushKind) {
+                let mut throttle = Throttle::default();
+                dispatch(
+                    env,
+                    &self.db.conn,
+                    &mut Tracker::default(),
+                    &mut throttle,
+                    self.trigger(kind),
+                )
+                .await;
+            }
+
+            /// The gateway's handles once `count` arrived (sends run in the
+            /// background), and nothing more came for a moment.
+            async fn sent(&self, count: usize) -> (Vec<String>, Vec<String>) {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while self.gateway.handles().len() + self.web.handles().len() < count
+                    && Instant::now() < deadline
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let mut gateway = self.gateway.handles();
+                gateway.sort();
+                (gateway, self.web.handles())
+            }
+        }
+
+        fn direct_only() -> TestWays {
+            TestWays {
+                direct: true,
+                ..TestWays::default()
+            }
+        }
+
+        /// Direct access only, relay access off, no relay identity at all:
+        /// the phone reached directly is pushed, through the gateway; the
+        /// relay phone and the Shell's Web Push are not.
+        #[tokio::test]
+        async fn direct_access_alone_pushes_the_direct_phone_natively() {
+            let world = World::new(true).await;
+            let env = world.env(direct_only());
+            world.dispatch(&env, PushKind::TurnComplete).await;
+            let (gateway, web) = world.sent(1).await;
+            assert_eq!(gateway, ["h1.direct"]);
+            assert!(web.is_empty());
+
+            // What was sent is the event's, keyed by the subscription's secret.
+            let request = world.gateway.requests.lock().unwrap()[0].clone();
+            assert_eq!(
+                request.options.topic.as_deref(),
+                Some(topic(AUTH, PushKind::TurnComplete, world.conversation_id).as_str())
+            );
+            assert!(request.options.urgent);
+            // And the outcome was recorded on its row.
+            let row = push_service::get_subscription(&world.db.conn, world.direct_native.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(row.last_ok_at.is_some());
+        }
+
+        /// Relay access only: the phones with a relay device are pushed, the
+        /// one reached only directly is not.
+        #[tokio::test]
+        async fn relay_access_alone_leaves_the_direct_phone_out() {
+            let world = World::new(false).await;
+            let env = world.env(TestWays {
+                relay: true,
+                host_id: Some("h0st".into()),
+                ..TestWays::default()
+            });
+            world.dispatch(&env, PushKind::PermissionRequest).await;
+            let (gateway, web) = world.sent(1).await;
+            assert_eq!(gateway, ["h1.relay"]);
+            assert!(web.is_empty());
+            assert!(world.gateway.requests.lock().unwrap()[0].options.urgent);
+        }
+
+        /// Both ways closed: nothing at all.
+        #[tokio::test]
+        async fn nothing_goes_out_with_every_way_closed() {
+            let world = World::new(true).await;
+            let env = world.env(TestWays {
+                host_id: Some("h0st".into()),
+                ..TestWays::default()
+            });
+            world.dispatch(&env, PushKind::TurnComplete).await;
+            assert_eq!(world.sent(0).await, (vec![], vec![]));
+        }
+
+        /// The relay phone's page shows Codeg: its push waits, the other
+        /// phone's goes.
+        #[tokio::test]
+        async fn a_phone_looking_at_codeg_is_not_pushed() {
+            let world = World::new(false).await;
+            let relay_device = world.relay_native.relay_device_id.unwrap();
+            let env = world.env(TestWays {
+                relay: true,
+                direct: true,
+                visible: vec![relay_device],
+                ..TestWays::default()
+            });
+            world.dispatch(&env, PushKind::TurnComplete).await;
+            let (gateway, _) = world.sent(1).await;
+            assert_eq!(gateway, ["h1.direct"]);
+        }
+
+        fn held(world: &World, row: &native_push_subscription::Model) -> Push {
+            Push {
+                subscription: Subscription::Native(row.clone()),
+                host_id: None,
+                subject: String::new(),
+                kind: PushKind::TurnComplete,
+                conversation_id: world.conversation_id,
+                title: None,
+                agent: None,
+                at: 1,
+                release_tries: 0,
+            }
+        }
+
+        /// A held push goes out on release under the same rule: with only
+        /// direct access, to the direct phone and not the relay one.
+        #[tokio::test]
+        async fn release_sends_held_pushes_by_their_own_way() {
+            let world = World::new(false).await;
+            let env = world.env(direct_only());
+            let mut throttle = Throttle::default();
+            let now = Instant::now();
+            for row in [&world.direct_native, &world.relay_native] {
+                let push = held(&world, row);
+                let key = (push.subscription.key(), push.kind, Some(push.conversation_id));
+                throttle.hold(key, push, now);
+            }
+            release(&env, &world.db.conn, &mut throttle).await;
+            let (gateway, web) = world.sent(1).await;
+            assert_eq!(gateway, ["h1.direct"]);
+            assert!(web.is_empty());
+            assert_eq!(throttle.next_due(), None);
+        }
+
+        /// The check before every try follows the same rule, and refuses a
+        /// subscription replaced or expired since.
+        #[tokio::test]
+        async fn every_try_checks_the_way_and_the_subscription() {
+            let world = World::new(false).await;
+            let conn = &world.db.conn;
+            let direct = Subscription::Native(world.direct_native.clone());
+            let relay = Subscription::Native(world.relay_native.clone());
+
+            let env = world.env(direct_only());
+            assert!(may_post_to(&env, conn, &direct).await);
+            assert!(!may_post_to(&env, conn, &relay).await);
+            let env = world.env(TestWays {
+                relay: true,
+                ..TestWays::default()
+            });
+            assert!(!may_post_to(&env, conn, &direct).await);
+            assert!(may_post_to(&env, conn, &relay).await);
+
+            // Expired, or replaced by a new subscription: no more tries.
+            let env = world.env(direct_only());
+            let row = &world.direct_native;
+            push_service::record_error(conn, row.id, row.created_at, "HTTP 410 Gone", true)
+                .await
+                .unwrap();
+            assert!(!may_post_to(&env, conn, &direct).await);
+            let device = PushDevice::Direct(row.direct_device_id.unwrap());
+            push_service::upsert_subscription(
+                conn,
+                NewNativeSubscription {
+                    device,
+                    platform: "apns".into(),
+                    handle: "h1.direct2".into(),
+                    p256dh: P256DH.into(),
+                    auth: AUTH.into(),
+                    events: vec![],
+                    hide_content: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!may_post_to(&env, conn, &direct).await);
+        }
     }
 }

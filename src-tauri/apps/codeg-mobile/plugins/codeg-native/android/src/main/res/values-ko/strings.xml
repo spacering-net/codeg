@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">에이전트 알림</string>
+    <string name="push_channel_description">컴퓨터에 있는 에이전트의 응답 완료, 권한 요청, 질문</string>
+    <string name="push_turn_complete">%1$s 응답이 완료되었습니다</string>
+    <string name="push_turn_complete_generic">에이전트 응답이 완료되었습니다</string>
+    <string name="push_permission_request">%1$s이(가) 권한 승인을 기다리고 있습니다</string>
+    <string name="push_permission_request_generic">에이전트가 권한 승인을 기다리고 있습니다</string>
+    <string name="push_question_request">%1$s이(가) 답변을 기다리고 있습니다</string>
+    <string name="push_question_request_generic">에이전트가 답변을 기다리고 있습니다</string>
+    <string name="push_error">%1$s에서 오류가 발생했습니다</string>
+    <string name="push_error_generic">에이전트에서 오류가 발생했습니다</string>
+    <string name="push_test">푸시 알림이 정상적으로 작동합니다</string>
+</resources>

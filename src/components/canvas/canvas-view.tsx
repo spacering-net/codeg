@@ -2299,7 +2299,7 @@ function CanvasFlow({
                   height: dropHint.rect.height,
                 }}
               >
-                <span className="mt-1 rounded-full bg-primary/90 px-2 py-0.5 text-[11px] font-medium text-primary-foreground">
+                <span className="mt-1 rounded-4xl bg-primary/90 px-2 py-0.5 text-[11px] font-medium text-primary-foreground">
                   {t("mergeIntoNewRegion")}
                 </span>
               </div>
@@ -2363,7 +2363,7 @@ function CanvasFlow({
             <button
               type="button"
               className={cn(
-                "pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50",
+                "pointer-events-auto inline-flex items-center gap-1.5 rounded-4xl bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50",
                 seeding && "opacity-70"
               )}
               onClick={() => void seedFromWorkspace()}

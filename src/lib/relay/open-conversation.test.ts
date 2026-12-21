@@ -25,6 +25,8 @@ vi.mock("@/lib/api", () => ({
     h.getFolderConversation(...args),
 }))
 vi.mock("@/lib/transport", () => ({
+  // A browser: where the deep link lands follows the UI pick (mobile-ui).
+  isDesktop: () => false,
   getTransport: () => ({
     call: (...args: unknown[]) => h.call(...args),
     onReady: (callback: () => void) => {
@@ -51,6 +53,7 @@ vi.mock("@/stores/app-workspace-store", async () => {
   }
 })
 
+import { UI_MODE_STORAGE_KEY } from "@/lib/mobile-ui"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabStore } from "@/stores/tab-store"
 import { useWorkbenchRouteStore } from "@/stores/workbench-route-store"
@@ -59,6 +62,7 @@ import { appNavigation } from "./open-app-path"
 import {
   conversationDeepLink,
   openConversationFromShell,
+  takeCarriedConversation,
 } from "./open-conversation"
 import { relayPushHandles, resetRelayPushStateForTests } from "./push-state"
 import { FakeShellLink, enterRelayShell, leaveRelayShell } from "./testing"
@@ -103,6 +107,7 @@ beforeEach(() => {
   useTabStore.setState({ tabsHydrated: false })
   useAppWorkspaceStore.setState({ foldersHydrated: false, folders: [] })
   window.history.replaceState({}, "", "/workspace")
+  sessionStorage.clear()
 })
 
 afterEach(() => {
@@ -187,6 +192,59 @@ describe("openConversationFromShell", () => {
     expect(h.openTab).not.toHaveBeenCalled()
   })
 
+  it("opens the conversation as a tab on the phone UI too", async () => {
+    window.history.replaceState({}, "", "/mobile?tab=conversations")
+    workspaceReady()
+
+    await openConversationFromShell(42)
+
+    expect(h.openTab).toHaveBeenCalledWith(3, 42, "claude_code", true)
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it("loads the phone UI with the deep link from another page on a phone", async () => {
+    localStorage.setItem(UI_MODE_STORAGE_KEY, "mobile")
+    window.history.replaceState({}, "", "/settings/appearance")
+
+    try {
+      await openConversationFromShell(42)
+    } finally {
+      localStorage.removeItem(UI_MODE_STORAGE_KEY)
+    }
+
+    expect(assign).toHaveBeenCalledWith(
+      "/mobile?folderId=3&conversationId=42&agent=claude_code"
+    )
+    expect(h.openTab).not.toHaveBeenCalled()
+  })
+
+  it("carries a tap on a phone's home page over to the phone UI", async () => {
+    localStorage.setItem(UI_MODE_STORAGE_KEY, "mobile")
+    window.history.replaceState({}, "", "/")
+    try {
+      await openConversationFromShell(42)
+    } finally {
+      localStorage.removeItem(UI_MODE_STORAGE_KEY)
+    }
+
+    // The home page is about to load /mobile in full: nothing is opened or
+    // loaded here, the tap waits for the next document.
+    expect(h.getFolderConversation).not.toHaveBeenCalled()
+    expect(h.openTab).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+    expect(takeCarriedConversation()).toBe(42)
+    expect(takeCarriedConversation()).toBeNull()
+  })
+
+  it("drops a carried tap that is too old", () => {
+    sessionStorage.setItem(
+      "codeg:relay-open-conversation",
+      JSON.stringify({ id: 42, at: Date.now() - 60_000 })
+    )
+    expect(takeCarriedConversation()).toBeNull()
+    expect(sessionStorage.getItem("codeg:relay-open-conversation")).toBeNull()
+  })
+
   it("opens the home page from another page when the conversation is gone", async () => {
     window.history.replaceState({}, "", "/settings")
 
@@ -225,6 +283,23 @@ describe("useRelayShellBridge", () => {
     await vi.waitFor(() =>
       expect(h.openTab).toHaveBeenCalledWith(3, 42, "claude_code", true)
     )
+  })
+
+  it("opens a tap carried over from the home page once the phone UI is up", async () => {
+    window.history.replaceState({}, "", "/mobile")
+    workspaceReady()
+    sessionStorage.setItem(
+      "codeg:relay-open-conversation",
+      JSON.stringify({ id: 42, at: Date.now() })
+    )
+    enterRelayShell(new FakeShellLink())
+
+    renderHook(() => useRelayShellBridge())
+
+    await vi.waitFor(() =>
+      expect(h.openTab).toHaveBeenCalledWith(3, 42, "claude_code", true)
+    )
+    expect(sessionStorage.getItem("codeg:relay-open-conversation")).toBeNull()
   })
 
   it("reads this device's push status at start", async () => {

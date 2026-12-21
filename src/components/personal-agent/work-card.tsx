@@ -381,7 +381,7 @@ export function WorkPill({
       disabled={!onOpen}
       onClick={onOpen ?? undefined}
       className={cn(
-        "group/work inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-full ps-1 pe-2.5 text-[0.8125rem] leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default",
+        "group/work inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-4xl ps-1 pe-2.5 text-[0.8125rem] leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default",
         INSET_SURFACE,
         onOpen && INSET_HOVER
       )}

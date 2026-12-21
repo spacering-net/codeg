@@ -18,6 +18,14 @@
 // (desktop windows and web clients alike) and whenever the window comes back
 // into focus. Everything the account has to say sits in the card's own lines;
 // a command that fails says why in a toast, so the card keeps one shape.
+//
+// Whatever changes the account — signing in, ending a sign-in under way,
+// signing out — is confirmed with the access token in a browser signed in as
+// a direct-access device (the server refuses the device's own token).
+//
+// The phone UI's settings tab shows the same card, compact
+// (`InstanceAccountCard` with `variant="phone"`, from
+// `mobile/settings/mobile-srn-account-card.tsx`).
 
 import {
   useCallback,
@@ -85,7 +93,12 @@ import { webSrnAccount } from "@/lib/srn-account/web-source"
 import { cn } from "@/lib/utils"
 
 type Action = "signIn" | "reopen" | "cancel" | "check" | "signOut" | "console"
-type Way = Exclude<InstanceSignInWay, "elsewhere">
+export type InstanceAccountWay = Exclude<InstanceSignInWay, "elsewhere">
+type Way = InstanceAccountWay
+/** Where the card sits: Settings → System, or the top of the phone UI's
+ *  settings tab (no list of what signing in brings, touch-sized controls,
+ *  the phone's card frame). */
+export type InstanceAccountVariant = "settings" | "phone"
 
 const subscribeNothing = () => () => {}
 /** Before hydration (the static export's prerender) nothing is known. */
@@ -93,8 +106,10 @@ const unknownWay = () => null
 
 /** The card's frame: the same container as the System page's other cards. */
 const CARD = "rounded-xl border bg-card"
-const OK_TEXT = "text-emerald-700 dark:text-emerald-400"
-const WARN_TEXT = "text-amber-700 dark:text-amber-400"
+/** …and as the phone UI's settings tab frames its cards. */
+const PHONE_CARD = "rounded-xl border border-border/60 bg-card"
+export const OK_TEXT = "text-emerald-700 dark:text-emerald-400"
+export const WARN_TEXT = "text-amber-700 dark:text-amber-400"
 
 /** Where the avatar's bytes and the console's page come from: the desktop
  *  app's own commands, or the server's routes and a new tab. */
@@ -155,7 +170,7 @@ function useInstanceAccount() {
 }
 
 /** What the account is shown as: its name, or its number when it has none. */
-function displayNameOf(account: SrnIdentity): string {
+export function displayNameOf(account: SrnIdentity): string {
   return account.name.trim() || `SRN ${account.srn}`
 }
 
@@ -172,7 +187,7 @@ function clauseOf(sentence: string): string {
   return sentence.trim().replace(/[。．.!！]+$/u, "")
 }
 
-function Avatar({
+export function Avatar({
   account,
   fetch,
 }: {
@@ -207,7 +222,7 @@ function Avatar({
 }
 
 /** SpaceRing's ring where a picture would be, when nobody is signed in. */
-function RingBox() {
+export function RingBox() {
   return (
     <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-muted text-foreground/70">
       <SrnRingIcon className="size-[26px]" />
@@ -220,7 +235,7 @@ function RingBox() {
  * edge — which drop under the words, still on the end edge, where the page is
  * too narrow for both.
  */
-function Head({
+export function Head({
   glyph,
   title,
   line,
@@ -251,7 +266,7 @@ function Head({
   )
 }
 
-function Title({ children }: { children: ReactNode }) {
+export function Title({ children }: { children: ReactNode }) {
   return <h2 className="truncate text-sm font-semibold">{children}</h2>
 }
 
@@ -263,7 +278,7 @@ function ManageOnComputer() {
       className={cn(CARD, "flex items-start gap-3 p-4")}
       data-testid="srn-account-card"
     >
-      <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-muted text-muted-foreground">
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
         <Laptop className="size-[18px]" aria-hidden="true" />
       </span>
       <div className="min-w-0 space-y-0.5">
@@ -305,8 +320,19 @@ function Features() {
   )
 }
 
-function AccountCard({ way }: { way: Way }) {
+/** The card that manages the account from this page, `way` saying how a
+ *  sign-in comes back here. */
+export function InstanceAccountCard({
+  way,
+  variant = "settings",
+}: {
+  way: Way
+  variant?: InstanceAccountVariant
+}) {
   const t = useTranslations("SrnInstanceAccount")
+  const phone = variant === "phone"
+  /** A phone's controls are a finger's size. */
+  const touch = phone ? "h-11" : undefined
   const say = useSrnProblemText()
   const { state, readFailure, refresh, apply } = useInstanceAccount()
   const [busy, setBusy] = useState<Action | null>(null)
@@ -333,12 +359,18 @@ function AccountCard({ way }: { way: Way }) {
   const tokenConfirm = useSharedTokenConfirm()
   const signIn = () =>
     run("signIn", () => tokenConfirm.run((...o) => startInstanceSignIn(...o)))
+  const cancel = () =>
+    run("cancel", () =>
+      tokenConfirm.run((...o) => cancelSrnInstanceSignIn(...o))
+    )
   // Signing out cuts SpaceRing's relay too: asked first while it is on.
   const signOutConfirm = useSrnSignOutConfirm()
   const signOut = (expectedSrn?: number) =>
     signOutConfirm.request(() =>
       run("signOut", async () => {
-        const result = await signOutSrnInstance(expectedSrn)
+        const result = await tokenConfirm.run((...o) =>
+          signOutSrnInstance(expectedSrn, ...o)
+        )
         // Signed out here; SpaceRing did not confirm. Said, not failed.
         if (result.problem) toast.warning(say(srnProblemOf(result.problem)))
         return asSrnAccountState(result.state)
@@ -380,7 +412,12 @@ function AccountCard({ way }: { way: Way }) {
         title={<Title>{t("unreadable")}</Title>}
         line={warnLine(say(readFailure))}
         controls={
-          <Button size="sm" variant="outline" onClick={refresh}>
+          <Button
+            size="sm"
+            variant="outline"
+            className={touch}
+            onClick={refresh}
+          >
             {t("actions.tryAgain")}
           </Button>
         }
@@ -398,7 +435,8 @@ function AccountCard({ way }: { way: Way }) {
       />
     )
   } else if (state.status === "signedOut") {
-    features = true
+    // The phone's card is a row at the top of a list: one line says it.
+    features = !phone
     body = (
       <Head
         glyph={ring}
@@ -409,7 +447,7 @@ function AccountCard({ way }: { way: Way }) {
             : t("signedOutText")
         }
         controls={
-          <Button disabled={working} onClick={signIn}>
+          <Button disabled={working} className={touch} onClick={signIn}>
             {spinner("signIn")}
             {t("actions.signIn")}
           </Button>
@@ -442,6 +480,7 @@ function AccountCard({ way }: { way: Way }) {
             <Button
               size="sm"
               variant="outline"
+              className={touch}
               disabled={working}
               onClick={() => run("reopen", () => reopenInstanceSignIn(state))}
             >
@@ -451,8 +490,9 @@ function AccountCard({ way }: { way: Way }) {
             <Button
               size="sm"
               variant="ghost"
+              className={touch}
               disabled={working}
-              onClick={() => run("cancel", cancelSrnInstanceSignIn)}
+              onClick={cancel}
             >
               {spinner("cancel")}
               {t("actions.cancel")}
@@ -532,7 +572,7 @@ function AccountCard({ way }: { way: Way }) {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                className="size-7"
+                className={phone ? "size-11" : "size-7"}
                 aria-label={t("actions.more")}
                 aria-busy={menuBusy || undefined}
                 disabled={working}
@@ -579,6 +619,7 @@ function AccountCard({ way }: { way: Way }) {
             <Button
               size="sm"
               variant="outline"
+              className={touch}
               disabled={working}
               onClick={checkAgain}
             >
@@ -588,6 +629,7 @@ function AccountCard({ way }: { way: Way }) {
             <Button
               size="sm"
               variant="ghost"
+              className={touch}
               disabled={working}
               onClick={() => signOut()}
             >
@@ -611,7 +653,7 @@ function AccountCard({ way }: { way: Way }) {
 
   return (
     <section
-      className={cn(CARD, "overflow-hidden")}
+      className={cn(phone ? PHONE_CARD : CARD, "overflow-hidden")}
       aria-label={t("title")}
       data-testid="srn-account-card"
       data-srn-status={state?.status ?? "loading"}
@@ -631,5 +673,5 @@ export function SrnAccountCard() {
     unknownWay
   )
   if (way === "elsewhere") return <ManageOnComputer />
-  return way ? <AccountCard way={way} /> : null
+  return way ? <InstanceAccountCard way={way} /> : null
 }

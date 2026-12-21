@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Codeg</string>
+	<!-- The WebView loads each computer's page from the app's own loopback
+	     proxy, plain http on the phone itself. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Codeg connects to Codeg on your computer over your local network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Codeg scans the pairing code your computer shows to add it.</string>
+	<!-- The share sheet offers "Save Image" for an image a page shares. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Codeg saves the images you choose to save to your photo library.</string>
+	<!-- The app sets the status bar's style for the page's theme itself
+	     (the window's view controller is Tauri's). -->
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

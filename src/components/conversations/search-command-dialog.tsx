@@ -232,7 +232,7 @@ export function SearchCommandDialog({
         >
           {t("tabConversations")}
           {activeTab === "conversations" && (
-            <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-foreground rounded-full" />
+            <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-foreground rounded-4xl" />
           )}
         </button>
         <button
@@ -247,7 +247,7 @@ export function SearchCommandDialog({
         >
           {t("tabFiles")}
           {activeTab === "files" && (
-            <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-foreground rounded-full" />
+            <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-foreground rounded-4xl" />
           )}
         </button>
       </div>

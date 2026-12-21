@@ -42,6 +42,7 @@ import {
   type ProviderModelEntry,
   type ProviderProtocol,
 } from "@/lib/types"
+import { cn } from "@/lib/utils"
 
 const CUSTOM_PRESET = "__custom__"
 
@@ -284,7 +285,15 @@ export function ModelProviderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent
+        className={cn(
+          "max-h-[90vh] overflow-y-auto sm:max-w-xl",
+          // A phone: the whole screen, edge to edge, its top and its footer
+          // clear of the notch and the home indicator.
+          "max-sm:fixed max-sm:inset-0 max-sm:h-dvh max-sm:max-h-none max-sm:w-auto max-sm:max-w-none max-sm:rounded-none max-sm:ring-0 max-sm:pt-[max(1.5rem,env(safe-area-inset-top))] max-sm:pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+        )}
+        closeButtonClassName="max-sm:top-[max(1rem,env(safe-area-inset-top))]"
+      >
         <DialogHeader>
           <DialogTitle>
             {editing ? t("editProvider") : t("addProvider")}
@@ -405,7 +414,9 @@ export function ModelProviderDialog({
                   key={row.key}
                   className="space-y-1 rounded-md border px-2.5 py-2"
                 >
-                  <div className="flex items-center gap-2">
+                  {/* A phone: the format and its remove button over the
+                      URL, which gets the full width. */}
+                  <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                     <Select
                       value={row.protocol}
                       onValueChange={(value) =>
@@ -415,7 +426,7 @@ export function ModelProviderDialog({
                       }
                     >
                       <SelectTrigger
-                        className="h-8 w-48 shrink-0 text-xs"
+                        className="h-8 shrink-0 text-xs max-sm:w-auto max-sm:min-w-0 max-sm:flex-1 sm:w-48"
                         aria-label={t("protocol")}
                       >
                         <SelectValue />
@@ -432,7 +443,7 @@ export function ModelProviderDialog({
                       </SelectContent>
                     </Select>
                     <Input
-                      className="h-8 flex-1 font-mono text-xs"
+                      className="h-8 flex-1 font-mono text-xs max-sm:order-last max-sm:basis-full"
                       value={row.baseUrl}
                       onChange={(e) =>
                         updateRow(row.key, { baseUrl: e.target.value })

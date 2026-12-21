@@ -36,7 +36,11 @@ import { toast } from "sonner"
 
 import { useNotifyEventLabel } from "@/components/settings/notify-event-labels"
 import { RelayPushSettingsSection } from "@/components/settings/relay-push-settings"
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingNote,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 import {
@@ -64,6 +68,7 @@ import {
   type NotificationPermissionState,
 } from "@/lib/notification"
 import { toErrorMessage } from "@/lib/app-error"
+import { isNativeShell } from "@/lib/transport/detect"
 import { cn } from "@/lib/utils"
 
 // Literal message keys per id — next-intl only resolves literal keys, so the
@@ -92,14 +97,32 @@ const PERMISSION_HINT_KEYS = {
 } as const satisfies Record<NotificationPermissionState, string>
 
 export function DesktopNotificationSettingsSection() {
+  // Inside the Codeg mobile app the page is in the app's WebView, which has
+  // no notifications of its own to ask for: the phone is alerted through the
+  // app's push (set up in the section under this one, when the app offers
+  // it). Read after mount, like the permission below — the static export
+  // renders without a browser.
+  const [inApp, setInApp] = useState(false)
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only read after mount, keeps the static export hydration-safe
+    setInApp(isNativeShell())
+  }, [])
+
   return (
     <>
-      <DesktopNotificationSection />
+      {inApp ? <NativeAppNotificationNote /> : <DesktopNotificationSection />}
       {/* Right under it: inside the relay Shell the push takes over some of
           the events this section raises. Renders nothing elsewhere. */}
       <RelayPushSettingsSection />
     </>
   )
+}
+
+/** Where notifications are set up in the Codeg app, in place of the
+ *  browser's permission flow, which a WebView does not offer. */
+function NativeAppNotificationNote() {
+  const t = useTranslations("DesktopNotificationSettings")
+  return <SettingNote icon={Bell}>{t("nativeAppNote")}</SettingNote>
 }
 
 function DesktopNotificationSection() {

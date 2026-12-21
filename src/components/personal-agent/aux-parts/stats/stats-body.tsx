@@ -156,7 +156,7 @@ function ChartCard({
             {legend.map((l) => (
               <li key={l.label} className="flex items-center gap-1">
                 <span
-                  className="size-2 rounded-[0.1875rem]"
+                  className="size-2 rounded-[calc(var(--radius)*0.3)]"
                   style={{ background: l.color }}
                 />
                 {l.label}

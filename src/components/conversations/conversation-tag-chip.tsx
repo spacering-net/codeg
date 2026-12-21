@@ -41,7 +41,7 @@ export const ConversationTagChip = memo(function ConversationTagChip({
       style={tagChipStyle(tag.color)}
       title={tag.name}
       className={cn(
-        "forge-label inline-flex min-w-0 shrink items-center rounded-full border font-medium leading-none",
+        "forge-label inline-flex min-w-0 shrink items-center rounded-4xl border font-medium leading-none",
         SIZE_CLASS[size],
         className
       )}
@@ -73,7 +73,7 @@ export const ConversationBranchChip = memo(function ConversationBranchChip({
       title={label}
       data-branch-chip
       className={cn(
-        "forge-label inline-flex min-w-0 shrink items-center rounded-full border font-medium leading-none",
+        "forge-label inline-flex min-w-0 shrink items-center rounded-4xl border font-medium leading-none",
         SIZE_CLASS[size],
         size === "xs" ? "gap-0.5" : "gap-1",
         className
@@ -132,7 +132,7 @@ export const ConversationTagChips = memo(function ConversationTagChips({
         <span
           title={hidden.map((tag) => tag.name).join(", ")}
           className={cn(
-            "inline-flex shrink-0 items-center rounded-full border border-border bg-muted/60 font-medium leading-none text-muted-foreground tabular-nums",
+            "inline-flex shrink-0 items-center rounded-4xl border border-border bg-muted/60 font-medium leading-none text-muted-foreground tabular-nums",
             SIZE_CLASS[size]
           )}
         >

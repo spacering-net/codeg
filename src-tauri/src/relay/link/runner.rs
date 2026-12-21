@@ -380,6 +380,10 @@ impl Runner {
             .map(|token| refresh_deadline(token.refresh_at(), None));
         let mut refresh: Option<BoxFuture<'static, Result<SrnToken, LinkError>>> = None;
         let mut refresh_retry = Backoff::new(REFRESH_RETRY_FIRST, REFRESH_RETRY_MAX);
+        // The SpaceRing account this login is for: its token's, then that of
+        // each `auth.refresh` the relay accepted (it refuses one naming
+        // another account).
+        let mut account = newest.as_ref().and_then(|token| token.account.clone());
 
         loop {
             tokio::select! {
@@ -423,6 +427,7 @@ impl Runner {
                                 ticket,
                                 kind,
                                 tag,
+                                account: account.clone(),
                             });
                         }
                         RelayToHost::ConnGone { conn_id } => {
@@ -436,6 +441,7 @@ impl Runner {
                             online.expires_at = Some(expires_at);
                             if let Some(token) = &newest {
                                 refresh_at = Some(refresh_deadline(token.refresh_at(), last_refresh));
+                                account = token.account.clone();
                             }
                             self.publish_online(&online);
                         }

@@ -15,7 +15,7 @@ use super::environment::Environment;
 use super::error::Problem;
 use super::page::PageLanguage;
 use super::pkce::{AccessToken, FlowSecret};
-use super::relay::{RelayApiError, RelayRegisterRequest, RelayRegisterStatus};
+use super::relay::{RelayApiError, RelayRegisterRequest, RelayRegisterStatus, RelayTokenRequest};
 use super::store::{self, memory::MemoryStore};
 use super::test_support::{
     raw_get, wait_closed, MockSrn, RawResponse, Reply, AVATAR_PATH, RELAY_REGIONS_REV, USER_SRN,
@@ -1821,7 +1821,10 @@ async fn a_sign_in_from_before_the_relay_is_granted_it_by_signing_in_again() {
     assert!(!rig.account.relay_scope_granted());
     // no request SpaceRing would refuse
     assert_eq!(
-        rig.account.relay_token("host", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::InsufficientScope
     );
     assert_eq!(rig.srn.count("/api/client/v1/relay/token"), 0);
@@ -1952,7 +1955,11 @@ async fn a_host_is_registered_and_gets_its_tokens() {
         })
     );
 
-    let issued = rig.account.relay_token("host1", None).await.unwrap();
+    let issued = rig
+        .account
+        .relay_token(token_request("host1"), None)
+        .await
+        .unwrap();
     assert_eq!(issued.tier, "free");
     assert_eq!(issued.expires_at, 1_700_000_900);
     assert_eq!(issued.limits.devices, 4);
@@ -1964,7 +1971,39 @@ async fn a_host_is_registered_and_gets_its_tokens() {
         .into_iter()
         .find(|seen| seen.path == "/api/client/v1/relay/token")
         .unwrap();
-    assert_eq!(sent.json(), json!({ "host_id": "host1" }));
+    assert_eq!(
+        sent.json(),
+        json!({
+            "host_id": "host1",
+            "noise_pk": "N".repeat(43),
+            "noise_sig": "S".repeat(86),
+        })
+    );
+
+    // the selected region goes along when there is one
+    let mut request = token_request("host1");
+    request.region = Some("kr".into());
+    rig.account.relay_token(request, None).await.unwrap();
+    let sent = rig
+        .srn
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.path == "/api/client/v1/relay/token")
+        .last()
+        .unwrap();
+    assert_eq!(sent.json()["region"], json!("kr"));
+    assert_eq!(sent.json()["noise_pk"], json!("N".repeat(43)));
+}
+
+/// A token request for `host_id`, with a Noise key and binding of the right
+/// lengths (SpaceRing checks them; the stand-in does not).
+fn token_request(host_id: &str) -> RelayTokenRequest {
+    RelayTokenRequest {
+        host_id: host_id.into(),
+        noise_pk: "N".repeat(43),
+        noise_sig: "S".repeat(86),
+        region: None,
+    }
 }
 
 #[tokio::test]
@@ -1992,7 +2031,7 @@ async fn relay_requests_go_through_the_region_entry_first() {
     })));
     let issued = rig
         .account
-        .relay_token("host1", Some(entry.origin()))
+        .relay_token(token_request("host1"), Some(entry.origin()))
         .await
         .unwrap();
     assert_eq!(issued.tier, "paid");
@@ -2012,7 +2051,7 @@ async fn relay_requests_go_through_the_region_entry_first() {
     entry.script_relay_token(Reply::Status(403, json!({ "error": "host_removed" })));
     assert_eq!(
         rig.account
-            .relay_token("host1", Some(entry.origin()))
+            .relay_token(token_request("host1"), Some(entry.origin()))
             .await
             .unwrap_err(),
         RelayApiError::HostRemoved
@@ -2028,7 +2067,7 @@ async fn relay_requests_go_through_the_region_entry_first() {
     let unreachable = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
     let issued = rig
         .account
-        .relay_token("host1", Some(&unreachable))
+        .relay_token(token_request("host1"), Some(&unreachable))
         .await
         .unwrap();
     assert_eq!(issued.regions_rev, Some(RELAY_REGIONS_REV));
@@ -2043,7 +2082,10 @@ async fn each_relay_refusal_is_told_apart() {
     rig.account.startup().await;
 
     assert_eq!(
-        rig.account.relay_token("nowhere", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("nowhere"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::HostNotRegistered
     );
     rig.srn.register_foreign_host("theirs");
@@ -2068,7 +2110,10 @@ async fn each_relay_refusal_is_told_apart() {
     rig.srn
         .script_relay_token(Reply::Status(403, json!({ "error": "host_removed" })));
     assert_eq!(
-        rig.account.relay_token("host1", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host1"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::HostRemoved
     );
     rig.srn.script_relay_token(Reply::Text(
@@ -2077,12 +2122,18 @@ async fn each_relay_refusal_is_told_apart() {
         r#"{"token":"not a token","expires_at":1,"tier":"free","limits":{"hosts":1,"devices":1,"conns":1,"bps":0}}"#.into(),
     ));
     assert!(matches!(
-        rig.account.relay_token("host1", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host1"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::Other(_)
     ));
     rig.srn.stop();
     assert!(matches!(
-        rig.account.relay_token("host1", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host1"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::Network(_)
     ));
     // none of it signed anyone out
@@ -2097,7 +2148,10 @@ async fn a_relay_refusal_of_the_scope_is_believed() {
     rig.srn
         .script_relay_token(Reply::Status(403, json!({ "error": "insufficient_scope" })));
     assert_eq!(
-        rig.account.relay_token("host1", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host1"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::InsufficientScope
     );
     assert!(!rig.account.relay_scope_granted());
@@ -2112,7 +2166,10 @@ async fn a_relay_401_signs_the_account_out() {
     rig.srn
         .script_relay_token(Reply::Status(401, json!({ "error": "invalid_token" })));
     assert_eq!(
-        rig.account.relay_token("host1", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host1"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::SignedOut
     );
     let state = rig.state();
@@ -2121,7 +2178,10 @@ async fn a_relay_401_signs_the_account_out() {
     assert_eq!(rig.store.value(SECRET), None);
     assert_eq!(rig.account.current_srn(), None);
     assert_eq!(
-        rig.account.relay_token("host1", None).await.unwrap_err(),
+        rig.account
+            .relay_token(token_request("host1"), None)
+            .await
+            .unwrap_err(),
         RelayApiError::SignedOut
     );
 }
@@ -2151,7 +2211,8 @@ async fn a_relay_answer_that_comes_after_signing_out_is_not_used() {
     let registering =
         tokio::spawn(async move { account.relay_register(registration("host1"), None).await });
     let account = rig.account.clone();
-    let asking = tokio::spawn(async move { account.relay_token("host1", None).await });
+    let asking =
+        tokio::spawn(async move { account.relay_token(token_request("host1"), None).await });
     until("both are asked for", || {
         rig.srn.count("/api/client/v1/relay/hosts") == 1
             && rig.srn.count("/api/client/v1/relay/token") == 1

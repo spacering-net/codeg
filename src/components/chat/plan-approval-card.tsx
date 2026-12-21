@@ -6,6 +6,12 @@ import { ListTodoIcon, Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
+import {
+  BlockingCardCollapseButton,
+  firstNonEmptyLine,
+  useBlockingCardCollapse,
+} from "@/components/chat/blocking-card-collapse"
+import { cn } from "@/lib/utils"
 import { MessageResponse } from "@/components/ai-elements/message"
 import type {
   PendingPlanApprovalState,
@@ -46,6 +52,14 @@ export function PlanApprovalCard({
   const inFlight = useRef(false)
 
   const plan = approval.plan_markdown.trim()
+  // Folded, the header says which plan: its first line with any text, past
+  // the Markdown markers a line opens with.
+  const planLead = firstNonEmptyLine(plan, (line) =>
+    line.replace(/^[#>*\-\s]+/, "")
+  )
+  const collapse = useBlockingCardCollapse(approval.approval_id, {
+    locked: submitting,
+  })
 
   // Run a decision round-trip, holding the card in an in-flight state until it
   // resolves. On failure re-enable and surface a retryable error.
@@ -61,6 +75,8 @@ export function PlanApprovalCard({
       setError(true)
       setSubmitting(false)
       inFlight.current = false
+      // Locked open while it was out, so this is only a safeguard.
+      collapse.expand()
     }
   }
 
@@ -70,77 +86,105 @@ export function PlanApprovalCard({
   const locked = submitting
 
   return (
-    <div className="w-full space-y-3 rounded-lg border border-border/60 bg-card/60 p-4">
+    <div
+      role="group"
+      aria-label={t("title")}
+      className={cn(
+        "w-full rounded-lg border border-border/60 bg-card/60",
+        collapse.collapsed ? "px-4 py-2.5" : "space-y-3 p-4"
+      )}
+    >
       <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
         <ListTodoIcon className="size-4 shrink-0 text-muted-foreground" />
-        {t("title")}
+        <span className="shrink-0">{t("title")}</span>
+        {collapse.collapsed && planLead ? (
+          <span className="min-w-0 truncate font-normal text-muted-foreground">
+            <span aria-hidden> · </span>
+            {planLead}
+          </span>
+        ) : null}
+        <BlockingCardCollapseButton collapse={collapse} className="ms-auto" />
       </div>
 
-      {plan ? (
-        <div className="prose prose-sm max-h-80 max-w-none overflow-auto rounded-md border border-border/60 bg-muted/30 px-3.5 py-3 text-sm dark:prose-invert [&_ol]:list-inside [&_ul]:list-inside">
-          <MessageResponse>{plan}</MessageResponse>
-        </div>
-      ) : (
-        <p className="rounded-md border border-dashed border-border/60 px-3 py-4 text-sm text-muted-foreground">
-          {t("emptyPlan")}
-        </p>
-      )}
+      {/* Folded, hidden rather than unmounted: the plan's scroll position and
+          the revision notes being written are still there on opening. */}
+      <div
+        id={collapse.bodyId}
+        hidden={collapse.collapsed}
+        className="space-y-3"
+      >
+        {plan ? (
+          <div className="prose prose-sm max-h-80 max-w-none overflow-auto rounded-md border border-border/60 bg-muted/30 px-3.5 py-3 text-sm dark:prose-invert [&_ol]:list-inside [&_ul]:list-inside">
+            <MessageResponse>{plan}</MessageResponse>
+          </div>
+        ) : (
+          <p className="rounded-md border border-dashed border-border/60 px-3 py-4 text-sm text-muted-foreground">
+            {t("emptyPlan")}
+          </p>
+        )}
 
-      {changesOpen ? (
-        <div className="space-y-2">
-          <Textarea
-            value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
-            placeholder={t("feedbackPlaceholder")}
-            disabled={locked}
-            rows={3}
-            autoFocus
-          />
-          <div className="flex items-center justify-end gap-2">
+        {changesOpen ? (
+          <div className="space-y-2">
+            <Textarea
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              placeholder={t("feedbackPlaceholder")}
+              disabled={locked}
+              rows={3}
+              autoFocus
+            />
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={locked}
+                onClick={() => setChangesOpen(false)}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                size="sm"
+                disabled={locked || !feedback.trim()}
+                onClick={() => decide("request_changes", feedback.trim())}
+              >
+                {submitting && <Loader2 className="size-3.5 animate-spin" />}
+                {t("sendChanges")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant="ghost"
               size="sm"
               disabled={locked}
-              onClick={() => setChangesOpen(false)}
-            >
-              {t("cancel")}
-            </Button>
-            <Button
-              size="sm"
-              disabled={locked || !feedback.trim()}
-              onClick={() => decide("request_changes", feedback.trim())}
+              onClick={() => decide("approve")}
             >
               {submitting && <Loader2 className="size-3.5 animate-spin" />}
-              {t("sendChanges")}
+              {t("approve")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={locked}
+              onClick={() => setChangesOpen(true)}
+            >
+              {t("requestChanges")}
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={locked}
+              onClick={() => decide("abandon")}
+            >
+              {t("abandon")}
             </Button>
           </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={locked} onClick={() => decide("approve")}>
-            {submitting && <Loader2 className="size-3.5 animate-spin" />}
-            {t("approve")}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={locked}
-            onClick={() => setChangesOpen(true)}
-          >
-            {t("requestChanges")}
-          </Button>
-          <Button
-            variant="destructive"
-            size="sm"
-            disabled={locked}
-            onClick={() => decide("abandon")}
-          >
-            {t("abandon")}
-          </Button>
-        </div>
-      )}
+        )}
 
-      {error && <p className="text-xs text-destructive">{t("submitError")}</p>}
+        {error && (
+          <p className="text-xs text-destructive">{t("submitError")}</p>
+        )}
+      </div>
     </div>
   )
 }

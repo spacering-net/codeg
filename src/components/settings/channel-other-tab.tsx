@@ -74,7 +74,7 @@ export function ChannelOtherTab() {
           onValueChange={handleLanguageChange}
           disabled={saving}
         >
-          <SelectTrigger className="w-56">
+          <SelectTrigger className="w-full sm:w-56">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

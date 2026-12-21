@@ -71,6 +71,10 @@ import {
 } from "@/components/shared/folder-select"
 import { OPEN_FORGE_SETTINGS_EVENT } from "@/components/forge/forge-chrome-actions"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
+import {
+  AuxTabHeader,
+  useAuxTabHeaders,
+} from "@/components/layout/aux-panel-tab-header"
 import { ForgeIssueDetailSheet } from "@/components/forge/forge-issue-detail-sheet"
 import { ForgeMarkdownProvider } from "@/components/forge/forge-markdown"
 import { ForgeCombineDialog } from "@/components/forge/forge-combine-dialog"
@@ -203,17 +207,17 @@ const STATE_OPTIONS = [
 
 /** The pill treatment the workbench toolbars share (see the Tasks page). */
 const PILL =
-  "h-8 gap-1.5 rounded-full bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
+  "h-8 gap-1.5 rounded-4xl bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
 
 /** The same pill a size down, for the aux panel's sidebar-width copy of the
  *  page: two filters to a line there instead of one. */
 const PILL_COMPACT =
-  "h-7 gap-1 rounded-full bg-muted/70 px-2.5 text-xs font-medium ws-msg-chip hover:bg-muted"
+  "h-7 gap-1 rounded-4xl bg-muted/70 px-2.5 text-xs font-medium ws-msg-chip hover:bg-muted"
 
 /** A select trigger in the pill row, at either size. */
 function pillSelectClass(compact: boolean): string {
   return cn(
-    "w-auto rounded-full border-transparent font-medium shadow-none hover:bg-muted",
+    "w-auto rounded-4xl border-transparent font-medium shadow-none hover:bg-muted",
     compact ? "h-7 gap-1 px-2.5 text-xs" : "h-8 gap-1.5 px-3 text-[0.8125rem]"
   )
 }
@@ -627,7 +631,20 @@ export interface ForgePageEmbed {
   onOpenFullPage: () => void
 }
 
-export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
+export function ForgePage({
+  embed,
+  tab: fixedTab,
+  newIssueInChrome = false,
+}: {
+  embed?: ForgePageEmbed
+  /** The full page held to one kind of item, its switcher not shown: the
+   *  phone's tasks tab, whose title switches between them. The repository
+   *  picker and everything else stay. */
+  tab?: ForgeTab
+  /** "New issue" handed to the header's buttons (the phone's, through
+   *  `useForgeRefreshStore`) instead of drawn beside the repository picker. */
+  newIssueInChrome?: boolean
+} = {}) {
   const embedded = embed != null
   const t = useTranslations("Forge")
   // Root-scoped translator: backend errors carry FULL dotted keys
@@ -669,7 +686,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   // Restored synchronously, like the page size below and for the same reason.
   // Embedded, the tab is fixed by the host and nothing is remembered.
   const [pageTab, setTab] = useState<ForgeTab>(loadForgeTab)
-  const tab = embed?.tab ?? pageTab
+  const tab = embed?.tab ?? fixedTab ?? pageTab
   // Open by default: a triage list opens on the work that is still work.
   const [stateFilter, setStateFilter] = useState<StateFilter>("open")
   const [assignedMe, setAssignedMe] = useState(false)
@@ -1156,9 +1173,12 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   // above. The panel has its own reload button instead.
   const publishRefresh = useForgeRefreshStore((s) => s.publish)
   const withdrawRefresh = useForgeRefreshStore((s) => s.withdraw)
+  const canFileIssue = readable != null && effectiveFolderId != null
   useEffect(() => {
     if (embedded) return
     publishRefresh({
+      newIssue:
+        newIssueInChrome && canFileIssue ? () => setNewIssueOpen(true) : null,
       refresh:
         readable == null
           ? null
@@ -1175,6 +1195,8 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
     })
   }, [
     embedded,
+    newIssueInChrome,
+    canFileIssue,
     publishRefresh,
     fetchPage,
     fetchCount,
@@ -1785,6 +1807,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
     <div className="flex h-full min-h-0 flex-col">
       {embed != null ? (
         <EmbeddedHeader
+          auxTab={tab === "issues" ? "issues" : "pull_requests"}
           remote={remote}
           count={badge(tab)}
           state={stateFilter}
@@ -1836,12 +1859,12 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
               request tab too — "file an issue about this" is exactly the
               thought a review produces, and putting it behind a tab switch
               would be hiding it. */}
-            {readable != null && effectiveFolderId != null ? (
+            {canFileIssue && !newIssueInChrome ? (
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="h-8 shrink-0 gap-1.5 rounded-full px-3 text-[0.8125rem] font-medium"
+                className="h-8 shrink-0 gap-1.5 rounded-4xl px-3 text-[0.8125rem] font-medium"
                 onClick={() => setNewIssueOpen(true)}
               >
                 <Plus className="size-3.5" aria-hidden />
@@ -1849,39 +1872,41 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
               </Button>
             ) : null}
 
-            <Tabs
-              className="shrink-0 sm:ms-auto"
-              value={tab}
-              onValueChange={(v) => {
-                // Written on the CLICK, not from an effect on `tab`: the value
-                // worth remembering is the one the user chose, and an effect
-                // would also persist the initial value it just read back.
-                saveForgeTab(v as ForgeTab)
-                // Issues and changes are never handled together: the other
-                // tab starts with nothing picked.
-                clearSelection()
-                resetTo(() => setTab(v as ForgeTab))
-              }}
-            >
-              <TabsList className="h-8">
-                <TabsTrigger value="issues">
-                  {t("tabIssues")}
-                  <TabCount
-                    value={badge("issues")}
-                    state={stateFilter}
-                    pending={pending}
-                  />
-                </TabsTrigger>
-                <TabsTrigger value="prs">
-                  {t(changeNounKey)}
-                  <TabCount
-                    value={badge("prs")}
-                    state={stateFilter}
-                    pending={pending}
-                  />
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
+            {fixedTab ? null : (
+              <Tabs
+                className="shrink-0 sm:ms-auto"
+                value={tab}
+                onValueChange={(v) => {
+                  // Written on the CLICK, not from an effect on `tab`: the value
+                  // worth remembering is the one the user chose, and an effect
+                  // would also persist the initial value it just read back.
+                  saveForgeTab(v as ForgeTab)
+                  // Issues and changes are never handled together: the other
+                  // tab starts with nothing picked.
+                  clearSelection()
+                  resetTo(() => setTab(v as ForgeTab))
+                }}
+              >
+                <TabsList className="h-8">
+                  <TabsTrigger value="issues">
+                    {t("tabIssues")}
+                    <TabCount
+                      value={badge("issues")}
+                      state={stateFilter}
+                      pending={pending}
+                    />
+                  </TabsTrigger>
+                  <TabsTrigger value="prs">
+                    {t(changeNounKey)}
+                    <TabCount
+                      value={badge("prs")}
+                      state={stateFilter}
+                      pending={pending}
+                    />
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            )}
           </div>
         )}
 
@@ -1900,7 +1925,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
           {supportsSearch(remote?.provider, tab) ? (
             <InputGroup
               className={cn(
-                "w-full rounded-full",
+                "w-full rounded-4xl",
                 embedded ? "h-7" : "h-8 sm:w-64"
               )}
             >
@@ -2326,7 +2351,7 @@ function SelectionBar({
         <Button
           type="button"
           size="sm"
-          className="h-7 gap-1.5 rounded-full px-3 text-xs"
+          className="h-7 gap-1.5 rounded-4xl px-3 text-xs"
           disabled={tooFew}
           onClick={onCombine}
         >
@@ -2343,9 +2368,11 @@ function SelectionBar({
  * with, in the git tabs' round-button language. The repository the list comes
  * from on the left (out to the forge on click), the count under the current
  * filters beside it, and the page-level actions on the right: file an issue,
- * reload, and go to the full panel.
+ * reload, and go to the full panel. In the desktop aux panel the same three
+ * go into the island's header, under the tab's name.
  */
 function EmbeddedHeader({
+  auxTab,
   remote,
   count,
   state,
@@ -2356,6 +2383,8 @@ function EmbeddedHeader({
   onNewIssue,
   onOpenFullPage,
 }: {
+  /** The aux-panel tab the page fills, which names the island's header. */
+  auxTab: "issues" | "pull_requests"
   remote: ForgeRemote | null
   count: number | null | undefined
   state: StateFilter
@@ -2371,25 +2400,30 @@ function EmbeddedHeader({
 }) {
   const t = useTranslations("Forge")
   const tAux = useTranslations("Folder.auxPanel")
-  return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
-      {remote != null ? (
-        <button
-          type="button"
-          className="inline-flex min-w-0 items-center gap-1 rounded-md font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-          title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
-          onClick={() => {
-            void openUrl(repoWebUrl(remote)).catch(() => {
-              // An unopenable remote must not take the panel down with it.
-            })
-          }}
-        >
-          <span className="min-w-0 truncate">{remote.owner_repo}</span>
-          <ExternalLink className="size-3 shrink-0 opacity-60" aria-hidden />
-        </button>
-      ) : null}
-      <TabCount value={count} state={state} pending={pending} />
-      <div className="min-w-0 flex-1" />
+  const headed = useAuxTabHeaders()
+  const repo =
+    remote != null ? (
+      <button
+        type="button"
+        className={cn(
+          "inline-flex min-w-0 items-center gap-1 rounded-md font-mono text-xs text-muted-foreground transition-colors hover:text-foreground",
+          // In the header's context slot, which truncates: the name shortens
+          // rather than the link being cut off.
+          headed && "max-w-full"
+        )}
+        title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
+        onClick={() => {
+          void openUrl(repoWebUrl(remote)).catch(() => {
+            // An unopenable remote must not take the panel down with it.
+          })
+        }}
+      >
+        <span className="min-w-0 truncate">{remote.owner_repo}</span>
+        <ExternalLink className="size-3 shrink-0 opacity-60" aria-hidden />
+      </button>
+    ) : null
+  const actions = (
+    <>
       {onNewIssue != null ? (
         <Button
           type="button"
@@ -2429,6 +2463,28 @@ function EmbeddedHeader({
       >
         <SquareArrowOutUpRight className="size-3.5" aria-hidden />
       </Button>
+    </>
+  )
+  if (headed) {
+    return (
+      <AuxTabHeader
+        tab={auxTab}
+        count={
+          count != null ? (
+            <TabCount value={count} state={state} pending={pending} />
+          ) : undefined
+        }
+        context={repo}
+        actions={actions}
+      />
+    )
+  }
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
+      {repo}
+      <TabCount value={count} state={state} pending={pending} />
+      <div className="min-w-0 flex-1" />
+      {actions}
     </div>
   )
 }
@@ -2548,7 +2604,7 @@ function TabCount({
       // point; the title is what says WHICH twelve.
       title={t(countKey, { count: value })}
       className={cn(
-        "rounded-full bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums transition-opacity",
+        "rounded-4xl bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums transition-opacity",
         pending && "opacity-40"
       )}
     >
@@ -2618,7 +2674,7 @@ function RepoBar({
   return (
     // One chip of the same family as the filter pills below (`ws-msg-chip` is
     // what keeps it in step once a workspace background is on).
-    <div className="ws-msg-chip flex h-8 min-w-0 items-center gap-1 rounded-full bg-muted/50 px-0.5 py-0.5">
+    <div className="ws-msg-chip flex h-8 min-w-0 items-center gap-1 rounded-4xl bg-muted/50 px-0.5 py-0.5">
       <FolderSelect
         folders={folders}
         value={folderId}
@@ -2632,7 +2688,7 @@ function RepoBar({
           <Separator orientation="vertical" className="!h-4" />
           <button
             type="button"
-            className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full px-2 font-mono text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-7 min-w-0 items-center gap-1 rounded-4xl px-2 font-mono text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
             onClick={() => {
               void openUrl(repoWebUrl(remote)).catch(() => {
@@ -2694,7 +2750,7 @@ function LabelFilter({
           />
           {t("labelsFilter")}
           {active ? (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
+            <span className="rounded-4xl bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
               {selected.length}
             </span>
           ) : null}
@@ -2906,7 +2962,7 @@ function ListFooter({
             <SelectTrigger
               size="sm"
               aria-label={t("pageSize")}
-              className="h-7 w-auto gap-1 rounded-full px-2.5 text-xs"
+              className="h-7 w-auto gap-1 rounded-4xl px-2.5 text-xs"
             >
               <SelectValue />
             </SelectTrigger>
@@ -2965,7 +3021,7 @@ function ListSkeleton({ rows }: { rows: number }) {
             />
             <Skeleton className="h-3 w-28" />
           </div>
-          <Skeleton className="h-7 w-16 shrink-0 self-center rounded-full" />
+          <Skeleton className="h-7 w-16 shrink-0 self-center rounded-4xl" />
         </div>
       ))}
     </div>
@@ -2985,7 +3041,7 @@ function FooterPlaceholder() {
       data-testid="forge-footer"
       className="flex shrink-0 items-center justify-center border-t border-border/60 px-4 py-2"
     >
-      <Skeleton className="h-8 w-56 rounded-full" />
+      <Skeleton className="h-8 w-56 rounded-4xl" />
     </div>
   )
 }

@@ -34,6 +34,7 @@ import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { isUnread } from "@/lib/conversation-read"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
   ContextMenu,
@@ -70,6 +71,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConversationStatusDot } from "./conversation-status-dot"
+import { UnreadDot } from "./unread-dot"
 import {
   SidebarRelativeTime,
   type SidebarRelativeClock,
@@ -413,6 +415,10 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isCancelled = status === "cancelled" && !isAwaiting
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
+  // Sub-sessions take no part in unread; a session that is running or waiting
+  // already says more than the dot would.
+  const showUnread =
+    !isSubsession && !isAwaiting && !isRunning && isUnread(conversation)
 
   return (
     <>
@@ -450,10 +456,12 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                 <div
                   className={cn(
                     "group relative flex h-[1.9375rem] w-full items-center",
-                    "rounded-full text-sidebar-foreground",
+                    "rounded-4xl text-sidebar-foreground",
                     "transition-colors duration-[120ms]",
+                    // `sidebar-row-selected`: re-skinned on the desktop
+                    // canvas (globals.css), the drawer keeps the tint.
                     isSelected
-                      ? "bg-sidebar-primary/8"
+                      ? "bg-sidebar-primary/8 sidebar-row-selected"
                       : "hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
                   )}
                 >
@@ -463,7 +471,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     onDoubleClick={handleDblClick}
                     className={cn(
                       "relative flex h-full min-w-0 flex-1 items-center gap-[0.625rem] text-left outline-none",
-                      "rounded-full",
+                      "rounded-4xl",
                       "pr-[0.25rem]"
                     )}
                     // Rail-axis-relative left padding (was a fixed `pl-7`): at depth 0
@@ -679,6 +687,12 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         !isSubsession && "group-hover:hidden"
                       )}
                     >
+                      {showUnread ? (
+                        <UnreadDot
+                          label={tSidebar("unread")}
+                          className="me-1.5"
+                        />
+                      ) : null}
                       {awaiting != null ? (
                         // 最值得打断用户的一个状态，所以占用运行中转圈和时间
                         // 争的那一格。只画一个静态紫色的 Hand 图标：等待原因
@@ -761,7 +775,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             title={isPinned ? t("unpin") : t("pin")}
                             aria-label={isPinned ? t("unpin") : t("pin")}
                             className={cn(
-                              "flex h-6 w-6 shrink-0 items-center justify-end rounded-[0.375rem]",
+                              "flex h-6 w-6 shrink-0 items-center justify-end rounded-sm",
                               "cursor-pointer outline-none transition-colors duration-150",
                               "text-muted-foreground/90 hover:text-sidebar-foreground"
                             )}
@@ -788,7 +802,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             isCompleted ? t("reopen") : t("markCompleted")
                           }
                           className={cn(
-                            "flex h-6 w-6 shrink-0 items-center justify-end rounded-[0.375rem]",
+                            "flex h-6 w-6 shrink-0 items-center justify-end rounded-sm",
                             "cursor-pointer outline-none transition-colors duration-150",
                             "text-muted-foreground/90 hover:text-sidebar-foreground"
                           )}

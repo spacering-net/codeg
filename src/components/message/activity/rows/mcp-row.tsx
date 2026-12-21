@@ -20,7 +20,7 @@ import { McpOAuthNotice } from "./mcp-oauth-notice"
 /** `mcp · linear` — where the tool came from, not a status. */
 function McpChip({ server }: { server: string }) {
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full bg-activity-accent/10 px-2 font-mono text-xs leading-5 text-activity-accent ws-msg-chip">
+    <span className="inline-flex shrink-0 items-center rounded-4xl bg-activity-accent/10 px-2 font-mono text-xs leading-5 text-activity-accent ws-msg-chip">
       mcp · {server}
     </span>
   )

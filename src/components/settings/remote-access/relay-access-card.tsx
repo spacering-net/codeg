@@ -1,7 +1,8 @@
 "use client"
 
 // The relay rows of "Connection methods": SpaceRing's hosted relay (sign in
-// right here, then a switch; expanded, its region and account), each
+// right here, then a switch; expanded, its region, its account and whether
+// the account's devices need confirming), each
 // self-hosted relay on a row of its own, and the row that adds one from the
 // link it prints — plus the "Advanced" section, resetting this computer's
 // remote access identity. Relay access as a whole is on while any of these
@@ -74,6 +75,7 @@ import {
   SRN_ACCOUNT_SETTINGS_HREF,
   useSettingsNavigate,
 } from "./settings-navigation"
+import { SrnAccountApprovalSubRow } from "./srn-account-approval"
 import { SrnRegionSubRow } from "./srn-region"
 import type { SrnSwitchController } from "./use-srn-switch"
 
@@ -301,7 +303,7 @@ function SrnRelayRowBody({
     expandable && open ? (
       <SubRows>
         <SrnRegionSubRow status={status} refresh={refresh} />
-        <SubRow label={t("account")} hint={accountText}>
+        <SubRow label={t("account")} hint={accountText} inline>
           <Button
             size="sm"
             variant="outline"
@@ -311,6 +313,7 @@ function SrnRelayRowBody({
             <ChevronRight className="size-3.5" aria-hidden="true" />
           </Button>
         </SubRow>
+        <SrnAccountApprovalSubRow />
       </SubRows>
     ) : null
 

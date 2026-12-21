@@ -5,6 +5,7 @@ import {
   AlertCircle,
   Loader2,
   MessageCircle,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -18,6 +19,13 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/switch"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,6 +52,7 @@ import {
   getChatChannelStatus,
 } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import type {
   ChatChannelInfo,
   ChannelStatusInfo,
@@ -56,6 +65,9 @@ import { WeixinQrcodeDialog } from "./weixin-qrcode-dialog"
 
 export function ChannelListTab() {
   const t = useTranslations("ChatChannelSettings")
+  // The phone UI: a row's actions behind one "⋯" (its width goes to the
+  // name), each spelled out rather than an icon with a hover title.
+  const mobileUi = useMobileUi()
   const [channels, setChannels] = useState<ChatChannelInfo[]>([])
   const [statuses, setStatuses] = useState<ChannelStatusInfo[]>([])
   const [loading, setLoading] = useState(true)
@@ -226,14 +238,18 @@ export function ChannelListTab() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <h3 className="text-sm font-medium">{t("channelListTitle")}</h3>
           <p className="text-xs text-muted-foreground">
             {t("channelListDescription")}
           </p>
         </div>
-        <Button size="sm" onClick={() => setAddDialogOpen(true)}>
+        <Button
+          size="sm"
+          className="shrink-0"
+          onClick={() => setAddDialogOpen(true)}
+        >
           <Plus className="h-3.5 w-3.5 mr-1" />
           {t("addChannel")}
         </Button>
@@ -254,14 +270,16 @@ export function ChannelListTab() {
             return (
               <div
                 key={ch.id}
-                className="rounded-xl border bg-card p-4 flex items-center gap-4"
+                className="rounded-xl border bg-card p-4 flex items-center gap-4 max-sm:gap-2 max-sm:py-3 max-sm:pe-2"
               >
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium">{ch.name}</span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 truncate text-sm font-medium">
+                      {ch.name}
+                    </span>
                     <Badge
                       variant="outline"
-                      className="text-xs inline-flex items-center gap-1"
+                      className="text-xs inline-flex shrink-0 items-center gap-1"
                     >
                       {ch.channel_type}
                       {ch.channel_type === "weixin" && (
@@ -285,7 +303,7 @@ export function ChannelListTab() {
                       )}
                     </Badge>
                     <span
-                      className={`inline-block h-2 w-2 rounded-full ${
+                      className={`inline-block h-2 w-2 shrink-0 rounded-full ${
                         isConnected
                           ? "bg-green-500"
                           : status === "connecting"
@@ -296,6 +314,13 @@ export function ChannelListTab() {
                       }`}
                     />
                   </div>
+                  {/* Touch has no hover for the badge's warning: said
+                      outright. */}
+                  {ch.channel_type === "weixin" && (
+                    <p className="mt-1 hidden text-xs text-yellow-600 pointer-coarse:block dark:text-yellow-500">
+                      {t("weixinReconnectNotice")}
+                    </p>
+                  )}
                   <div className="flex items-center gap-3 mt-1">
                     {ch.daily_report_enabled && (
                       <span className="text-xs text-muted-foreground">
@@ -305,66 +330,131 @@ export function ChannelListTab() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   <Switch
                     checked={ch.enabled}
+                    aria-label={ch.name}
                     onCheckedChange={() => handleToggleEnabled(ch, isConnected)}
                   />
-                  {isConnected ? (
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      title={t("disconnect")}
-                      disabled={isLoading}
-                      onClick={() => handleDisconnect(ch.id)}
-                    >
-                      {isLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Square className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
+                  {mobileUi ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-10"
+                          aria-label={t("moreActions", { name: ch.name })}
+                        >
+                          {isLoading ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <MoreHorizontal className="h-4 w-4" />
+                          )}
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {isConnected ? (
+                          <DropdownMenuItem
+                            disabled={isLoading}
+                            onSelect={() => handleDisconnect(ch.id)}
+                          >
+                            <Square />
+                            {t("disconnect")}
+                          </DropdownMenuItem>
+                        ) : (
+                          <DropdownMenuItem
+                            disabled={isLoading || !ch.enabled}
+                            onSelect={() =>
+                              handleConnect(ch.id, ch.channel_type)
+                            }
+                          >
+                            <Play />
+                            {t("connect")}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                          disabled={isLoading}
+                          onSelect={() => handleTest(ch.id)}
+                        >
+                          <Zap />
+                          {t("test")}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={isConnected || isLoading}
+                          onSelect={() => setEditTarget(ch)}
+                        >
+                          <Pencil />
+                          {t("editChannel")}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          variant="destructive"
+                          onSelect={() => setDeleteTarget(ch)}
+                        >
+                          <Trash2 />
+                          {t("delete")}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   ) : (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      title={t("connect")}
-                      disabled={isLoading || !ch.enabled}
-                      onClick={() => handleConnect(ch.id, ch.channel_type)}
-                    >
-                      {isLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <>
+                      {isConnected ? (
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          title={t("disconnect")}
+                          disabled={isLoading}
+                          onClick={() => handleDisconnect(ch.id)}
+                        >
+                          {isLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
                       ) : (
-                        <Play className="h-3.5 w-3.5" />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title={t("connect")}
+                          disabled={isLoading || !ch.enabled}
+                          onClick={() => handleConnect(ch.id, ch.channel_type)}
+                        >
+                          {isLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
                       )}
-                    </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={t("test")}
+                        disabled={isLoading}
+                        onClick={() => handleTest(ch.id)}
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={t("editChannel")}
+                        disabled={isConnected || isLoading}
+                        onClick={() => setEditTarget(ch)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={t("delete")}
+                        onClick={() => setDeleteTarget(ch)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </Button>
+                    </>
                   )}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    title={t("test")}
-                    disabled={isLoading}
-                    onClick={() => handleTest(ch.id)}
-                  >
-                    <Zap className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    title={t("editChannel")}
-                    disabled={isConnected || isLoading}
-                    onClick={() => setEditTarget(ch)}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    title={t("delete")}
-                    onClick={() => setDeleteTarget(ch)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                  </Button>
                 </div>
               </div>
             )

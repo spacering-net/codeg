@@ -503,7 +503,7 @@ function VirtualRows({
               type="button"
               onClick={scrollToCurrent}
               aria-label={t("scrollToCurrent", { ordinal: current.ordinal })}
-              className="ws-msg-card pointer-events-auto flex h-7 items-center gap-1.5 rounded-full border border-border bg-background ps-2.5 pe-3 text-xs shadow-md outline-none backdrop-blur-md transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              className="ws-msg-card pointer-events-auto flex h-7 items-center gap-1.5 rounded-4xl border border-border bg-background ps-2.5 pe-3 text-xs shadow-md outline-none backdrop-blur-md transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
               {away === "below" ? (
                 <ArrowDown
@@ -553,7 +553,7 @@ function NumberPill({
     <span className="flex min-w-5 shrink-0 justify-center">
       <span
         className={cn(
-          "flex size-5 min-w-fit items-center justify-center rounded-full px-1 text-2xs tabular-nums transition-colors",
+          "flex size-5 min-w-fit items-center justify-center rounded-4xl px-1 text-2xs tabular-nums transition-colors",
           running
             ? "bg-primary/15 font-semibold text-primary"
             : current

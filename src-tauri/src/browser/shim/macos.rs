@@ -534,6 +534,55 @@ pub fn webview_pointer(webview: &wry::WebView) -> usize {
     Retained::as_ptr(&webview.webview()) as usize
 }
 
+/// Round the view's corners named by `rounding` (`None` = square them all):
+/// the view's layer clips the page to them, which is what keeps a page that
+/// fills a rounded workspace panel inside that panel's corners.
+///
+/// CALayer takes one radius and a corner mask in the layer's own coordinates.
+/// Which edge is MinY there depends on whether the layer is flipped on screen
+/// — a `WKWebView` is a flipped view, and AppKit flips its layer to match —
+/// so it is asked rather than assumed (`contentsAreFlipped` accounts for every
+/// flip between the layer and the window).
+///
+/// Through `msg_send!` because the layer is a `CALayer`, which the app's
+/// objc2 features do not bind; every selector here is public CALayer API.
+pub fn round_corners(
+    webview: &wry::WebView,
+    rounding: Option<crate::browser::corners::Rounding>,
+) {
+    use crate::browser::corners;
+
+    let wk = webview.webview();
+    let view: &NSView = &wk;
+    if rounding.is_some() {
+        // A WKWebView is layer-backed already; this only makes sure.
+        view.setWantsLayer(true);
+    }
+    // SAFETY: main thread, live view; the layer is null-checked, and the
+    // argument types are CALayer's own (`CGFloat`, `CACornerMask` =
+    // `NSUInteger`, `BOOL`).
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let Some(layer) = layer.as_ref() else {
+            return;
+        };
+        match rounding {
+            Some(rounding) => {
+                let min_y_is_top: bool = msg_send![layer, contentsAreFlipped];
+                let mask = corners::ca_corner_mask(&rounding, min_y_is_top);
+                let _: () = msg_send![layer, setMaskedCorners: mask];
+                let _: () = msg_send![layer, setCornerRadius: rounding.radius];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+            }
+            None => {
+                // Square: no radius. The clip to bounds stays, which a view
+                // that draws nothing outside its bounds does not notice.
+                let _: () = msg_send![layer, setCornerRadius: 0.0_f64];
+            }
+        }
+    }
+}
+
 /// Main thread only: resign first responder if `webview` (or a subview) holds
 /// keyboard focus in its host window, before hiding or removing the child
 /// `WKWebView`. WebKit's `viewDidHide()` and `viewWillMoveToWindow(nil)` do not

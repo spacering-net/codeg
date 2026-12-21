@@ -1,0 +1,5 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "The launcher takes the Android back key while it shows something to go back from (the camera while scanning)."
+permissions = ["allow-register-listener", "allow-remove-listener"]

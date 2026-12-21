@@ -243,5 +243,8 @@ fn desktop_app_state(app: &tauri::AppHandle) -> AppState {
             .state::<Arc<crate::extensions::ExtensionHost>>()
             .inner()
             .clone(),
+        // The one the desktop's own commands use.
+        direct_pairing: crate::web::direct_pairing::DirectPairing::global().clone(),
+        relay_runtime: std::sync::OnceLock::new(),
     }
 }

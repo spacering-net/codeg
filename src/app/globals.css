@@ -47,6 +47,9 @@
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
   --radius: 0.625rem;
+  /* 画布板内把 --radius 重定义成「板单位」，要拿外观里的真实值得换个名字转手（同名自引用会失效）。
+     --ui-zoom 是缩放档位的无单位倍数，由外观脚本写在 <html> 上。 */
+  --app-radius: var(--radius);
 
   /* Workspace 背景图片：面板半透明度与磨砂强度。仅当 <html data-workspace-bg="on">
      时下方 .ws-surface* 规则才消费它们；未启用背景图时这些变量存在但无副作用。
@@ -1169,6 +1172,7 @@
   --font-emoji:
     "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji",
     "Segoe UI Symbol", system-ui;
+  --color-canvas: var(--canvas);
   --color-activity-rail: var(--activity-rail);
   --color-activity-ring: var(--activity-ring);
   --color-activity-ring-done: var(--activity-ring-done);
@@ -1228,7 +1232,13 @@
      2. 缩放档位（80%–150%）会改 html 的 font-size，而 --radius 是 rem 单位。加减法
         混用 rem 与固定 px，缩放时圆角比例会漂；乘法式让圆角随缩放等比放大。
      在默认 --radius: 0.625rem、100% 缩放下两种写法逐像素相同（6/8/10/14/18/22/26px），
-     所以这次迁移在默认配置上零视觉差异。 */
+     所以这次迁移在默认配置上零视觉差异。
+     xs 和不带尺寸的 `rounded` 也要接上：Tailwind 默认把它们写死成 2px / 4px，滑块拉到 0
+     时它们还是圆的。`rounded` 的取值键就叫 --radius，见下方单独的 reference 块。
+     胶囊/圆形控件一律用 rounded-4xl（shadcn Button/Badge 同款）而不是 rounded-full：
+     默认下 ≤52px 高的元素逐像素同样是胶囊，滑块拉到 0 时变方角。rounded-full 只留给
+     「圆就是含义」的几何圆：状态点、头像、转圈、单选点、光晕。 */
+  --radius-xs: calc(var(--radius) * 0.2);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -1236,6 +1246,13 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* 不带尺寸的 `rounded`（及 rounded-t / rounded-l…）取的是主题键 --radius 本身，与
+   :root 上的运行时变量 --radius 同名。必须 `reference`：只给工具类内联取值、不往 :root
+   输出变量，否则会生成 `--radius: calc(var(--radius) * 0.4)` 自引用，整个圆角体系失效。 */
+@theme inline reference {
+  --radius: calc(var(--radius) * 0.4);
 }
 
 /* 比 text-xs(12px) 更小的两档字号。缩放档位（80%–150%）改的是 html 的 font-size，
@@ -1331,9 +1348,6 @@
 .ws-surface-muted {
   background-color: var(--muted);
 }
-.ws-surface-sidebar {
-  background-color: var(--sidebar);
-}
 
 [data-workspace-bg="on"] .ws-surface {
   background-color: color-mix(
@@ -1348,15 +1362,6 @@
   background-color: color-mix(
     in oklch,
     var(--muted) calc(var(--ws-surface-alpha) * 100%),
-    transparent
-  );
-  -webkit-backdrop-filter: blur(var(--ws-surface-blur));
-  backdrop-filter: blur(var(--ws-surface-blur));
-}
-[data-workspace-bg="on"] .ws-surface-sidebar {
-  background-color: color-mix(
-    in oklch,
-    var(--sidebar) calc(var(--ws-surface-alpha) * 100%),
     transparent
   );
   -webkit-backdrop-filter: blur(var(--ws-surface-blur));
@@ -1382,7 +1387,7 @@
    inline-code 是行内元素，跨行折断时默认(slice)会把底色/ring/圆角当一个盒切开、断处露豁口，clone
    让每段行片各自成完整圆角 pill。属性选择器(unlayered)压过 streamdown 的 layered rounded/px-1.5。 */
 [data-streamdown="inline-code"] {
-  border-radius: 9999px;
+  border-radius: var(--radius-4xl);
   padding-inline: 0.5rem;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
@@ -1415,7 +1420,7 @@
 }
 
 /* 折叠态内容底部渐隐（会话用户消息、提交 tab 的提交信息…）：遮罩内容本身而非叠加层，跟
-   .qa-rail-viewport / .browser-tab-label 同技术，天然适配纯色 bg-secondary 或开工作区
+   .browser-tab-label 同技术，天然适配纯色 bg-secondary 或开工作区
    背景图后的半透明 ws-msg-secondary。不属于下面的 ws- 门控家族，始终生效。 */
 .collapsed-content-fade {
   -webkit-mask-image: linear-gradient(
@@ -1580,6 +1585,13 @@
    零回归。 */
 [data-workspace-bg="on"] .xterm .xterm-viewport {
   background-color: transparent;
+  /* Its native scrollbar is redundant (xterm draws its own over the canvas),
+     and its track — invisible on an opaque terminal — showed as a solid bar
+     down the terminal's edge over the image. */
+  scrollbar-width: none;
+}
+[data-workspace-bg="on"] .xterm .xterm-viewport::-webkit-scrollbar {
+  display: none;
 }
 
 /* Monaco sticky scroll（钉住的父级作用域行）：开背景图时编辑器画布透明（WSBG_CANVAS_ALPHA=0），
@@ -1610,16 +1622,10 @@
   backdrop-filter: blur(var(--ws-surface-blur));
 }
 
-/* 顶部标签条「浏览器拱门」下边框（组合式，无 base 规则，关图零回归）。整条标签条 +
-   所有 tab 开图皆透明（透出真背景图）；靠一条细下边框把标签条与下方内容分隔，唯独激活
-   tab 处开口——线绕到激活 tab 顶部走一圈（拱门轮廓），激活 tab 靠这圈描边区分而非填充色。
-   连续下边框无法在激活 tab 处「开口」（透明子元素盖不住祖先画的线），故平线逐段画在激活
-   tab 的兄弟区域（预留区/非激活 tab/按钮/拖拽填充），激活 tab 及其祖先不画。拱门轮廓（顶 +
-   两侧 + 反向圆角脚）与两端 group px-2 补缝都在下方 .browser-tab-item 区块。色 =
-   var(--ws-chrome-border)（下方定义的加强色，与状态栏/header 等所有 chrome 分隔线统一）。 */
-
 /* ===== 结构性 chrome 分隔线加强色 --ws-chrome-border =====
-   状态栏顶边 / 会话·文件 header 底边 / 移动端标题栏·aux 标签条底边 / 标签条平线 + 激活 tab 拱门——
+   挂 .ws-chrome-border 的 chrome 细分隔线：文件夹标题栏·窄屏路由条·aux 标签条底边、状态栏顶边、
+   自动化页的外框与分节线等。岛里的标题行（IslandHeader 的 border-border/50）不在此列：
+   开图时岛把 --border 换成 --ws-island-line（见下方 Islands 一节），跟着岛里的其它分割线走。
    这些持久的 chrome 细分隔线原本用主题 --border（浅色主题=0.922 灰，在浅色磨砂面上几乎看不见；深色
    主题=白/10%）。开启背景图后（默认遮罩 0.82 把画面veil向 --background），它们常被冲淡看不清（用户
    反馈「边框很多时候不清楚」）。这里给它们一个 foreground 染色的加强 hairline：浅色主题转深、深色主题
@@ -1653,18 +1659,12 @@
   border-color: var(--ws-chrome-border);
 }
 
-/* 平线：挂到激活 tab 的兄弟/非祖先区域，逐段 border-bottom 连成一条线（各兄弟 h-full，
-   底都落在 strip 底 y=40）。激活 tab 不挂 → 留缺口给拱门。色随 --ws-chrome-border（同上加强色，
-   与状态栏/header 分隔线统一）。 */
-[data-workspace-bg="on"] .ws-strip-line {
-  border-bottom: 1px solid var(--ws-chrome-border);
-}
-
 /* 分栏拖拽把手的静止细线（会话↔文件、自动化列表↔详情…）：ResizableHandle 的 `before:bg-border` 在
    背景图上同样被冲淡，两栏之间没了边界。只把 **inactive** 态换成加强色——hover/drag 态那两档是
    Tailwind layered 工具类，无条件覆盖会被 unlayered 规则静默吃掉、丢掉拖拽反馈，故用 state 属性
    精确限定。关图无此规则 → 仍是 bg-border，零回归。 */
-[data-workspace-bg="on"] [data-resize-handle-state="inactive"]::before {
+[data-workspace-bg="on"]
+  [data-resize-handle-state="inactive"]:not(.resize-gap)::before {
   background-color: var(--ws-chrome-border);
 }
 
@@ -1681,6 +1681,16 @@
    和这条 :root 同一个元素 ⇒ 深色主题、强调色主题自动跟随。要把主题挪到子树上，这两行得跟着挪。
    color-mix 不是新依赖——Tailwind v4 的 `/40` 透明度修饰符本身就是 color-mix。 */
 :root {
+  /* 手机界面（src/components/mobile）的安全区：取系统给的 env(safe-area-inset-*)
+     与 Codeg 移动 App 报的系统栏遮挡（--native-safe-*，lib/native-shell.ts；Android
+     全面屏下 WebView 不一定给 env）中较大者。两者都给时是同一个值，不会叠加。 */
+  --safe-top: max(env(safe-area-inset-top), var(--native-safe-top, 0px));
+  --safe-right: max(env(safe-area-inset-right), var(--native-safe-right, 0px));
+  --safe-bottom: max(
+    env(safe-area-inset-bottom),
+    var(--native-safe-bottom, 0px)
+  );
+  --safe-left: max(env(safe-area-inset-left), var(--native-safe-left, 0px));
   --resize-handle-hover: color-mix(
     in srgb,
     var(--foreground) 40%,
@@ -1693,13 +1703,319 @@
   );
 }
 
+/* ===== 桌面工作区的 Islands 布局 =====
+   工作区底下是一层底色（canvas），会话、文件、终端、右栏、整页路由各是一座圆角的岛，
+   岛与岛之间隔一道缝（--island-gap），缝本身就是拖拽把手（ResizableHandle variant="gap"）。
+   侧栏、标签条、状态栏直接画在底色上；右栏图标栏和右栏同在一座岛里，中间一道分割线。
+
+   - 岛 = 原来内容区的 --background，岛里的组件（输入框、吸顶头、消息卡）照旧用 bg-background。
+   - 颜色全取主题色板，按层级往上走：亮色底色 --muted（改造前标签条、状态栏的颜色）、岛
+     --background；暗色底色 --background、岛 --card（见 --island-surface），和弹层 --popover
+     同一层。每套主题、明暗、自定义配色都跟着走。
+   - 岛描一圈 --border 细边（--island-edge，见下方描边一节）：底色和岛只差一档，单靠明暗
+     分不清轮廓，加深底色又显得沉；边线和卡片、分割线是同一种线。
+     var() 在声明它的元素上代入：主题变量写在根元素上，这几行也写在根元素上，所以能跟随。
+   - 缝在悬停 / 拖动时正中浮出一枚小握把（--gap-hover / --gap-drag），缝本身不染色、不画线。
+   - 岛的圆角是 --radius-xl，跟随外观里的圆角滑块（0 时是方角）。
+   - 缝用 rem，随缩放档位等比；宽松档由 <html data-island-gap="roomy"> 切换（外观设置）。 */
+:root {
+  --island-gap: 0.375rem;
+  --canvas: var(--muted);
+  /* 岛的描边。在根上代入，开背景图时岛里把 --border 换成半透明线也不影响它。 */
+  --island-edge: var(--border);
+  --gap-hover: color-mix(in oklch, var(--foreground) 22%, transparent);
+  --gap-drag: color-mix(in oklch, var(--foreground) 40%, transparent);
+  /* Under a background image: the islands' outline, and the dividers and
+     card borders inside them (see the outline rules below). */
+  --ws-island-edge: color-mix(in oklch, var(--foreground) 16%, transparent);
+  --ws-island-line: color-mix(in oklch, var(--foreground) 24%, transparent);
+}
+:root[data-island-gap="roomy"] {
+  --island-gap: 0.625rem;
+}
+/* 暗色的 --background 本身已经接近黑（L≈0.13–0.15），再往黑里压拉不开差距——岛和底色
+   几乎同色。所以暗色反过来：底色就是 --background，岛往上一层用 --card（和弹层、卡片
+   同一层，菜单浮在岛上不会显得比岛还暗）。
+   岛里的东西照旧画 --background：岛上把它指向岛色（见下），输入框、吸顶头、渐隐
+   这些都跟着岛走；编辑器画布只认 hex，由 monaco-themes 解析岛色后跟上。亮色岛色就是
+   --background。 */
+:root {
+  --island-surface: var(--background);
+}
+.dark {
+  --canvas: var(--background);
+  --island-surface: var(--card);
+}
+
+/* 岛的底色。挂在岛本身和选中的会话/文件标签上（标签的反向圆角脚见 .browser-tab-seat），
+   让标签和下面的岛是同一块颜色。
+
+   开背景图时岛是内容区，岛以外的底色是面板（和没有岛时「内容区透图、侧栏/标签条/状态栏
+   是面板」同一个定义）：根上铺图、面纱，再铺一层满窗的面板（.ws-canvas-panel：底色 ×
+   「面板不透明度」+ 磨砂）；岛自己不透明度为零，在 ::before 衬底上把同一张图和面纱按窗口
+   坐标（background-attachment: fixed）重画一遍，盖住身后的面板层，和根上那张严丝合缝。
+   图、铺法、模糊、面纱、图下的根底色由工作区根元素的 --ws-image* / --ws-veil 给出
+   （workspace/layout.tsx）。
+   - 图的模糊是衬底上的 filter，边缘会虚成半透明，所以衬底四周各放出两倍模糊半径，由岛的
+     overflow-hidden（连圆角）裁掉；挂 island-bg 的元素都是 overflow-hidden + relative。
+     模糊为 0 时（根上没有 data-ws-blur="on"，AppearanceProvider 按设置写）不挂 filter、
+     不放外圈：blur(0px) 也照样单独起一层，拖缝、滑面板时每帧重新栅格化。
+   - iOS / iPadOS 的 WebKit 不认 background-attachment: fixed（按 scroll 算），每座岛会把图
+     按自己的盒子缩放，和根上那张对不齐。根上标了 data-fixed-bg="off" 时岛不重画图，衬底
+     只铺岛的面纱，透出身后的面板层（底色 × 面板不透明度 + 磨砂）。
+   - 衬底 z-index -1，垫在岛的内容下面，不另起层叠上下文，所以溢出岛的 fixed 浮层照旧压在
+     相邻的岛上面；filter 挂在衬底上而不是岛上，岛里就地 fixed 定位的东西（终端链接菜单的
+     锚点、Monaco diff 编辑器强制打开的 fixedOverflowWidgets 悬浮窗）不会改认它当包含块。 */
+:is([data-island], .island-bg) {
+  --background: var(--island-surface);
+}
+.island-bg {
+  background-color: var(--island-surface);
+}
+[data-workspace-bg="on"] .island-bg {
+  background-color: transparent;
+  /* Clip, not hide: the backing below reaches past the island, and a hidden
+     overflow is still a scroll container — a descendant's scrollIntoView
+     (picking a tiled conversation, jumping to a failed step) would scroll
+     the whole island, header and all, into that overhang. */
+  overflow: clip;
+}
+[data-workspace-bg="on"]
+  :is(.island-bg, [data-island] .island-backdrop)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  /* The root's own colour under the image (shows where a contained/centred
+     image leaves the window bare). Until the image has loaded the root sets
+     no variables, the image declaration drops out, and the island is plain
+     --background rather than vanishing into the canvas. */
+  background-color: var(--ws-image-base, var(--background));
+  background-image:
+    linear-gradient(var(--ws-veil), var(--ws-veil)), var(--ws-image, none);
+  background-position: center;
+  background-size: auto, var(--ws-image-size, cover);
+  background-repeat: no-repeat, var(--ws-image-repeat, no-repeat);
+  background-attachment: fixed;
+}
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  :is(.island-bg, [data-island] .island-backdrop)::before {
+  inset: calc(var(--ws-image-blur, 0px) * -2);
+  filter: blur(var(--ws-image-blur, 0px));
+}
+[data-workspace-bg="on"][data-fixed-bg="off"]
+  :is(.island-bg, [data-island] .island-backdrop)::before {
+  background-color: var(--ws-veil, var(--background));
+  background-image: none;
+}
+/* 岛里吸顶的标题（会话详情的分组标题）：同样按窗口坐标重画岛的图和面纱，停在原位时和岛
+   一模一样，吸顶时盖住滚到它底下的行。只磨砂的话，停在原位也是横在清晰图上的一条糊带。
+   它不裁剪溢出（裁掉会切掉按钮的焦点环），所以模糊放出去的那圈由遮罩收回到标题本身——
+   遮罩在滤镜之后生效。不重画图的引擎（data-fixed-bg="off"）上衬底只有面纱，盖不住滚到
+   底下的行，标题退回磨砂。 */
+[data-workspace-bg="on"] [data-island] .island-backdrop {
+  background-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-workspace-bg="on"][data-fixed-bg="off"] [data-island] .island-backdrop {
+  -webkit-backdrop-filter: blur(var(--ws-surface-blur));
+  backdrop-filter: blur(var(--ws-surface-blur));
+}
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  [data-island]
+  .island-backdrop::before {
+  -webkit-mask-image: linear-gradient(#000, #000);
+  mask-image: linear-gradient(#000, #000);
+  -webkit-mask-size: calc(100% - var(--ws-image-blur, 0px) * 4)
+    calc(100% - var(--ws-image-blur, 0px) * 4);
+  mask-size: calc(100% - var(--ws-image-blur, 0px) * 4)
+    calc(100% - var(--ws-image-blur, 0px) * 4);
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+/* 岛以外的面板层（只在桌面工作区开背景图时由根元素挂出）。底色、标签条、状态栏自己都是
+   透明的，透出的就是它。 */
+.ws-canvas-panel {
+  background-color: color-mix(
+    in oklch,
+    var(--canvas) calc(var(--ws-surface-alpha) * 100%),
+    transparent
+  );
+  -webkit-backdrop-filter: blur(var(--ws-surface-blur));
+  backdrop-filter: blur(var(--ws-surface-blur));
+}
+/* 岛描一圈边（--island-edge）：底色和岛只差一档明暗，轮廓要靠这条线。开背景图时图上的岛
+   只靠清晰和磨砂分开，图淡或图花时边界就没了，线换成随前景色的半透明加强色
+   （--ws-island-edge）。
+   描边画在 ::after 上（开图时 ::before 是重画的图），压在岛的内容上面，不吃指针。
+   - 分组会话的岛是上下两块（会话头 + 内容，data-island-part），各自在相接的那条边上
+     不描：伸出去的那截被岛的 overflow: clip 裁掉。
+   - 选中的标签和岛连成一块：标签描上、左、右三边（底下伸出去裁掉，脚那一截遮掉），
+     脚上沿着反向圆角描一段弧（.browser-tab-seat），标签条压住岛的最上一排像素
+     （.island-strip），岛顶上那条边在标签和脚底下就被盖住了，外轮廓是一整条线。
+     弧的圆心比脚高 1px，要往下约 2px 才走出标签的边（标签盖在脚的弧上面），所以标签
+     两侧的线比脚顶再多描 2px（遮罩停在离底 --radius-md 处，盒子本身往下伸了 2px），
+     不然高分屏上两边各露一道缺口。
+   开图时岛里的分割线、卡片边框（--border，原来是不透明的浅灰，半透明一用就看不见了）
+   一起换成随前景色的半透明加强色。 */
+[data-workspace-bg="on"] {
+  --island-edge: var(--ws-island-edge);
+}
+.island-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--island-edge);
+}
+.island-bg[data-island-part="top"]::after {
+  bottom: -2px;
+}
+.island-bg[data-island-part="bottom"]::after {
+  top: -2px;
+}
+.browser-tab-content.island-bg::after {
+  bottom: -2px;
+  -webkit-mask-image: linear-gradient(
+    #000 calc(100% - var(--radius-md)),
+    transparent 0
+  );
+  mask-image: linear-gradient(
+    #000 calc(100% - var(--radius-md)),
+    transparent 0
+  );
+}
+.island-strip {
+  position: relative;
+  z-index: 1;
+  margin-bottom: -1px;
+}
+@supports (color: color-mix(in oklch, white, transparent)) {
+  [data-workspace-bg="on"] :is([data-island], .island-bg) {
+    --border: var(--ws-island-line);
+  }
+}
+/* Inside an island a `ws-surface` (the sticky section titles of the aux
+   tabs) only blurs what scrolls under it: a panel fill of its own would read
+   as a band across the clear image the island shows. */
+[data-workspace-bg="on"] [data-island] .ws-surface {
+  background-color: transparent;
+}
+/* The sidebar's assistant set-up card: at rest, the same translucent tint as
+   the cards in a conversation (`.ws-msg-card`) instead of opaque white over
+   the image. Its selected state takes the selected rows' tint (`bg-accent` is
+   opaque). The tint is mixed on the root, from the theme's --muted: inside
+   the sidebar island --muted is itself a faint foreground wash (below), and
+   mixing that again would leave the card at half of it. */
+[data-workspace-bg="on"] {
+  --ws-msg-tint: color-mix(
+    in oklch,
+    var(--muted) calc(var(--ws-msg-alpha) * 100%),
+    transparent
+  );
+}
+[data-workspace-bg="on"]
+  .sidebar-island
+  [data-pa-roster-setup]:not(:hover, .bg-accent) {
+  background-color: var(--ws-msg-tint);
+}
+[data-workspace-bg="on"] .sidebar-island [data-pa-roster-setup].bg-accent {
+  background-color: color-mix(in srgb, var(--primary) 15%, transparent);
+}
+
+/* 岛标题行（右栏各页签、终端）左右的留白：圆角大时跟着加大，标题和按钮不会压到圆弧上。 */
+.island-px {
+  padding-inline-start: max(0.75rem, calc(var(--radius-xl) * 0.6));
+  padding-inline-end: max(0.5rem, calc(var(--radius-xl) * 0.45));
+}
+
+/* The desktop sidebar's island (below the window-chrome row, sidebar.tsx).
+   Its internals keep painting the sidebar palette (row backgrounds, the sticky
+   folder header's occluding fill, row hovers), so the palette is pointed at
+   the island's here and they follow without a class change each. Only the
+   desktop wrapper (workspace layout) carries the class, so the narrow-screen
+   drawer keeps its own colours. */
+.sidebar-island {
+  --sidebar: var(--island-surface);
+}
+/* The selected row (conversation, folder while tabs follow it, nav route,
+   assistant): a tint of the theme's primary, as the aux rail's selected tab —
+   no border, no shadow. A step deeper than the drawer's 8%, so it doesn't read
+   like a hover. */
+.sidebar-island
+  :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]) {
+  /* sRGB, not oklch: mixed toward `transparent` in oklch, Chromium swings
+     a saturated primary's hue (blue came out pink). */
+  background-color: color-mix(in srgb, var(--primary) 11%, transparent);
+}
+/* Over a background image the island is see-through, so the sidebar is too:
+   hovers become a light foreground wash, and the selected row's tint deepens
+   a little to hold up over the image. */
+[data-workspace-bg="on"] .sidebar-island {
+  --sidebar: transparent;
+  --sidebar-accent: color-mix(in oklch, var(--foreground) 7%, transparent);
+  --muted: color-mix(in oklch, var(--foreground) 7%, transparent);
+}
+[data-workspace-bg="on"]
+  .sidebar-island
+  :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]) {
+  background-color: color-mix(in srgb, var(--primary) 15%, transparent);
+}
+/* With no opaque fill, the sticky folder header can't hide the rows scrolling
+   under it, and an opaque band would sit on the image. Instead the list's
+   viewport is masked over exactly the band the header covers (--sticky-cover,
+   kept in step with the header by the list), so the rows vanish beneath it. */
+[data-workspace-bg="on"] .sidebar-island [data-sidebar-list-viewport] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent var(--sticky-cover, 0px),
+    #000 var(--sticky-cover, 0px)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent var(--sticky-cover, 0px),
+    #000 var(--sticky-cover, 0px)
+  );
+}
 /* 旧 WebKitGTK 无 color-mix 时降级为不透明（背景图仅在透明内容区透出，不崩）。 */
 @supports not (background: color-mix(in oklch, white, transparent)) {
+  /* 侧栏岛：悬停、选中行退回主题的 --accent。开图时选中行那句 color-mix 作废后是透明，
+     所以开图的选中行也要在这里点名（特异性要压过它）。 */
+  [data-workspace-bg="on"] .sidebar-island {
+    --sidebar-accent: var(--accent);
+    --muted: var(--accent);
+  }
+  .sidebar-island
+    :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]),
+  [data-workspace-bg="on"]
+    .sidebar-island
+    :is(.sidebar-row-selected, [data-pa-roster-bot][aria-current="page"]) {
+    background-color: var(--accent);
+  }
+  /* 岛：缝的握把退回纯色，开图时岛不透明。岛色（亮 --background、暗 --card）本来就是
+     主题色，不用 color-mix，照旧。 */
+  :root,
+  .dark,
+  [data-workspace-bg="on"] {
+    --gap-hover: var(--border);
+    --gap-drag: var(--muted-foreground);
+  }
+  /* 开图时岛的描边是半透明的 color-mix，这里退回不透明的 --border。 */
+  [data-workspace-bg="on"] {
+    --island-edge: var(--border);
+  }
+  [data-workspace-bg="on"] .island-bg {
+    background-color: var(--background);
+  }
   /* 老引擎关掉面板 chrome 的背景模糊（背景色 color-mix 已作废回落到不透明 bg-*）。消息内表面
      现已不磨砂（只半透明染色 + 纯色 var(--border) 描边），无 backdrop-filter 可关，故不在此列。 */
   [data-workspace-bg="on"] .ws-surface,
   [data-workspace-bg="on"] .ws-surface-muted,
-  [data-workspace-bg="on"] .ws-surface-sidebar,
   [data-workspace-bg="on"] .ws-surface-card {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -1712,9 +2028,6 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  /* 标签条拱门/平线（ws-strip-line、.browser-tab-item 的拱门 ::after / 首末 tab 补缝
-     ::after / seat 描边）只画纯色 var(--border) 边框——无 color-mix、无 backdrop-filter，
-     故不进本 @supports，老引擎照常渲染。 */
 }
 
 /* Native fallback for containers that cannot use OverlayScrollbars (e.g. virtua) */
@@ -2044,7 +2357,7 @@
    圆角；复制工具条是 table-wrapper 的兄弟、不在此容器内，故不被裁（无需搬动）。底色透明：
    2.7 给它加了不透明的 bg-background，会把开图时 thead/tbody 的半透明染色垫成实底。 */
 [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"]) {
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background-color: transparent;
 }
@@ -3017,73 +3330,6 @@
   transition: none !important;
 }
 
-/* Welcome-page quick actions: the skill rail (see quick-actions.tsx). A plain
-   horizontal scroller — paging is done by the two arrow buttons calling
-   `scrollBy`, so nothing here animates. The native scrollbar is hidden: the row
-   is 2rem tall and the arrows (plus the edge fade below) already advertise that
-   there is more to the side.
-
-   Each edge fade is gated on its own `data-fade-*` attribute, which the
-   component sets only while there is content to scroll that way — so a rail
-   whose bars all fit renders with hard, unfaded ends instead of pointlessly
-   dimming the first and last bar. The zero-width default collapses the gradient
-   stop pair onto itself, which is a no-op mask. Background-agnostic (it masks
-   the content itself, not an overlay). */
-.qa-rail-viewport {
-  --qa-fade-start: 0rem;
-  --qa-fade-end: 0rem;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-}
-
-.qa-rail-viewport::-webkit-scrollbar {
-  display: none;
-}
-
-/* `--qa-fade-start/-end` are LOGICAL (the component knows which end of the
-   content it is at, not which side of the screen that is), but a gradient's
-   `to right` is physical — so under RTL the two fades would land on the wrong
-   edges. Flipping the gradient to `to left` puts the start stop back on the
-   physical right, which is where the content starts in Arabic. */
-[dir="rtl"] .qa-rail-viewport {
-  -webkit-mask-image: linear-gradient(
-    to left,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to left,
-    transparent,
-    #000 var(--qa-fade-start),
-    #000 calc(100% - var(--qa-fade-end)),
-    transparent
-  );
-}
-
-.qa-rail-viewport[data-fade-start] {
-  --qa-fade-start: 1.5rem;
-}
-
-.qa-rail-viewport[data-fade-end] {
-  --qa-fade-end: 1.5rem;
-}
-
 /* Workspace panel show/hide slide. Toggling the left sidebar, right aux panel,
    or bottom terminal snaps that panel's px `flex-basis` (0 ↔ N —
    FolderWorkspaceShell pins those three panels in px over the
@@ -3113,6 +3359,19 @@
   transition: width 240ms ease-out;
 }
 
+/* The gap beside a sliding panel opens and closes with it, instead of snapping
+   to (or from) nothing a whole --island-gap ahead of the panel. */
+.panel-slide-animating > .resize-gap {
+  transition:
+    width 240ms ease-out,
+    height 240ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-slide-animating > .resize-gap {
+    transition: none;
+  }
+}
+
 /* The reserve selector is repeated in full: a shorter one would lose to the
    rule above on specificity and leave the reserves sliding. */
 @media (prefers-reduced-motion: reduce) {
@@ -3129,7 +3388,7 @@
    to `transition-property: all`, which includes `visibility`; a visible→hidden
    `visibility` transition keeps the element painted for its whole duration. As
    `visibility` inherits, every descendant carrying `transition-all` (AgentSelector
-   pills, QuickActions tabs, composer buttons) would otherwise linger 150–300ms as
+   pills, composer buttons) would otherwise linger 150–300ms as
    pointer-events-none ghosts over the newly-active conversation. Nothing in a
    hidden tab is visible, so drop all transitions in the subtree and let
    visibility snap immediately. */
@@ -3470,7 +3729,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   justify-content: center;
   width: 20px;
   height: 18px;
-  border-radius: 3px;
+  border-radius: calc(var(--radius) * 0.3);
   border: none;
   cursor: pointer;
   font-size: 13px;
@@ -3734,11 +3993,11 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   font-size: 0.85em;
   background: var(--muted);
   padding: 0.1em 0.3em;
-  border-radius: 0.25rem;
+  border-radius: calc(var(--radius) * 0.4);
 }
 .codeg-composer .ProseMirror pre {
   background: var(--muted);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   padding: 0.6rem 0.75rem;
   overflow-x: auto;
 }
@@ -3763,6 +4022,39 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   pointer-events: none;
 }
 
+/* A box that folds to one line on its text alone — the assistant's, and the
+   conversation's on a phone (`codeg-composer-pill`): the text on a 1.375rem
+   line at the editor's own size (0.875rem on a wide screen, 1rem on a narrow
+   one, which stops a phone zooming in on focus), in the same padding in both
+   shapes, so opening and folding move no text — the box only grows round it.
+   The padding (set by each box) makes the line its buttons' height, so a box
+   of one line stays round at the ends. After the editor's own
+   `line-height: 1.55`, which it overrides. */
+.codeg-composer-pill .ProseMirror {
+  line-height: 1.375rem;
+}
+/* One line of placeholder, cut short with an ellipsis: on a single-line box
+   a wrapped one would spill under the buttons. */
+.codeg-composer-pill .ProseMirror p.is-editor-empty:first-child {
+  position: relative;
+}
+.codeg-composer-pill .ProseMirror p.is-editor-empty:first-child::before {
+  position: absolute;
+  inset-inline: 0;
+  float: none;
+  height: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* On one line the text never scrolls, and keeps no gutter for a scrollbar it
+   will not have: the room past it is the box's 0.5rem, as everywhere. */
+.codeg-composer-pill [data-composer-shape="line"] .codeg-composer-scroll {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
 /* Inline reference badges (atom node view). */
 .codeg-composer .codeg-reference {
   cursor: default;
@@ -3781,7 +4073,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    first tab and around any active / hovered tab (Chrome behavior) using only
    adjacent-sibling selectors — no :has(), so it is robust across webviews.
    Tone: `--border` off-image; boosted to `--ws-chrome-border` under a workspace
-   background so it matches the tab arch / strip-line border (rule below). */
+   background (rule below). */
 .browser-tab-item {
   position: relative;
 }
@@ -3810,8 +4102,9 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   opacity: 0;
 }
 
-/* Trailing separator between the last tab and the new-conversation button (the
-   conversation strip only — see tab-bar.tsx `tab-strip-tail`). Inter-tab
+/* Trailing separator between the last tab and the button after it (the
+   conversation strip's new-conversation button, the file strip's "+" — see
+   `tab-strip-tail` in tab-bar.tsx and file-workspace-tab-bar.tsx). Inter-tab
    separators sit on each tab's LEFT edge, so the last tab's RIGHT edge, where
    the flush-pinned button wrapper begins, has none. Same hairline geometry as
    `.browser-tab-item::before` (the wrapper shares the tabs' flex box, so the
@@ -3819,7 +4112,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    same tone (`--border` off-image, `--ws-chrome-border` on — see below), so it
    reads as just another inter-tab separator. Suppressed when the last tab is
    active or hovered, mirroring how a tab drops the separators flanking the
-   active/hovered tab. */
+   active/hovered tab, and with no tab before it at all. */
 .tab-strip-tail::before {
   content: "";
   position: absolute;
@@ -3834,15 +4127,14 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   pointer-events: none;
 }
 .browser-tab-item[data-active="true"] + .tab-strip-tail::before,
-.browser-tab-item:hover + .tab-strip-tail::before {
+.browser-tab-item:hover + .tab-strip-tail::before,
+.tab-strip-tail:first-child::before {
   opacity: 0;
 }
 
 /* Under a workspace background image, lift the inter-tab separators (and the
-   trailing new-conversation divider) to the boosted `--ws-chrome-border` so they
-   match the tab's own arch / strip-line border color instead of the faint
-   theme `--border`, which washes out on the frosted strip. Off-image they stay
-   `--border` (above). Covers both the conversation and file tab strips. */
+   trailing new-conversation divider) to the boosted `--ws-chrome-border`: the
+   faint theme `--border` washes out over the image. */
 [data-workspace-bg="on"] .browser-tab-item::before,
 [data-workspace-bg="on"] .tab-strip-tail::before {
   background: var(--ws-chrome-border);
@@ -3910,17 +4202,16 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    `pb-1.5`-raised baseline). Replaces a full-bleed `hover:bg-*`. The content div
    carries `isolate`, so this `z-index:-1` fill paints behind the label/icon but in
    front of the tab's own (transparent) surface — no per-child re-stacking, robust
-   across webviews. Off (no bg image) it's the same tint over the muted strip. */
+   across webviews. It is a lighter tint over the canvas. */
 .browser-tab-hover::before {
   content: "";
   position: absolute;
-  /* rem 而非 2/2/8/2 px：底部这一格是**镜像 `.browser-tab-seat` 的 0.5rem 座高**（凹
-     弧脚的地盘），写死 px 的话缩放到 250% 时座是 20px 而药丸只让出 8px —— 药丸下沿落进
-     脚区，上面注释里「让开脚部」的前提就不成立了。100% 下 0.125rem=2px、0.5rem=8px，
-     逐像素与原值相同。 */
+  /* rem 而非 2/2/8/2 px：底部留出约一个反向圆角脚（`.browser-tab-seat`，默认 0.5rem）
+     的高度，写死 px 的话缩放到 250% 时脚是 20px 而药丸只让出 8px。100% 下
+     0.125rem=2px、0.5rem=8px。 */
   inset: 0.125rem 0.125rem 0.5rem 0.125rem;
   z-index: -1;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   background-color: color-mix(in oklab, var(--background) 60%, transparent);
   opacity: 0;
   transition: opacity 150ms ease;
@@ -3936,28 +4227,29 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 }
 
 /* Tab bottom "seat": the two bottom corners flare outward with a concave
-   (reverse) curve — the browser-tab look — so a tab blends down into the strip /
-   detail header. A dedicated span hosts these because the tab's own surface is
-   `overflow-hidden` (it would clip the outboard flares) and its ::before is
+   (reverse) curve — the browser-tab look — so the active tab runs into the
+   island below it. A dedicated span hosts these because the tab's own surface
+   is `overflow-hidden` (it would clip the outboard flares) and its ::before is
    already the separator hairline. It is rendered for every embedded tab but
-   stays invisible (opacity 0) until the tab is ACTIVE. Only the active tab's
-   solid `var(--background)` body reaches the strip bottom, so its feet flare from
-   real corners and read cleanly. A hovered non-active tab instead shows a
-   floating inset pill (`browser-tab-hover`, inset 2/2/8/2) that stops 8px short
-   of the bottom; revealing the feet under it left two concave nubs disconnected
-   from the pill at the bottom corners, so hover no longer reveals the seat. The
-   radial-gradient mask carves the concave quarter (no color seam). Since the item
-   has no horizontal padding, the seat spans the surface flush (`left/right: 0`)
-   and each flare reaches 0.5rem outward; that fits exactly within the group's
-   `px-2` padding, so `overflow-hidden` never clips the first/last tab's flare.
-   The active tab is elevated (`z-10` on the item), so a hovered neighbour's flare
-   can never paint over the active tab's corner. */
+   stays invisible (opacity 0) until the tab is ACTIVE: only the active tab's
+   island-filled body reaches the strip bottom, so its feet flare from real
+   corners. (A hovered tab's inset pill stops short of the bottom, so feet
+   under it would float.) The radial-gradient mask carves the concave quarter
+   (no color seam). The seat spans the tab flush (`left/right: 0`) and each
+   flare reaches `--tab-foot` outward, inside the strip's start inset
+   (`.browser-tab-strip`), so `overflow-hidden` never clips the first tab's
+   flare. The active tab is elevated (`z-10` on the item), so a hovered
+   neighbour's flare can never paint over the active tab's corner.
+
+   The foot follows the radius set under Appearance (`--radius-md`, 0.5rem at
+   the default): a square tab (radius 0) has no feet. */
 .browser-tab-seat {
+  --tab-foot: var(--radius-md);
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
-  height: 0.5rem;
+  height: var(--tab-foot);
   pointer-events: none;
   opacity: 0;
   transition: opacity 150ms ease;
@@ -3975,195 +4267,158 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   content: "";
   position: absolute;
   bottom: 0;
-  height: 0.5rem;
-  width: 0.5rem;
+  height: var(--tab-foot);
+  width: var(--tab-foot);
   background-color: var(--background);
 }
-/* ★ 遮罩半径必须与上面的 0.5rem 见方盒**同单位**：写死 7px/8px 时，缩放到 250% 盒子是
-   20px 见方而凹弧只有 8px 半径 —— 弧只啃掉左上角一小口，剩下的仍是实心方块，视觉上就是
-   两个「方脚」而非反向圆角（用户在 250% 下反馈「反向圆角过渡不自然」）。0.4375rem=7px、
-   0.5rem=8px @100%，逐像素与原值相同；抗锯齿带宽也随之等比。 */
+/* On the desktop islands the active tab is the island's colour, and so are
+   its feet. (The narrow layout's tabs have no island: the page colour.) */
+.browser-tab-strip .browser-tab-seat::before,
+.browser-tab-strip .browser-tab-seat::after {
+  background-color: var(--island-surface);
+}
+/* ★ The mask's radius is in the box's own unit (the box is --tab-foot square):
+   a fixed px radius in a box that grows with zoom only nibbles its corner and
+   leaves a square foot. The 1/16rem band is the anti-aliasing edge. */
 .browser-tab-seat::before {
-  left: -0.5rem;
+  left: calc(var(--tab-foot) * -1);
   -webkit-mask-image: radial-gradient(
     circle at top left,
-    transparent 0.4375rem,
-    #000 0.5rem
+    transparent calc(var(--tab-foot) - 0.0625rem),
+    #000 var(--tab-foot)
   );
   mask-image: radial-gradient(
     circle at top left,
-    transparent 0.4375rem,
-    #000 0.5rem
+    transparent calc(var(--tab-foot) - 0.0625rem),
+    #000 var(--tab-foot)
   );
 }
 .browser-tab-seat::after {
-  right: -0.5rem;
+  right: calc(var(--tab-foot) * -1);
   -webkit-mask-image: radial-gradient(
     circle at top right,
-    transparent 0.4375rem,
-    #000 0.5rem
+    transparent calc(var(--tab-foot) - 0.0625rem),
+    #000 var(--tab-foot)
   );
   mask-image: radial-gradient(
     circle at top right,
-    transparent 0.4375rem,
-    #000 0.5rem
+    transparent calc(var(--tab-foot) - 0.0625rem),
+    #000 var(--tab-foot)
   );
 }
-/* Workspace 背景图开启：所有 tab 全透明，seat 反向圆角默认不显示（否则透明 tab 会挂
-   var(--background) 白色小圆角）。非激活 tab 的 seat 已不随 hover 显示（见上「仅激活」），
-   激活 tab 的脚在下方用真实 border 重画。 */
+
+/* The embedded tab strips' start inset: the first tab — and the foot it
+   flares when active — starts where the island's top edge below has come out
+   of its rounded corner, so the foot lands on the straight edge instead of
+   hanging over the curve. Both follow the radius set under Appearance. The
+   inset is logical: in a right-to-left layout the first tab sits at the
+   right, by the island's top-right corner. */
+.browser-tab-strip {
+  padding-inline-start: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
+}
+
+/* On the islands the seat reaches out over both feet and draws their arc of
+   the island's outline (see `.island-bg::after`): a ring just outside each
+   foot's curve, the curve's centre one pixel up so the arc lands on the
+   island's top edge (the strip overlaps the island by a pixel) and on the
+   tab's side line. The feet's masks below follow the same centre. Only an
+   island strip's tabs: elsewhere the active tab has no outline to join. */
+.island-strip .browser-tab-strip .browser-tab-seat {
+  left: calc(var(--tab-foot) * -1);
+  right: calc(var(--tab-foot) * -1);
+  --tab-foot-ring:
+    transparent calc(var(--tab-foot) - 0.25px),
+    var(--island-edge) calc(var(--tab-foot) + 0.25px),
+    var(--island-edge) calc(var(--tab-foot) + 0.75px),
+    transparent calc(var(--tab-foot) + 1.25px);
+  background-image:
+    radial-gradient(circle at 0 -1px, var(--tab-foot-ring)),
+    radial-gradient(circle at 100% -1px, var(--tab-foot-ring));
+  background-size: var(--tab-foot) var(--tab-foot);
+  background-position:
+    left top,
+    right top;
+  background-repeat: no-repeat;
+}
+/* Under a workspace background image the island and the active tab redraw
+   the veiled image (`.island-bg::before`); the feet take the same redraw, so
+   tab, feet and island read as one surface. The image's blur would soften a
+   foot's edges into the panel around it, so the box grows by twice the blur
+   on every side and the mask — applied after the filter — is pinned to the
+   original foot square inside it. */
+[data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::before,
+[data-workspace-bg="on"] .browser-tab-strip .browser-tab-seat::after {
+  --tab-foot-bleed: 0px;
+  bottom: calc(var(--tab-foot-bleed) * -1);
+  width: calc(var(--tab-foot) + var(--tab-foot-bleed) * 2);
+  height: calc(var(--tab-foot) + var(--tab-foot-bleed) * 2);
+  background-color: var(--ws-image-base, var(--island-surface));
+  background-image:
+    linear-gradient(var(--ws-veil), var(--ws-veil)), var(--ws-image, none);
+  background-position: center;
+  background-size: auto, var(--ws-image-size, cover);
+  background-repeat: no-repeat, var(--ws-image-repeat, no-repeat);
+  background-attachment: fixed;
+  -webkit-mask-size: var(--tab-foot) var(--tab-foot);
+  mask-size: var(--tab-foot) var(--tab-foot);
+  -webkit-mask-position: var(--tab-foot-bleed) var(--tab-foot-bleed);
+  mask-position: var(--tab-foot-bleed) var(--tab-foot-bleed);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+/* Blur and the no-fixed-background engines as on the islands
+   (`.island-bg::before`): only a real blur grows the box and takes the
+   filter; where the image can't be pinned to the window the feet paint the
+   island's veil alone, as the island beside them does. */
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  .browser-tab-strip
+  .browser-tab-seat::before,
+[data-workspace-bg="on"][data-ws-blur="on"]:not([data-fixed-bg="off"])
+  .browser-tab-strip
+  .browser-tab-seat::after {
+  --tab-foot-bleed: calc(var(--ws-image-blur, 0px) * 2);
+  filter: blur(var(--ws-image-blur, 0px));
+}
+[data-workspace-bg="on"][data-fixed-bg="off"]
+  .browser-tab-strip
+  .browser-tab-seat::before,
+[data-workspace-bg="on"][data-fixed-bg="off"]
+  .browser-tab-strip
+  .browser-tab-seat::after {
+  background-color: var(--ws-veil, var(--island-surface));
+  background-image: none;
+}
+.island-strip .browser-tab-strip .browser-tab-seat::before {
+  left: calc(var(--tab-foot-bleed, 0px) * -1);
+  -webkit-mask-image: radial-gradient(
+    circle at 0 -1px,
+    transparent calc(var(--tab-foot) + 0.75px),
+    #000 calc(var(--tab-foot) + 1.25px)
+  );
+  mask-image: radial-gradient(
+    circle at 0 -1px,
+    transparent calc(var(--tab-foot) + 0.75px),
+    #000 calc(var(--tab-foot) + 1.25px)
+  );
+}
+.island-strip .browser-tab-strip .browser-tab-seat::after {
+  right: calc(var(--tab-foot-bleed, 0px) * -1);
+  -webkit-mask-image: radial-gradient(
+    circle at 100% -1px,
+    transparent calc(var(--tab-foot) + 0.75px),
+    #000 calc(var(--tab-foot) + 1.25px)
+  );
+  mask-image: radial-gradient(
+    circle at 100% -1px,
+    transparent calc(var(--tab-foot) + 0.75px),
+    #000 calc(var(--tab-foot) + 1.25px)
+  );
+}
+/* The narrow layout's tabs sit on no island and their active tab is see-through
+   under the image, so their feet are too. */
 [data-workspace-bg="on"] .browser-tab-seat::before,
 [data-workspace-bg="on"] .browser-tab-seat::after {
   background-color: transparent;
-}
-/* 激活 tab 的两个反向圆角脚（bg-on）：用**真实 border + border-radius** 画 1px 凹弧描边，
-   取代旧的 radial-gradient 环带 mask——环带核仅 0.5px + 两侧抗锯齿，实机易出毛边/线头
-   （用户反馈「底部两角有线跑出来、过渡不自然」）。seat ::before/::after 本就是 gutter 里
-   0.5rem 见方的盒(left/right:-0.5rem, y32→40, box-sizing:border-box)，把**对角圆角 + 相邻
-   两条边框**做成一段干净四分之一凹弧：左脚=右下角圆角+下/右边框，右脚=左下角圆角+下/左边框。
-   弧顶(tab 边 y32)竖直切线接拱门 ::after 侧边、弧底(gutter 外沿 y40)水平切线接 ws-strip-line
-   平线，两端相切→过渡自然。清掉 mask 与填充色，只留描边，色 var(--ws-chrome-border) 与拱门同深。 */
-[data-workspace-bg="on"]
-  .browser-tab-item[data-active="true"]
-  .browser-tab-seat::before,
-[data-workspace-bg="on"]
-  .browser-tab-item[data-active="true"]
-  .browser-tab-seat::after {
-  background-color: transparent;
-  -webkit-mask-image: none;
-  mask-image: none;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item[data-active="true"]
-  .browser-tab-seat::before {
-  border-bottom: 1px solid var(--ws-chrome-border);
-  border-right: 1px solid var(--ws-chrome-border);
-  border-bottom-right-radius: 0.5rem;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item[data-active="true"]
-  .browser-tab-seat::after {
-  border-bottom: 1px solid var(--ws-chrome-border);
-  border-left: 1px solid var(--ws-chrome-border);
-  border-bottom-left-radius: 0.5rem;
-}
-
-/* 激活 tab 拱门「顶 + 两侧」描边：画在 .browser-tab-item 的 ::after（Reorder.Item 未
-   overflow-hidden，脚可外飘）。top:0 = group pt-1.5 下沿(y6)，bottom:0.5rem → 竖边止于
-   y32，正好接上 seat 的反向圆角脚(y32→40)；竖边不再越过脚部下探到 y40，消除脚部两侧的
-   「垂直角边框」毛刺。rounded-t 出拱顶。仅 bg-on + 激活生效，关图无 ::after（零回归）。
-   ★left/right:-1px（而非 0）：竖边描边画在盒内沿，若贴 tab 边(left:0)则落在 x∈[0,1]（tab
-   内侧），而 seat 脚的竖直切线描边在 tab 外沿 x∈[-1,0]（脚 ::before/::after 往 gutter 外
-   飘 0.5rem，border 画在其内沿）——两者差 1px 形成 y32 处「水平错位」，正是用户反馈激活 tab
-   底部两角弧度「断断续续」的成因。把两侧各外移 1px → 竖边与脚竖直切线共线(x∈[-1,0] /
-   [w,w+1])，拱门侧边与反向弧脚无缝相接。取代旧的 .ws-tab-arch（整高边框底部越界成毛刺）。 */
-[data-workspace-bg="on"] .browser-tab-item[data-active="true"]::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: -1px;
-  right: -1px;
-  bottom: 0.5rem;
-  border-top: 1px solid var(--ws-chrome-border);
-  border-left: 1px solid var(--ws-chrome-border);
-  border-right: 1px solid var(--ws-chrome-border);
-  border-top-left-radius: 0.5rem;
-  border-top-right-radius: 0.5rem;
-  pointer-events: none;
-}
-
-/* 标签条两端的补缝：group 的 pl-2 在首 tab 外留 0.5rem 无线缝（首 tab 非激活时左端断层）。
-   补缝不能画在 group 上（连续线会盖到激活 tab 下方），且必须跟随边缘 tab 的激活态——激活的
-   边缘 tab 该处是拱门脚（反向圆角描边）而非平线，此处绝不能有平线。故补缝画在「非激活」边缘
-   tab 自己的 ::after 上（激活 tab 的 ::after 已改画拱门轮廓，且 :not([data-active]) 排除它）：
-   往 tab 外侧的 gutter 伸出 0.5rem 平线，接上左侧 reserve 的 ws-strip-line。gutter 落在 group
-   的 padding box 内，overflow-hidden 不裁（同 seat 脚）。宽度 = pl-2 = 0.5rem（改 group 内边距
-   需同步）。仅 bg-on 生效，关图无补缝（零回归）。
-   :last-child 一支目前不会命中：两条嵌入式标签条（会话 tab-bar.tsx / 文件
-   file-workspace-tab-bar.tsx）都把尾部 wrapper 放进 group 当最后一个子元素，末 tab 因此不是
-   :last-child，且 group 右侧无 padding——尾部 wrapper 自己的 ws-strip-line 直接从末 tab 右沿
-   起画，无缝可补。保留该分支是给「末 tab 后确实留了右 gutter」的标签条兜底。 */
-[data-workspace-bg="on"]
-  .browser-tab-item:first-child:not([data-active="true"])::after,
-[data-workspace-bg="on"]
-  .browser-tab-item:last-child:not([data-active="true"])::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  height: 1px;
-  width: 0.5rem;
-  background-color: var(--ws-chrome-border);
-  pointer-events: none;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item:first-child:not([data-active="true"])::after {
-  left: -0.5rem;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item:last-child:not([data-active="true"])::after {
-  right: -0.5rem;
-}
-
-/* 激活 tab 两侧邻居的基线内缩：激活 tab 的反向圆角脚（透明）往外 flare 0.5rem，盖在紧邻
-   tab 上；紧邻 tab 的 ws-strip-line 是**全宽** border-bottom，其被脚罩住的那 0.5rem 会在脚
-   下透出成一小段横线（脚弧只在外端 y40 触到基线，内侧一路悬空）——即用户反馈「激活 tab 角边
-   还有横线穿出来」。修法：把紧邻 tab 的基线撤掉 border-bottom、改画一条**朝激活 tab 一侧内缩
-   0.5rem** 的 ::after 平线，起点正落在脚弧触地处 → 基线与脚弧无缝相接、脚下不再有横线。
-   `data-adjacent-active`（before/after）由标签条按 activeIndex 现算并挂到 .browser-tab-item
-   上（前一个=before，后一个=after），避免上一个兄弟无法用 CSS 选中的问题，且不依赖 :has()。
-   紧邻 tab 必为非激活（有 ws-strip-line + 空闲 ::after），仅 bg-on 生效，关图零回归。 */
-[data-workspace-bg="on"]
-  .browser-tab-item[data-adjacent-active]
-  .ws-strip-line {
-  /* border-bottom-WIDTH:0（而非仅 color:transparent）：内缩基线走 ::after(bottom:0)，其
-     containing block 是本元素 padding box。若保留 1px 透明边框，padding box 比 border box
-     矮 1px → ::after 落在 border box 底沿上方 1px，与其它 tab 的 border-bottom（落在 border
-     box 底沿）差 1px，即用户反馈「紧邻激活的 tab 下边框对不齐」。撤掉边框宽度 → padding box
-     与 border box 同底，::after bottom:0 正落 border box 底沿，与普通 tab 基线共线。 */
-  border-bottom-width: 0;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item[data-adjacent-active]
-  .ws-strip-line::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  height: 1px;
-  background-color: var(--ws-chrome-border);
-  pointer-events: none;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item[data-adjacent-active="after"]
-  .ws-strip-line::after {
-  left: 0.5rem;
-  right: 0;
-}
-[data-workspace-bg="on"]
-  .browser-tab-item[data-adjacent-active="before"]
-  .ws-strip-line::after {
-  left: 0;
-  right: 0.5rem;
-}
-/* 同款内缩，但用于末尾「新建会话」按钮 wrapper（它紧邻激活的末尾 tab 时挂 data-adjacent-active
-   ="after"）。激活 tab 的右反向圆角脚往外 flare 0.5rem 盖在这个 wrapper 上，而 wrapper 的
-   ws-strip-line 是全宽 border-bottom，会在脚下透出一小段横线（用户反馈「激活末尾 tab 右下角
-   下边框突出来」）。上面的规则只处理 tab 邻居——那里 ws-strip-line 是 .browser-tab-item 的
-   后代；这个尾部 wrapper 不是 tab，且 ws-strip-line 与 data-adjacent-active 同挂在它自己身上，
-   故用独立选择器。撤掉全宽 border-bottom、改画一条朝激活 tab 一侧内缩 0.5rem 的 ::after 平线
-   （起点正落在脚弧触地处）→ 脚下不再有横线。wrapper 的 position:relative 由组件提供。仅 bg-on
-   生效，关图零回归。 */
-[data-workspace-bg="on"] .ws-strip-line[data-adjacent-active="after"] {
-  border-bottom-width: 0;
-}
-[data-workspace-bg="on"] .ws-strip-line[data-adjacent-active="after"]::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: 0.5rem;
-  right: 0;
-  height: 1px;
-  background-color: var(--ws-chrome-border);
-  pointer-events: none;
 }
 
 /* ===========================================================================
@@ -4285,7 +4540,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   );
   --xy-selection-border-default: 1px solid
     color-mix(in oklab, var(--primary) 45%, transparent);
-  --xy-node-border-radius: 0.75rem;
+  --xy-node-border-radius: calc(var(--radius) * 1.2);
   background-color: var(--background);
 }
 /* Board units.
@@ -4336,7 +4591,9 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   --text-lg: 18px;
   --text-xl: 20px;
   --text-2xl: 24px;
-  --radius: 10px;
+  /* 圆角跟外观滑块走，但同样要去掉缩放档位：--app-radius 是 rem（随缩放放大），
+     除以 --ui-zoom 还原成 100% 下的长度。 */
+  --radius: calc(var(--app-radius) / var(--ui-zoom, 1));
 }
 [data-workspace-bg="on"] .canvas-surface {
   background-color: transparent;
@@ -4355,7 +4612,7 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    the note in `canvas-dock`. Do not re-add `position`/`margin` here; two owners
    of one layout decision is how it got broken the first time. */
 .canvas-surface .canvas-minimap {
-  border-radius: 0.75rem;
+  border-radius: calc(var(--radius) * 1.2);
   border: 1px solid var(--border);
   overflow: hidden;
   transition: opacity 120ms ease;
@@ -5352,7 +5609,7 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   position: absolute;
   inset-block: 0;
   width: 40%;
-  border-radius: 9999px;
+  border-radius: var(--radius-4xl);
   background-color: var(--pa-face, var(--primary));
   animation: pa-switch-bar 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
@@ -5474,28 +5731,6 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 }
 .pa-composer .codeg-composer-scroll[data-fade~="bottom"] {
   --pa-fade-bottom: transparent;
-}
-/* The input box's text: the editor's own size (0.875rem on a wide screen,
-   1rem on a narrow one, which stops a phone zooming in on focus) on a
-   1.375rem line — in the editor's 0.5rem of padding, the buttons' 1.875rem, so
-   a box of one line stays round at the ends. After the editor's own
-   `line-height: 1.55`, which it overrides. */
-.pa-composer .ProseMirror {
-  line-height: 1.375rem;
-}
-/* One line of placeholder, cut short with an ellipsis: on a single-line box
-   a wrapped one would spill under the buttons. */
-.pa-composer .ProseMirror p.is-editor-empty:first-child {
-  position: relative;
-}
-.pa-composer .ProseMirror p.is-editor-empty:first-child::before {
-  position: absolute;
-  inset-inline: 0;
-  float: none;
-  height: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ── Motion tokens (10.8) ───────────────────────────────────────────────────

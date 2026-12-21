@@ -4,6 +4,7 @@ import {
   getTransport,
 } from "./transport"
 import type { EventStream, UnsubscribeFn } from "./transport/types"
+import { openExternalNatively } from "./native-shell"
 
 /**
  * Platform-aware API wrappers for features that differ between
@@ -112,7 +113,7 @@ export async function openUrl(url: string): Promise<void> {
   if (isDesktop()) {
     const { openUrl: tauriOpenUrl } = await import("@tauri-apps/plugin-opener")
     await tauriOpenUrl(url)
-  } else {
+  } else if (!openExternalNatively(url)) {
     window.open(url, "_blank", "noreferrer")
   }
 }

@@ -58,11 +58,8 @@ describe("corner reserve slide", () => {
 
   it("routes every corner reserve in the workspace layout through ChromeReserve", () => {
     expect(layout).not.toMatch(/style=\{\{ width: (left|right)Reserve \}\}/)
-    // The workbench-route band reserves the left corner too, and draws its
-    // own bottom border — so no strip hairline on its reserve.
-    expect(layout).toContain(
-      "<ChromeReserve width={leftCornerWidth} line={false} />"
-    )
+    // The workbench-route band reserves the left corner too.
+    expect(layout).toContain("<ChromeReserve width={leftCornerWidth} />")
   })
 
   // Width follows the side panel over the corner (that change slides); which

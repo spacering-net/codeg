@@ -69,6 +69,7 @@ import { ScrollToLatestButton } from "@/components/ai-elements/message-thread"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import {
   Dialog,
   DialogContent,
@@ -472,7 +473,7 @@ function Pill({
   // Over the row under the pointer, which goes up to z-10 (`ListContainer`) and,
   // drawn after it, would cover it at the same height.
   const look =
-    "motion-pill pointer-events-auto absolute start-1/2 z-20 flex -translate-x-1/2 items-center rounded-full border border-border bg-background/95 text-xs shadow-md backdrop-blur rtl:translate-x-1/2"
+    "motion-pill pointer-events-auto absolute start-1/2 z-20 flex -translate-x-1/2 items-center rounded-4xl border border-border bg-background/95 text-xs shadow-md backdrop-blur rtl:translate-x-1/2"
   const state = {
     "data-state": shown ? "open" : "closed",
     "aria-hidden": !shown || undefined,
@@ -1216,7 +1217,9 @@ export function MessageList({
 
   // ── what is new to the owner ────────────────────────────────────────────
   const attended = useWindowAttended()
-  const watching = scrollReady && bottomed && attended
+  // Kept, hidden, behind another screen (the phone's tabs): not watched.
+  const hostHidden = useOverlayHostHidden()
+  const watching = scrollReady && bottomed && attended && !hostHidden
   const setWatching = usePersonalAgentUi((s) => s.setWatching)
   useEffect(() => {
     setWatching(watching)

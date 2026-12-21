@@ -317,6 +317,34 @@ describe("ExtensionComposerActions", () => {
     expect(await screen.findAllByRole("menuitem")).toHaveLength(6)
   })
 
+  it("puts every button in the one menu while the input is on its one line", async () => {
+    show([
+      extension("acme.one", "acme.one", [
+        { id: "a0", title: { en: "One" }, action: { insertText: "1" } },
+        { id: "a1", title: { en: "Two" }, action: { insertText: "2" } },
+      ]),
+    ])
+    const user = userEvent.setup()
+    const view = (collapsed: boolean) => (
+      <Intl>
+        <ExtensionComposerActions
+          conversationId={12}
+          folderPath="/repo"
+          disabled={false}
+          collapsed={collapsed}
+        />
+      </Intl>
+    )
+    const { rerender } = render(view(true))
+    expect(buttons()).toEqual([])
+    await user.click(screen.getByRole("button", { name: "Extension actions" }))
+    expect(await screen.findAllByRole("menuitem")).toHaveLength(2)
+    await user.keyboard("{Escape}")
+    // Opened: the buttons spread out again.
+    rerender(view(false))
+    expect(buttons()).toEqual(["acme.one/a0", "acme.one/a1"])
+  })
+
   it("renders nothing while extensions are off", () => {
     show([jira], false)
     const { container } = render(

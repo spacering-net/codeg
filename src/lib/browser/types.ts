@@ -17,6 +17,19 @@ export interface Bounds {
   y: number
   width: number
   height: number
+  /** The corners of the surface that meet a rounded corner of the island it
+   *  fills, and that corner's radius (`surface-corners.ts`). CSS cannot clip
+   *  a native view, so the backend rounds those corners itself. Left out when
+   *  every corner is square. */
+  radii?: CornerRadii
+}
+
+/** Per-corner radii in logical pixels; 0 = square. */
+export interface CornerRadii {
+  topLeft: number
+  topRight: number
+  bottomRight: number
+  bottomLeft: number
 }
 
 export type BrowserErrorKind =

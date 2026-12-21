@@ -2,6 +2,8 @@
 // Tauri metadata (no IPC, no permission needed); "main" outside the desktop
 // runtime and in tests.
 
+import { isTauriRuntime } from "@/lib/transport/detect"
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: {
@@ -11,6 +13,6 @@ declare global {
 }
 
 export function getCurrentWindowLabel(): string {
-  if (typeof window === "undefined") return "main"
+  if (!isTauriRuntime()) return "main"
   return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "main"
 }

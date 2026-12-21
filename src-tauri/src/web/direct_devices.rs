@@ -372,7 +372,13 @@ impl DirectDevices {
                 direct_device_service::touch_direct_device(db, id).await?;
                 continue;
             }
-            if direct_device_service::delete_stale_direct_device(db, id).await? {
+            // Under the group lock: it may be the last of a phone a relay
+            // pairing was handed to (`RelayRuntime::admit_bound_device`).
+            let deleted = {
+                let _writing = crate::web::device_groups::writing().await;
+                direct_device_service::delete_stale_direct_device(db, id).await?
+            };
+            if deleted {
                 tracing::info!("[WEB] removed direct-access device {id}: unused for a long time");
                 self.device_removed(id);
                 removed.push(id);
@@ -515,6 +521,7 @@ mod tests {
                 name: name.into(),
                 user_agent: "UA".into(),
                 token_hash: token_hash(&token),
+                device_group: None,
             },
         )
         .await
@@ -594,6 +601,7 @@ mod tests {
                 name: "Late".into(),
                 user_agent: "UA".into(),
                 token_hash: token_hash(&token),
+                device_group: None,
             },
         )
         .await

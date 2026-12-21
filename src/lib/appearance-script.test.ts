@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   APPEARANCE_INIT_SCRIPT,
   STORAGE_KEY_CHAT_ANIMATIONS,
@@ -8,8 +8,10 @@ import {
   STORAGE_KEY_CUSTOM_STYLE_SUSPENDED,
   STORAGE_KEY_CUSTOM_THEME,
   STORAGE_KEY_CUSTOM_THEME_ENABLED,
+  STORAGE_KEY_ISLAND_GAP,
   STORAGE_KEY_THEME_COLOR,
   STORAGE_KEY_ZOOM_LEVEL,
+  engineIgnoresFixedBackground,
 } from "./appearance-script"
 import { CUSTOM_CSS_ELEMENT_ID } from "./custom-style"
 import {
@@ -35,6 +37,7 @@ function resetDocument() {
   root.removeAttribute("data-theme")
   root.removeAttribute("data-workspace-bg")
   root.removeAttribute("data-chat-animations")
+  root.removeAttribute("data-island-gap")
   root.classList.remove("dark")
   document.getElementById(CUSTOM_CSS_ELEMENT_ID)?.remove()
   document
@@ -151,6 +154,10 @@ describe("APPEARANCE_INIT_SCRIPT — custom theme tokens", () => {
 
     expect(document.documentElement.getAttribute("data-theme")).toBe("blue")
     expect(document.documentElement.style.fontSize).toBe("20px")
+    // 画布板单位靠它把外观圆角里的缩放除掉（globals.css .canvas-board-units）。
+    expect(document.documentElement.style.getPropertyValue("--ui-zoom")).toBe(
+      "1.25"
+    )
     // 主题损坏不该连累后面的 CSS 注入 —— 两段各自包了 try/catch。
     expect(document.getElementById(CUSTOM_CSS_ELEMENT_ID)?.textContent).toBe(
       ".x{color:red}"
@@ -334,4 +341,74 @@ describe("APPEARANCE_INIT_SCRIPT — chat area", () => {
       expect(chatWidth()).toBe("")
     }
   )
+})
+
+describe("APPEARANCE_INIT_SCRIPT — island gap", () => {
+  const gap = () => document.documentElement.getAttribute("data-island-gap")
+
+  it("marks <html> for a stored roomy gap", () => {
+    localStorage.setItem(STORAGE_KEY_ISLAND_GAP, "roomy")
+    runInitScript()
+    expect(gap()).toBe("roomy")
+  })
+
+  it.each([null, "compact", "", "wide", "ROOMY"])(
+    "leaves the compact default for a stored %j",
+    (raw) => {
+      if (raw !== null) localStorage.setItem(STORAGE_KEY_ISLAND_GAP, raw)
+      runInitScript()
+      expect(gap()).toBeNull()
+    }
+  )
+})
+
+// iOS / iPadOS WebKit treats `background-attachment: fixed` as `scroll`, so the
+// islands must not redraw the workspace image there (globals.css
+// `[data-fixed-bg="off"]`). The desktop app and desktop browsers keep it.
+describe("engineIgnoresFixedBackground", () => {
+  const MAC_SAFARI =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+  const IPHONE =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+  const OLD_IPAD =
+    "Mozilla/5.0 (iPad; CPU OS 12_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.0 Mobile/15E148 Safari/604.1"
+  const WINDOWS_CHROME =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+
+  // Own properties shadow jsdom's prototype getters; deleting them restores
+  // the originals.
+  function stubNavigator(userAgent: string, maxTouchPoints: number) {
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: userAgent,
+    })
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      configurable: true,
+      value: maxTouchPoints,
+    })
+  }
+
+  afterEach(() => {
+    const nav = navigator as unknown as Record<string, unknown>
+    delete nav.userAgent
+    delete nav.maxTouchPoints
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  })
+
+  it.each([
+    ["an iPhone", IPHONE, 5, true],
+    ["an iPad that says so", OLD_IPAD, 5, true],
+    ["an iPad that says it is a Mac", MAC_SAFARI, 5, true],
+    ["a Mac", MAC_SAFARI, 0, false],
+    ["a Windows touch laptop", WINDOWS_CHROME, 10, false],
+  ])("%s", (_name, ua, touchPoints, expected) => {
+    stubNavigator(ua, touchPoints)
+    expect(engineIgnoresFixedBackground()).toBe(expected)
+  })
+
+  it("never marks the desktop app", () => {
+    stubNavigator(MAC_SAFARI, 5)
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    expect(engineIgnoresFixedBackground()).toBe(false)
+  })
 })

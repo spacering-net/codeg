@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Codeg</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial; background: Canvas; color: CanvasText; }
+  main { max-width: 26rem; padding: 2rem 1.5rem; text-align: center; }
+  h1 { font-size: 1.25rem; margin: 0 0 .75rem; overflow-wrap: anywhere; }
+  p { margin: 0 0 .75rem; opacity: .8; }
+  .expired { opacity: 1; font-weight: 600; }
+  .buttons { display: grid; gap: .5rem; margin: 1.25rem 0; }
+  .button { display: block; padding: .7rem 1rem; border-radius: .6rem; border: 1px solid; font: inherit; color: inherit; background: transparent; text-decoration: none; cursor: pointer; }
+  .button.primary { background: CanvasText; color: Canvas; border-color: CanvasText; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem; margin-top: .25rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Codeg invitations</h1>
+  <p id="body">This page opens invitations to add a computer to the Codeg app on your phone.</p>
+  <p id="expired" class="expired" hidden></p>
+  <div class="buttons">
+    <a id="ios" class="button primary" href="https://apps.apple.com/app/codeg-client/id6785199071" rel="noreferrer">Download for iPhone/iPad</a>
+    <a id="android" class="button primary" href="https://github.com/spacering-net/codeg/releases?q=mobile-v&amp;expanded=true" rel="noreferrer">Download for Android</a>
+    <button id="copy" class="button" type="button" hidden>Copy link</button>
+  </div>
+  <p id="manual" hidden><label><span id="manual-label"></span><input id="link" readonly></label></p>
+  <p id="next">After installing, open Codeg and scan the computer's code with it.</p>
+</main>
+<script>
+// Shown only where the Codeg app did not take the link: it is not installed,
+// or the link was opened in a browser. The invitation in the fragment
+// (`#d=<base64url JSON>`, a computer's addresses and one-time code) is read
+// here and nowhere else: this page loads nothing (see its CSP in _headers),
+// so the fragment never leaves the phone. It stays in the address, for
+// "Copy link": the app takes the link pasted.
+(function () {
+  var t = {
+    en: ["Add “{name}” on your phone", "To add this computer, you need the Codeg app.", "After installing, open Codeg and scan the computer's code again, or paste this link. The invitation expires in a few minutes: if it has, show a new code on the computer (Add device).", "This invitation has expired. Show a new code on the computer (Add device) and scan that one.", "Codeg invitations", "This page opens invitations to add a computer to the Codeg app on your phone.", "After installing, open Codeg and scan the computer's code with it.", "Download for iPhone/iPad", "Download for Android", "Copy link", "Link copied", "Copy this link:"],
+    "zh-CN": ["在手机上添加“{name}”", "需要安装 Codeg App 才能添加这台电脑。", "安装后打开 Codeg，再扫一次电脑上的二维码，或粘贴这个链接。邀请几分钟后就会过期，过期了请在电脑上重新显示二维码（添加设备）。", "这个邀请已过期。请在电脑上重新显示二维码（添加设备），扫新的那个。", "Codeg 邀请", "这个页面用于打开邀请，把电脑添加到手机上的 Codeg App。", "安装后打开 Codeg，用它扫电脑上的二维码。", "下载 iPhone/iPad 版", "下载 Android 版", "复制链接", "链接已复制", "请复制这个链接："],
+    "zh-TW": ["在手機上新增「{name}」", "需要安裝 Codeg App 才能新增這台電腦。", "安裝後開啟 Codeg，再掃一次電腦上的 QR 碼，或貼上這個連結。邀請幾分鐘後就會過期，過期了請在電腦上重新顯示 QR 碼（新增裝置）。", "這個邀請已過期。請在電腦上重新顯示 QR 碼（新增裝置），掃新的那個。", "Codeg 邀請", "這個頁面用於開啟邀請，把電腦新增到手機上的 Codeg App。", "安裝後開啟 Codeg，用它掃電腦上的 QR 碼。", "下載 iPhone/iPad 版", "下載 Android 版", "複製連結", "連結已複製", "請複製這個連結："],
+    ja: ["スマートフォンに「{name}」を追加", "このコンピュータを追加するには Codeg アプリが必要です。", "インストールしたら Codeg を開き、コンピュータのコードをもう一度スキャンするか、このリンクを貼り付けてください。招待は数分で期限切れになります。切れていたら、コンピュータで新しいコードを表示してください（デバイスを追加）。", "この招待は期限切れです。コンピュータで新しいコードを表示し（デバイスを追加）、それをスキャンしてください。", "Codeg の招待", "このページは、スマートフォンの Codeg アプリにコンピュータを追加する招待を開くためのものです。", "インストールしたら Codeg を開き、コンピュータのコードをスキャンしてください。", "iPhone/iPad 版をダウンロード", "Android 版をダウンロード", "リンクをコピー", "リンクをコピーしました", "このリンクをコピーしてください："],
+    ko: ["휴대폰에 “{name}” 추가", "이 컴퓨터를 추가하려면 Codeg 앱이 필요합니다.", "설치한 뒤 Codeg를 열고 컴퓨터의 코드를 다시 스캔하거나 이 링크를 붙여 넣으세요. 초대는 몇 분 뒤 만료됩니다. 만료되었다면 컴퓨터에서 새 코드를 표시하세요(기기 추가).", "이 초대는 만료되었습니다. 컴퓨터에서 새 코드를 표시하고(기기 추가) 그 코드를 스캔하세요.", "Codeg 초대", "이 페이지는 휴대폰의 Codeg 앱에 컴퓨터를 추가하는 초대를 여는 곳입니다.", "설치한 뒤 Codeg를 열고 컴퓨터의 코드를 스캔하세요.", "iPhone/iPad용 다운로드", "Android용 다운로드", "링크 복사", "링크를 복사했습니다", "이 링크를 복사하세요:"],
+    es: ["Añade «{name}» en tu teléfono", "Para añadir este ordenador necesitas la app Codeg.", "Después de instalarla, abre Codeg y vuelve a escanear el código del ordenador, o pega este enlace. La invitación caduca en unos minutos: si ya caducó, muestra un código nuevo en el ordenador (Añadir dispositivo).", "Esta invitación ha caducado. Muestra un código nuevo en el ordenador (Añadir dispositivo) y escanéalo.", "Invitaciones de Codeg", "Esta página abre invitaciones para añadir un ordenador a la app Codeg de tu teléfono.", "Después de instalarla, abre Codeg y escanea con ella el código del ordenador.", "Descargar para iPhone/iPad", "Descargar para Android", "Copiar enlace", "Enlace copiado", "Copia este enlace:"],
+    de: ["„{name}“ auf deinem Telefon hinzufügen", "Um diesen Computer hinzuzufügen, brauchst du die Codeg-App.", "Öffne Codeg nach der Installation und scanne den Code des Computers erneut oder füge diesen Link ein. Die Einladung läuft nach wenigen Minuten ab: Ist sie abgelaufen, zeige auf dem Computer einen neuen Code an (Gerät hinzufügen).", "Diese Einladung ist abgelaufen. Zeige auf dem Computer einen neuen Code an (Gerät hinzufügen) und scanne ihn.", "Codeg-Einladungen", "Diese Seite öffnet Einladungen, einen Computer zur Codeg-App auf deinem Telefon hinzuzufügen.", "Öffne Codeg nach der Installation und scanne damit den Code des Computers.", "Für iPhone/iPad laden", "Für Android laden", "Link kopieren", "Link kopiert", "Kopiere diesen Link:"],
+    fr: ["Ajouter « {name} » sur votre téléphone", "Pour ajouter cet ordinateur, il vous faut l’app Codeg.", "Après l’installation, ouvrez Codeg et scannez à nouveau le code de l’ordinateur, ou collez ce lien. L’invitation expire au bout de quelques minutes : si c’est le cas, affichez un nouveau code sur l’ordinateur (Ajouter un appareil).", "Cette invitation a expiré. Affichez un nouveau code sur l’ordinateur (Ajouter un appareil) et scannez-le.", "Invitations Codeg", "Cette page ouvre les invitations à ajouter un ordinateur à l’app Codeg de votre téléphone.", "Après l’installation, ouvrez Codeg et scannez avec elle le code de l’ordinateur.", "Télécharger pour iPhone/iPad", "Télécharger pour Android", "Copier le lien", "Lien copié", "Copiez ce lien :"],
+    pt: ["Adicionar “{name}” no seu telefone", "Para adicionar este computador, você precisa do app Codeg.", "Depois de instalar, abra o Codeg e escaneie o código do computador de novo, ou cole este link. O convite expira em poucos minutos: se tiver expirado, mostre um novo código no computador (Adicionar dispositivo).", "Este convite expirou. Mostre um novo código no computador (Adicionar dispositivo) e escaneie-o.", "Convites do Codeg", "Esta página abre convites para adicionar um computador ao app Codeg do seu telefone.", "Depois de instalar, abra o Codeg e escaneie com ele o código do computador.", "Baixar para iPhone/iPad", "Baixar para Android", "Copiar link", "Link copiado", "Copie este link:"],
+    ar: ["أضف «{name}» على هاتفك", "لإضافة هذا الكمبيوتر تحتاج إلى تطبيق Codeg.", "بعد التثبيت، افتح Codeg وامسح رمز الكمبيوتر مرة أخرى، أو الصق هذا الرابط. تنتهي صلاحية الدعوة خلال بضع دقائق: إن انتهت، اعرض رمزًا جديدًا على الكمبيوتر (إضافة جهاز).", "انتهت صلاحية هذه الدعوة. اعرض رمزًا جديدًا على الكمبيوتر (إضافة جهاز) وامسحه.", "دعوات Codeg", "تفتح هذه الصفحة دعوات لإضافة كمبيوتر إلى تطبيق Codeg على هاتفك.", "بعد التثبيت، افتح Codeg وامسح به رمز الكمبيوتر.", "تنزيل لـ iPhone/iPad", "تنزيل لـ Android", "نسخ الرابط", "تم نسخ الرابط", "انسخ هذا الرابط:"]
+  };
+  var langs = navigator.languages || [navigator.language || "en"];
+  var pick = null;
+  for (var i = 0; i < langs.length && !pick; i++) {
+    var l = String(langs[i]);
+    if (/^zh/i.test(l)) pick = /(tw|hk|mo|hant)/i.test(l) ? "zh-TW" : "zh-CN";
+    else if (t[l.slice(0, 2)]) pick = l.slice(0, 2);
+  }
+  pick = pick || "en";
+  var s = t[pick];
+  document.documentElement.lang = pick;
+  if (pick === "ar") document.documentElement.dir = "rtl";
+  function text(id, value) { document.getElementById(id).textContent = value; }
+  text("ios", s[7]);
+  text("android", s[8]);
+  text("copy", s[9]);
+  text("manual-label", s[11]);
+
+  // The invitation, as the app reads it: {"v":1,"name","urls","code","exp"}.
+  function invitation(hash) {
+    var m = /^#d=([A-Za-z0-9_-]+)=*$/.exec(hash);
+    if (!m) return null;
+    try {
+      var binary = atob(m[1].replace(/-/g, "+").replace(/_/g, "/"));
+      var bytes = new Uint8Array(binary.length);
+      for (var j = 0; j < binary.length; j++) bytes[j] = binary.charCodeAt(j);
+      var d = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (!d || d.v !== 1 || typeof d.name !== "string" || typeof d.exp !== "number" ||
+        typeof d.code !== "string" || !Array.isArray(d.urls) || d.urls.length === 0) return null;
+      var name = d.name.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100);
+      return { name: name || "Codeg", exp: d.exp };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  var invite = invitation(location.hash);
+  if (!invite) {
+    text("title", s[4]);
+    text("body", s[5]);
+    text("next", s[6]);
+    return;
+  }
+  document.title = "Codeg · " + invite.name;
+  text("title", s[0].replace("{name}", function () { return invite.name; }));
+  text("body", s[1]);
+  if (invite.exp * 1000 <= Date.now()) {
+    text("expired", s[3]);
+    document.getElementById("expired").hidden = false;
+    document.getElementById("next").hidden = true;
+    return;
+  }
+  text("next", s[2]);
+  var copy = document.getElementById("copy");
+  copy.hidden = false;
+  copy.addEventListener("click", function () {
+    var href = location.href;
+    function manual() {
+      var field = document.getElementById("link");
+      field.value = href;
+      document.getElementById("manual").hidden = false;
+      field.focus();
+      field.select();
+    }
+    if (!navigator.clipboard) return manual();
+    navigator.clipboard.writeText(href).then(function () { copy.textContent = s[10]; }, manual);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,4 +1,6 @@
 import { isDesktop } from "@/lib/platform"
+import { saveFileNatively } from "@/lib/native-shell"
+import { isNativeShell } from "@/lib/transport/detect"
 
 /**
  * Outcome of a save operation.
@@ -24,6 +26,9 @@ export type SaveFileResult = "saved" | "cancelled"
  * after the dialog cached an earlier "Don't Allow") propagate as
  * exceptions, so the caller can show a real error toast instead of a
  * misleading success.
+ *
+ * Codeg mobile app: its share sheet or save dialog (`saveFileNatively`);
+ * dismissing it is `"cancelled"`.
  *
  * Web (browser): falls back to the legacy `<a download>` Blob link;
  * the browser owns the download manager and we have no per-call status
@@ -51,6 +56,12 @@ export async function saveTextFile(opts: {
   }
 
   const blob = new Blob([content], { type: mimeType })
+  // Not awaited in a browser: the download below stays inside the click.
+  const native = isNativeShell()
+    ? await saveFileNatively(blob, suggestedName)
+    : null
+  if (native) return native === "done" ? "saved" : "cancelled"
+
   const url = URL.createObjectURL(blob)
   const link = document.createElement("a")
   link.href = url

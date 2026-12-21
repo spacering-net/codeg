@@ -643,7 +643,7 @@ function RowBadges({
 /** The row's live-activity chip geometry (`FolderHeader`), hidden while the
  *  list is narrower than 12rem (the list root is `@container/workspace-list`). */
 const BADGE_CLASS =
-  "hidden h-[0.9375rem] min-w-[1rem] shrink-0 items-center justify-center whitespace-nowrap rounded-[0.3125rem] px-[0.25rem] text-[0.625rem] font-semibold leading-none @[12rem]/workspace-list:inline-flex"
+  "hidden h-[0.9375rem] min-w-[1rem] shrink-0 items-center justify-center whitespace-nowrap rounded-[calc(var(--radius)*0.5)] px-[0.25rem] text-[0.625rem] font-semibold leading-none @[12rem]/workspace-list:inline-flex"
 
 /** Light-tint tones: the sidebar count chips' primary and red, the semantic
  *  `tone-*` colors, muted grey. */

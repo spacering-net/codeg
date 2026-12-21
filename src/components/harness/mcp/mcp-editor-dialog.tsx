@@ -76,14 +76,14 @@ import { SUGGESTED_SERVERS, type SuggestedServer } from "./suggested-servers"
 import { useMcpLabels } from "./use-mcp-labels"
 
 const SEGMENT_CLASS = cn(
-  "h-8 flex-1 rounded-full px-3 text-[0.8125rem] font-medium whitespace-nowrap",
+  "h-8 flex-1 rounded-4xl px-3 text-[0.8125rem] font-medium whitespace-nowrap",
   "max-md:h-9 text-muted-foreground outline-none transition-colors hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
   "data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm"
 )
 
 const TRACK_CLASS =
-  "flex h-9 w-full min-w-0 items-center gap-0.5 rounded-full bg-muted/70 p-0.5 ws-msg-chip max-md:h-10 @sm/editor:w-fit"
+  "flex h-9 w-full min-w-0 items-center gap-0.5 rounded-4xl bg-muted/70 p-0.5 ws-msg-chip max-md:h-10 @sm/editor:w-fit"
 
 function suggestionDefinition(suggested: SuggestedServer): McpDefinition {
   const { spec } = suggested

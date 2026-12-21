@@ -179,10 +179,13 @@
       "terminalLigaturesHint": "터미널 합자는 내장 코딩 글꼴에만 적용됩니다.",
       "preview": "미리 보기"
     },
-    "welcomePanel": {
-      "sectionTitle": "모드 선택 영역",
-      "sectionDescription": "새 대화 페이지에서 입력창 위에 표시되는 '코드 개발 / 일상 업무' 바로가기 카드입니다.",
-      "showQuickActions": "새 대화 페이지에 표시"
+    "islandGap": {
+      "sectionTitle": "아일랜드 간격",
+      "sectionDescription": "작업 공간에서 대화, 파일, 터미널 등 패널 사이의 간격입니다.",
+      "options": {
+        "compact": "촘촘하게",
+        "roomy": "여유 있게"
+      }
     },
     "chatAnimations": {
       "sectionTitle": "채팅 애니메이션",
@@ -2346,6 +2349,7 @@
       "statusRunningBadge": "실행 중",
       "runningCountBadge": "{count}개 세션 실행 중",
       "statusCancelledBadge": "취소됨",
+      "unread": "읽지 않음",
       "awaitingCountBadge": "{count, plural, other {#개 세션이 답변을 기다리는 중}}",
       "statusAwaiting": {
         "permission": "권한 대기",
@@ -3713,12 +3717,11 @@
       "chatInput": {
         "connecting": "연결 중...",
         "agentResponding": "{agent} 응답 중...",
-        "sendMessage": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션"
+        "sendMessage": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
+        "askAnything": "무엇이든 물어보세요"
       },
       "messageInput": {
         "askAnything": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
-        "promptSuggestion": "{suggestion} (Tab 키로 입력)",
-        "usePromptSuggestion": "추천 답장 입력",
         "removeAttachmentAria": "{name} 제거",
         "attachFiles": "파일 첨부",
         "addActions": "추가",
@@ -3788,7 +3791,8 @@
         "mentionGroupCommit": "커밋",
         "mentionGroupSkill": "스킬",
         "mentionGroupAssistant": "어시스턴트",
-        "mentionManageAssistants": "어시스턴트 관리…"
+        "mentionManageAssistants": "어시스턴트 관리…",
+        "promptSuggestionHint": "스페이스로 입력"
       },
       "messageQueue": {
         "addToQueue": "대기열에 추가",
@@ -3845,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel 통합 문서",
-          "excelDesc": "데이터 표, 수식, 차트",
           "word": "Word 문서",
-          "wordDesc": "보고서, 편지, 메모",
           "ppt": "프레젠테이션",
-          "pptDesc": "전문 디자인 슬라이드",
           "pitchDeck": "피치덱",
-          "pitchDeckDesc": "핵심 지표가 담긴 투자 자료",
           "morph": "Morph 애니메이션",
-          "morphDesc": "영화 같은 슬라이드 전환",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D 모델과 카메라 무빙",
           "academic": "학술 논문",
-          "academicDesc": "인용과 구조를 갖춘 연구 논문",
           "financial": "재무 모델",
-          "financialDesc": "재무제표, DCF, 예측",
           "dashboard": "데이터 대시보드",
-          "dashboardDesc": "데이터로 KPI와 분석 생성",
           "prompts": {
             "excel": "다음 요구 사항으로 Excel 통합 문서를 만들어 주세요:\n\n[데이터, 표, 수식, 차트를 여기에 설명]",
             "word": "다음 요구 사항으로 Word 문서를 만들어 주세요:\n\n[문서 내용, 구조, 서식을 여기에 설명]",
@@ -3871,54 +3866,14 @@
             "morph3d": "GLB 모델과 카메라 무빙이 있는 3D Morph 프레젠테이션을 만들어 주세요:\n\n[주제와 3D 비주얼 콘셉트를 여기에 설명]",
             "academic": "다음 요구 사항으로 Word 학술 논문을 작성해 주세요:\n\n[연구 주제, 방법론, 주요 결과를 여기에 설명]",
             "financial": "다음 요구 사항으로 Excel 재무 모델을 만들어 주세요:\n\n[재무제표, 예측, 분석을 여기에 설명]",
-            "dashboard": "다음 요구 사항으로 Excel 데이터 대시보드를 만들어 주세요:\n\n[데이터 소스, KPI, 차트를 여기에 설명]",
-            "scientific-brainstorming": "연구 방향을 브레인스토밍해 주세요. 학제 간 연결을 탐색하고 가정을 검토하며 유망한 공백을 찾습니다. 탐색 중인 분야: ",
-            "hypothesis-generation": "이 관찰을 검증 가능한 가설로 바꿔 주세요. 명확한 예측, 그럴듯한 메커니즘, 검증 실험을 제시합니다. 내 관찰: ",
-            "experimental-design": "데이터 수집 전에 엄밀한 실험을 설계해 주세요. 설계, 무작위화, 대조, 교란 회피 방법을 포함합니다. 연구하려는 것: ",
-            "statistical-power": "필요한 표본 크기를 정해 주세요. 내 설계에 대해 검정력 분석(효과크기, 유의수준, 검정력)을 진행합니다. 세부 정보: ",
-            "statistical-analysis": "이 데이터를 제대로 분석해 주세요. 올바른 검정 선택, 가정 점검, 효과크기 보고, 결과 서술을 합니다. 내 데이터와 질문: ",
-            "exploratory-data-analysis": "내 데이터 파일을 탐색적으로 분석해 주세요. 구조, 품질, 주목할 패턴을 요약하고 다음 단계를 제안합니다. 파일: ",
-            "scientific-visualization": "출판 수준의 그림을 만들어 주세요. 명확한 배치, 정직한 오차 막대, 색각 이상을 고려한 팔레트, 저널 서식을 사용합니다. 보여주려는 것: ",
-            "scientific-critical-thinking": "이 연구나 주장을 비판적으로 평가해 주세요. 근거의 질을 평가하고 편향과 교란을 찾아 결론을 따져봅니다. 대상: ",
-            "paper-lookup": "학술 데이터베이스에서 관련 논문과 오픈액세스 전문을 찾고 재사용할 수 있는 인용도 제시해 주세요. 찾는 것: "
-          },
-          "paper-lookup": "논문 검색",
-          "paper-lookupDesc": "18개 학술 API(PubMed, arXiv, OpenAlex, Crossref…)에서 논문·인용·오픈액세스 전문을 검색합니다.",
-          "scientific-critical-thinking": "비판적 사고",
-          "scientific-critical-thinkingDesc": "과학적 주장과 근거의 질을 평가 — 편향·교란을 찾고 GRADE 및 비뚤림 위험 프레임워크를 적용.",
-          "scientific-visualization": "과학적 시각화",
-          "scientific-visualizationDesc": "정확하고 접근성 높은 출판용 그림 — 다중 패널 배치, 불확실성 표시, 색상·대비 점검, 저널 내보내기 계획.",
-          "exploratory-data-analysis": "탐색적 데이터 분석",
-          "exploratory-data-analysisDesc": "지원되는 과학 데이터 파일을 로컬에서 범위를 한정해 탐색합니다 — 구조 파악, 결측·이상치 점검, EDA 보고서.",
-          "statistical-analysis": "통계 분석",
-          "statistical-analysisDesc": "안내형 통계 분석 — 검정 선택, 가정 점검, 효과크기, APA 형식 보고.",
-          "statistical-power": "통계적 검정력",
-          "statistical-powerDesc": "표본 크기와 검정력 분석 — 필요한 대상 수, 최소 검출 가능 효과, 검정력 곡선.",
-          "experimental-design": "실험 설계",
-          "experimental-designDesc": "데이터 수집 전에 엄밀한 연구를 설계 — 무작위화, 블록화, 대조, 요인/DOE 배치.",
-          "hypothesis-generation": "가설 생성",
-          "hypothesis-generationDesc": "관찰을 검증 가능한 가설로 전환하고 예측·메커니즘·검증 실험을 제시합니다.",
-          "scientific-brainstorming": "과학적 브레인스토밍",
-          "scientific-brainstormingDesc": "열린 연구 아이디어 발상 — 학제 간 연결을 탐색하고 가정을 검토하며 연구 공백을 찾습니다.",
-          "tabs": {
-            "office": "일상 업무",
-            "coding": "코드 개발",
-            "research": "과학 연구"
-          },
-          "coding": {
-            "brainstormingDesc": "구현 전 의도와 요구사항 탐색",
-            "debuggingDesc": "수정 제안 전에 근본 원인 파악",
-            "writingSkillsDesc": "재사용 가능한 스킬 생성·편집·검증"
+            "dashboard": "다음 요구 사항으로 Excel 데이터 대시보드를 만들어 주세요:\n\n[데이터 소스, KPI, 차트를 여기에 설명]"
           },
           "notEnabled": {
             "title": "‘{skill}’ 스킬이 아직 {agent}에서 활성화되지 않았습니다",
             "description": "하네스 엔지니어링 › 스킬 팩에서 활성화하면 여기서 사용할 수 있습니다.",
             "action": "활성화하기",
-            "hint": "스킬이 비활성화됨",
             "showPlugin": "플러그인 보기"
-          },
-          "scrollPrev": "이전 스킬 표시",
-          "scrollNext": "다음 스킬 표시"
+          }
         }
       },
       "agentSelector": {
@@ -3970,12 +3925,14 @@
         "changeScopeUser": "사용자 설정에 저장",
         "changeScopeProject": "프로젝트 설정에 저장",
         "changeScopeProjectLocal": "로컬 프로젝트 설정에 저장",
-        "changeScopePersistent": "영구 저장"
+        "changeScopePersistent": "영구 저장",
+        "respondFailed": "응답하지 못했습니다. 다시 시도하세요."
       },
       "questionDialog": {
         "title": "에이전트가 질문하고 있습니다",
         "placeholder": "답변을 입력하세요...",
-        "send": "전송"
+        "send": "전송",
+        "sendFailed": "답변을 보내지 못했습니다. 내용은 그대로 두었으니 다시 시도하세요."
       },
       "messageBranch": {
         "previousBranchAria": "이전 브랜치",
@@ -4597,6 +4554,10 @@
       "proposedPlan": {
         "title": "제안된 계획",
         "planning": "계획 중…"
+      },
+      "blockingCard": {
+        "expand": "펼치기",
+        "collapse": "접기"
       }
     },
     "diffPreview": {
@@ -4638,9 +4599,7 @@
       "push": "Push",
       "merge": "Merge",
       "toasts": {
-        "folderChanged": "Switched to {name}",
         "openFolderFailed": "Failed to open folder",
-        "switchedToChatMode": "채팅 모드로 전환했습니다",
         "openStashFailed": "Failed to open stash window",
         "openMergeFailed": "Failed to open merge window"
       }
@@ -4766,6 +4725,7 @@
       "removeDevice": {
         "title": "“{name}”을(를) 제거할까요?",
         "description": "즉시 연결이 끊기며, 다시 들어오려면 QR 코드로 다시 페어링해야 합니다.",
+        "descriptionBoth": "직접 연결과 릴레이 연결이 모두 즉시 끊기며, 다시 접속하려면 다시 추가해야 합니다.",
         "confirm": "제거"
       },
       "removeRelay": {
@@ -4860,7 +4820,9 @@
         "limits": "컴퓨터 최대 {hosts}대, 각 기기 최대 {devices}대",
         "account": "계정",
         "manageAccount": "시스템 설정에서 관리",
-        "details": "SpaceRing 릴레이 설정"
+        "details": "SpaceRing 릴레이 설정",
+        "accountAutoApprove": "같은 SpaceRing 계정에 로그인한 기기는 확인 없이 연결",
+        "accountAutoApproveHint": "여기서 묻지 않고 바로 연결됩니다. SpaceRing 계정이 탈취되면 이 컴퓨터를 완전히 제어당할 수 있습니다."
       },
       "region": {
         "label": "리전",
@@ -5112,12 +5074,29 @@
         }
       },
       "addedTitle": "{device} 추가됨",
-      "addedDescription": "다음부터는 휴대폰에서 바로 열면 됩니다(휴대폰 브라우저에서 '홈 화면에 추가'를 권장). 언제든 '설정 → 원격 액세스 → 기기'에서 제거할 수 있습니다.",
+      "addedDescription": "이제 휴대폰에서 바로 열면 됩니다: Codeg 앱이나 추가할 때 쓴 브라우저에서 여세요(\"홈 화면에 추가\" 추천). 설정 → 원격 접근 → 기기에서 언제든 제거할 수 있습니다.",
       "addAnother": "한 대 더 추가",
       "finish": "완료",
       "qrPairingLabel": "기기 페어링용 QR 코드",
       "qrAddressLabel": "직접 액세스 주소 QR 코드",
-      "needsAccessToken": "액세스 토큰으로 확인해야 합니다"
+      "needsAccessToken": "액세스 토큰으로 확인해야 합니다",
+      "directScanSteps": {
+        "scan": {
+          "title": "Codeg 앱으로 스캔",
+          "detail": "휴대폰의 앱에서 컴퓨터를 추가하고 이 코드를 스캔하세요"
+        },
+        "allow": {
+          "title": "여기서 허용",
+          "detail": "기기 이름이 여기에 표시되면 허용을 클릭하세요"
+        },
+        "done": {
+          "title": "완료",
+          "detail": "이후에는 액세스 토큰 없이 자동으로 연결됩니다"
+        }
+      },
+      "addManually": "수동으로 추가",
+      "scanInstead": "앱으로 스캔",
+      "qrDirectPairingLabel": "Codeg 앱으로 기기를 추가하는 QR 코드"
     },
     "approval": {
       "title": "이 기기를 추가할까요?",
@@ -5133,7 +5112,18 @@
       "via": "{relay} 경유",
       "matchHint": "양쪽이 같을 때만 '허용'을 클릭하세요",
       "fullControl": "이 기기는 이 컴퓨터를 완전히 제어할 수 있게 됩니다. 나중에 제거해도 액세스만 끊길 뿐, 이미 한 변경은 되돌릴 수 없습니다.",
-      "answerFailed": "응답을 보내지 못했습니다. 다시 시도하세요."
+      "answerFailed": "응답을 보내지 못했습니다. 다시 시도하세요.",
+      "viaDirect": "직접 액세스",
+      "directAsk": "{device}이(가) 직접 액세스로 연결하려고 합니다",
+      "directFrom": "출발지 <code>{address}</code>",
+      "directHint": "방금 그 기기에서 코드를 스캔한 경우에만 허용하세요.",
+      "directDevicesFull": "직접 액세스 기기가 가득 찼습니다. 기기에서 더 이상 쓰지 않는 기기를 제거한 뒤 다시 스캔하세요.",
+      "addsKnownDevice": "이미 등록된 기기",
+      "addsLanAsk": "{device}에서 LAN 접속을 추가하려고 합니다",
+      "addsRelayAsk": "{device}에서 릴레이 접속을 추가하려고 합니다",
+      "addsHint": "이미 한 가지 방법으로 이 컴퓨터에 접속할 수 있습니다. 허용하면 이 방법도 쓸 수 있으며, 나중에 기기를 제거하면 두 방법 모두 제거됩니다.",
+      "accountAsk": "SpaceRing 계정의 {device}이(가) 이 컴퓨터에 연결하려고 합니다",
+      "accountHint": "방금 그 기기에서 이 컴퓨터를 선택한 경우에만 허용하세요."
     },
     "srnSignOut": {
       "title": "SpaceRing에서 로그아웃할까요?",
@@ -5314,7 +5304,8 @@
       "fr": "프랑스어",
       "pt": "포르투갈어",
       "ar": "아랍어"
-    }
+    },
+    "moreActions": "{name} 추가 작업"
   },
   "ModelProviderSettings": {
     "sectionTitle": "모델 제공업체",
@@ -5618,7 +5609,9 @@
       "save": "저장",
       "delete": "삭제",
       "dragSort": "드래그하여 순서 변경",
-      "dragSortMessage": "빠른 메시지 순서 변경: {name}"
+      "dragSortMessage": "빠른 메시지 순서 변경: {name}",
+      "editOrder": "순서 편집",
+      "doneOrder": "완료"
     },
     "fields": {
       "title": "제목",
@@ -5641,7 +5634,8 @@
       "created": "빠른 메시지가 생성되었습니다",
       "saved": "빠른 메시지가 저장되었습니다",
       "deleted": "빠른 메시지가 삭제되었습니다"
-    }
+    },
+    "noMatch": "검색과 일치하는 빠른 메시지가 없습니다."
   },
   "ConversationTags": {
     "tags": "태그",
@@ -6176,6 +6170,7 @@
     "disconnectedTitle": "연결이 끊어졌습니다",
     "reconnectingDescription": "서버에 다시 연결하는 중입니다. 보통 몇 초 내에 자동으로 복구됩니다.",
     "reconnectNow": "지금 다시 연결",
+    "switchComputer": "컴퓨터 전환",
     "sessionExpiredTitle": "세션이 만료되었습니다",
     "sessionExpiredDescription": "세션이 더 이상 유효하지 않습니다. 계속하려면 다시 로그인하세요.",
     "proxySignInTitle": "로그인 만료",
@@ -6215,7 +6210,15 @@
     "expired": "구독이 만료되었습니다. 푸시를 다시 켜세요.",
     "limitations": "iOS는 16.4 이상이 필요하며, 먼저 이 페이지를 홈 화면에 추가해야 합니다. Chrome은 FCM을 통해 푸시를 받으므로 컴퓨터가 FCM에 연결할 수 있어야 하며, 중국 본토 네트워크에서는 대개 연결되지 않습니다.",
     "homeScreenRequired": "iPhone과 iPad에서는 이 페이지를 홈 화면에 추가해야 푸시를 받을 수 있습니다. '공유' → '홈 화면에 추가'를 누른 다음 홈 화면에서 Codeg를 여세요(iOS 16.4 이상).",
-    "unsupported": "이 브라우저는 푸시 알림을 받을 수 없습니다."
+    "unsupported": "이 브라우저는 푸시 알림을 받을 수 없습니다.",
+    "nativeDescription": "Codeg 앱이 닫혀 있거나 백그라운드에 있어도 이 휴대폰에서 알림을 받습니다.",
+    "nativeExpired": "이 휴대폰의 푸시 등록이 만료되었습니다. 앱이 다음에 이 컴퓨터를 열 때 자동으로 갱신합니다.",
+    "nativePermissionDenied": "시스템 설정에서 Codeg 알림이 꺼져 있습니다. 거기서 켜면 푸시가 자동으로 다시 시작됩니다.",
+    "nativeUnsupported": "이 휴대폰에는 Google 푸시 서비스가 없어 Codeg는 앱이 열려 있을 때만 알릴 수 있습니다.",
+    "nativeNoToken": "휴대폰의 푸시 서비스가 아직 응답하지 않았습니다. 잠시 후 다시 시도하세요.",
+    "nativeRateLimited": "Codeg 푸시 서비스가 잠시 기다려 달라고 합니다. 1분 후 다시 시도하세요.",
+    "nativeGatewayFailed": "Codeg 푸시 서비스에 연결할 수 없습니다. 나중에 다시 시도하세요.",
+    "nativeLimitations": "푸시는 Codeg 푸시 서비스와 Apple 또는 Google을 거쳐 휴대폰에 도착합니다. 내용은 암호화되어 이 휴대폰만 읽을 수 있습니다."
   },
   "LiveFeedback": {
     "placeholder": "{agent}이(가) 작업하는 동안 메모 보내기…",
@@ -6329,7 +6332,8 @@
     "eventsTitle": "이벤트",
     "eventsHint": "방해받고 싶지 않은 이벤트를 끕니다. 몇 초 이내의 동일 이벤트는 하나로 합쳐집니다. 권한 요청에는 계획 승인도 포함됩니다.",
     "eventBackgroundTask": "백그라운드 작업",
-    "eventWorkTask": "작업 항목"
+    "eventWorkTask": "작업 항목",
+    "nativeAppNote": "Codeg 앱에서는 알림이 앱 푸시 알림으로 이 휴대폰에 전달되며, 여기서는 브라우저 알림을 사용하지 않습니다."
   },
   "WindowAttentionSettings": {
     "title": "작업 표시줄 / Dock 알림",
@@ -7032,6 +7036,7 @@
     "requeueSessionLabel": "다음 실행의 세션",
     "requeueSessionContinue": "원래 세션 이어서",
     "requeueSessionFresh": "새 세션에서 처음부터",
+    "moreActions": "추가 작업",
     "actionArchive": "보관",
     "actionUnarchive": "보관 해제",
     "actionDefer": "나중에 처리",
@@ -12309,7 +12314,8 @@
         "hiddenMark": "숨김",
         "setUpPrimary": "메인 어시스턴트 설정",
         "filter": "필터",
-        "showHidden": "숨긴 어시스턴트 표시 ({count})"
+        "showHidden": "숨긴 어시스턴트 표시 ({count})",
+        "primary": "기본"
       },
       "choice": {
         "other": "기타",
@@ -14169,6 +14175,12 @@
     "manageOnComputer": {
       "title": "SpaceRing 계정은 컴퓨터에서 관리하세요",
       "text": "SpaceRing 로그인과 로그아웃은 직접 연 Codeg(실행 중인 컴퓨터 또는 직접 액세스)에서만 할 수 있으며, 릴레이나 원격 창에서는 할 수 없습니다."
+    },
+    "readOnly": {
+      "signedOut": "이 컴퓨터는 SRN에 로그인되어 있지 않습니다",
+      "pending": "컴퓨터에서 로그인하는 중입니다",
+      "unreadable": "컴퓨터에서 다시 로그인하세요",
+      "manageOnComputer": "로그인과 관리는 컴퓨터에서 하세요"
     }
   },
   "SrnCallback": {
@@ -15079,5 +15091,135 @@
         "nameTaken": "codeg-extension-authoring이라는 사용자 스킬이 막고 있습니다. 기본 제공 스킬을 쓰려면 스킬 › Codeg 관리에서 이름을 바꾸세요."
       }
     }
+  },
+  "NativeShell": {
+    "saveFailed": "파일을 저장하지 못했습니다: {message}"
+  },
+  "Mobile": {
+    "tabs": {
+      "conversations": "세션",
+      "assistant": "어시스턴트",
+      "tasks": "작업",
+      "settings": "설정"
+    },
+    "tabBar": "기본 탐색",
+    "back": "뒤로",
+    "linkNotFound": "링크된 대화를 찾을 수 없습니다",
+    "offer": {
+      "text": "터치 기기를 사용 중이신가요? 모바일 화면이 더 편합니다.",
+      "switch": "전환",
+      "dismiss": "닫기"
+    },
+    "conversations": {
+      "groups": {
+        "needs_you": "처리 필요",
+        "running": "실행 중",
+        "pinned": "고정됨",
+        "unread": "새 결과",
+        "recent": "최근"
+      },
+      "empty": "아직 대화가 없습니다",
+      "loadFailed": "세션을 불러오지 못했습니다",
+      "retry": "다시 시도",
+      "untitled": "제목 없는 세션",
+      "unread": "읽지 않음",
+      "open": "열기",
+      "markRead": "읽음으로 표시",
+      "markReadFailed": "읽음으로 표시하지 못했습니다",
+      "delete": "삭제",
+      "deleteTitle": "이 세션을 삭제할까요?",
+      "deleteText": "세션과 메시지가 삭제됩니다.",
+      "deleteFailed": "세션을 삭제하지 못했습니다",
+      "cancel": "취소",
+      "emptyFiltered": "이 필터에 맞는 대화가 없습니다",
+      "markAllRead": "모두 읽음"
+    },
+    "conversation": {
+      "newTitle": "새 세션",
+      "untitled": "제목 없는 세션",
+      "chat": "채팅",
+      "files": "파일 및 변경 사항",
+      "more": "더 보기",
+      "newConversation": "새 세션",
+      "rename": "이름 바꾸기",
+      "renameTitle": "세션 이름 바꾸기",
+      "renameFailed": "이름을 바꾸지 못했습니다",
+      "save": "저장",
+      "cancel": "취소",
+      "pin": "고정",
+      "unpin": "고정 해제",
+      "delete": "삭제",
+      "deleteTitle": "이 세션을 삭제할까요?",
+      "deleteText": "세션과 메시지가 삭제됩니다.",
+      "deleteFailed": "세션을 삭제하지 못했습니다",
+      "notFound": "이 세션은 더 이상 없습니다",
+      "folderNotFound": "작업 공간에 그 폴더가 없습니다",
+      "terminal": "터미널"
+    },
+    "files": {
+      "title": "파일 및 변경 사항",
+      "close": "닫기"
+    },
+    "me": {
+      "machine": "컴퓨터",
+      "thisMachine": "이 머신",
+      "current": "현재",
+      "addMachine": "다른 머신 추가",
+      "addMachineHint": "여기에서 여러 컴퓨터 간 전환",
+      "switchMachine": "컴퓨터 전환",
+      "switchMachineHint": "다른 컴퓨터를 열거나 새로 추가합니다",
+      "comingSoon": "곧 제공",
+      "workbench": "워크벤치",
+      "extensions": "확장",
+      "status": "서비스 상태",
+      "projects": "프로젝트",
+      "system": "시스템",
+      "agentsModels": "에이전트 및 모델",
+      "preferences": "환경설정"
+    },
+    "newConversation": "새 대화",
+    "row": {
+      "needs": {
+        "permission": "승인 대기",
+        "question": "답변 대기",
+        "plan": "계획 확인 대기",
+        "other": "대기 중"
+      },
+      "cancelled": "취소됨"
+    },
+    "filter": {
+      "title": "필터",
+      "tags": "태그",
+      "scope": "범위",
+      "all": "모든 대화",
+      "chatHint": "프로젝트 없음",
+      "count": "{count}개",
+      "branchWithWorktrees": "{branch} +{count}개 워크트리",
+      "ungrouped": "그룹 없음"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "할 일",
+        "prs": "풀 리퀘스트",
+        "issues": "이슈"
+      },
+      "switchTo": "보기",
+      "closeMenu": "메뉴 닫기"
+    },
+    "split": {
+      "showList": "목록 표시",
+      "hideList": "목록 숨기기",
+      "emptyConversations": "대화 선택",
+      "emptyConversationsHint": "목록에서 고르거나 새 대화를 시작하세요.",
+      "emptyAssistant": "어시스턴트 선택",
+      "emptyAssistantHint": "목록에서 골라 대화를 시작하세요.",
+      "emptySettings": "페이지 선택",
+      "emptySettingsHint": "목록에서 페이지를 고르면 여기에 열립니다."
+    }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "순서 편집",
+    "done": "완료",
+    "chooseAgent": "에이전트를 선택하면 세부 정보가 표시됩니다."
   }
 }

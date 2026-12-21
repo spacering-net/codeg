@@ -91,7 +91,7 @@ export function AnswerBar({
       </span>
       <button
         type="button"
-        className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
         onClick={onDismiss}
         title={t("dismiss")}
         aria-label={t("dismiss")}

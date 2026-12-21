@@ -6,8 +6,10 @@ import type { CallOptions } from "@/lib/transport/types"
 
 import type {
   DirectAccessClients,
+  DirectApprovalRequest,
   DirectDevice,
   DirectDevicesRemoved,
+  DirectPairingLease,
   RelayApprovalRequest,
   RelayDevice,
   RelayLinkStatus,
@@ -59,6 +61,25 @@ export async function refreshSrnRegions(): Promise<RelayStatus> {
  *  event; the backend merges calls within 10 s of the last. */
 export async function measureSrnRegions(): Promise<RelayStatus> {
   return getTransport().call("relay_measure_srn_regions")
+}
+
+/** Whether devices signed in to this computer's SpaceRing account are let in
+ *  without asking when they choose this computer (off by default). */
+export async function getSrnAccountAutoApprove(): Promise<boolean> {
+  return getTransport().call("relay_get_srn_account_auto_approve")
+}
+
+/** Let devices of this computer's SpaceRing account in without asking, or
+ *  ask again. Answers the setting now in effect. */
+export async function setSrnAccountAutoApprove(
+  enabled: boolean,
+  options?: CallOptions
+): Promise<boolean> {
+  return getTransport().call(
+    "relay_set_srn_account_auto_approve",
+    { enabled },
+    options
+  )
 }
 
 /** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
@@ -176,4 +197,49 @@ export async function removeDirectDevice(id: number): Promise<void> {
 
 export async function removeAllDirectDevices(): Promise<DirectDevicesRemoved> {
   return getTransport().call("direct_devices_remove_all")
+}
+
+/**
+ * Keep direct-access pairing open for `holder` (one id per open dialog),
+ * renewing its lease (it lapses after five minutes). `known` is the
+ * generation of the code the dialog shows: when it is not the armed one (or
+ * none is shown), a fresh code is armed and returned, and every other dialog
+ * hears of it (`DIRECT_PAIRING_CODE_EVENT`, not sent to a browser signed in
+ * as a device: it confirms with the access token and learns of new codes
+ * from these answers).
+ */
+export async function startDirectPairing(
+  holder: string,
+  known: number | null,
+  options?: CallOptions
+): Promise<DirectPairingLease> {
+  return getTransport().call(
+    "direct_devices_pairing_start",
+    { holder, known },
+    options
+  )
+}
+
+/** `holder` no longer needs pairing; the code goes once no holder is left. */
+export async function cancelDirectPairing(holder: string): Promise<void> {
+  return getTransport().call("direct_devices_pairing_cancel", { holder })
+}
+
+export async function listDirectApprovals(): Promise<DirectApprovalRequest[]> {
+  return getTransport().call("direct_devices_list_approvals")
+}
+
+/** Allowing answers once the device is added (`direct_devices_full` when
+ *  there is no room); a browser signed in as a device confirms with the
+ *  access token. */
+export async function decideDirectApproval(
+  id: string,
+  allow: boolean,
+  options?: CallOptions
+): Promise<void> {
+  return getTransport().call(
+    "direct_devices_decide_approval",
+    { id, allow },
+    options
+  )
 }

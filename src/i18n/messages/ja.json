@@ -179,10 +179,13 @@
       "terminalLigaturesHint": "ターミナルの合字は内蔵のコーディングフォントにのみ適用されます。",
       "preview": "プレビュー"
     },
-    "welcomePanel": {
-      "sectionTitle": "モード選択エリア",
-      "sectionDescription": "新しい会話ページで入力欄の上に表示される「コード開発 / 日常業務」のショートカットカードです。",
-      "showQuickActions": "新しい会話ページに表示する"
+    "islandGap": {
+      "sectionTitle": "アイランドの間隔",
+      "sectionDescription": "ワークスペース内の会話・ファイル・ターミナルなどのパネル同士の間隔です。",
+      "options": {
+        "compact": "コンパクト",
+        "roomy": "ゆったり"
+      }
     },
     "chatAnimations": {
       "sectionTitle": "チャットのアニメーション",
@@ -2346,6 +2349,7 @@
       "statusRunningBadge": "実行中",
       "runningCountBadge": "{count} 件の会話が実行中",
       "statusCancelledBadge": "キャンセル済み",
+      "unread": "未読",
       "awaitingCountBadge": "{count, plural, other {# 件があなたの対応待ち}}",
       "statusAwaiting": {
         "permission": "許可待ち",
@@ -3713,12 +3717,11 @@
       "chatInput": {
         "connecting": "接続中...",
         "agentResponding": "{agent} が応答中...",
-        "sendMessage": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション"
+        "sendMessage": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
+        "askAnything": "何でも聞いてください"
       },
       "messageInput": {
         "askAnything": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
-        "promptSuggestion": "{suggestion}（Tab で入力）",
-        "usePromptSuggestion": "提案された返信を入力",
         "removeAttachmentAria": "{name} を削除",
         "attachFiles": "ファイルを添付",
         "addActions": "追加",
@@ -3788,7 +3791,8 @@
         "mentionGroupCommit": "コミット",
         "mentionGroupSkill": "スキル",
         "mentionGroupAssistant": "アシスタント",
-        "mentionManageAssistants": "アシスタントを管理…"
+        "mentionManageAssistants": "アシスタントを管理…",
+        "promptSuggestionHint": "スペースで入力"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -3845,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel ブック",
-          "excelDesc": "データ表・数式・グラフ",
           "word": "Word 文書",
-          "wordDesc": "報告書・手紙・メモ",
           "ppt": "プレゼン資料",
-          "pptDesc": "プロ仕様のスライド",
           "pitchDeck": "ピッチデック",
-          "pitchDeckDesc": "主要指標付きの資金調達資料",
           "morph": "Morph アニメ",
-          "morphDesc": "映画的なスライド遷移",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D モデルとカメラワーク",
           "academic": "学術論文",
-          "academicDesc": "引用と構成のある研究論文",
           "financial": "財務モデル",
-          "financialDesc": "財務諸表・DCF・予測",
           "dashboard": "データダッシュボード",
-          "dashboardDesc": "データから KPI と分析を生成",
           "prompts": {
             "excel": "次の要件で Excel ブックを作成してください：\n\n[データ・表・数式・グラフをここに記述]",
             "word": "次の要件で Word 文書を作成してください：\n\n[文書の内容・構成・書式をここに記述]",
@@ -3871,54 +3866,14 @@
             "morph3d": "GLB モデルとカメラワーク付きの 3D Morph プレゼンを作成してください：\n\n[テーマと 3D ビジュアルの構想をここに記述]",
             "academic": "次の要件で Word の学術論文を執筆してください：\n\n[研究テーマ・手法・主要な発見をここに記述]",
             "financial": "次の要件で Excel の財務モデルを作成してください：\n\n[財務諸表・予測・分析をここに記述]",
-            "dashboard": "次の要件で Excel のデータダッシュボードを作成してください：\n\n[データソース・KPI・グラフをここに記述]",
-            "scientific-brainstorming": "研究の方向性をブレインストーミングしてください。分野横断のつながりを探り、前提を問い直し、有望な空白を見つけます。検討している領域：",
-            "hypothesis-generation": "これらの観察を検証可能な仮説に変換してください。明確な予測、妥当なメカニズム、検証実験を示します。私の観察：",
-            "experimental-design": "データ収集前に厳密な実験を設計してください。デザイン、無作為化、対照、交絡の回避方法を含めます。研究したいこと：",
-            "statistical-power": "必要なサンプルサイズを求めてください。私のデザインについて検出力分析（効果量・有意水準・検出力）を進めます。詳細：",
-            "statistical-analysis": "このデータを適切に分析してください。適切な検定の選択、前提の確認、効果量の報告、結果の記述を行います。データと問い：",
-            "exploratory-data-analysis": "私のデータファイルを探索的に分析してください。構造・品質・注目すべきパターンを要約し、次のステップを提案します。ファイル：",
-            "scientific-visualization": "出版品質の図を作成してください。明確なレイアウト、誠実なエラーバー、色覚に配慮した配色、ジャーナル書式を用います。示したい内容：",
-            "scientific-critical-thinking": "この研究や主張を批判的に評価してください。エビデンスの質を評価し、バイアスや交絡を見抜き、結論を吟味します。対象：",
-            "paper-lookup": "学術データベースから関連論文とオープンアクセス全文を探し、再利用できる引用も示してください。探しているもの："
-          },
-          "paper-lookup": "論文検索",
-          "paper-lookupDesc": "18 の学術 API（PubMed、arXiv、OpenAlex、Crossref…）で論文・引用・オープンアクセス全文を検索。",
-          "scientific-critical-thinking": "批判的思考",
-          "scientific-critical-thinkingDesc": "科学的主張とエビデンスの質を評価。バイアスや交絡を見抜き、GRADE やバイアスリスク枠組みを適用。",
-          "scientific-visualization": "科学的可視化",
-          "scientific-visualizationDesc": "正確でアクセシブルな出版品質の図。マルチパネル配置、不確実性の表示、配色・コントラスト監査、ジャーナル向け書き出し計画。",
-          "exploratory-data-analysis": "探索的データ解析",
-          "exploratory-data-analysisDesc": "対応する科学データファイルをローカルで範囲を限定して探索。構造の把握、欠損・外れ値の監査、EDA レポートを生成。",
-          "statistical-analysis": "統計解析",
-          "statistical-analysisDesc": "ガイド付き統計解析。検定の選択、前提確認、効果量、APA 形式の報告に対応。",
-          "statistical-power": "統計的検出力",
-          "statistical-powerDesc": "サンプルサイズと検出力の分析。必要な被験者数、最小検出可能効果、検出力曲線を算出。",
-          "experimental-design": "実験計画",
-          "experimental-designDesc": "データ収集前に厳密な研究を設計。無作為化・ブロック化・対照・要因/DOE 配置に対応。",
-          "hypothesis-generation": "仮説生成",
-          "hypothesis-generationDesc": "観察を検証可能な仮説に変換し、予測・メカニズム・検証実験を提示します。",
-          "scientific-brainstorming": "科学的ブレインストーミング",
-          "scientific-brainstormingDesc": "自由な研究アイデア出し。分野横断のつながりを探り、前提を問い直し、研究の空白を見つけます。",
-          "tabs": {
-            "office": "日常業務",
-            "coding": "コード開発",
-            "research": "科学研究"
-          },
-          "coding": {
-            "brainstormingDesc": "着手前に意図と要件を整理",
-            "debuggingDesc": "修正の前に根本原因を特定",
-            "writingSkillsDesc": "再利用可能なスキルを作成・編集・検証"
+            "dashboard": "次の要件で Excel のデータダッシュボードを作成してください：\n\n[データソース・KPI・グラフをここに記述]"
           },
           "notEnabled": {
             "title": "「{skill}」スキルは {agent} でまだ有効になっていません",
             "description": "ハーネスエンジニアリング › スキルパック で有効にすると、ここで使用できます。",
             "action": "有効にする",
-            "hint": "スキルが無効です",
             "showPlugin": "プラグインを表示"
-          },
-          "scrollPrev": "前のスキルを表示",
-          "scrollNext": "次のスキルを表示"
+          }
         }
       },
       "agentSelector": {
@@ -3970,12 +3925,14 @@
         "changeScopeUser": "ユーザー設定に保存",
         "changeScopeProject": "プロジェクト設定に保存",
         "changeScopeProjectLocal": "ローカルプロジェクト設定に保存",
-        "changeScopePersistent": "永続的に保存"
+        "changeScopePersistent": "永続的に保存",
+        "respondFailed": "応答できませんでした。もう一度お試しください。"
       },
       "questionDialog": {
         "title": "エージェントが質問しています",
         "placeholder": "回答を入力...",
-        "send": "送信"
+        "send": "送信",
+        "sendFailed": "回答を送信できませんでした。内容は残してあります。もう一度お試しください。"
       },
       "messageBranch": {
         "previousBranchAria": "前のブランチ",
@@ -4597,6 +4554,10 @@
       "proposedPlan": {
         "title": "提案された計画",
         "planning": "計画中…"
+      },
+      "blockingCard": {
+        "expand": "展開",
+        "collapse": "折りたたむ"
       }
     },
     "diffPreview": {
@@ -4638,9 +4599,7 @@
       "push": "Push",
       "merge": "Merge",
       "toasts": {
-        "folderChanged": "Switched to {name}",
         "openFolderFailed": "Failed to open folder",
-        "switchedToChatMode": "チャットモードに切り替えました",
         "openStashFailed": "Failed to open stash window",
         "openMergeFailed": "Failed to open merge window"
       }
@@ -4766,6 +4725,7 @@
       "removeDevice": {
         "title": "「{name}」を削除しますか？",
         "description": "すぐに切断され、再びアクセスするには QR コードでもう一度ペアリングする必要があります。",
+        "descriptionBoth": "直接接続とリレー接続の両方がすぐに切断され、再びアクセスするには追加し直す必要があります。",
         "confirm": "削除"
       },
       "removeRelay": {
@@ -4860,7 +4820,9 @@
         "limits": "最大 {hosts} 台のコンピューター、各 {devices} 台までのデバイス",
         "account": "アカウント",
         "manageAccount": "システム設定で管理",
-        "details": "SpaceRing リレーの設定"
+        "details": "SpaceRing リレーの設定",
+        "accountAutoApprove": "同じ SpaceRing アカウントにサインインしているデバイスは確認不要",
+        "accountAutoApproveHint": "ここで確認せずに接続されます。SpaceRing アカウントが乗っ取られると、このコンピューターを完全に操作されるおそれがあります。"
       },
       "region": {
         "label": "リージョン",
@@ -5112,12 +5074,29 @@
         }
       },
       "addedTitle": "{device} を追加しました",
-      "addedDescription": "次回からはスマートフォンで直接開くだけです（ブラウザーで「ホーム画面に追加」がおすすめ）。「設定 → リモートアクセス → デバイス」でいつでも削除できます。",
+      "addedDescription": "今後はスマートフォンで開くだけです：Codeg アプリ、または追加したブラウザーで開きます（「ホーム画面に追加」がおすすめ）。「設定 → リモートアクセス → デバイス」からいつでも削除できます。",
       "addAnother": "もう 1 台追加",
       "finish": "完了",
       "qrPairingLabel": "デバイスをペアリングする QR コード",
       "qrAddressLabel": "直接アクセスのアドレスの QR コード",
-      "needsAccessToken": "アクセストークンでの確認が必要です"
+      "needsAccessToken": "アクセストークンでの確認が必要です",
+      "directScanSteps": {
+        "scan": {
+          "title": "Codeg アプリでスキャン",
+          "detail": "スマートフォンのアプリでコンピューターを追加し、このコードをスキャンします"
+        },
+        "allow": {
+          "title": "ここで許可",
+          "detail": "デバイス名がここに表示されたら「許可」をクリック"
+        },
+        "done": {
+          "title": "完了",
+          "detail": "次回からは自動で接続します。アクセストークンは不要です"
+        }
+      },
+      "addManually": "手動で追加",
+      "scanInstead": "アプリでスキャン",
+      "qrDirectPairingLabel": "Codeg アプリでデバイスを追加する QR コード"
     },
     "approval": {
       "title": "このデバイスを追加しますか？",
@@ -5133,7 +5112,18 @@
       "via": "経由: {relay}",
       "matchHint": "両方が一致したら「許可」をクリック",
       "fullControl": "このデバイスはこのコンピューターを完全に操作できるようになります。後から削除してもアクセスを断つだけで、すでに行われた変更は元に戻せません。",
-      "answerFailed": "応答を送信できませんでした。もう一度お試しください。"
+      "answerFailed": "応答を送信できませんでした。もう一度お試しください。",
+      "viaDirect": "直接アクセス",
+      "directAsk": "{device} が直接アクセスでの接続を求めています",
+      "directFrom": "接続元 <code>{address}</code>",
+      "directHint": "そのデバイスでたった今コードをスキャンした場合のみ許可してください。",
+      "directDevicesFull": "直接アクセスのデバイスがいっぱいです。「デバイス」で使わなくなったものを削除してから、もう一度スキャンしてください。",
+      "addsKnownDevice": "登録済みのデバイス",
+      "addsLanAsk": "{device} が LAN アクセスの追加を求めています",
+      "addsRelayAsk": "{device} がリレーアクセスの追加を求めています",
+      "addsHint": "すでに一つの方法でこのコンピューターに接続できます。許可するとこの方法も使えます。あとでデバイスを削除すると両方とも削除されます。",
+      "accountAsk": "SpaceRing アカウントの {device} がこのコンピューターへの接続を求めています",
+      "accountHint": "そのデバイスでたった今このコンピューターを選んだ場合のみ許可してください。"
     },
     "srnSignOut": {
       "title": "SpaceRing からサインアウトしますか？",
@@ -5314,7 +5304,8 @@
       "fr": "フランス語",
       "pt": "ポルトガル語",
       "ar": "アラビア語"
-    }
+    },
+    "moreActions": "{name} のその他の操作"
   },
   "ModelProviderSettings": {
     "sectionTitle": "モデルプロバイダー",
@@ -5618,7 +5609,9 @@
       "save": "保存",
       "delete": "削除",
       "dragSort": "ドラッグして並べ替え",
-      "dragSortMessage": "クイックメッセージを並べ替え: {name}"
+      "dragSortMessage": "クイックメッセージを並べ替え: {name}",
+      "editOrder": "並べ替え",
+      "doneOrder": "完了"
     },
     "fields": {
       "title": "タイトル",
@@ -5641,7 +5634,8 @@
       "created": "クイックメッセージを作成しました",
       "saved": "クイックメッセージを保存しました",
       "deleted": "クイックメッセージを削除しました"
-    }
+    },
+    "noMatch": "一致するクイックメッセージはありません。"
   },
   "ConversationTags": {
     "tags": "タグ",
@@ -6176,6 +6170,7 @@
     "disconnectedTitle": "接続が切断されました",
     "reconnectingDescription": "サーバーへの再接続を試みています。通常は数秒で自動的に復旧します。",
     "reconnectNow": "今すぐ再接続",
+    "switchComputer": "コンピューターを切り替え",
     "sessionExpiredTitle": "セッションの有効期限が切れました",
     "sessionExpiredDescription": "セッションが無効になりました。続行するには再度サインインしてください。",
     "proxySignInTitle": "サインインの有効期限切れ",
@@ -6215,7 +6210,15 @@
     "expired": "購読の有効期限が切れました。プッシュ通知をもう一度オンにしてください。",
     "limitations": "iOS は 16.4 以降が必要で、先にこのページをホーム画面に追加しておく必要があります。Chrome は FCM 経由でプッシュを受け取るため、コンピューターから FCM に接続できる必要があります。中国本土のネットワークでは通常接続できません。",
     "homeScreenRequired": "iPhone と iPad では、このページをホーム画面に追加してからでないとプッシュを受け取れません。「共有」→「ホーム画面に追加」をタップし、ホーム画面から Codeg を開いてください（iOS 16.4 以降）。",
-    "unsupported": "このブラウザーはプッシュ通知を受け取れません。"
+    "unsupported": "このブラウザーはプッシュ通知を受け取れません。",
+    "nativeDescription": "Codeg アプリを閉じていても、バックグラウンドにあっても、このスマートフォンで通知を受け取れます。",
+    "nativeExpired": "このスマートフォンのプッシュ登録の期限が切れました。次にアプリがこのコンピューターを開くと自動で更新されます。",
+    "nativePermissionDenied": "システム設定で Codeg の通知がオフになっています。そこでオンにすると、プッシュは自動で再開します。",
+    "nativeUnsupported": "このスマートフォンには Google のプッシュサービスがないため、Codeg はアプリを開いている間しか通知できません。",
+    "nativeNoToken": "スマートフォンのプッシュサービスがまだ応答していません。少し待ってからもう一度お試しください。",
+    "nativeRateLimited": "Codeg のプッシュサービスが待機を求めています。1 分ほどしてからもう一度お試しください。",
+    "nativeGatewayFailed": "Codeg のプッシュサービスに接続できませんでした。しばらくしてからもう一度お試しください。",
+    "nativeLimitations": "プッシュは Codeg のプッシュサービスと Apple または Google を経由して届きます。内容は暗号化されており、読めるのはこのスマートフォンだけです。"
   },
   "LiveFeedback": {
     "placeholder": "{agent} の作業中にメモを送る…",
@@ -6329,7 +6332,8 @@
     "eventsTitle": "イベント",
     "eventsHint": "邪魔してほしくないイベントをオフにします。数秒以内の同じイベントは 1 つにまとめられます。権限リクエストには計画の承認も含まれます。",
     "eventBackgroundTask": "バックグラウンドタスク",
-    "eventWorkTask": "ワークタスク"
+    "eventWorkTask": "ワークタスク",
+    "nativeAppNote": "Codeg アプリでは、通知はアプリのプッシュ通知としてこのスマートフォンに届きます。ここではブラウザ通知は使いません。"
   },
   "WindowAttentionSettings": {
     "title": "タスクバー / Dock のアラート",
@@ -7032,6 +7036,7 @@
     "requeueSessionLabel": "次回実行のセッション",
     "requeueSessionContinue": "元のセッションを続ける",
     "requeueSessionFresh": "新しいセッションでやり直す",
+    "moreActions": "その他の操作",
     "actionArchive": "アーカイブ",
     "actionUnarchive": "アーカイブ解除",
     "actionDefer": "後で対応",
@@ -12309,7 +12314,8 @@
         "hiddenMark": "非表示",
         "setUpPrimary": "メインアシスタントを設定",
         "filter": "フィルター",
-        "showHidden": "非表示のアシスタントを表示（{count}）"
+        "showHidden": "非表示のアシスタントを表示（{count}）",
+        "primary": "メイン"
       },
       "choice": {
         "other": "その他",
@@ -14169,6 +14175,12 @@
     "manageOnComputer": {
       "title": "SpaceRing アカウントはコンピューター上で管理してください",
       "text": "SpaceRing へのサインイン・サインアウトは、直接開いた Codeg（Codeg が動いているコンピューター上、または直接アクセス）でのみ行えます。リレーやリモートウィンドウからは行えません。"
+    },
+    "readOnly": {
+      "signedOut": "このコンピューターは SRN にサインインしていません",
+      "pending": "コンピューターでサインイン中です",
+      "unreadable": "コンピューターでもう一度サインインしてください",
+      "manageOnComputer": "サインインと管理はコンピューターで行います"
     }
   },
   "SrnCallback": {
@@ -15079,5 +15091,135 @@
         "nameTaken": "あなたの codeg-extension-authoring という名前のスキルが邪魔をしています。内蔵のものを使うには、スキル › Codeg 管理 でその名前を変えてください。"
       }
     }
+  },
+  "NativeShell": {
+    "saveFailed": "ファイルを保存できませんでした：{message}"
+  },
+  "Mobile": {
+    "tabs": {
+      "conversations": "セッション",
+      "assistant": "アシスタント",
+      "tasks": "タスク",
+      "settings": "設定"
+    },
+    "tabBar": "メインナビゲーション",
+    "back": "戻る",
+    "linkNotFound": "リンク先の会話が見つかりません",
+    "offer": {
+      "text": "タッチ操作の端末をお使いですか？モバイル版の画面が使いやすいです。",
+      "switch": "切り替える",
+      "dismiss": "閉じる"
+    },
+    "conversations": {
+      "groups": {
+        "needs_you": "対応が必要",
+        "running": "実行中",
+        "pinned": "ピン留め",
+        "unread": "新しい結果",
+        "recent": "最近"
+      },
+      "empty": "まだ会話はありません",
+      "loadFailed": "セッションを読み込めませんでした",
+      "retry": "再試行",
+      "untitled": "無題のセッション",
+      "unread": "未読",
+      "open": "開く",
+      "markRead": "既読にする",
+      "markReadFailed": "既読にできませんでした",
+      "delete": "削除",
+      "deleteTitle": "このセッションを削除しますか？",
+      "deleteText": "セッションとそのメッセージは削除されます。",
+      "deleteFailed": "セッションを削除できませんでした",
+      "cancel": "キャンセル",
+      "emptyFiltered": "このフィルターに一致する会話はありません",
+      "markAllRead": "すべて既読"
+    },
+    "conversation": {
+      "newTitle": "新しいセッション",
+      "untitled": "無題のセッション",
+      "chat": "チャット",
+      "files": "ファイルと変更",
+      "more": "その他の操作",
+      "newConversation": "新しいセッション",
+      "rename": "名前を変更",
+      "renameTitle": "セッション名を変更",
+      "renameFailed": "名前を変更できませんでした",
+      "save": "保存",
+      "cancel": "キャンセル",
+      "pin": "ピン留め",
+      "unpin": "ピン留めを解除",
+      "delete": "削除",
+      "deleteTitle": "このセッションを削除しますか？",
+      "deleteText": "セッションとそのメッセージは削除されます。",
+      "deleteFailed": "セッションを削除できませんでした",
+      "notFound": "このセッションはもう存在しません",
+      "folderNotFound": "そのフォルダーはワークスペースにありません",
+      "terminal": "ターミナル"
+    },
+    "files": {
+      "title": "ファイルと変更",
+      "close": "閉じる"
+    },
+    "me": {
+      "machine": "コンピューター",
+      "thisMachine": "このマシン",
+      "current": "現在",
+      "addMachine": "ほかのマシンを追加",
+      "addMachineHint": "ここで複数のコンピューターを切り替え",
+      "switchMachine": "コンピューターを切り替え",
+      "switchMachineHint": "ほかのコンピューターを開くか、追加します",
+      "comingSoon": "近日公開",
+      "workbench": "ワークベンチ",
+      "extensions": "拡張機能",
+      "status": "サービスの状態",
+      "projects": "プロジェクト",
+      "system": "システム",
+      "agentsModels": "エージェントとモデル",
+      "preferences": "環境設定"
+    },
+    "newConversation": "新しい会話",
+    "row": {
+      "needs": {
+        "permission": "承認待ち",
+        "question": "回答待ち",
+        "plan": "計画の確認待ち",
+        "other": "対応待ち"
+      },
+      "cancelled": "キャンセル"
+    },
+    "filter": {
+      "title": "フィルター",
+      "tags": "タグ",
+      "scope": "範囲",
+      "all": "すべての会話",
+      "chatHint": "プロジェクトなし",
+      "count": "{count} 件",
+      "branchWithWorktrees": "{branch} +{count} ワークツリー",
+      "ungrouped": "未分類"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "ToDo",
+        "prs": "プルリクエスト",
+        "issues": "Issue"
+      },
+      "switchTo": "表示",
+      "closeMenu": "メニューを閉じる"
+    },
+    "split": {
+      "showList": "リストを表示",
+      "hideList": "リストを隠す",
+      "emptyConversations": "会話を選択",
+      "emptyConversationsHint": "リストから選ぶか、新しい会話を始めてください。",
+      "emptyAssistant": "アシスタントを選択",
+      "emptyAssistantHint": "リストから選んで話しかけてください。",
+      "emptySettings": "ページを選択",
+      "emptySettingsHint": "リストからページを選ぶと、ここに開きます。"
+    }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "並べ替え",
+    "done": "完了",
+    "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
   }
 }

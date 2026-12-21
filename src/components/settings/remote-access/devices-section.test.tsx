@@ -237,6 +237,34 @@ describe("DevicesSection", () => {
     await waitFor(() => expect(refreshDevices).toHaveBeenCalled())
   })
 
+  it("shows a phone with both routes as one row and removes both", async () => {
+    mount({
+      devices: [paired({ group: "g1", online: true })],
+      directDevices: [
+        direct({ id: 4, name: "iPhone direct", group: "g1" }),
+        OFFICE,
+      ],
+    })
+
+    expect(screen.getByText("2 · 1 online")).toBeInTheDocument()
+    expect(screen.queryByText("iPhone direct")).not.toBeInTheDocument()
+    const row = screen.getByText("iPhone · Safari").parentElement
+    expect(row).toHaveTextContent("QR paired")
+    expect(row).toHaveTextContent("Direct access")
+
+    await pick("iPhone · Safari", "Remove")
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent(
+      enMessages.RemoteAccessSettings.dialogs.removeDevice.descriptionBoth
+    )
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }))
+    await waitFor(() => expect(api.removeRelayDevice).toHaveBeenCalledWith(7))
+    // The computer removed the direct-access half too; both lists reload.
+    await waitFor(() => expect(refreshDevices).toHaveBeenCalled())
+    await waitFor(() => expect(refreshDirect).toHaveBeenCalled())
+    expect(api.removeDirectDevice).not.toHaveBeenCalled()
+  })
+
   it("removes all browsers after asking", async () => {
     mount({ directDevices: [direct(), OFFICE] })
     const removeAll = () =>

@@ -20,7 +20,7 @@ export function BranchChip({
       data-pa-task-branch
       title={branch}
       className={cn(
-        "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full bg-muted px-2 font-mono text-xs text-muted-foreground",
+        "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-4xl bg-muted px-2 font-mono text-xs text-muted-foreground",
         className
       )}
     >

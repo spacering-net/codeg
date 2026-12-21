@@ -110,6 +110,24 @@ pub struct AppState {
     /// startup with `extensions_switch`, dormant while it is off. On the
     /// desktop the same host is also `manage`d as `Arc<ExtensionHost>`.
     pub extensions: Arc<crate::extensions::ExtensionHost>,
+    /// Pairing a device over direct access by scanning a code
+    /// (`web::direct_pairing`): the process's registry, which the desktop's
+    /// commands reach as `DirectPairing::global()`; a fresh one in tests.
+    pub direct_pairing: Arc<crate::web::direct_pairing::DirectPairing>,
+    /// The relay runtime these routes use, when it is not the process's
+    /// (`relay::runtime()`): tests run one of their own. Unset in the app.
+    pub relay_runtime: std::sync::OnceLock<std::sync::Weak<crate::relay::runtime::RelayRuntime>>,
+}
+
+impl AppState {
+    /// The relay runtime this state's routes use: the one set in
+    /// [`AppState::relay_runtime`], else the process's.
+    pub fn relay(&self) -> Option<Arc<crate::relay::runtime::RelayRuntime>> {
+        match self.relay_runtime.get() {
+            Some(runtime) => runtime.upgrade(),
+            None => crate::relay::runtime(),
+        }
+    }
 }
 
 pub fn default_system_op_lock() -> Arc<tokio::sync::Mutex<()>> {
@@ -331,6 +349,8 @@ impl AppState {
             cli_access,
             extensions_switch,
             extensions,
+            direct_pairing: crate::web::direct_pairing::DirectPairing::new(),
+            relay_runtime: std::sync::OnceLock::new(),
         }
     }
 }

@@ -34,7 +34,6 @@ import {
   QrCode,
   Server,
   Settings2,
-  Smartphone,
   TriangleAlert,
   Wifi,
 } from "lucide-react"
@@ -58,6 +57,7 @@ import {
 } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
+import { DeviceKindIcon } from "@/components/remote-access/device-kind-icon"
 import {
   isSharedTokenCancel,
   useSharedTokenConfirm,
@@ -77,7 +77,6 @@ import {
   regionName,
 } from "@/components/settings/remote-access/region-text"
 import {
-  deviceKind,
   linkStateText,
   linkTone,
   relayCommandErrorMessage,
@@ -220,7 +219,7 @@ function Dot({ tone }: { tone: StatusTone }) {
 /** The 32px icon box every popover row and the header share (16px glyph),
  *  with an optional status dot on its corner. */
 const ICON_BOX =
-  "relative grid size-8 shrink-0 place-items-center rounded-[9px] [&>svg:not([class*='size-'])]:size-4"
+  "relative grid size-8 shrink-0 place-items-center rounded-[calc(var(--radius)*0.9)] [&>svg:not([class*='size-'])]:size-4"
 
 /** The padding of every block of the popover: header, sections, footer. */
 const BLOCK = "px-3.5 py-3"
@@ -317,7 +316,7 @@ function CopyAddress({ address }: { address: string }) {
 function DeviceIcon({ userAgent }: { userAgent: string }) {
   return (
     <IconBox dot>
-      {deviceKind(userAgent) === "phone" ? <Smartphone /> : <Laptop />}
+      <DeviceKindIcon userAgent={userAgent} />
     </IconBox>
   )
 }
@@ -352,9 +351,12 @@ function DevicesInUse({
 
   const rows: ReactNode[] = []
   let count = 0
+  /** Device groups already listed: a phone connected both ways is one. */
+  const listedGroups = new Set<string>()
   if (relay?.enabled) {
     for (const device of relayDevices ?? []) {
       if (!device.online) continue
+      if (device.group) listedGroups.add(device.group)
       const via = relayName(device.viaRelayId)
       count += 1
       rows.push(
@@ -376,6 +378,7 @@ function DevicesInUse({
   if (directOnline) {
     const online = (directDevices ?? []).filter((d) => d.online)
     for (const device of online) {
+      if (device.group && listedGroups.has(device.group)) continue
       count += 1
       rows.push(
         <Row
@@ -851,7 +854,7 @@ export function StatusBarRemoteAccess() {
           <>
             <span className="truncate">{t("srnRelay")}</span>
             {isOff ? (
-              <span className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-muted px-2 text-[11px] font-medium text-muted-foreground">
+              <span className="inline-flex h-[18px] shrink-0 items-center rounded-4xl bg-muted px-2 text-[11px] font-medium text-muted-foreground">
                 {t("recommended")}
               </span>
             ) : null}
@@ -1052,7 +1055,7 @@ export function StatusBarRemoteAccess() {
             <div className="px-3.5 pb-3">
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs leading-[18px] text-amber-700 dark:text-amber-400"
+                className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs leading-[18px] text-amber-700 dark:text-amber-400"
               >
                 <TriangleAlert
                   className="mt-0.5 size-3.5 shrink-0"

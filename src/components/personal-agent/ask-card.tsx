@@ -441,7 +441,7 @@ function QuestionList({ questions }: { questions: QuestionSpec[] }) {
                 <li
                   key={o.label}
                   title={o.description || undefined}
-                  className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-xs text-foreground/80"
+                  className="inline-flex h-6 items-center rounded-4xl bg-muted px-2.5 text-xs text-foreground/80"
                 >
                   {o.label}
                 </li>

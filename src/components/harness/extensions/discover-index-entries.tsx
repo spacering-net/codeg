@@ -300,7 +300,7 @@ export function IndexSearchBox({
         aria-label={t("discover.searchLabel")}
         placeholder={t("discover.searchPlaceholder")}
         onChange={(event) => setQuery(event.target.value)}
-        className="h-10 w-full min-w-0 rounded-full border border-input bg-background ps-10 pe-4 text-sm shadow-xs outline-none transition-[color,box-shadow,border-color] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ws-msg-chip"
+        className="h-10 w-full min-w-0 rounded-4xl border border-input bg-background ps-10 pe-4 text-sm shadow-xs outline-none transition-[color,box-shadow,border-color] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ws-msg-chip"
       />
     </div>
   )

@@ -4,9 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { workspacePathAfterLogin } from "@/lib/harness-link"
+import { homeRoute, replaceInto } from "@/lib/mobile-ui"
 import { withSrnResultAfterLogin } from "@/lib/srn-account/web-result"
 import { isDesktop } from "@/lib/platform"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import {
   codegAuthHeaders,
   probeProxyAuthentication,
@@ -46,7 +47,8 @@ export default function LoginPage() {
     if (isDesktop()) return
     let cancelled = false
     void probeProxyAuthentication().then((result) => {
-      if (!cancelled && result === "proxy") router.replace(afterLogin())
+      if (!cancelled && result === "proxy")
+        replaceInto(afterLogin(), router.replace)
     })
     return () => {
       cancelled = true
@@ -55,13 +57,13 @@ export default function LoginPage() {
 
   // Desktop users skip login entirely
   if (isDesktop()) {
-    router.replace("/workspace")
+    replaceInto(homeRoute(), router.replace)
     return null
   }
   // Inside the relay Shell the Host's bridge signs this device in, so there
   // is no token to ask for: the proxy check above answers at once and moves
   // on to the workspace. Nothing to show meanwhile.
-  if (isRelayEmbedded()) return null
+  if (isReachedThroughRelay()) return null
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -81,7 +83,7 @@ export default function LoginPage() {
 
       if (res.ok) {
         await signInWithAccessToken(token)
-        router.replace(afterLogin())
+        replaceInto(afterLogin(), router.replace)
       } else if (
         res.status === 401 &&
         unauthorizedSource(res.headers.get("www-authenticate")) === "proxy"

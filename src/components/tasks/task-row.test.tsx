@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { WorkTask } from "@/lib/types"
-import { TaskRow } from "./task-row"
+import { TaskRow, TaskRowStacked } from "./task-row"
 
 function task(overrides?: Partial<WorkTask>): WorkTask {
   return {
@@ -45,7 +45,8 @@ function task(overrides?: Partial<WorkTask>): WorkTask {
 
 function renderRow(
   t: WorkTask,
-  handlers?: Partial<Record<string, () => void>>
+  handlers?: Partial<Record<string, () => void>>,
+  Row: typeof TaskRow = TaskRow
 ) {
   const noop = () => {}
   const props = {
@@ -72,7 +73,7 @@ function renderRow(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       {/* TaskList mounts one per list; the rows' action tooltips need it. */}
       <TooltipProvider>
-        <TaskRow
+        <Row
           task={t}
           folderName="repo"
           now={Date.parse("2026-08-01T01:00:00Z")}
@@ -290,5 +291,64 @@ describe("TaskRow", () => {
     )
     expect(onBack).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole("button", { name: "Merge" })).toBeNull()
+  })
+})
+
+describe("TaskRowStacked", () => {
+  it("puts the status, where it lives and its diff under the title", () => {
+    renderRow(task({ result_summary: "Answered it" }), {}, TaskRowStacked)
+    expect(screen.getByText("Answer the question")).toBeInTheDocument()
+    expect(screen.getByText(enMessages.Tasks.statusReview)).toBeInTheDocument()
+    expect(screen.getByText("Answered it")).toBeInTheDocument()
+    expect(screen.getByText("repo")).toBeInTheDocument()
+    expect(screen.getByText("task/7")).toBeInTheDocument()
+    expect(screen.getByText("+10")).toBeInTheDocument()
+    expect(screen.getByText("-2")).toBeInTheDocument()
+    // No action on the row itself: they are behind "more".
+    expect(screen.queryByRole("button", { name: "Merge" })).toBeNull()
+  })
+
+  it("lists every action under more, and neither opens the sheet", async () => {
+    const user = userEvent.setup()
+    const onOpen = vi.fn()
+    const onRetry = vi.fn()
+    const onArchive = vi.fn()
+    renderRow(
+      task({ status: "failed", last_error: "boom: exit 1" }),
+      { onOpen, onRetry, onArchive },
+      TaskRowStacked
+    )
+    expect(screen.getByText("boom: exit 1")).toBeInTheDocument()
+
+    const more = screen.getByRole("button", {
+      name: enMessages.Tasks.moreActions,
+    })
+    await user.click(more)
+    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeTruthy()
+    await user.click(screen.getByRole("menuitem", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    await user.click(more)
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }))
+    expect(onArchive).toHaveBeenCalledTimes(1)
+    expect(onOpen).not.toHaveBeenCalled()
+
+    await user.click(screen.getByText("Answer the question"))
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it("names an action whose label alone leaves one guessing", async () => {
+    const user = userEvent.setup()
+    renderRow(
+      task({ status: "awaiting_input", conversation_id: 42 }),
+      {},
+      TaskRowStacked
+    )
+    await user.click(
+      screen.getByRole("button", { name: enMessages.Tasks.moreActions })
+    )
+    expect(screen.getByRole("menuitem", { name: /Respond/ })).toHaveTextContent(
+      enMessages.Tasks.actionRespondHint
+    )
   })
 })

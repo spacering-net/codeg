@@ -90,6 +90,17 @@ describe("serviceWorkerEligible", () => {
     expect(serviceWorkerEligible()).toBe(false)
   })
 
+  it("stays out of the mobile app's WebView", () => {
+    const w = window as unknown as Record<string, unknown>
+    w.__CODEG_MOBILE__ = { shell: 1 }
+    try {
+      mockRegistration(async () => ({}))
+      expect(serviceWorkerEligible()).toBe(false)
+    } finally {
+      delete w.__CODEG_MOBILE__
+    }
+  })
+
   it("stays out of non-secure contexts", () => {
     window.isSecureContext = false
     mockRegistration(async () => ({}))

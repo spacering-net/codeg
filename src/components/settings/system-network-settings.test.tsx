@@ -105,13 +105,15 @@ vi.mock("react-markdown", () => ({
 vi.mock("remark-gfm", () => ({ default: () => undefined }))
 
 // The SpaceRing account card heads the page and reads its own account from
-// the backend; it has tests of its own, so the page's tests leave it out.
+// the backend; it has tests of its own, so the page's tests stand it in with
+// a marker — enough to see whether the page mounted it.
 vi.mock("@/components/settings/srn-account-card", () => ({
-  SrnAccountCard: () => null,
+  SrnAccountCard: () => <div data-testid="srn-account-card" />,
 }))
 
 import { SystemNetworkSettings } from "./system-network-settings"
 import { UpdateProvider } from "@/components/providers/update-provider"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import arMessages from "@/i18n/messages/ar.json"
 import deMessages from "@/i18n/messages/de.json"
 import enMessages from "@/i18n/messages/en.json"
@@ -822,4 +824,33 @@ describe("SystemNetworkSettings — proxy bypass hint in every locale", () => {
       expect(hint.split("localhost")).toHaveLength(2)
     }
   )
+})
+
+describe("SystemNetworkSettings — the phone's Settings tab", () => {
+  beforeEach(() => {
+    mockGetProxy.mockResolvedValue({ enabled: false, proxy_url: null })
+    call.mockImplementation(liveServerCalls({ seq: 1, status: "idle" }))
+  })
+
+  it("heads the desktop page with the account card", async () => {
+    renderWithIntl()
+
+    await screen.findByRole("heading", { name: "Network Proxy" })
+    expect(screen.getByTestId("srn-account-card")).toBeInTheDocument()
+  })
+
+  it("leaves the account card to the Settings tab's own, one screen up", async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <UpdateProvider>
+          <MobileUiProvider>
+            <SystemNetworkSettings />
+          </MobileUiProvider>
+        </UpdateProvider>
+      </NextIntlClientProvider>
+    )
+
+    await screen.findByRole("heading", { name: "Network Proxy" })
+    expect(screen.queryByTestId("srn-account-card")).not.toBeInTheDocument()
+  })
 })

@@ -84,7 +84,7 @@ import { useShallow } from "zustand/react/shallow"
  *   `ConversationShell`       composer + the three interrupt dialogs
  *
  * What it deliberately leaves out: the message queue, live-feedback steering,
- * transcript export and the welcome-page quick actions. Those belong
+ * and transcript export. Those belong
  * to the full workspace surface, which the card's "open in workspace" menu
  * entry is one click away from. Without a queue, a message written while the
  * agent is still answering stays in the composer (`MessageInput` holds it), and

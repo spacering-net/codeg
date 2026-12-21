@@ -5,9 +5,6 @@
 # skills that are MIT-licensed and self-contained (no required cross-skill edges).
 #
 # Fields beyond the experts.toml set:
-#   featured   — surface as a card in the new-session "Scientific Research" tab
-#   accent     — color key indexing the literal ACCENTS map in quick-actions.tsx
-#                (featured cards only)
 #   needs_key  — the skill's primary workflow requires an external API key
 #                (shown as a "needs key" badge in the settings matrix)
 #   needs_env  — the skill ships scripts that may need a Python/uv environment
@@ -23,8 +20,6 @@ id = "scientific-brainstorming"
 category = "ideation"
 icon = "Sparkles"
 sort_order = 10
-featured = true
-accent = "amber"
 needs_env = true
 
 [skill.display_name]
@@ -57,8 +52,6 @@ id = "hypothesis-generation"
 category = "ideation"
 icon = "FlaskConical"
 sort_order = 20
-featured = true
-accent = "violet"
 needs_env = true
 
 [skill.display_name]
@@ -91,8 +84,6 @@ id = "experimental-design"
 category = "design"
 icon = "TestTubes"
 sort_order = 30
-featured = true
-accent = "blue"
 needs_env = true
 
 [skill.display_name]
@@ -125,8 +116,6 @@ id = "statistical-power"
 category = "design"
 icon = "Gauge"
 sort_order = 40
-featured = true
-accent = "cyan"
 needs_env = true
 
 [skill.display_name]
@@ -159,8 +148,6 @@ id = "statistical-analysis"
 category = "analysis"
 icon = "Sigma"
 sort_order = 50
-featured = true
-accent = "emerald"
 needs_env = true
 
 [skill.display_name]
@@ -193,8 +180,6 @@ id = "exploratory-data-analysis"
 category = "analysis"
 icon = "ScatterChart"
 sort_order = 60
-featured = true
-accent = "teal"
 needs_env = true
 
 [skill.display_name]
@@ -227,8 +212,6 @@ id = "scientific-visualization"
 category = "visualization"
 icon = "LineChart"
 sort_order = 70
-featured = true
-accent = "rose"
 needs_env = true
 
 [skill.display_name]
@@ -261,8 +244,6 @@ id = "scientific-critical-thinking"
 category = "evaluation"
 icon = "ScanSearch"
 sort_order = 80
-featured = true
-accent = "orange"
 
 [skill.display_name]
 en = "Critical Thinking"
@@ -294,8 +275,6 @@ id = "paper-lookup"
 category = "literature"
 icon = "Search"
 sort_order = 90
-featured = true
-accent = "sky"
 needs_env = true
 
 [skill.display_name]

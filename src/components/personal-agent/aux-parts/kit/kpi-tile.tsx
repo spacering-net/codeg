@@ -49,13 +49,13 @@ export function KpiTile({
         <dd aria-hidden className="col-start-1 flex h-1.5 w-full gap-1">
           {a > 0 ? (
             <span
-              className="min-w-1.5 basis-0 rounded-full"
+              className="min-w-1.5 basis-0 rounded-4xl"
               style={{ flexGrow: a, background: "var(--tu-ink-2)" }}
             />
           ) : null}
           {b > 0 ? (
             <span
-              className="min-w-1.5 basis-0 rounded-full"
+              className="min-w-1.5 basis-0 rounded-4xl"
               style={{ flexGrow: b, background: "var(--tu-accent)" }}
             />
           ) : null}

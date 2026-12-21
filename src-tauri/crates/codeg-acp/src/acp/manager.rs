@@ -454,6 +454,9 @@ pub struct SessionWait {
     pub kind: &'static str,
     /// The tool call's title, the question, the plan's first line.
     pub text: String,
+    /// What the owner is asked about, at a glance: the command a permission
+    /// would run when it runs one, `text` otherwise. The inbox shows it.
+    pub preview: String,
     pub since: chrono::DateTime<chrono::Utc>,
 }
 
@@ -472,6 +475,11 @@ pub struct SessionGlance {
     pub running: bool,
     pub turn_started_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_activity_at: chrono::DateTime<chrono::Utc>,
+    /// Permission requests queued behind the one waiting (`wait`).
+    pub queued: u32,
+    /// The last turn's failure, in the agent's words, while the connection
+    /// is still there to remember it.
+    pub last_error: Option<String>,
 }
 
 pub struct ConnectionManager {
@@ -4360,6 +4368,8 @@ impl ConnectionManager {
                         bot_uid: Set(None),
                         source: Set(source),
                         selector_state: Set(inherited_selection.clone()),
+                        turn_ended_at: Set(None),
+                        read_through_at: Set(None),
                     };
                     let inserted = sibling.insert(txn).await?;
                     // The sibling keeps the pre-fork history under the
@@ -5165,13 +5175,21 @@ impl ConnectionManager {
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .unwrap_or("a tool call");
+                let text: String = title.chars().take(200).collect();
                 Some(SessionWait {
                     kind: "permission",
-                    text: title.chars().take(200).collect(),
+                    preview: permission_command_preview(&p.tool_call)
+                        .unwrap_or_else(|| text.clone()),
+                    text,
                     since: p.created_at,
                 })
             } else {
-                ask_wait(&s).map(|(kind, text, since)| SessionWait { kind, text, since })
+                ask_wait(&s).map(|(kind, text, since)| SessionWait {
+                    kind,
+                    preview: text.clone(),
+                    text,
+                    since,
+                })
             };
             let running = s.turn_in_flight || matches!(s.status, ConnectionStatus::Prompting);
             out.push(SessionGlance {
@@ -5189,6 +5207,8 @@ impl ConnectionManager {
                     None
                 },
                 last_activity_at: s.last_activity_at,
+                queued: s.pending_permission.as_ref().map_or(0, |p| p.queued),
+                last_error: s.last_turn_error.clone(),
             });
         }
         out
@@ -6931,6 +6951,37 @@ fn ask_wait(
             .collect();
         ("plan", text, p.created_at)
     })
+}
+
+/// The command a permission request would run, as one line of at most 200
+/// characters: `rawInput.command` as the agent sent it — a string, or an argv
+/// (a `sh -c` / `bash -lc` wrapper unwrapped to its script). `None` when the
+/// tool call runs no command.
+fn permission_command_preview(tool_call: &serde_json::Value) -> Option<String> {
+    let command = tool_call.get("rawInput")?.get("command")?;
+    let text = match command {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(argv) => {
+            let parts: Vec<&str> = argv.iter().filter_map(|a| a.as_str()).collect();
+            match parts.as_slice() {
+                [shell, flag, script]
+                    if matches!(
+                        shell.rsplit('/').next(),
+                        Some("sh" | "bash" | "zsh")
+                    ) && matches!(*flag, "-c" | "-lc") =>
+                {
+                    (*script).to_string()
+                }
+                _ => parts.join(" "),
+            }
+        }
+        _ => return None,
+    };
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    Some(line.chars().take(200).collect())
 }
 
 /// [`ask_wait`] as the pet panel shows it (18 #2).
@@ -14021,4 +14072,30 @@ mod tests {
         mgr.commit_feedback_delivered("nope", vec!["x".into()]).await;
     }
 
+    #[test]
+    fn a_permission_preview_is_the_command_it_would_run() {
+        use serde_json::json;
+        let preview = |tc| permission_command_preview(&tc);
+        assert_eq!(
+            preview(json!({"title": "Run", "rawInput": {"command": "cargo  test\n -p x"}})),
+            Some("cargo test -p x".into())
+        );
+        assert_eq!(
+            preview(json!({"rawInput": {"command": ["/bin/bash", "-lc", "ls -la"]}})),
+            Some("ls -la".into())
+        );
+        assert_eq!(
+            preview(json!({"rawInput": {"command": ["git", "status"]}})),
+            Some("git status".into())
+        );
+        assert_eq!(preview(json!({"rawInput": {"path": "/a"}})), None);
+        assert_eq!(preview(json!({"rawInput": {"command": "  "}})), None);
+        assert_eq!(preview(json!({"title": "Edit"})), None);
+        let long = "x".repeat(300);
+        assert_eq!(
+            preview(json!({"rawInput": {"command": long}}))
+                .map(|p| p.chars().count()),
+            Some(200)
+        );
+    }
 }

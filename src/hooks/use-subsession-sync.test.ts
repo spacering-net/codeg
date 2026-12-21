@@ -168,6 +168,13 @@ describe("useSubsessionSync", () => {
     expect(result.current).toBe(before)
   })
 
+  it("keeps a child a read change is about", async () => {
+    const { result } = await setup(new Map([[1, [child(100, 1)]]]))
+    const before = result.current
+    act(() => capturedHandler!({ kind: "read", id: 100, read_through_at: 5 }))
+    expect(result.current).toBe(before)
+  })
+
   it("removes a deleted child from its parent's array", async () => {
     const { result } = await setup(
       new Map([[1, [child(100, 1), child(101, 1)]]])

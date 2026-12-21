@@ -3,6 +3,7 @@
 import { useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { AppBootLoading } from "@/components/layout/app-boot-loading"
+import { homeRoute, replaceInto } from "@/lib/mobile-ui"
 import { isDesktop } from "@/lib/platform"
 import {
   codegAuthHeaders,
@@ -24,8 +25,12 @@ function goToLogin() {
 export default function Page() {
   const router = useRouter()
   useEffect(() => {
+    // Into the UI this visit gets, the address's query kept: a sign-in that
+    // came back lands here with `?srn=<result>` for the app to show.
+    const enter = () =>
+      replaceInto(homeRoute() + window.location.search, router.replace)
     if (isDesktop()) {
-      router.replace("/workspace")
+      enter()
       return
     }
     // Web mode: validate token before entering app
@@ -36,7 +41,7 @@ export default function Page() {
       // in-app connection dialog, as with a token.
       void probeProxyAuthentication().then((result) => {
         if (result === "unauthorized") goToLogin()
-        else router.replace("/workspace")
+        else enter()
       })
       return
     }
@@ -51,7 +56,7 @@ export default function Page() {
     })
       .then((res) => {
         if (res.ok) {
-          router.replace("/workspace")
+          enter()
           return
         }
         if (
@@ -67,13 +72,13 @@ export default function Page() {
         // front of Codeg refused (its own session expired). Keep the token
         // and enter the app; the in-app connection dialog handles recovery
         // instead of bouncing a valid session to /login.
-        router.replace("/workspace")
+        enter()
       })
       .catch(() => {
         // Server unreachable (restart, network blip, sleep/wake). The token is
         // almost certainly still valid — don't discard it. Enter the workspace
         // and let WebConnectionGuard surface the offline state and recover.
-        router.replace("/workspace")
+        enter()
       })
   }, [router])
   // Shown until the next page is there: the move to it can take a while

@@ -1,0 +1,4 @@
+/* Permission prompts; the English text is also in Info.ios.plist. */
+"NSCameraUsageDescription" = "Codeg 需要扫描电脑上显示的配对二维码来添加这台电脑。";
+"NSLocalNetworkUsageDescription" = "Codeg 通过局域网连接你电脑上的 Codeg。";
+"NSPhotoLibraryAddUsageDescription" = "Codeg 会把你选择保存的图片存入照片图库。";

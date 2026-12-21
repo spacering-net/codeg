@@ -50,17 +50,16 @@ const AUX_RAIL_TRIGGER_CLASS = cn(
   "[&_svg]:pointer-events-none [&_svg]:shrink-0"
 )
 
-/** The rail itself, down the panel's end edge. No background of its own, so
- *  it shows the same surface as the panel body beside it: the column's
- *  `bg-background`, or the workspace background image when one is on. The
- *  start border is what separates the two; `ws-chrome-border` boosts it over
- *  a background image, where the theme hairline washes out.
- *  `w-12` centres the icons 1.5rem in from the window edge: right under the
- *  settings button of the corner overlay above (`pr-3` + half an `h-6 w-6`
- *  button, both rem, so they stay lined up at any zoom), and within a pixel
- *  of the Windows/Linux close button's centre. */
+/** The rail itself, down the end edge of the panel's island — the two show
+ *  and hide together, so they are one island, the start border dividing them.
+ *  `py-1` centres the first icon on the island's h-10 header row. The island
+ *  ends an `--island-gap` short of the window edge (the workspace's margin),
+ *  so `3rem - gap` wide puts the icons half a gap in from 1.5rem off the
+ *  window edge — about under the settings button of the corner overlay above
+ *  (`pr-3` + half an `h-6 w-6` button) — while leaving the icons room either
+ *  side; lining them up exactly would squeeze the rail to an icon's width. */
 const AUX_RAIL_CLASS =
-  "flex w-12 shrink-0 flex-col items-center border-s border-border py-1.5 ws-chrome-border"
+  "flex w-[calc(3rem_-_var(--island-gap))] shrink-0 flex-col items-center border-s border-border/50 py-1"
 
 /** Alt+↑/↓ moves the focused tab — the keyboard way to do what a drag does.
  *  Radix's roving focus ignores modified arrows, so the two never collide. */

@@ -8496,7 +8496,7 @@ export interface FrameTheme {
    * Codeg's CSS custom properties and their current values, e.g.
    * `{"--background": "oklch(1 0 0)"}`. Includes `--font-sans` (the
    * interface font) and, only while Codeg shows a workspace background,
-   * `--ws-surface-alpha` (the panels' opacity, 0.3–1).
+   * `--ws-surface-alpha` (the panels' opacity, 0–1).
    */
   variables: {
     [k: string]: string
@@ -8704,7 +8704,7 @@ export interface FrameTheme1 {
    * Codeg's CSS custom properties and their current values, e.g.
    * `{"--background": "oklch(1 0 0)"}`. Includes `--font-sans` (the
    * interface font) and, only while Codeg shows a workspace background,
-   * `--ws-surface-alpha` (the panels' opacity, 0.3–1).
+   * `--ws-surface-alpha` (the panels' opacity, 0–1).
    */
   variables: {
     [k: string]: string

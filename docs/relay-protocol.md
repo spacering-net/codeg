@@ -897,9 +897,11 @@ the nonce counter is not reset.
   asked for it. `set-cookie`, any other `content-encoding` and hop-by-hop
   headers are dropped.
 - Routes that are forbidden through a relay answer 403: relay, device and
-  SRN management, direct-access device management
-  (`/api/direct_devices_*`), web-service token and access settings, SRN
-  account endpoints, `/auth/srn/*`.
+  SRN management, direct-access device management and pairing
+  (`/api/direct_devices_*`, and the Codeg app's token-less
+  `/api/direct/pair`), web-service token and access settings, SRN account
+  endpoints, `/auth/srn/*`. Events of direct-access pairing
+  (`direct-pairing://*`) are not sent to a relayed event socket either.
 - The bridge marks every request it forwards with the Device the tunnel
   belongs to (inside the Host, never taken from a request header). Push
   subscription routes (`/api/push_*`) serve only requests carrying that mark

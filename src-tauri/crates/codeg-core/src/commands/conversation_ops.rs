@@ -631,6 +631,31 @@ pub async fn emit_conversation_upsert(
     }
 }
 
+/// Install the [`conversation_service::TurnEndSink`] that broadcasts a
+/// conversation whose turn just ended, so every client sees it turn unread
+/// (and its `turn_ended_at`, which it reports back once seen). Some callers
+/// of the status service write a turn's end and broadcast nothing; this
+/// covers them all. Called once at startup by the desktop app and the
+/// server. The upsert may repeat an ACP status event; upserts are idempotent.
+pub fn install_turn_end_broadcast(emitter: EventEmitter, conn: sea_orm::DatabaseConnection) {
+    conversation_service::install_turn_end_sink(std::sync::Arc::new(move |conversation_id| {
+        // Called from inside the status write, always on the runtime; a
+        // caller off it (none today) just goes unbroadcast.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(
+                target: "codeg_lib::commands::conversations",
+                "[conversations] turn end of {conversation_id} not broadcast: no runtime"
+            );
+            return;
+        };
+        let emitter = emitter.clone();
+        let conn = conn.clone();
+        handle.spawn(async move {
+            emit_conversation_upsert(&emitter, &conn, conversation_id).await;
+        });
+    }));
+}
+
 /// Broadcast the row [`conversation_service::bind_external_id`] created to
 /// preserve a session that was about to be orphaned.
 ///
@@ -1140,6 +1165,8 @@ mod tests {
             created_at: now,
             updated_at: now,
             pinned_at: None,
+            turn_ended_at: None,
+            read_through_at: None,
             parent_id: Some(1),
             parent_tool_use_id: Some(parent_tool_use_id.into()),
             delegation_call_id: Some("call-1".into()),

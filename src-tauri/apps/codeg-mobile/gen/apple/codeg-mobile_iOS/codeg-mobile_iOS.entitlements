@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:codeg.app</string>
+		<string>applinks:*.kr.relay.codeg.app</string>
+		<string>applinks:kr.relay.codeg.app</string>
+		<string>applinks:*.jp.relay.codeg.app</string>
+		<string>applinks:jp.relay.codeg.app</string>
+		<string>applinks:*.us.relay.codeg.app</string>
+		<string>applinks:us.relay.codeg.app</string>
+		<string>webcredentials:codeg.app</string>
+	</array>
+	<key>aps-environment</key>
+	<string>$(CODEG_APS_ENVIRONMENT)</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>9L8S788XMV.app.codeg.ios</string>
+		<string>9L8S788XMV.app.codeg.ios.shared</string>
+	</array>
+</dict>
+</plist>

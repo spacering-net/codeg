@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["9L8S788XMV.app.codeg.ios"],
+        "components": [{ "/": "/", "#": "pair=*" }]
+      }
+    ]
+  }
+}

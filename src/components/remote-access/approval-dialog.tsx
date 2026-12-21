@@ -6,6 +6,14 @@
  * the encrypted handshake; matching them is what tells the person the device
  * on the other end is theirs and not someone in between.
  *
+ * A device signed in to this computer's SpaceRing account that chose this
+ * computer from the account's list has nothing to compare either: SpaceRing
+ * vouched for it. The person is told it comes from their account.
+ *
+ * Also the question for a device that scanned the direct-access QR code: it
+ * presented the one-time code from it, so there is nothing to compare; the
+ * person is told its name and the address it came from instead.
+ *
  * Shown in two places with the same parts: inline in the "Add device" dialog
  * while it is open (`connect-device-dialog.tsx`), and otherwise as the
  * global dialog here (`approval-host.tsx`).
@@ -38,9 +46,13 @@ import {
 import { useLooseT } from "@/components/settings/remote-access/parts"
 import { knownRelayCommandErrorMessage } from "@/components/settings/remote-access/relay-text"
 import { extractAppCommandError, isNotFoundError } from "@/lib/app-error"
-import { decideRelayApproval } from "@/lib/remote-access/api"
-import type { RelayApprovalRequest } from "@/lib/remote-access/types"
+import {
+  decideDirectApproval,
+  decideRelayApproval,
+} from "@/lib/remote-access/api"
 import { cn } from "@/lib/utils"
+
+import type { PendingApproval } from "./approval-queue"
 
 import {
   formatCountdown,
@@ -58,8 +70,7 @@ export function formatSas(sas: string): string {
 }
 
 /** The frame both device dialogs share ("Add device" and this one). */
-export const DEVICE_DIALOG_CLASS =
-  "gap-4 rounded-[18px] p-[22px] sm:max-w-[600px]"
+export const DEVICE_DIALOG_CLASS = "gap-4 rounded-2xl p-[22px] sm:max-w-[600px]"
 
 /** The bar across the bottom of a device dialog: status on the left,
  *  actions on the right. */
@@ -103,33 +114,136 @@ export function DevicePane({
   )
 }
 
-/** The device asking, and the code to compare. */
-export function ApprovalPane({ request }: { request: RelayApprovalRequest }) {
+/** The device asking, and the code to compare (through a relay) or where
+ *  it asks from (direct access). */
+export function ApprovalPane({ request }: { request: PendingApproval }) {
   const t = useTranslations("RemoteAccess.approval")
+  if (request.kind === "direct" && request.adds) {
+    // A device already let in asks to add its other way in for its phone.
+    return (
+      <DevicePane
+        className="items-center justify-center gap-2.5 text-center"
+        left={
+          <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+            <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
+              <Smartphone className="size-6" />
+            </span>
+            <span
+              className="max-w-full truncate text-[13px] font-semibold"
+              title={request.userAgent || undefined}
+            >
+              {request.deviceName}
+            </span>
+            <span className="max-w-full truncate text-[11px] text-muted-foreground">
+              {t("addsKnownDevice")}
+            </span>
+          </div>
+        }
+      >
+        <p
+          data-testid="direct-approval-ask"
+          className="text-[15px] font-semibold break-words"
+        >
+          {request.adds === "lan"
+            ? t("addsLanAsk", { device: request.deviceName })
+            : t("addsRelayAsk", { device: request.deviceName })}
+        </p>
+        {request.clientIp && (
+          <p className="text-xs text-muted-foreground">
+            {t.rich("directFrom", {
+              address: request.clientIp,
+              code: (chunks) => (
+                <code className="font-mono text-foreground">{chunks}</code>
+              ),
+            })}
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">{t("addsHint")}</p>
+      </DevicePane>
+    )
+  }
+  if (request.kind === "direct") {
+    return (
+      <DevicePane
+        className="items-center justify-center gap-2.5 text-center"
+        left={
+          <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+            <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
+              <Smartphone className="size-6" />
+            </span>
+            <span
+              className="max-w-full truncate text-[13px] font-semibold"
+              title={request.userAgent || undefined}
+            >
+              {request.deviceName}
+            </span>
+            <span className="max-w-full truncate text-[11px] text-muted-foreground">
+              {t("viaDirect")}
+            </span>
+          </div>
+        }
+      >
+        <p
+          data-testid="direct-approval-ask"
+          className="text-[15px] font-semibold break-words"
+        >
+          {t("directAsk", { device: request.deviceName })}
+        </p>
+        {request.clientIp && (
+          <p className="text-xs text-muted-foreground">
+            {t.rich("directFrom", {
+              address: request.clientIp,
+              code: (chunks) => (
+                <code className="font-mono text-foreground">{chunks}</code>
+              ),
+            })}
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">{t("directHint")}</p>
+      </DevicePane>
+    )
+  }
+  const deviceCard = (
+    <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-xl bg-muted p-3 text-center">
+      <span className="mb-1 grid size-[52px] place-items-center rounded-xl bg-background text-muted-foreground">
+        <Smartphone className="size-6" />
+      </span>
+      <span
+        className="max-w-full truncate text-[13px] font-semibold"
+        title={request.userAgent || undefined}
+      >
+        {request.deviceName}
+      </span>
+      <span className="max-w-full truncate text-[11px] text-muted-foreground">
+        {t("via", { relay: request.relayName })}
+      </span>
+    </div>
+  )
+  if (request.source === "account" || !request.sas) {
+    return (
+      <DevicePane
+        className="items-center justify-center gap-2.5 text-center"
+        left={deviceCard}
+      >
+        <p
+          data-testid="relay-approval-account"
+          className="text-[15px] font-semibold break-words"
+        >
+          {t("accountAsk", { device: request.deviceName })}
+        </p>
+        <p className="text-xs text-muted-foreground">{t("accountHint")}</p>
+      </DevicePane>
+    )
+  }
   return (
     <DevicePane
       className="items-center justify-center gap-2.5 text-center"
-      left={
-        <div className="grid size-[196px] content-center justify-items-center gap-1.5 rounded-[14px] bg-muted p-3 text-center">
-          <span className="mb-1 grid size-[52px] place-items-center rounded-[14px] bg-background text-muted-foreground">
-            <Smartphone className="size-6" />
-          </span>
-          <span
-            className="max-w-full truncate text-[13px] font-semibold"
-            title={request.userAgent || undefined}
-          >
-            {request.deviceName}
-          </span>
-          <span className="max-w-full truncate text-[11px] text-muted-foreground">
-            {t("via", { relay: request.relayName })}
-          </span>
-        </div>
-      }
+      left={deviceCard}
     >
       <p className="text-[13px] font-medium">{t("checkCode")}</p>
       <span
         data-testid="relay-approval-sas"
-        className="w-full rounded-[14px] bg-muted p-3.5 font-mono text-[34px] font-semibold tracking-[6px] tabular-nums"
+        className="w-full rounded-xl bg-muted p-3.5 font-mono text-[34px] font-semibold tracking-[6px] tabular-nums"
       >
         {formatSas(request.sas)}
       </span>
@@ -142,7 +256,7 @@ export function ApprovalPane({ request }: { request: RelayApprovalRequest }) {
  *  go through. Render `tokenDialog` next to the request: a browser signed
  *  in as a device confirms the answer with the access token. */
 export function useApprovalDecision(
-  request: RelayApprovalRequest,
+  request: PendingApproval,
   onDecided: (id: string, allowed: boolean) => void
 ) {
   const t = useTranslations("RemoteAccess.approval")
@@ -156,7 +270,9 @@ export function useApprovalDecision(
     setError(null)
     try {
       await tokenConfirm.run((...o) =>
-        decideRelayApproval(request.id, allow, ...o)
+        request.kind === "direct"
+          ? decideDirectApproval(request.id, allow, ...o)
+          : decideRelayApproval(request.id, allow, ...o)
       )
       onDecided(request.id, allow)
     } catch (e) {
@@ -171,11 +287,15 @@ export function useApprovalDecision(
         return
       }
       // No online relay has room: the backend keeps the request pending.
+      // No room for another direct-access device: the device was told so.
       // Anything else in this page's words, never the backend's.
+      const detail = extractAppCommandError(e)?.detail?.trim()
       setError(
-        extractAppCommandError(e)?.detail?.trim() === "no_capacity"
+        detail === "no_capacity"
           ? t("noCapacity")
-          : (knownRelayCommandErrorMessage(e, st) ?? t("answerFailed"))
+          : detail === "direct_devices_full"
+            ? t("directDevicesFull")
+            : (knownRelayCommandErrorMessage(e, st) ?? t("answerFailed"))
       )
     } finally {
       setBusy(false)
@@ -191,7 +311,7 @@ export function ApprovalNotices({
   request,
   error,
 }: {
-  request: RelayApprovalRequest
+  request: PendingApproval
   error: string | null
 }) {
   const t = useTranslations("RemoteAccess.approval")
@@ -199,13 +319,13 @@ export function ApprovalNotices({
     <div className="grid gap-2">
       <div
         data-testid="relay-approval-scope"
-        className="flex items-start gap-2 rounded-[10px] bg-muted px-2.5 py-2 text-xs text-muted-foreground"
+        className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2 text-xs text-muted-foreground"
       >
         <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
         <span>{t("fullControl")}</span>
       </div>
-      {request.noCapacity && (
-        <div className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+      {request.kind === "relay" && request.noCapacity && (
+        <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
           <span>{t("noCapacity")}</span>
         </div>
@@ -228,7 +348,7 @@ export function ApprovalFooter({
   onDecide,
   onManageDevices,
 }: {
-  request: RelayApprovalRequest
+  request: PendingApproval
   /** Further requests waiting behind this one. */
   queued: number
   busy: boolean
@@ -253,7 +373,7 @@ export function ApprovalFooter({
       >
         {t("deny")}
       </Button>
-      {request.noCapacity ? (
+      {request.kind === "relay" && request.noCapacity ? (
         <Button
           type="button"
           onClick={() => {
@@ -292,7 +412,7 @@ export function ApprovalDialog({
   onDecided,
   onManageDevices,
 }: {
-  request: RelayApprovalRequest
+  request: PendingApproval
   /** Further requests waiting behind this one. */
   queued: number
   /** The answer went through: show the next request, if any. */

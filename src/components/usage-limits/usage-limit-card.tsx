@@ -257,7 +257,7 @@ export function WindowBar({
         </span>
       </div>
       <div
-        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted"
+        className="mt-1.5 h-1.5 overflow-hidden rounded-4xl bg-muted"
         role="progressbar"
         aria-valuemin={0}
         aria-valuemax={100}
@@ -266,7 +266,7 @@ export function WindowBar({
       >
         <div
           className={cn(
-            "h-full rounded-full transition-[width]",
+            "h-full rounded-4xl transition-[width]",
             TONE_BAR[tone]
           )}
           style={{ width: `${pct}%` }}
@@ -669,7 +669,7 @@ function Badge({
   return (
     <span
       className={cn(
-        "inline-flex h-4.5 items-center gap-1 rounded-full bg-muted px-1.5 text-[0.6875rem] font-medium text-muted-foreground",
+        "inline-flex h-4.5 items-center gap-1 rounded-4xl bg-muted px-1.5 text-[0.6875rem] font-medium text-muted-foreground",
         className
       )}
     >

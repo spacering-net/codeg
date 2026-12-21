@@ -1184,3 +1184,46 @@ describe("SidebarConversationCard — assistant sub-sessions", () => {
     expect(probe.agentIconRenders).toBe(before)
   })
 })
+
+describe("SidebarConversationCard unread dot", () => {
+  function renderCard(c: DbConversationSummary) {
+    return renderWithIntl(
+      <SidebarConversationCard
+        conversation={c}
+        isSelected={false}
+        timeLabel="1m"
+        onSelect={onSelect}
+        onDoubleClick={onDoubleClick}
+        onRename={onRename}
+        onDelete={onDelete}
+        onStatusChange={onStatusChange}
+      />
+    )
+  }
+  const done = (id: number, read: number | null): DbConversationSummary => ({
+    ...conv(id),
+    status: "pending_review",
+    turn_ended_at: 10,
+    read_through_at: read,
+  })
+
+  it("marks a turn not yet seen, and only that", () => {
+    const unread = renderCard(done(1, null))
+    expect(unread.getByTitle("Unread")).toBeTruthy()
+    unread.unmount()
+    const read = renderCard(done(2, 10))
+    expect(read.queryByTitle("Unread")).toBeNull()
+    read.unmount()
+    // From before read state: no turn end on record.
+    const legacy = renderCard(conv(3))
+    expect(legacy.queryByTitle("Unread")).toBeNull()
+  })
+
+  it("leaves it off a running conversation and a sub-session", () => {
+    const running = renderCard({ ...done(1, null), status: "in_progress" })
+    expect(running.queryByTitle("Unread")).toBeNull()
+    running.unmount()
+    const child = renderCard({ ...done(2, null), parent_id: 1 })
+    expect(child.queryByTitle("Unread")).toBeNull()
+  })
+})

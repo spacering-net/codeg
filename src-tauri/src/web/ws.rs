@@ -30,15 +30,28 @@ pub const WEB_SERVICE_CLIENTS_CHANGED_EVENT: &str = "web-service://clients-chang
 /// approval carries the code the person at this computer compares, and the
 /// new device's name and user agent: a device paired over a relay does not
 /// decide approvals (the `relay_*` routes are refused through a relay), so
-/// it has no business seeing them. Prefixes of event names.
-const RELAY_HIDDEN_EVENTS: &[&str] = &["relay://approval-"];
+/// it has no business seeing them. Nor the direct-access pairing: its code
+/// lets a device ask to come in, and its approvals are the same business.
+/// Prefixes of event names.
+const RELAY_HIDDEN_EVENTS: &[&str] = &["relay://approval-", "direct-pairing://"];
 
-/// Whether `event` is kept from a socket that came in through `channel`.
-fn hidden_from(channel: RequestChannel, event: &str) -> bool {
-    channel == RequestChannel::Relay
-        && RELAY_HIDDEN_EVENTS
-            .iter()
-            .any(|prefix| event.starts_with(prefix))
+/// Events a direct-access device's own socket is not sent: the direct-access
+/// pairing code, which lets another device ask to come in. The approvals are
+/// sent, as the relay's are: a browser signed in as a device shows them, and
+/// answering one takes the shared token (`direct_devices_decide_approval`).
+const DEVICE_HIDDEN_EVENTS: &[&str] = &["direct-pairing://code"];
+
+/// Whether `event` is kept from a socket that came in through `channel`
+/// (`device`: signed in with a direct-access device's own token).
+fn hidden_from(channel: RequestChannel, device: bool, event: &str) -> bool {
+    let hidden: &[&str] = if channel == RequestChannel::Relay {
+        RELAY_HIDDEN_EVENTS
+    } else if device {
+        DEVICE_HIDDEN_EVENTS
+    } else {
+        &[]
+    };
+    hidden.iter().any(|prefix| event.starts_with(prefix))
 }
 
 /// How many browsers are connected through direct access.
@@ -323,7 +336,7 @@ async fn handle_ws_connection(
             // protocol's `ServerMsg`).
             result = global_rx.recv() => {
                 match result {
-                    Ok(event) if hidden_from(channel, &event.channel) => {}
+                    Ok(event) if hidden_from(channel, device.is_some(), &event.channel) => {}
                     Ok(event) => {
                         if let Ok(msg) = serde_json::to_string(&event) {
                             if socket.send(Message::Text(msg.into())).await.is_err() {
@@ -495,11 +508,36 @@ mod tests {
             RELAY_DEVICES_CHANGED_EVENT, RELAY_STATUS_CHANGED_EVENT,
         };
         for event in [RELAY_APPROVAL_REQUESTED_EVENT, RELAY_APPROVAL_RESOLVED_EVENT] {
-            assert!(hidden_from(RequestChannel::Relay, event), "{event}");
-            assert!(!hidden_from(RequestChannel::Direct, event), "{event}");
+            assert!(hidden_from(RequestChannel::Relay, false, event), "{event}");
+            assert!(!hidden_from(RequestChannel::Direct, false, event), "{event}");
         }
         for event in [RELAY_STATUS_CHANGED_EVENT, RELAY_DEVICES_CHANGED_EVENT] {
-            assert!(!hidden_from(RequestChannel::Relay, event), "{event}");
+            assert!(!hidden_from(RequestChannel::Relay, false, event), "{event}");
+        }
+        use crate::web::direct_pairing::{
+            DIRECT_APPROVAL_REQUESTED_EVENT, DIRECT_APPROVAL_RESOLVED_EVENT,
+            DIRECT_PAIRING_CODE_EVENT,
+        };
+        for event in [
+            DIRECT_PAIRING_CODE_EVENT,
+            DIRECT_APPROVAL_REQUESTED_EVENT,
+            DIRECT_APPROVAL_RESOLVED_EVENT,
+        ] {
+            assert!(hidden_from(RequestChannel::Relay, false, event), "{event}");
+            assert!(!hidden_from(RequestChannel::Direct, false, event), "{event}");
+        }
+        // A direct-access device is not sent the code that lets a device ask
+        // in; it is sent the approvals (answering one takes the token).
+        assert!(hidden_from(
+            RequestChannel::Direct,
+            true,
+            DIRECT_PAIRING_CODE_EVENT
+        ));
+        for event in [
+            DIRECT_APPROVAL_REQUESTED_EVENT,
+            DIRECT_APPROVAL_RESOLVED_EVENT,
+        ] {
+            assert!(!hidden_from(RequestChannel::Direct, true, event), "{event}");
         }
     }
 
@@ -602,9 +640,15 @@ mod tests {
         assert!(ready.contains(WS_READY_CHANNEL), "{ready}");
         assert!(registry.is_online(device.id));
 
-        direct_devices_remove_core(&state.db.conn, registry, AuthKind::DesktopApp, device.id)
-            .await
-            .unwrap();
+        direct_devices_remove_core(
+            &state.db.conn,
+            registry,
+            None,
+            AuthKind::DesktopApp,
+            device.id,
+        )
+        .await
+        .unwrap();
         let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if let axum_test::WsMessage::Close(_) = socket.receive_message().await {

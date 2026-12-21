@@ -179,7 +179,7 @@ export function FileWorkspaceHeader() {
   }
 
   const actionBtn =
-    "flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-primary/8 transition-colors"
+    "flex h-7 w-7 shrink-0 items-center justify-center rounded-4xl hover:bg-primary/8 transition-colors"
 
   return (
     // Transparent like the conversation detail header
@@ -240,7 +240,7 @@ export function FileWorkspaceHeader() {
             disabled={preview.scripts.disabled}
             title={preview.scripts.hint}
             className={cn(
-              "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors disabled:opacity-50",
+              "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-4xl px-2.5 text-xs transition-colors disabled:opacity-50",
               preview.scripts.on
                 ? "text-amber-600 hover:bg-amber-500/10 dark:text-amber-500"
                 : "text-muted-foreground hover:bg-primary/8"

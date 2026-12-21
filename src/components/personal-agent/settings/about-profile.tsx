@@ -286,9 +286,9 @@ export function SeenCard({
                     <span className="w-28 shrink-0 truncate">
                       {agentName(a.agent_type)}
                     </span>
-                    <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+                    <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-4xl bg-muted">
                       <span
-                        className="block h-full rounded-full bg-primary/60"
+                        className="block h-full rounded-4xl bg-primary/60"
                         style={{ width: `${a.percent}%` }}
                       />
                     </span>

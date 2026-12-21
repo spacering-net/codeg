@@ -9,8 +9,8 @@ use hyper_util::client::proxy::matcher::Matcher;
 use tokio::sync::mpsc;
 
 use super::control::{
-    control_config, dial_with, parse_retry_after, CredKind, DialFailure, Fail, Retry, HOST_CAPS,
-    REPLACED_MESSAGE, REPLACED_RETRY_MESSAGE,
+    control_config, dial_with, hello_caps, parse_retry_after, CredKind, DialFailure, Fail, Retry,
+    HOST_CAPS, REPLACED_MESSAGE, REPLACED_RETRY_MESSAGE,
 };
 use super::fake_relay::{closed_origin, not_found_server, v1_body, Auth, FakeRelay, Seen};
 use super::probe::parse_info;
@@ -270,12 +270,15 @@ async fn live_changes_and_relay_frames() {
             ticket: got_ticket,
             kind,
             tag,
+            account,
         } => {
             assert_eq!(link_id, "own-1");
             assert_eq!(got_conn, conn_id);
             assert_eq!(got_ticket, ticket);
             assert_eq!(kind, ConnKind::Resume);
             assert_eq!(tag.as_deref(), Some("tag-1"));
+            // A self-hosted relay's login is no SpaceRing account's.
+            assert_eq!(account, None);
         }
         other => panic!("expected conn.open, got {other:?}"),
     }
@@ -600,6 +603,45 @@ async fn an_srn_login_is_refreshed_at_the_tokens_refresh_time() {
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(account.token_calls(), 2);
+}
+
+/// A compact JWS whose claims are `claims` (unsigned: the fake relay takes
+/// any token).
+fn token_with_claims(claims: serde_json::Value) -> String {
+    format!("e30.{}.c2ln", b64u_encode(claims.to_string()))
+}
+
+#[tokio::test]
+async fn a_device_on_an_srn_link_comes_with_the_account_of_its_login() {
+    let mut relay = FakeRelay::start(Auth::Srn).await;
+    let account = Arc::new(FakeAccount::signed_in(1234));
+    let issued = token_with_claims(serde_json::json!({ "sub": "1234", "iat": unix_now() }));
+    account.set_fallback(token_answer(&issued, unix_now() + 900));
+    let (_link, mut events, _source) = srn_link(&relay, account);
+    wait_state(&mut events, is_online).await;
+    relay.wait_seen(|seen| matches!(seen, Seen::Login(_))).await;
+
+    let conn_id = b64u_encode([3u8; 16]);
+    relay.send(&RelayToHost::ConnOpen {
+        conn_id: conn_id.clone(),
+        ticket: b64u_encode([4u8; 32]),
+        kind: ConnKind::Account,
+        tag: None,
+    });
+    loop {
+        if let LinkEvent::ConnOpen {
+            conn_id: got,
+            kind,
+            account,
+            ..
+        } = next_event(&mut events).await
+        {
+            assert_eq!(got, conn_id);
+            assert_eq!(kind, ConnKind::Account);
+            assert_eq!(account.as_deref(), Some("1234"));
+            break;
+        }
+    }
 }
 
 #[tokio::test]
@@ -1014,6 +1056,21 @@ fn link_errors_and_credentials_do_not_print_secrets() {
     assert_eq!(error.clone().with_retry_after(wait).retry_after, Some(wait));
     assert_eq!(error.to_string(), "other: detail");
     assert_eq!(LinkError::new(error_code::OTHER, "").to_string(), "other");
+}
+
+#[test]
+fn only_spacering_logins_offer_account_pairing() {
+    let srn = hello_caps(&Credential::Srn {
+        token: "t".into(),
+    });
+    let own = hello_caps(&Credential::AccessKey {
+        key: "crk_x".into(),
+    });
+    // The four of every login, in their order, then `account`.
+    assert_eq!(own, HOST_CAPS.map(str::to_string).to_vec());
+    assert_eq!(&srn[..HOST_CAPS.len()], own.as_slice());
+    assert_eq!(srn.len(), HOST_CAPS.len() + 1);
+    assert_eq!(srn.last().map(String::as_str), Some("account"));
 }
 
 #[test]

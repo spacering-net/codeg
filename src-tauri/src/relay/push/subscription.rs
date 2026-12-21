@@ -1,5 +1,7 @@
 //! What a device may subscribe with. Anything else is refused before it is
-//! stored: the Host would otherwise post to any URL a device names.
+//! stored: the Host would otherwise post to any URL a device names. A native
+//! subscription names no URL at all: its pushes go to Codeg's gateway, for
+//! the gateway's handle of the phone.
 
 use codeg_relay_proto::{b64u_decode, b64u_encode};
 
@@ -8,6 +10,12 @@ use super::PushKind;
 
 /// Longest endpoint accepted, in bytes.
 pub const ENDPOINT_MAX_BYTES: usize = 1024;
+/// Longest gateway handle accepted, in bytes.
+pub const HANDLE_MAX_BYTES: usize = 1024;
+/// What every gateway handle starts with (its format's version).
+const HANDLE_PREFIX: &str = "h1.";
+/// The push platforms of the Codeg app.
+const PLATFORMS: &[&str] = &["apns", "fcm"];
 
 /// Push services' hosts. An endpoint elsewhere is refused.
 const EXACT_HOSTS: &[&str] = &["fcm.googleapis.com"];
@@ -27,12 +35,25 @@ pub struct ValidSubscription {
     pub events: Vec<String>,
 }
 
+/// A native subscription that passed every check, keys canonical as for
+/// Web Push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidNativeSubscription {
+    pub handle: String,
+    pub platform: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub events: Vec<String>,
+}
+
 /// Why a subscription was refused (answered as 400).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscriptionError {
     EndpointTooLong,
     EndpointNotHttps,
     EndpointHostNotAllowed,
+    BadHandle,
+    BadPlatform,
     BadP256dh,
     BadAuth,
     UnknownEvent(String),
@@ -44,6 +65,11 @@ impl std::fmt::Display for SubscriptionError {
             Self::EndpointTooLong => write!(f, "the endpoint is over {ENDPOINT_MAX_BYTES} bytes"),
             Self::EndpointNotHttps => f.write_str("the endpoint is not an https URL"),
             Self::EndpointHostNotAllowed => f.write_str("the endpoint is not a push service"),
+            Self::BadHandle => write!(
+                f,
+                "the handle is not a push gateway handle of at most {HANDLE_MAX_BYTES} bytes"
+            ),
+            Self::BadPlatform => f.write_str("the platform is neither apns nor fcm"),
             Self::BadP256dh => f.write_str("p256dh is not a P-256 public key"),
             Self::BadAuth => write!(f, "auth is not {AUTH_SECRET_LEN} bytes"),
             Self::UnknownEvent(name) => write!(f, "unknown push event: {name}"),
@@ -58,6 +84,8 @@ impl SubscriptionError {
             Self::EndpointTooLong => "endpoint_too_long",
             Self::EndpointNotHttps => "endpoint_not_https",
             Self::EndpointHostNotAllowed => "endpoint_not_allowed",
+            Self::BadHandle => "bad_handle",
+            Self::BadPlatform => "bad_platform",
             Self::BadP256dh => "bad_p256dh",
             Self::BadAuth => "bad_auth",
             Self::UnknownEvent(_) => "unknown_event",
@@ -73,18 +101,58 @@ pub fn validate(
     events: &[String],
 ) -> Result<ValidSubscription, SubscriptionError> {
     validate_endpoint(endpoint)?;
+    let (p256dh, auth) = validate_keys(p256dh, auth)?;
+    Ok(ValidSubscription {
+        endpoint: endpoint.to_string(),
+        p256dh,
+        auth,
+        events: validate_events(events)?,
+    })
+}
+
+/// Checks a native subscription as the Codeg app sent it: a gateway handle
+/// (`h1.` and base64url, at most [`HANDLE_MAX_BYTES`]), a known platform,
+/// and the same keys and events as Web Push.
+pub fn validate_native(
+    handle: &str,
+    platform: &str,
+    p256dh: &str,
+    auth: &str,
+    events: &[String],
+) -> Result<ValidNativeSubscription, SubscriptionError> {
+    let sealed = handle
+        .strip_prefix(HANDLE_PREFIX)
+        .filter(|_| handle.len() <= HANDLE_MAX_BYTES)
+        .ok_or(SubscriptionError::BadHandle)?;
+    if sealed.is_empty()
+        || !sealed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err(SubscriptionError::BadHandle);
+    }
+    if !PLATFORMS.contains(&platform) {
+        return Err(SubscriptionError::BadPlatform);
+    }
+    let (p256dh, auth) = validate_keys(p256dh, auth)?;
+    Ok(ValidNativeSubscription {
+        handle: handle.to_string(),
+        platform: platform.to_string(),
+        p256dh,
+        auth,
+        events: validate_events(events)?,
+    })
+}
+
+/// The subscriber's key and auth secret, decoded and spelled canonically.
+fn validate_keys(p256dh: &str, auth: &str) -> Result<(String, String), SubscriptionError> {
     let p256dh = decode_key(p256dh)
         .filter(|key| key.len() == P256_POINT_LEN && is_valid_p256_point(key))
         .ok_or(SubscriptionError::BadP256dh)?;
     let auth = decode_key(auth)
         .filter(|secret| secret.len() == AUTH_SECRET_LEN)
         .ok_or(SubscriptionError::BadAuth)?;
-    Ok(ValidSubscription {
-        endpoint: endpoint.to_string(),
-        p256dh: b64u_encode(p256dh),
-        auth: b64u_encode(auth),
-        events: validate_events(events)?,
-    })
+    Ok((b64u_encode(p256dh), b64u_encode(auth)))
 }
 
 /// The event names, known ones only, each once, in the order given.
@@ -269,5 +337,44 @@ mod tests {
             Err(SubscriptionError::UnknownEvent("background_task".into()))
         );
         assert!(validate_events(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn native_subscriptions_need_a_handle_a_platform_and_good_keys() {
+        let ok = |handle: &str, platform: &str| {
+            validate_native(handle, platform, P256DH, AUTH, &events(&["error"]))
+        };
+        let valid = ok("h1.AQID-_x", "apns").unwrap();
+        assert_eq!(valid.handle, "h1.AQID-_x");
+        assert_eq!(valid.platform, "apns");
+        assert_eq!((valid.p256dh.as_str(), valid.auth.as_str()), (P256DH, AUTH));
+        assert_eq!(valid.events, events(&["error"]));
+        assert!(ok("h1.x", "fcm").is_ok());
+        let longest = format!("h1.{}", "a".repeat(HANDLE_MAX_BYTES - 3));
+        assert!(ok(&longest, "fcm").is_ok());
+
+        let too_long = format!("h1.{}", "a".repeat(HANDLE_MAX_BYTES - 2));
+        for handle in ["", "h1.", "h2.AQID", "AQID", "h1.AQ ID", "h1.AQ=", too_long.as_str()] {
+            assert_eq!(
+                ok(handle, "apns"),
+                Err(SubscriptionError::BadHandle),
+                "{handle}"
+            );
+        }
+        for platform in ["", "APNS", "hms", "webpush"] {
+            assert_eq!(ok("h1.x", platform), Err(SubscriptionError::BadPlatform));
+        }
+        assert_eq!(
+            validate_native("h1.x", "fcm", "nope", AUTH, &[]),
+            Err(SubscriptionError::BadP256dh)
+        );
+        assert_eq!(
+            validate_native("h1.x", "fcm", P256DH, "", &[]),
+            Err(SubscriptionError::BadAuth)
+        );
+        assert_eq!(
+            validate_native("h1.x", "fcm", P256DH, AUTH, &events(&["test"])),
+            Err(SubscriptionError::UnknownEvent("test".into()))
+        );
     }
 }

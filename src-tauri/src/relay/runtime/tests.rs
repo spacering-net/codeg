@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_relay_proto::{
-    close, feature, reason, AccessKey, Ctrl, DeviceEntry, HostIdentity, Limits, Region,
+    close, feature, reason, AccessKey, Ctrl, DeviceEntry, HostIdentity, Jwks, Limits, Region,
     DEVICE_RELAYS_MAX,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
@@ -295,7 +295,7 @@ struct FakeSrn {
     registered: AtomicUsize,
     /// `false`: getting a token waits until it turns `true` again.
     open: watch::Sender<bool>,
-    /// Every `set_region_api`, in order.
+    /// The `api` origin of every `set_region`, in order.
     apis: Mutex<Vec<Option<String>>>,
 }
 
@@ -377,8 +377,15 @@ impl SrnPort for FakeSrn {
         })
     }
 
-    fn set_region_api(&self, api: Option<String>) {
-        self.apis.lock().unwrap().push(api);
+    fn set_region(&self, region: Option<SelectedRegion>) {
+        self.apis
+            .lock()
+            .unwrap()
+            .push(region.map(|region| region.api));
+    }
+
+    async fn relay_jwks(&self) -> Result<Jwks, String> {
+        Err("no keys in this double".into())
     }
 }
 
@@ -639,6 +646,7 @@ impl Harness {
                 noise_pk: random_b64u(32),
                 tag: random_b64u(16),
                 token_hash: random_b64u(32),
+                device_group: None,
             },
         )
         .await
@@ -1574,7 +1582,13 @@ async fn an_approval_waits_for_room_before_it_can_be_allowed() {
     let (_, id) = h.online_relay(1, true).await;
     h.emitted();
 
-    let (approval, decision) = h.runtime.raise_approval("Tablet", "Safari", &id, "123456");
+    let (approval, decision) = h.runtime.raise_approval(
+        "Tablet",
+        "Safari",
+        &id,
+        ApprovalSource::Pair,
+        Some("123456"),
+    );
     let events = h.emitted();
     assert!(events.contains(&RELAY_APPROVAL_REQUESTED_EVENT.to_string()));
     let notes = h.app.notes.lock().unwrap().clone();
@@ -1610,11 +1624,15 @@ async fn a_denied_or_dropped_approval_resolves() {
     let mut h = harness().await;
     let (_, id) = h.online_relay(10, true).await;
 
-    let (denied, decision) = h.runtime.raise_approval("A", "ua", &id, "111111");
+    let (denied, decision) =
+        h.runtime
+            .raise_approval("A", "ua", &id, ApprovalSource::Pair, Some("111111"));
     h.runtime.decide_approval(&denied, false).unwrap();
     assert_eq!(decision.await, Ok(false));
 
-    let (timed_out, decision) = h.runtime.raise_approval("B", "ua", &id, "222222");
+    let (timed_out, decision) =
+        h.runtime
+            .raise_approval("B", "ua", &id, ApprovalSource::Pair, Some("222222"));
     h.emitted();
     h.runtime.drop_approval(&timed_out);
     assert!(decision.await.is_err());
@@ -1625,6 +1643,41 @@ async fn a_denied_or_dropped_approval_resolves() {
 }
 
 #[tokio::test]
+async fn an_account_device_is_asked_for_without_a_code() {
+    let mut h = harness().await;
+    let (_, id) = h.online_relay(10, true).await;
+    h.emitted();
+
+    let (approval, decision) =
+        h.runtime
+            .raise_approval("Pixel", "Chrome", &id, ApprovalSource::Account, None);
+    let listed = h.runtime.list_approvals();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].source, ApprovalSource::Account);
+    assert_eq!(listed[0].sas, None);
+    let notes = h.app.notes.lock().unwrap().clone();
+    assert!(notes[0].1.contains("Pixel") && notes[0].1.contains("SpaceRing account"));
+    assert!(!notes[0].1.contains("Verification code"));
+
+    h.runtime.decide_approval(&approval, true).unwrap();
+    assert_eq!(decision.await, Ok(true));
+    assert!(h.runtime.has_room());
+    h.runtime.note_auto_approved("Pixel", &id);
+    let notes = h.app.notes.lock().unwrap().clone();
+    assert!(notes[1].1.starts_with("Allowed") && notes[1].1.contains("Pixel"));
+}
+
+#[tokio::test]
+async fn account_devices_are_asked_for_until_the_person_says_otherwise() {
+    let h = harness().await;
+    assert!(!h.runtime.srn_account_auto_approve().await.unwrap());
+    assert!(h.runtime.set_srn_account_auto_approve(true).await.unwrap());
+    assert!(h.runtime.srn_account_auto_approve().await.unwrap());
+    assert!(!h.runtime.set_srn_account_auto_approve(false).await.unwrap());
+    assert!(!h.runtime.srn_account_auto_approve().await.unwrap());
+}
+
+#[tokio::test]
 async fn turning_relay_access_off_ends_tunnels_and_approvals() {
     let h = harness().await;
     let (_, id) = h.online_relay(10, true).await;
@@ -1632,7 +1685,9 @@ async fn turning_relay_access_off_ends_tunnels_and_approvals() {
     let generation = h.generation(&id);
     let (_, tunnel) = h.ready_tunnel(&id, device.id);
     h.runtime.start_pairing("dialog").unwrap();
-    let (_, decision) = h.runtime.raise_approval("Tablet", "ua", &id, "123456");
+    let (_, decision) =
+        h.runtime
+            .raise_approval("Tablet", "ua", &id, ApprovalSource::Pair, Some("123456"));
 
     // Its only relay switched off.
     h.runtime.update_own(&id, None, Some(false)).await.unwrap();

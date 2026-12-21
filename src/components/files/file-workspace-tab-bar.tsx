@@ -98,12 +98,6 @@ export function FileWorkspaceTabBar() {
     []
   )
 
-  const activeFileIndex = fileTabs.findIndex(
-    (tab) => tab.id === activeFileTabId
-  )
-  const lastTabActive =
-    activeFileIndex >= 0 && activeFileIndex === fileTabs.length - 1
-
   if (fileTabs.length === 0) return null
 
   return (
@@ -117,39 +111,26 @@ export function FileWorkspaceTabBar() {
       // Tabs shrink browser-style and sit flush (`gap-0`) so their hairline
       // separators read as dividers (see FileWorkspaceTabItem); no scrollbar
       // (`overflow-hidden` still scrolls programmatically) and no bottom padding
-      // so they reach the strip's bottom and the active (white) tab merges into
-      // the file detail header below. Like the conversation strip (tab-bar.tsx)
+      // so they reach the strip's bottom and the active tab runs into the file
+      // island below. Like the conversation strip (tab-bar.tsx)
       // it hosts the trailing drag spacer + maximize button as its own last
       // children, so tabs and trailing area size in ONE flex line.
       //
-      // `flex-1` + `pl-2` (NOT an auto width, NOT `px-2`) are load-bearing: an
-      // auto-width flex container is sized from its max-content, and WebKit
-      // derives a fixed-basis item's max-content contribution from the item's
-      // CONTENT rather than its `basis-48`. A long tab title (diff tabs, e.g.
-      // "差异 · some-long-name.tsx") therefore stretched the group tens of px
-      // wider than its tabs, and that leftover strip — owned by the group, which
-      // carries no `ws-strip-line` — punched a hole in the strip's bottom
-      // hairline right of the tab. Sizing by flex instead of by content, with the
-      // trailing wrapper owning every leftover pixel, keeps the line unbroken in
-      // both engines. `pl-2` keeps the first tab's left gutter (for the
-      // first-child seam patch) while leaving NO right padding, so the wrapper's
-      // `ws-strip-line` reaches the group's right edge.
-      className="pt-1.5 pl-2 flex h-full min-w-0 flex-1 items-stretch gap-0 overflow-hidden"
+      // `flex-1` (NOT an auto width) is load-bearing: an auto-width flex
+      // container is sized from its max-content, and WebKit derives a
+      // fixed-basis item's max-content contribution from the item's CONTENT
+      // rather than its `basis-48`, so a long tab title (diff tabs, e.g.
+      // "差异 · some-long-name.tsx") stretched the group tens of px wider than
+      // its tabs. Sizing by flex, the trailing wrapper owns every leftover
+      // pixel. `browser-tab-strip` keeps the first tab clear of the island's
+      // rounded corner (globals.css).
+      className="browser-tab-strip pt-1.5 flex h-full min-w-0 flex-1 items-stretch gap-0 overflow-hidden"
     >
-      {fileTabs.map((tab, index) => (
+      {fileTabs.map((tab) => (
         <FileWorkspaceTabItem
           key={tab.id}
           tab={tab}
           active={tab.id === activeFileTabId}
-          adjacentActive={
-            activeFileIndex < 0
-              ? undefined
-              : index === activeFileIndex - 1
-                ? "before"
-                : index === activeFileIndex + 1
-                  ? "after"
-                  : undefined
-          }
           embedded
           previewing={previewFileTabIds.has(tab.id)}
           closeLabel={t("closeFileTab")}
@@ -170,19 +151,12 @@ export function FileWorkspaceTabBar() {
           and, in fusion, a maximize/restore button sits flush right (it used to
           live in the file detail header). They are the group's own trailing
           children but NOT Reorder.Items, so dragging a tab only ever permutes the
-          tabs. Wrapped in one `flex-1` box so the workspace-bg bottom hairline
-          (ws-strip-line) runs unbroken under both. NO `min-w-0`: the wrapper's
+          tabs. Wrapped in one `flex-1` box. NO `min-w-0`: the wrapper's
           min-content (the spacer's `min-w-10` + the shrink-0 button) is its floor,
           so under many-tab overflow the tabs shrink to reserve them instead of the
-          wrapper collapsing to 0. `relative` + `data-adjacent-active` anchor the
-          inset baseline (globals.css `.ws-strip-line::after`) used when the LAST
-          tab is active: its transparent reverse-corner foot flares 0.5rem over
-          this wrapper, and a full-width border-bottom would show through under
-          that foot. */}
-      <div
-        data-adjacent-active={lastTabActive ? "after" : undefined}
-        className="relative flex h-full flex-1 items-stretch ws-strip-line"
-      >
+          wrapper collapsing to 0. `tab-strip-tail` draws the separator between
+          the last tab and the "+", as on the conversation strip (globals.css). */}
+      <div className="tab-strip-tail relative flex h-full flex-1 items-stretch">
         {/* "+" sits flush against the last tab (before the drag spacer), the
             way the conversation strip's new-tab button follows its tabs. */}
         <FileTabAddMenu />
@@ -351,7 +325,6 @@ interface FileWorkspaceTabItemProps {
   /** Whether this tab immediately precedes/follows the active tab — lets the
    *  neighbour inset its workspace-bg baseline so the active tab's transparent
    *  reverse-corner foot (which flares over it) leaves no stray line. */
-  adjacentActive?: "before" | "after"
   embedded: boolean
   /** The tab is showing the rendered document rather than its source — what
    *  lets an HTML tab be named by the page instead of by the file. */
@@ -373,7 +346,6 @@ interface FileWorkspaceTabItemProps {
 const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
   tab,
   active,
-  adjacentActive,
   embedded,
   previewing,
   closeLabel,
@@ -421,7 +393,6 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
       {...gestureHandlers}
       data-tab-item
       data-active={embedded && active ? "true" : undefined}
-      data-adjacent-active={embedded ? adjacentActive : undefined}
       className={cn(
         "cursor-grab active:cursor-grabbing",
         // Embedded (browser-style): every tab is EQUAL width (`basis-48` = 12rem,
@@ -437,7 +408,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
         // Standalone: rounded pill, intrinsic width (scroll).
         embedded
           ? "browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
-          : "rounded-full shrink-0",
+          : "rounded-4xl shrink-0",
         isTouchSorting && "z-50 opacity-90 shadow-md ring-1 ring-primary/25"
       )}
     >
@@ -459,18 +430,10 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
               "cursor-pointer select-none transition-colors",
               embedded
                 ? [
-                    // Browser-style tab: white (bg-background) active fill,
-                    // rounded top, reaching the strip's bottom so it merges into
-                    // the file detail header below. With a workspace background
-                    // image on, the whole strip + all tabs go transparent (reveal
-                    // the image); a hairline bottom border (ws-strip-line) runs
-                    // under every non-active region while the active tab omits it
-                    // and instead is outlined by a top+side "archway" (the
-                    // browser-tab-item `::after`, globals.css) whose reverse-corner
-                    // feet (browser-tab-seat) drop back onto that line — a gap the
-                    // border detours around, not a filled
-                    // box. `overflow-hidden` clips the
-                    // shrunken row. `pb-1.5` balances the group's `pt-1.5` gap so
+                    // Browser-style tab: the active one has the island's fill
+                    // (`island-bg`) and a rounded top, reaching the strip's
+                    // bottom so it runs into the file island below; the others
+                    // are the canvas. `overflow-hidden` clips the shrunken row. `pb-1.5` balances the group's `pt-1.5` gap so
                     // the content centers on the h-10 strip midline, not 3px low
                     // in the shorter tab box (fill still reaches the bottom).
                     // `browser-tab-content` anchors the label's state-driven fade
@@ -478,11 +441,11 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
                     // the close button never covers the title).
                     "browser-tab-content w-full min-w-0 overflow-hidden rounded-t-lg px-2 pb-1.5",
                     active
-                      ? "bg-background ws-transparent-bg text-foreground"
-                      : "isolate browser-tab-hover text-muted-foreground hover:text-foreground ws-strip-line",
+                      ? "island-bg text-foreground"
+                      : "isolate browser-tab-hover text-muted-foreground hover:text-foreground",
                   ]
                 : [
-                    "shrink-0 rounded-full px-3 hover:bg-primary/8",
+                    "shrink-0 rounded-4xl px-3 hover:bg-primary/8",
                     active
                       ? "bg-primary/10 text-foreground"
                       : "text-muted-foreground",
@@ -510,7 +473,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
               type="button"
               className={cn(
                 // Round, like the strip's own "+" and maximize buttons.
-                "rounded-full hover:bg-foreground/10",
+                "rounded-4xl hover:bg-foreground/10",
                 // Embedded: an absolute overlay pinned to the right edge, so it
                 // claims no row space — the label runs the full width and fades
                 // under it (browser-tab-label) instead of stopping short of an

@@ -129,7 +129,7 @@ export function PanelSection({
           action at the end: the title stays centred whether or not there
           is one. */}
       <div className="grid h-8 min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-1.5">
-        <div className="col-start-2 flex h-8 min-w-0 items-center gap-1.5 rounded-full border border-dashed border-muted-foreground/35 px-3">
+        <div className="col-start-2 flex h-8 min-w-0 items-center gap-1.5 rounded-4xl border border-dashed border-muted-foreground/35 px-3">
           <h3 className="min-w-0 truncate text-[0.9375rem] font-semibold text-foreground">
             {title}
           </h3>

@@ -149,7 +149,7 @@ function SelectItem({
       {badge ? (
         <span className="flex items-center gap-1.5">
           <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
-          <span className="bg-muted text-muted-foreground rounded-full px-1.5 py-px text-[0.625rem] leading-none">
+          <span className="bg-muted text-muted-foreground rounded-4xl px-1.5 py-px text-[0.625rem] leading-none">
             {badge}
           </span>
         </span>

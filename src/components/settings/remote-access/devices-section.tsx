@@ -3,14 +3,17 @@
 // "Devices": every phone and browser that can reach this computer, in one
 // list — the ones paired by QR code (through a relay) and the browsers that
 // got in through direct access (each with its own device token since its
-// first sign-in). Each can be removed, a paired one renamed; devices unused
-// for 90 days (of this computer being on) go on their own.
+// first sign-in). A Codeg app that has both (one device group) is one row
+// with both badges, and removing it takes both. Each can be removed, a
+// paired one renamed; devices unused for 90 days (of this computer being
+// on) go on their own.
 
 import { useState } from "react"
-import { Laptop, Loader2, Pencil, Plus, Smartphone, Trash2 } from "lucide-react"
+import { Loader2, Pencil, Plus, Smartphone, Trash2 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { DeviceKindIcon } from "@/components/remote-access/device-kind-icon"
 import { Button } from "@/components/ui/button"
 import {
   removeAllDirectDevices,
@@ -42,8 +45,8 @@ import {
   WARN_TEXT,
 } from "./parts"
 import {
-  deviceKind,
   deviceQuotaNote,
+  pairDeviceGroups,
   relayCommandErrorMessage,
   relayDisplayName,
 } from "./relay-text"
@@ -56,10 +59,9 @@ function DeviceIcon({
   userAgent: string
   online: boolean
 }) {
-  const Icon = deviceKind(userAgent) === "phone" ? Smartphone : Laptop
   return (
     <IconBox>
-      <Icon className="size-[18px]" aria-hidden="true" />
+      <DeviceKindIcon userAgent={userAgent} className="size-[18px]" />
       <StatusDot
         tone={online ? "ok" : "off"}
         className="absolute -right-0.5 -bottom-0.5 size-2 ring-2 ring-card"
@@ -81,14 +83,20 @@ function formatDate(at: number, now: number, locale: string): string {
 
 function RelayDeviceRow({
   device,
+  direct,
   status,
   now,
   onChanged,
+  onRemoved,
 }: {
   device: RelayDevice
+  /** The phone's direct-access device (same device group), if it has one:
+   *  the row is the phone's, and removing it removes both. */
+  direct: DirectDevice | null
   status: RelayStatus | null | undefined
   now: number
   onChanged: () => void
+  onRemoved: () => void
 }) {
   const t = useTranslations("RemoteAccessSettings.devices")
   const td = useTranslations("RemoteAccessSettings.dialogs")
@@ -103,6 +111,7 @@ function RelayDeviceRow({
     : undefined
   const note = deviceQuotaNote(device, status, lt)
 
+  const lastSeenAt = Math.max(device.lastSeenAt ?? -1, direct?.lastSeenAt ?? -1)
   let seen: React.ReactNode
   if (device.online) {
     // The icon's corner dot already says it is online.
@@ -113,11 +122,13 @@ function RelayDeviceRow({
           : t("online")}
       </span>
     )
-  } else if (device.lastSeenAt !== null) {
+  } else if (direct?.online) {
+    seen = <span>{t("onlineDirect")}</span>
+  } else if (lastSeenAt >= 0) {
     seen = (
       <span>
         {t("lastOnline", {
-          time: formatTimeAgo(device.lastSeenAt, now, locale),
+          time: formatTimeAgo(lastSeenAt, now, locale),
         })}
       </span>
     )
@@ -139,12 +150,14 @@ function RelayDeviceRow({
   const remove = async () => {
     setBusy(true)
     try {
+      // The computer removes the phone's other device with it.
       await removeRelayDevice(device.id)
     } catch (e) {
       toast.error(relayCommandErrorMessage(e, lt))
     } finally {
       setBusy(false)
       onChanged()
+      if (direct) onRemoved()
     }
   }
 
@@ -152,13 +165,18 @@ function RelayDeviceRow({
     <>
       <ItemRow
         icon={
-          <DeviceIcon userAgent={device.userAgent} online={device.online} />
+          <DeviceIcon
+            userAgent={device.userAgent}
+            online={device.online || Boolean(direct?.online)}
+          />
         }
         title={
           <>
             <span className="truncate">{device.name}</span>
             <Pill variant="outline">{t("viaRelayBadge")}</Pill>
+            {direct ? <Pill variant="outline">{t("directBadge")}</Pill> : null}
             {device.push ? <Pill>{t("pushBadge")}</Pill> : null}
+            {direct?.current ? <Pill>{t("current")}</Pill> : null}
           </>
         }
         line={
@@ -212,7 +230,11 @@ function RelayDeviceRow({
         open={removing}
         onOpenChange={setRemoving}
         title={td("removeDevice.title", { name: device.name })}
-        description={td("removeDevice.description")}
+        description={
+          direct
+            ? td("removeDevice.descriptionBoth")
+            : td("removeDevice.description")
+        }
         confirmLabel={td("removeDevice.confirm")}
         onConfirm={() => void remove()}
       />
@@ -363,14 +385,16 @@ export function DevicesSection({
 
   const relayList = devices ?? []
   const directList = directDevices ?? []
-  const total = relayList.length + directList.length
+  // A phone reached both ways is one row.
+  const rows = pairDeviceGroups(relayList, directList)
+  const total = rows.relay.length + rows.direct.length
   // "No devices yet" only once both lists are known: not while one is
   // still being read, nor when one could not be read.
   const loading = devices === undefined || directDevices === undefined
   const unreadable = devices === null || directDevices === null
   const online =
-    relayList.filter((d) => d.online).length +
-    directList.filter((d) => d.online).length
+    rows.relay.filter((row) => row.relay.online || row.direct?.online).length +
+    rows.direct.filter((d) => d.online).length
 
   const onDirectRemoved = (self: boolean) => {
     if (self) setSelfRemoved(true)
@@ -467,16 +491,18 @@ export function DevicesSection({
     body = (
       <>
         {notices}
-        {relayList.map((device) => (
+        {rows.relay.map(({ relay, direct }) => (
           <RelayDeviceRow
-            key={`relay-${device.id}`}
-            device={device}
+            key={`relay-${relay.id}`}
+            device={relay}
+            direct={direct}
             status={relayStatus}
             now={now}
             onChanged={() => void refreshDevices()}
+            onRemoved={() => onDirectRemoved(direct?.current ?? false)}
           />
         ))}
-        {directList.map((device) => (
+        {rows.direct.map((device) => (
           <DirectDeviceRow
             key={`direct-${device.id}`}
             device={device}

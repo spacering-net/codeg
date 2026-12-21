@@ -1,0 +1,4 @@
+/* Permission prompts; the English text is also in Info.ios.plist. */
+"NSCameraUsageDescription" = "يمسح Codeg رمز الإقران الذي يعرضه الكمبيوتر لإضافته.";
+"NSLocalNetworkUsageDescription" = "يتصل Codeg بـ Codeg على الكمبيوتر عبر شبكتك المحلية.";
+"NSPhotoLibraryAddUsageDescription" = "يحفظ Codeg الصور التي تختار حفظها في مكتبة الصور.";

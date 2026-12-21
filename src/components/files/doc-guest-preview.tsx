@@ -57,9 +57,9 @@ function basename(path: string): string {
 }
 
 const headerBtn =
-  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors text-muted-foreground hover:bg-primary/8 disabled:opacity-50"
+  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-4xl px-2.5 text-xs transition-colors text-muted-foreground hover:bg-primary/8 disabled:opacity-50"
 const iconBtn =
-  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-primary/8 disabled:opacity-50"
+  "flex h-7 w-7 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-primary/8 disabled:opacity-50"
 
 /**
  * An HTML file shown through the document guest (see the Rust `doc_guest`
@@ -369,7 +369,7 @@ export function DocGuestPreview({
             ) : null}
             <button
               type="button"
-              className="mt-1 inline-flex h-7 items-center gap-1.5 rounded-full border border-border px-3 text-xs hover:bg-primary/8"
+              className="mt-1 inline-flex h-7 items-center gap-1.5 rounded-4xl border border-border px-3 text-xs hover:bg-primary/8"
               onClick={reload}
             >
               <RotateCw className="h-3.5 w-3.5" />
@@ -407,7 +407,7 @@ function NoticeRow({
       {children}
       <button
         type="button"
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-primary/8"
+        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-4xl hover:bg-primary/8"
         title={t("dismiss")}
         aria-label={t("dismiss")}
         onClick={onDismiss}
@@ -428,7 +428,7 @@ function NoticeAction({
   return (
     <button
       type="button"
-      className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary/8"
+      className="shrink-0 rounded-4xl px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary/8"
       onClick={onClick}
     >
       {label}

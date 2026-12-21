@@ -37,7 +37,7 @@ pub const PET_SESSIONS_EVENT: &str = "pet://sessions";
 /// ACP events that can change the active-session set (membership, status, or a
 /// pending permission). High-volume content/tool/thinking deltas are ignored
 /// so the aggregator only wakes on lifecycle transitions.
-fn is_sessions_relevant(payload: &AcpEvent) -> bool {
+pub(crate) fn is_sessions_relevant(payload: &AcpEvent) -> bool {
     matches!(
         payload,
         AcpEvent::StatusChanged { .. }

@@ -49,7 +49,7 @@ import { SubsessionAncestorRails } from "./sidebar-conversation-card"
  * Geometry is deliberately the folder header's, not the section header's: a
  * group sits at the same top-level indent as an ungrouped folder and the two
  * interleave in one list, so they have to read as siblings. Same `h-[2rem]`
- * outer box (virtua's fixed item size), same rounded-full hover pill, same
+ * outer box (virtua's fixed item size), same rounded-4xl hover pill, same
  * rail-axis glyph, same hover-revealed trailing `⋯` — and, past geometry, the
  * same title type (size, weight and colour) and the same running-sessions
  * badge. The one thing that sets a group apart is its glyph: Layers, not a
@@ -159,7 +159,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
   // boxes — keep the list's shared right-edge rhythm.
   const trailingActionClassName = cn(
     "flex h-6 w-6 shrink-0 items-center justify-end",
-    "rounded-[0.375rem] cursor-pointer outline-none text-muted-foreground/90",
+    "rounded-sm cursor-pointer outline-none text-muted-foreground/90",
     "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
     "transition-[opacity,color] duration-150 hover:text-sidebar-foreground"
   )
@@ -170,7 +170,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
         onPointerDown={(e) => onGripPointerDown?.(groupId, e)}
         className={cn(
           "group flex h-[1.9375rem] w-full items-center",
-          "rounded-full",
+          "rounded-4xl",
           "transition-colors duration-150",
           isDragging
             ? "cursor-grabbing"
@@ -183,7 +183,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
           aria-expanded={expanded}
           className={cn(
             "relative flex h-full min-w-0 flex-1 items-center pr-[0.5rem] outline-none",
-            "rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            "rounded-4xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             "text-sidebar-foreground",
             isDragging ? "cursor-grabbing" : "cursor-grab"
           )}
@@ -241,7 +241,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
                 title={t("awaitingCountBadge", { count: awaitingCount })}
                 className={cn(
                   "inline-flex shrink-0 items-center justify-center",
-                  "h-[0.9375rem] min-w-[1rem] rounded-[0.3125rem] px-[0.25rem]",
+                  "h-[0.9375rem] min-w-[1rem] rounded-[calc(var(--radius)*0.5)] px-[0.25rem]",
                   "text-[0.625rem] font-semibold leading-none tabular-nums",
                   "bg-violet-500/12 text-violet-700",
                   "dark:bg-violet-400/15 dark:text-violet-300"
@@ -257,7 +257,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
                 title={t("runningCountBadge", { count: runningCount })}
                 className={cn(
                   "inline-flex shrink-0 items-center justify-center",
-                  "h-[0.9375rem] min-w-[1rem] rounded-[0.3125rem] px-[0.25rem]",
+                  "h-[0.9375rem] min-w-[1rem] rounded-[calc(var(--radius)*0.5)] px-[0.25rem]",
                   "text-[0.625rem] font-semibold leading-none tabular-nums",
                   "bg-amber-500/12 text-amber-700",
                   "dark:bg-amber-400/15 dark:text-amber-300"
@@ -383,7 +383,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
               >
                 <span
                   aria-hidden
-                  className="h-[1.125rem] w-[1.125rem] shrink-0 rounded-[0.25rem] border border-border"
+                  className="h-[1.125rem] w-[1.125rem] shrink-0 rounded border border-border"
                   style={{
                     backgroundColor: THEME_COLOR_PREVIEW[appThemeColor],
                   }}
@@ -402,7 +402,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
                     aria-label={color}
                     onClick={() => onChangeColor?.(groupId, color)}
                     className={cn(
-                      "h-[1.125rem] w-[1.125rem] cursor-pointer rounded-[0.25rem]",
+                      "h-[1.125rem] w-[1.125rem] cursor-pointer rounded",
                       "outline-none ring-offset-1 ring-offset-popover",
                       "transition-[box-shadow,transform] duration-100 hover:scale-110",
                       color === themeColor && "ring-2 ring-foreground/60"

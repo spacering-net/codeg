@@ -1,0 +1,6 @@
+xcuserdata/
+build/
+Externals/
+# `swift test` of the push decryption (PushCrypto).
+PushCrypto/.build/
+PushCrypto/.swiftpm/

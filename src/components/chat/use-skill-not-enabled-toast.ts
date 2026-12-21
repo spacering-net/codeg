@@ -11,11 +11,10 @@ import type { AgentType } from "@/lib/types"
 
 /**
  * The warning shown instead of inserting a bundled skill the agent cannot use
- * yet — from the welcome page's quick actions and the composer's "+" menu —
- * with a way to where it is switched on: the Harness page's Skill packs
- * section, on the pack the skill comes from.
+ * yet — from the composer's "+" menu — with a way to where it is switched on:
+ * the Harness page's Skill packs section, on the pack the skill comes from.
  *
- * Both surfaces render inside the workspace, where the page opens in place.
+ * Inside the workspace the page opens in place.
  * A window without a workbench (`available` false) gets the warning without
  * the button: the description already names where to go, and a button there
  * could do nothing.

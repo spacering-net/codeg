@@ -1,5 +1,3 @@
-import { cn } from "@/lib/utils"
-
 /**
  * The blank, window-draggable slot a top strip keeps under one of the fixed
  * corner overlays (LeftEdgeChrome / RightEdgeChrome, plus the Win/Linux caption
@@ -16,22 +14,13 @@ import { cn } from "@/lib/utils"
  * 138px caption buttons. Under that class the width transitions with the same
  * timing as the panels (globals.css), so the space the tabs get changes in one
  * smooth, monotonic motion.
- *
- * `line` draws the tab strips' hairline (`ws-strip-line`) under the slot; the
- * workbench-route band turns it off, since it draws its own border.
  */
-export function ChromeReserve({
-  width,
-  line = true,
-}: {
-  width: number
-  line?: boolean
-}) {
+export function ChromeReserve({ width }: { width: number }) {
   return (
     <div
       data-tauri-drag-region
       aria-hidden
-      className={cn("chrome-reserve h-full shrink-0", line && "ws-strip-line")}
+      className="chrome-reserve h-full shrink-0"
       style={{ width }}
     />
   )

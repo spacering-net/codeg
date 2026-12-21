@@ -398,7 +398,7 @@ export function ChannelEventsTab() {
         {ALL_EVENT_TYPES.map((evt) => (
           <div
             key={evt.id}
-            className="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
+            className="flex items-center justify-between gap-4 rounded-lg border bg-card px-4 py-3"
           >
             <div className="min-w-0">
               <div className="text-sm font-medium">{t(evt.labelKey)}</div>
@@ -432,7 +432,7 @@ export function ChannelEventsTab() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <TabsList>
             <TabsTrigger value="webhooks">{t("webhooksTitle")}</TabsTrigger>
             <TabsTrigger value="format">{t("docsTitle")}</TabsTrigger>

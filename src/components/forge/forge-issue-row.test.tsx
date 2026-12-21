@@ -393,7 +393,7 @@ describe("ForgeIssueRowItem", () => {
    *  ragged column. Only the fill may differ — that is what separates an offer
    *  to act from a task already under way. */
   it("gives both row actions one shape, and lets only the fill differ", () => {
-    const geometry = ["h-7", "rounded-full", "px-3", "text-xs"]
+    const geometry = ["h-7", "rounded-4xl", "px-3", "text-xs"]
 
     mount(row(), null)
     const start = screen.getByRole("button", { name: "Start" })

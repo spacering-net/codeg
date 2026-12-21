@@ -1,7 +1,6 @@
 "use client"
 
 import {
-  LayoutGrid,
   Monitor,
   Moon,
   MoveHorizontal,
@@ -28,7 +27,6 @@ import {
   useAppearance,
   useThemeColor,
   useZoomLevel,
-  useWelcomeQuickActions,
   useChatAnimationsSetting,
   useChatContentWidth,
 } from "@/hooks/use-appearance"
@@ -46,6 +44,7 @@ import {
   type ExtensionThemeChoice,
 } from "@/lib/extensions/declarative-contributions"
 import { cn } from "@/lib/utils"
+import { isTauriRuntime } from "@/lib/transport/detect"
 import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   DEFAULT_ZOOM_LEVEL,
@@ -57,7 +56,9 @@ import {
 } from "@/lib/theme-presets"
 import { PetManagerSection } from "./pet-manager-section"
 import { FontSettingsSection } from "./font-settings-section"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { WorkspaceBackgroundSection } from "./workspace-background-section"
+import { IslandGapSection } from "./island-gap-section"
 import { CustomStyleSection } from "./custom-style-section"
 import { ChatHtmlSettingsSection } from "./chat-html-settings"
 
@@ -261,8 +262,7 @@ export function AppearanceSettings() {
   )
   const extensionThemeShown = shownExtensionTheme !== null
   const { zoomLevel, setZoomLevel } = useZoomLevel()
-  const { showWelcomeQuickActions, setShowWelcomeQuickActions } =
-    useWelcomeQuickActions()
+  const mobileUi = useMobileUi()
   const { chatAnimations, setChatAnimations } = useChatAnimationsSetting()
   const { chatContentWidth, setChatContentWidth } = useChatContentWidth()
   const [screenWidth] = useState(readScreenWidth)
@@ -299,10 +299,7 @@ export function AppearanceSettings() {
               value={theme ?? "system"}
               onValueChange={(value) => {
                 setTheme(value as ThemeMode)
-                if (
-                  typeof window !== "undefined" &&
-                  "__TAURI_INTERNALS__" in window
-                ) {
+                if (isTauriRuntime()) {
                   import("@/lib/tauri").then((t) =>
                     t.updateAppearanceMode(value).catch(() => {})
                   )
@@ -453,32 +450,14 @@ export function AppearanceSettings() {
         {/* ===== Terminal colors (extensions only) ===== */}
         <TerminalColorsSection />
 
+        {/* ===== Island gap ===== */}
+        {/* Not on the phone, whose workspace has no islands side by side. */}
+        {mobileUi ? null : <IslandGapSection />}
+
         {/* ===== Workspace background ===== */}
-        <WorkspaceBackgroundSection />
-
-        {/* ===== New conversation — mode selection area ===== */}
-        <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <LayoutGrid className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">
-              {t("welcomePanel.sectionTitle")}
-            </h2>
-          </div>
-
-          <p className="text-xs text-muted-foreground leading-5">
-            {t("welcomePanel.sectionDescription")}
-          </p>
-
-          <label className="flex items-center gap-2">
-            <Switch
-              checked={showWelcomeQuickActions}
-              onCheckedChange={setShowWelcomeQuickActions}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t("welcomePanel.showQuickActions")}
-            </span>
-          </label>
-        </section>
+        {/* Not on the phone either: the picture sits behind the desktop
+            workspace's islands, which the phone's screens do not have. */}
+        {mobileUi ? null : <WorkspaceBackgroundSection />}
 
         {/* ===== Chat animations ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
@@ -507,61 +486,66 @@ export function AppearanceSettings() {
         <ChatHtmlSettingsSection />
 
         {/* ===== Chat content width ===== */}
-        <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <MoveHorizontal className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">
-              {t("chatWidth.sectionTitle")}
-            </h2>
-          </div>
-
-          <p className="text-xs text-muted-foreground leading-5">
-            {t("chatWidth.sectionDescription")}
-          </p>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">
-                {t("chatWidth.label")}
-              </span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {chatContentWidth === null
-                  ? t("chatWidth.default", { width: CHAT_CONTENT_DEFAULT })
-                  : `${chatContentWidth}px`}
-              </span>
+        {/* Not on the phone, whose conversation runs to the screen's edges
+            whatever the width is set to. */}
+        {mobileUi ? null : (
+          <section className="rounded-xl border bg-card p-4 space-y-4">
+            <div className="flex items-center gap-2">
+              <MoveHorizontal className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold">
+                {t("chatWidth.sectionTitle")}
+              </h2>
             </div>
-            <Slider
-              value={[
-                Math.min(
-                  chatContentWidth ?? CHAT_CONTENT_DEFAULT,
-                  chatWidthMax
-                ),
-              ]}
-              min={CHAT_CONTENT_MIN}
-              max={chatWidthMax}
-              step={8}
-              onValueChange={([v]) => setChatContentWidth(v)}
-              aria-label={t("chatWidth.label")}
-            />
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-2xs text-muted-foreground leading-4">
-                {t("chatWidth.hint")}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={chatContentWidth === null}
-                onClick={() => setChatContentWidth(null)}
-              >
-                {t("chatWidth.reset")}
-              </Button>
+
+            <p className="text-xs text-muted-foreground leading-5">
+              {t("chatWidth.sectionDescription")}
+            </p>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {t("chatWidth.label")}
+                </span>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {chatContentWidth === null
+                    ? t("chatWidth.default", { width: CHAT_CONTENT_DEFAULT })
+                    : `${chatContentWidth}px`}
+                </span>
+              </div>
+              <Slider
+                value={[
+                  Math.min(
+                    chatContentWidth ?? CHAT_CONTENT_DEFAULT,
+                    chatWidthMax
+                  ),
+                ]}
+                min={CHAT_CONTENT_MIN}
+                max={chatWidthMax}
+                step={8}
+                onValueChange={([v]) => setChatContentWidth(v)}
+                aria-label={t("chatWidth.label")}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-2xs text-muted-foreground leading-4">
+                  {t("chatWidth.hint")}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={chatContentWidth === null}
+                  onClick={() => setChatContentWidth(null)}
+                >
+                  {t("chatWidth.reset")}
+                </Button>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* ===== Desktop Pet ===== */}
-        <PetManagerSection />
+        {/* A pet lives on the desktop, over the computer's other windows. */}
+        {mobileUi ? null : <PetManagerSection />}
       </div>
     </ScrollArea>
   )

@@ -3,7 +3,7 @@
  * and its worktrees), a drill-down into one, and the hand-off to the full
  * Automations page for creating and editing.
  */
-import { render, screen } from "@testing-library/react"
+import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -114,6 +114,7 @@ vi.mock("@/components/automations/automations-page", () => ({
 
 import { automationRunNow } from "@/lib/api"
 import { AutomationsAuxTab } from "./aux-panel-automations-tab"
+import { AuxTabHeadersProvider } from "./aux-panel-tab-header"
 
 function automation(overrides: Partial<Automation>): Automation {
   return {
@@ -146,6 +147,23 @@ function Tab() {
       <AutomationsAuxTab />
     </NextIntlClientProvider>
   )
+}
+
+/** The tab as the desktop aux panel shows it: headed by an island header. */
+function HeadedTab() {
+  return (
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <AuxTabHeadersProvider titleOf={() => "Automations"}>
+        <AutomationsAuxTab />
+      </AuxTabHeadersProvider>
+    </NextIntlClientProvider>
+  )
+}
+
+function islandHeader(): HTMLElement {
+  const header = document.querySelector<HTMLElement>("[data-island-header]")
+  if (!header) throw new Error("no island header rendered")
+  return header
 }
 
 beforeEach(() => {
@@ -272,5 +290,47 @@ describe("AutomationsAuxTab", () => {
     const buttons = screen.getAllByRole("button", { name: "New automation" })
     await user.click(buttons[buttons.length - 1])
     expect(peekAutomationsFocus()).toEqual({ folderId: 1, intent: "create" })
+  })
+
+  it("draws no island header outside the desktop panel", () => {
+    render(<Tab />)
+    expect(document.querySelector("[data-island-header]")).toBeNull()
+  })
+
+  it("moves its actions up into the desktop island's header, without the project", async () => {
+    const user = userEvent.setup()
+    render(<HeadedTab />)
+    const header = islandHeader()
+    expect(within(header).getByRole("heading", { level: 2 })).toHaveTextContent(
+      "Automations"
+    )
+    // The header is the title and the actions; the tab's own bar, which named
+    // the project, is gone.
+    expect(screen.queryByText("Codeg")).toBeNull()
+    expect(
+      screen.getAllByRole("button", { name: "New automation" })
+    ).toHaveLength(1)
+
+    await user.click(
+      within(header).getByRole("button", { name: "New automation" })
+    )
+    expect(peekAutomationsFocus()).toEqual({ folderId: 1, intent: "create" })
+  })
+
+  it("keeps the detail's way back under the header, its full page up in it", async () => {
+    const user = userEvent.setup()
+    render(<HeadedTab />)
+    await user.click(screen.getByRole("button", { name: "Nightly sweep" }))
+    const header = islandHeader()
+    expect(within(header).queryByRole("button", { name: "Back" })).toBeNull()
+    await user.click(
+      within(header).getByRole("button", { name: "Open full page" })
+    )
+    expect(peekAutomationsFocus()).toEqual({ folderId: 1, automationId: 7 })
+
+    await user.click(screen.getByRole("button", { name: "Back" }))
+    expect(
+      screen.getByRole("button", { name: "Nightly sweep" })
+    ).toBeInTheDocument()
   })
 })

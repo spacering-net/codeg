@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">代理動態</string>
+    <string name="push_channel_description">電腦上代理的完成回應、授權請求和提問</string>
+    <string name="push_turn_complete">%1$s 已完成回應</string>
+    <string name="push_turn_complete_generic">代理已完成回應</string>
+    <string name="push_permission_request">%1$s 需要你授權</string>
+    <string name="push_permission_request_generic">代理需要你授權</string>
+    <string name="push_question_request">%1$s 正在等你回答</string>
+    <string name="push_question_request_generic">代理正在等你回答</string>
+    <string name="push_error">%1$s 遇到錯誤</string>
+    <string name="push_error_generic">代理遇到錯誤</string>
+    <string name="push_test">推播通知運作正常</string>
+</resources>

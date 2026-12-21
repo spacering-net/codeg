@@ -34,6 +34,10 @@
  * - Rows come and go by their height (the motion tokens), not at once.
  * - The popover: the primary's square tile on top, no dragging, no hover
  *   cards, the same filter, and [+ new] at its foot.
+ * - The page (the phone's assistants tab): as the popover, but the primary
+ *   is a large face with its line (a tap opens its conversation), the rows
+ *   are a phone's (bigger, for a finger), and nothing is marked chosen —
+ *   each opens its conversation on a screen of its own.
  *
  * Opening an assistant takes away the owner's own unread mark on it, and
  * one deleted takes the page back to the primary (`useRosterUpkeep`, the
@@ -558,15 +562,17 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
   onPick,
   active = true,
 }: {
-  /** The sidebar's group of them, or the title capsule's popover. */
-  variant: "sidebar" | "popover"
+  /** The sidebar's group of them, the title capsule's popover, or a page
+   *  of its own (the phone's assistants tab). */
+  variant: "sidebar" | "popover" | "page"
   readOnly: boolean
   /** Its dialogs, when what holds it keeps them (the sidebar's section,
    *  whose [+] is on its header; the popover, which closes before they
    *  would); otherwise its own. */
   dialogs?: RosterDialogs
-  /** Told when an assistant is opened (its conversation or its page). */
-  onPick?: () => void
+  /** Told when an assistant is opened (its conversation or its page) —
+   *  which one, but for the primary's first setup. */
+  onPick?: (entry?: RosterEntry) => void
   /** Whether the assistants page is what the workspace shows: only then
    *  is the one it shows marked as chosen. */
   active?: boolean
@@ -584,7 +590,9 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
   const openBotPage = usePersonalAgentUi((s) => s.openBotPage)
   const own = useRosterDialogs()
   const dialogs = heldDialogs ?? own.api
-  const popover = variant === "popover"
+  // The page is a popover's list, laid out for a phone.
+  const page = variant === "page"
+  const popover = variant !== "sidebar"
   const [showHidden] = useShowHiddenAssistants()
   const [folded, toggleFold] = useFolded()
   // A row dragged by the pointer: where it is, and the group under it.
@@ -684,11 +692,11 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
   const go = (b: RosterEntry) => {
     setViewBot(b.kind === "primary" ? null : b.id)
     showConversation()
-    onPick?.()
+    onPick?.(b)
   }
   const openDetails = (b: RosterEntry) => {
     openBotPage("identity", { bot: b.kind === "primary" ? null : b.id })
-    onPick?.()
+    onPick?.(b)
   }
   const act = (b: RosterEntry, a: RosterAct) => {
     void personalAgentRosterAct(b.id, a).catch((e) =>
@@ -1260,10 +1268,15 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
         {...warmOn(b)}
         data-pa-roster-hidden={hidden || undefined}
         className={cn(
-          "relative flex w-full items-center gap-2.5 rounded-full px-2 py-1.5 text-start transition-colors",
+          "relative flex w-full items-center text-start transition-colors",
+          page
+            ? "gap-3 rounded-2xl px-3 py-2.5 select-none [-webkit-touch-callout:none]"
+            : "gap-2.5 rounded-4xl px-2 py-1.5",
           isCurrent
             ? "bg-accent text-accent-foreground"
-            : "text-foreground/85 hover:bg-muted",
+            : page
+              ? "text-foreground active:bg-muted"
+              : "text-foreground/85 hover:bg-muted",
           hidden && !isCurrent && "opacity-60",
           lifted && "cursor-grabbing opacity-40"
         )}
@@ -1273,7 +1286,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
             aria-hidden
             data-pa-roster-slot={line}
             className={cn(
-              "pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-primary",
+              "pointer-events-none absolute inset-x-2 h-0.5 rounded-4xl bg-primary",
               // On the row's own edge: the 1px between rows is too thin to
               // hold it, and past the row's top it would be clipped (the row
               // folds inside an overflow-hidden box, `motion-rows`).
@@ -1281,10 +1294,15 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
             )}
           />
         ) : null}
-        {face(b, 28)}
+        {face(b, page ? 40 : 28)}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-center gap-1">
-            <span className="min-w-0 flex-1 truncate text-sm">
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                page ? "text-[0.96875rem] font-medium" : "text-sm"
+              )}
+            >
               {botName(b)}
             </span>
             {hidden ? (
@@ -1300,7 +1318,12 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
               />
             ) : null}
             {at ? (
-              <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">
+              <span
+                className={cn(
+                  "shrink-0 text-muted-foreground tabular-nums",
+                  page ? "text-xs" : "text-[0.6875rem]"
+                )}
+              >
                 {rosterTime(at, now, locale)}
               </span>
             ) : null}
@@ -1311,7 +1334,8 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
               // As wide as its words, not the row: a busy line's light
               // crosses its box.
               className={cn(
-                "max-w-full self-start truncate text-xs",
+                "max-w-full self-start truncate",
+                page ? "mt-0.5 text-[0.8125rem]" : "text-xs",
                 lineTone(shownLine.tone)
               )}
             >
@@ -1401,6 +1425,65 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
     </div>
   )
 
+  /** The primary on the phone's page: its face large in a glow, its name,
+   *  its line; a tap on the face opens its conversation. */
+  const hero = (b: RosterEntry) => {
+    const view = viewOf(b.live, now, b.roster?.unread_mark)
+    const line = shownLineOf(b, view)
+    const name = botName(b)
+    const isCurrent = active && b.id === currentId
+    return (
+      <div
+        data-pa-roster-hero
+        className="relative flex flex-col items-center px-6 pt-4 pb-5 text-center"
+      >
+        <span
+          aria-hidden
+          className="pointer-events-none absolute top-0 left-1/2 size-56 -translate-x-1/2 rounded-full bg-[radial-gradient(circle,color-mix(in_oklab,var(--primary)_22%,transparent)_0%,transparent_68%)]"
+        />
+        {menu(
+          b,
+          <button
+            type="button"
+            data-pa-roster-bot={b.id}
+            data-pa-roster-primary
+            data-pa-roster-look={view.look}
+            data-pa-face-host
+            aria-current={isCurrent ? "page" : undefined}
+            onClick={() => go(b)}
+            className={cn(
+              "relative rounded-full select-none [-webkit-touch-callout:none]",
+              // Its conversation beside the list (the touch UI on a wide
+              // screen): ringed, as a row is tinted.
+              isCurrent &&
+                "ring-2 ring-primary ring-offset-4 ring-offset-background"
+            )}
+          >
+            {face(b, 104)}
+          </button>
+        )}
+        <div className="relative mt-3 flex max-w-full items-center gap-1.5">
+          <span className="truncate text-xl font-bold">{name}</span>
+          <span className="shrink-0 rounded-4xl bg-muted px-1.5 py-0.5 text-[0.6875rem] font-semibold text-muted-foreground">
+            {tr("primary")}
+          </span>
+        </div>
+        {line ? (
+          <p
+            data-pa-roster-line={line.tone}
+            className={cn(
+              "relative mt-1 max-w-full truncate text-[0.8125rem]",
+              lineTone(line.tone)
+            )}
+          >
+            {line.text}
+            {line.tone === "busy" ? <ShimmerLight text={line.text} /> : null}
+          </p>
+        ) : null}
+      </div>
+    )
+  }
+
   /** The hidden ones the owner asked to see (D6), last — and the one the
    *  page shows, hidden or not, listed all the same. */
   const hiddenShown = groups.hidden.filter(
@@ -1429,7 +1512,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
     >
       <span
         aria-hidden
-        className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-muted/60 text-muted-foreground transition-colors group-hover/add:bg-background group-hover/add:text-foreground"
+        className="flex size-7 shrink-0 items-center justify-center rounded-4xl border border-dashed border-border bg-muted/60 text-muted-foreground transition-colors group-hover/add:bg-background group-hover/add:text-foreground"
       >
         <Plus className="size-4" />
       </span>
@@ -1439,9 +1522,10 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
 
   /** A group's name over its rows, on their faces' edge; one the owner
    *  made folds — pressed on its name and chevron, not across the row. */
+  const headClass = cn(HEAD_CLASS, page && "px-3")
   const groupHead = (label: string, foldName?: string) =>
     foldName ? (
-      <div className={HEAD_CLASS}>
+      <div className={headClass}>
         <button
           type="button"
           className={FOLD_CLASS}
@@ -1459,13 +1543,53 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
         </button>
       </div>
     ) : (
-      <div className={HEAD_CLASS}>
+      <div className={headClass}>
         <span className="truncate">{label}</span>
       </div>
     )
 
   const hasGroups = groups.pinned.length > 0 || groups.sections.length > 0
   const dragged = drag ? (list.find((e) => e.id === drag.id) ?? null) : null
+
+  if (page) {
+    const rows = (entries: readonly RosterEntry[]) =>
+      entries.map((b) => <div key={b.id}>{row(b)}</div>)
+    return (
+      <div data-pa-roster data-pa-roster-page className="flex flex-col">
+        {primary ? (
+          hero(primary)
+        ) : entries ? (
+          <div className="px-4 pt-2 pb-3">{setupRow}</div>
+        ) : null}
+        {/* The rows' faces and the groups' names on the phone UI's 1rem
+            gutter: 0.25rem here, 0.75rem in the row (and the head). */}
+        <div className="flex flex-col gap-1 px-1">
+          {groups.pinned.length > 0 ? (
+            <div data-pa-roster-group="pinned">
+              {groupHead(tr("pinned"))}
+              {rows(groups.pinned)}
+            </div>
+          ) : null}
+          {groups.sections.map((sec) => (
+            <div key={sec.name} data-pa-roster-group={sec.name}>
+              {groupHead(sec.name, sec.name)}
+              {folded.has(sec.name) ? null : rows(sec.entries)}
+            </div>
+          ))}
+          {groups.rest.length > 0 ? (
+            <div data-pa-roster-group="rest">
+              {hasGroups ? groupHead(tr("others")) : null}
+              {rows(groups.rest)}
+            </div>
+          ) : null}
+          {hiddenShown.length > 0 ? (
+            <div data-pa-roster-group="hidden">{rows(hiddenShown)}</div>
+          ) : null}
+        </div>
+        {dialogNodes}
+      </div>
+    )
+  }
 
   if (popover) {
     const rows = (entries: readonly RosterEntry[]) =>
@@ -1520,7 +1644,7 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
             // A new one's brain is the primary's: none before it is set up.
             disabled={readOnly || !groups.primary}
             onClick={() => dialogs.add()}
-            className="w-full min-w-0 justify-center rounded-full text-foreground/80 hover:text-foreground"
+            className="w-full min-w-0 justify-center rounded-4xl text-foreground/80 hover:text-foreground"
             data-pa-roster-add
           >
             <Plus aria-hidden />

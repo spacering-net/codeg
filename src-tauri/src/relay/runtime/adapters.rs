@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use codeg_relay_proto::{DeviceEntry, HostIdentity, RegionsConfig};
+use codeg_relay_proto::{DeviceEntry, HostIdentity, Jwks, RegionsConfig};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -20,13 +20,19 @@ use crate::relay::link::{
     error_code, probe_own_relay, DataSocket, LinkConfig, LinkCredential, LinkError, LinkEvent,
     OwnRelayProblem, RelayLink,
 };
-use crate::relay::srn::{relay_api_error, SrnTokenSource};
+use crate::relay::srn::{relay_api_error, SelectedRegion, SrnTokenSource};
 use crate::relay::srn_regions::{RefreshTrigger, RegionsSnapshot, SrnRegions};
 use crate::srn::account::AccountService;
+use crate::srn::client::fetch_relay_jwks;
+use crate::srn::error::SrnError;
 use crate::srn::types::SrnAccountState;
 use crate::srn::RelayApiError;
 use crate::web::event_bridge::EventEmitter;
 use crate::web::shutdown::ShutdownSignal;
+
+/// One fetch of SpaceRing's JWKS, while a Device waits for its handshake's
+/// answer.
+const JWKS_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ─── Links ──────────────────────────────────────────────────────────────
 
@@ -129,8 +135,8 @@ impl OwnRelayProbe for RelayProbe {
 /// never starts a second token request, it waits for the one in flight.
 pub struct SrnAccount {
     regions: Arc<SrnRegions>,
-    /// The selected region's `api`, for every source made from now on.
-    region_api: Mutex<Option<String>>,
+    /// The selected region, for every source made from now on.
+    region: Mutex<Option<SelectedRegion>>,
     source: Mutex<Option<Arc<SrnTokenSource>>>,
 }
 
@@ -138,7 +144,7 @@ impl SrnAccount {
     pub fn new(regions: Arc<SrnRegions>) -> Self {
         SrnAccount {
             regions,
-            region_api: Mutex::new(None),
+            region: Mutex::new(None),
             source: Mutex::new(None),
         }
     }
@@ -165,7 +171,7 @@ impl SrnAccount {
             SrnTokenSource::new(service, identity, name, may_register)
                 .with_regions(self.regions.clone()),
         );
-        source.set_region_api(lock(&self.region_api).clone());
+        source.set_region(lock(&self.region).clone());
         *current = Some(source.clone());
         source
     }
@@ -246,11 +252,25 @@ impl SrnPort for SrnAccount {
         })
     }
 
-    fn set_region_api(&self, api: Option<String>) {
-        *lock(&self.region_api) = api.clone();
+    fn set_region(&self, region: Option<SelectedRegion>) {
+        *lock(&self.region) = region.clone();
         if let Some(source) = lock(&self.source).as_ref() {
-            source.set_region_api(api);
+            source.set_region(region);
         }
+    }
+
+    /// Always from SpaceRing's main site, never a region's entry (which
+    /// forwards the relay API only), under the SpaceRing requests' rules:
+    /// the person's proxy, no redirect, bounded in time and size.
+    async fn relay_jwks(&self) -> Result<Jwks, String> {
+        let origin = crate::harness::origin::current();
+        let body = fetch_relay_jwks(&origin, JWKS_TIMEOUT)
+            .await
+            .map_err(|error| match error {
+                SrnError::Network(detail) => format!("SpaceRing could not be reached: {detail}"),
+                other => other.to_string(),
+            })?;
+        serde_json::from_slice::<Jwks>(&body).map_err(|_| "the answer is not a JWKS".to_string())
     }
 }
 

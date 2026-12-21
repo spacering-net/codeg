@@ -10,10 +10,12 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, DatabaseConnection, DbErr,
     EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    TransactionTrait,
 };
 
 use crate::db::entities::direct_device;
 use crate::db::error::DbError;
+use crate::db::service::push_service;
 use crate::db::service::relay_service::{self, INACTIVE_LIMIT_HOURS};
 
 /// At most this many direct-access devices; registering another is refused
@@ -27,6 +29,8 @@ pub struct NewDirectDevice {
     pub user_agent: String,
     /// Base64url SHA-256 of the device token.
     pub token_hash: String,
+    /// The phone's other device it joins (`direct_device.device_group`).
+    pub device_group: Option<String>,
 }
 
 /// A token hash another device already has is refused (`Conflict`).
@@ -57,6 +61,7 @@ pub async fn insert_direct_device(
         last_seen_at: Set(None),
         inactive_hours: Set(0),
         counted_hour: Set(0),
+        device_group: Set(device.device_group),
     }
     .insert(conn)
     .await
@@ -100,10 +105,46 @@ pub async fn get_direct_device(
     Ok(direct_device::Entity::find_by_id(id).one(conn).await?)
 }
 
-/// Removes a device. `false` when it was not there.
+/// The devices of `group` (one phone's ways in), in the order they were
+/// added.
+#[codeg_macros::boxed_async]
+pub async fn direct_devices_in_group(
+    conn: &DatabaseConnection,
+    group: &str,
+) -> Result<Vec<direct_device::Model>, DbError> {
+    Ok(direct_device::Entity::find()
+        .filter(direct_device::Column::DeviceGroup.eq(group))
+        .order_by_asc(direct_device::Column::Id)
+        .all(conn)
+        .await?)
+}
+
+/// Puts a device into `group`. `false` when it is gone.
+#[codeg_macros::boxed_async]
+pub async fn set_direct_device_group(
+    conn: &DatabaseConnection,
+    id: i32,
+    group: &str,
+) -> Result<bool, DbError> {
+    let result = direct_device::Entity::update_many()
+        .set(direct_device::ActiveModel {
+            device_group: Set(Some(group.to_string())),
+            ..Default::default()
+        })
+        .filter(direct_device::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
+}
+
+/// Removes a device and its push subscription (deleted here as well as by
+/// the foreign key's cascade). `false` when it was not there.
 #[codeg_macros::boxed_async]
 pub async fn delete_direct_device(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
-    let result = direct_device::Entity::delete_by_id(id).exec(conn).await?;
+    let txn = conn.begin().await?;
+    let result = direct_device::Entity::delete_by_id(id).exec(&txn).await?;
+    push_service::delete_for_devices(&txn, &[], &[id]).await?;
+    txn.commit().await?;
     Ok(result.rows_affected > 0)
 }
 
@@ -121,10 +162,13 @@ pub async fn delete_all_direct_devices(conn: &DatabaseConnection) -> Result<Vec<
     if ids.is_empty() {
         return Ok(ids);
     }
+    let txn = conn.begin().await?;
     direct_device::Entity::delete_many()
         .filter(direct_device::Column::Id.is_in(ids.iter().copied()))
-        .exec(conn)
+        .exec(&txn)
         .await?;
+    push_service::delete_for_devices(&txn, &[], &ids).await?;
+    txn.commit().await?;
     Ok(ids)
 }
 
@@ -237,13 +281,19 @@ pub async fn delete_stale_direct_device(
     conn: &DatabaseConnection,
     id: i32,
 ) -> Result<bool, DbError> {
+    let txn = conn.begin().await?;
     let result = direct_device::Entity::delete_many()
         .filter(direct_device::Column::Id.eq(id))
         .filter(direct_device::Column::InactiveHours.gte(INACTIVE_LIMIT_HOURS))
         .filter(direct_device_away(Utc::now()))
-        .exec(conn)
+        .exec(&txn)
         .await?;
-    Ok(result.rows_affected > 0)
+    let removed = result.rows_affected > 0;
+    if removed {
+        push_service::delete_for_devices(&txn, &[], &[id]).await?;
+    }
+    txn.commit().await?;
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -253,11 +303,45 @@ mod tests {
     use super::*;
     use crate::db::test_helpers::fresh_in_memory_db;
 
+    #[tokio::test]
+    async fn a_group_lists_its_members_only() {
+        let db = fresh_in_memory_db().await;
+        let a = insert_direct_device(
+            &db.conn,
+            NewDirectDevice {
+                device_group: Some("g1".into()),
+                ..device(1)
+            },
+        )
+        .await
+        .unwrap();
+        let b = insert_direct_device(&db.conn, device(2)).await.unwrap();
+        assert_eq!(a.device_group.as_deref(), Some("g1"));
+        assert!(set_direct_device_group(&db.conn, b.id, "g2").await.unwrap());
+        assert!(!set_direct_device_group(&db.conn, 999, "g2").await.unwrap());
+        let ids = |devices: Vec<direct_device::Model>| -> Vec<i32> {
+            devices.into_iter().map(|d| d.id).collect()
+        };
+        assert_eq!(
+            ids(direct_devices_in_group(&db.conn, "g1").await.unwrap()),
+            vec![a.id]
+        );
+        assert_eq!(
+            ids(direct_devices_in_group(&db.conn, "g2").await.unwrap()),
+            vec![b.id]
+        );
+        assert!(direct_devices_in_group(&db.conn, "none")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
     fn device(n: u32) -> NewDirectDevice {
         NewDirectDevice {
             name: format!("Browser {n}"),
             user_agent: "Mozilla/5.0 (Macintosh)".into(),
             token_hash: format!("hash-{n}"),
+            device_group: None,
         }
     }
 

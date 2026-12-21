@@ -179,10 +179,13 @@
       "terminalLigaturesHint": "终端连字仅对内置编程字体生效。",
       "preview": "预览"
     },
-    "welcomePanel": {
-      "sectionTitle": "模式选择区域",
-      "sectionDescription": "新会话页面输入框上方显示的「代码开发 / 日常办公」快捷卡片区域。",
-      "showQuickActions": "在新会话页面显示"
+    "islandGap": {
+      "sectionTitle": "岛屿间距",
+      "sectionDescription": "工作区里会话、文件、终端等面板之间的间距。",
+      "options": {
+        "compact": "紧凑",
+        "roomy": "宽松"
+      }
     },
     "chatAnimations": {
       "sectionTitle": "聊天区域动画",
@@ -2346,6 +2349,7 @@
       "statusRunningBadge": "运行中",
       "runningCountBadge": "{count} 个会话进行中",
       "statusCancelledBadge": "已取消",
+      "unread": "未读",
       "awaitingCountBadge": "{count, plural, other {# 个会话在等你}}",
       "statusAwaiting": {
         "permission": "待你授权",
@@ -3713,12 +3717,11 @@
       "chatInput": {
         "connecting": "连接中...",
         "agentResponding": "{agent} 正在响应...",
-        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等"
+        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
+        "askAnything": "有问题，尽管问"
       },
       "messageInput": {
         "askAnything": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
-        "promptSuggestion": "{suggestion}（按 Tab 填入）",
-        "usePromptSuggestion": "填入推荐回复",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加文件",
         "attachLocalUpload": "附加本地文件",
@@ -3788,7 +3791,8 @@
         "mentionGroupCommit": "提交",
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
-        "mentionManageAssistants": "管理助手…"
+        "mentionManageAssistants": "管理助手…",
+        "promptSuggestionHint": "空格填入"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -3845,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel 工作簿",
-          "excelDesc": "数据表、公式和图表",
           "word": "Word 文档",
-          "wordDesc": "报告、信函和备忘录",
           "ppt": "演示文稿",
-          "pptDesc": "专业设计的幻灯片",
           "pitchDeck": "融资路演",
-          "pitchDeckDesc": "含关键指标的路演 PPT",
           "morph": "Morph 动画",
-          "morphDesc": "电影级幻灯片转场",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D 模型与镜头运动",
           "academic": "学术论文",
-          "academicDesc": "含引用与结构的研究论文",
           "financial": "财务模型",
-          "financialDesc": "报表、DCF 与预测",
           "dashboard": "数据仪表盘",
-          "dashboardDesc": "从数据生成 KPI 与分析",
           "prompts": {
             "excel": "创建一个 Excel 工作簿，要求如下：\n\n[在此描述你的数据、表格、公式和图表]",
             "word": "创建一个 Word 文档，要求如下：\n\n[在此描述文档内容、结构和排版]",
@@ -3871,54 +3866,14 @@
             "morph3d": "创建一个带 GLB 模型和镜头运动的 3D Morph 演示文稿：\n\n[在此描述主题和 3D 视觉构想]",
             "academic": "用 Word 写一篇学术论文，要求如下：\n\n[在此描述研究主题、方法和主要发现]",
             "financial": "用 Excel 创建一个财务模型，要求如下：\n\n[在此描述财务报表、预测和分析]",
-            "dashboard": "用 Excel 创建一个数据仪表盘，要求如下：\n\n[在此描述数据来源、KPI 和图表]",
-            "scientific-brainstorming": "帮我进行科研头脑风暴：探索跨学科联系、挑战假设、发现有潜力的研究空白。我正在探索的方向：",
-            "hypothesis-generation": "帮我把这些观察转化为可检验的假设：给出明确预测、合理机制，并设计验证实验。我的观察：",
-            "experimental-design": "在采集数据前帮我设计严谨的实验：设计方案、随机化、对照，以及如何避免混杂。我想研究的问题：",
-            "statistical-power": "帮我确定所需样本量：为我的设计做功效分析（效应量、显著性水平、功效）。具体信息：",
-            "statistical-analysis": "帮我正确分析这份数据：选择合适的检验、检查假设、报告效应量并撰写结论。我的数据与问题：",
-            "exploratory-data-analysis": "对我的数据文件做探索性分析：概述其结构、质量与值得注意的模式，并建议后续步骤。文件是：",
-            "scientific-visualization": "帮我制作出版级图表：清晰布局、真实误差棒、色盲友好配色，以及期刊格式。我想展示的内容：",
-            "scientific-critical-thinking": "帮我批判性评估这项研究或主张：评估证据质量、识别偏倚与混杂，并权衡结论。内容如下：",
-            "paper-lookup": "帮我在学术数据库中查找相关论文与开放获取全文，并提供可复用的引用。我要找的是："
-          },
-          "paper-lookup": "论文检索",
-          "paper-lookupDesc": "检索 18 个学术 API（PubMed、arXiv、OpenAlex、Crossref…）查找论文、引用与开放获取全文。",
-          "scientific-critical-thinking": "批判性思维",
-          "scientific-critical-thinkingDesc": "评估科学主张与证据质量：识别偏倚与混杂，运用 GRADE 与偏倚风险框架。",
-          "scientific-visualization": "科学可视化",
-          "scientific-visualizationDesc": "真实、无障碍的出版级图表：多面板布局、不确定性呈现、配色与对比度审查及期刊导出规划。",
-          "exploratory-data-analysis": "探索性数据分析",
-          "exploratory-data-analysisDesc": "对受支持的科学数据文件做本地、有边界的探索：结构概览、缺失与离群审计，并输出 EDA 报告。",
-          "statistical-analysis": "统计分析",
-          "statistical-analysisDesc": "引导式统计分析：检验选择、假设检查、效应量与 APA 格式报告。",
-          "statistical-power": "统计功效",
-          "statistical-powerDesc": "样本量与统计功效分析：所需样本数、最小可检测效应与功效曲线。",
-          "experimental-design": "实验设计",
-          "experimental-designDesc": "在采集数据前设计严谨研究：随机化、区组、对照与析因/DOE 布局。",
-          "hypothesis-generation": "假设生成",
-          "hypothesis-generationDesc": "将观察转化为可检验的假设，给出预测、机制并设计验证实验。",
-          "scientific-brainstorming": "科学头脑风暴",
-          "scientific-brainstormingDesc": "开放式科研构思：探索跨学科联系、挑战假设、发现研究空白。",
-          "tabs": {
-            "office": "日常办公",
-            "coding": "代码开发",
-            "research": "科学研究"
-          },
-          "coding": {
-            "brainstormingDesc": "动手前先梳理意图与需求",
-            "debuggingDesc": "先定位根因再提出修复",
-            "writingSkillsDesc": "创建、编辑并验证可复用技能"
+            "dashboard": "用 Excel 创建一个数据仪表盘，要求如下：\n\n[在此描述数据来源、KPI 和图表]"
           },
           "notEnabled": {
             "title": "「{skill}」技能尚未对 {agent} 启用",
             "description": "前往驾驭工程 › 技能包 启用后即可在此使用。",
             "action": "去启用",
-            "hint": "技能未启用",
             "showPlugin": "查看插件"
-          },
-          "scrollPrev": "显示上一组技能",
-          "scrollNext": "显示下一组技能"
+          }
         }
       },
       "agentSelector": {
@@ -3970,12 +3925,14 @@
         "changeScopeUser": "保存到用户设置",
         "changeScopeProject": "保存到项目设置",
         "changeScopeProjectLocal": "保存到本地项目设置",
-        "changeScopePersistent": "永久保存"
+        "changeScopePersistent": "永久保存",
+        "respondFailed": "没有响应成功，请重试。"
       },
       "questionDialog": {
         "title": "代理正在提问",
         "placeholder": "输入你的回答...",
-        "send": "发送"
+        "send": "发送",
+        "sendFailed": "回答没有发出去，已保留在这里，请重试。"
       },
       "messageBranch": {
         "previousBranchAria": "上一分支",
@@ -4597,6 +4554,10 @@
       "proposedPlan": {
         "title": "计划提案",
         "planning": "规划中…"
+      },
+      "blockingCard": {
+        "expand": "展开",
+        "collapse": "收起"
       }
     },
     "diffPreview": {
@@ -4638,9 +4599,7 @@
       "push": "推送",
       "merge": "合并",
       "toasts": {
-        "folderChanged": "已切换到 {name}",
         "openFolderFailed": "打开文件夹失败",
-        "switchedToChatMode": "已切换到聊天模式",
         "openStashFailed": "打开贮藏窗口失败",
         "openMergeFailed": "打开合并窗口失败"
       }
@@ -4766,6 +4725,7 @@
       "removeDevice": {
         "title": "移除「{name}」？",
         "description": "移除后它会立即断开，之后需要重新扫码配对才能再访问。",
+        "descriptionBoth": "它会立即断开直连和中继两种连接，需要重新添加才能再次访问。",
         "confirm": "移除"
       },
       "removeRelay": {
@@ -4860,7 +4820,9 @@
         "limits": "最多 {hosts} 台电脑，每台最多 {devices} 个设备",
         "account": "账号",
         "manageAccount": "在系统设置中管理",
-        "details": "SpaceRing 中继设置"
+        "details": "SpaceRing 中继设置",
+        "accountAutoApprove": "登录同一 SpaceRing 账号的设备无需确认",
+        "accountAutoApproveHint": "这些设备连接时不再在这里询问。一旦你的 SpaceRing 账号被他人盗用，对方即可完全控制这台电脑。"
       },
       "region": {
         "label": "地域",
@@ -5112,12 +5074,29 @@
         }
       },
       "addedTitle": "已添加 {device}",
-      "addedDescription": "以后在手机上直接打开即可（建议在手机浏览器里「添加到主屏幕」）。随时可以在「设置 → 远程访问 → 设备」里移除。",
+      "addedDescription": "以后在手机上直接打开即可：用 Codeg App，或在添加它的浏览器里打开（建议“添加到主屏幕”）。随时可以在“设置 → 远程访问 → 设备”中移除。",
       "addAnother": "再添加一台",
       "finish": "完成",
       "qrPairingLabel": "配对设备用的二维码",
       "qrAddressLabel": "直接访问地址的二维码",
-      "needsAccessToken": "需要输入访问令牌确认"
+      "needsAccessToken": "需要输入访问令牌确认",
+      "directScanSteps": {
+        "scan": {
+          "title": "用 Codeg App 扫码",
+          "detail": "在手机上的 App 里添加电脑，扫描这个二维码"
+        },
+        "allow": {
+          "title": "在这里允许",
+          "detail": "设备名称会显示在这里，点击「允许」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "以后它会自动连接，无需访问令牌"
+        }
+      },
+      "addManually": "手动添加",
+      "scanInstead": "用 App 扫码",
+      "qrDirectPairingLabel": "用 Codeg App 添加设备的二维码"
     },
     "approval": {
       "title": "要添加这台设备吗？",
@@ -5133,7 +5112,18 @@
       "via": "经 {relay}",
       "matchHint": "两边一致再点「允许」",
       "fullControl": "此设备将能完全控制这台电脑；之后移除它只能切断访问，撤不掉它已经做过的改动。",
-      "answerFailed": "未能提交你的选择，请重试。"
+      "answerFailed": "未能提交你的选择，请重试。",
+      "viaDirect": "直接访问",
+      "directAsk": "{device} 请求通过直接访问连接",
+      "directFrom": "来自 <code>{address}</code>",
+      "directHint": "仅当你刚在该设备上扫了码时才允许。",
+      "directDevicesFull": "直接访问设备已满。请在「设备」中移除不再使用的设备后重新扫码。",
+      "addsKnownDevice": "已是你的设备",
+      "addsLanAsk": "{device} 想要添加局域网访问",
+      "addsRelayAsk": "{device} 想要添加中继访问",
+      "addsHint": "它已经能通过一种方式访问这台电脑。允许后它也能用这种方式；以后移除该设备会同时移除两种方式。",
+      "accountAsk": "你的 SpaceRing 账号上的 {device} 请求连接这台电脑",
+      "accountHint": "仅当你刚在该设备上选择了这台电脑时才允许。"
     },
     "srnSignOut": {
       "title": "退出 SpaceRing 登录？",
@@ -5334,7 +5324,8 @@
       "fr": "法语",
       "pt": "葡萄牙语",
       "ar": "阿拉伯语"
-    }
+    },
+    "moreActions": "{name} 的更多操作"
   },
   "ModelProviderSettings": {
     "sectionTitle": "模型供应商",
@@ -5638,7 +5629,9 @@
       "save": "保存",
       "delete": "删除",
       "dragSort": "拖拽排序",
-      "dragSortMessage": "拖拽排序快捷消息：{name}"
+      "dragSortMessage": "拖拽排序快捷消息：{name}",
+      "editOrder": "编辑顺序",
+      "doneOrder": "完成"
     },
     "fields": {
       "title": "标题",
@@ -5661,7 +5654,8 @@
       "created": "已创建快捷消息",
       "saved": "已保存快捷消息",
       "deleted": "已删除快捷消息"
-    }
+    },
+    "noMatch": "没有匹配的快捷消息。"
   },
   "ConversationTags": {
     "tags": "标签",
@@ -6176,6 +6170,7 @@
     "disconnectedTitle": "连接已断开",
     "reconnectingDescription": "正在尝试重新连接服务器，通常会在几秒内自动恢复。",
     "reconnectNow": "立即重连",
+    "switchComputer": "切换电脑",
     "sessionExpiredTitle": "会话已过期",
     "sessionExpiredDescription": "登录状态已失效，请重新登录以继续。",
     "proxySignInTitle": "登录已过期",
@@ -6215,7 +6210,15 @@
     "expired": "订阅已失效，请重新开启",
     "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。",
     "homeScreenRequired": "在 iPhone 和 iPad 上，要先把这个页面添加到主屏幕才能收推送：点「分享」→「添加到主屏幕」，再从主屏幕打开 Codeg（需要 iOS 16.4 以上）。",
-    "unsupported": "这个浏览器收不到推送通知。"
+    "unsupported": "这个浏览器收不到推送通知。",
+    "nativeDescription": "即使 Codeg App 已关闭或在后台，也能在这部手机上收到通知。",
+    "nativeExpired": "这部手机的推送注册已过期。App 下次打开这台电脑时会自动续上。",
+    "nativePermissionDenied": "系统设置里已关闭 Codeg 的通知。在那里重新打开后，推送会自动恢复。",
+    "nativeUnsupported": "这部手机没有 Google 推送服务，Codeg 只能在 App 打开时提醒你。",
+    "nativeNoToken": "手机的推送服务还没有响应，请稍后再试。",
+    "nativeRateLimited": "Codeg 推送服务要求稍等，请一分钟后再试。",
+    "nativeGatewayFailed": "无法连接 Codeg 推送服务，请稍后再试。",
+    "nativeLimitations": "推送经 Codeg 推送服务和 Apple 或 Google 送达手机，内容全程加密，只有这部手机能解开。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",
@@ -6329,7 +6332,8 @@
     "eventsTitle": "事件",
     "eventsHint": "关掉不想被打断的事件。同一事件在数秒内重复触发时只通知一次。权限请求包含计划审批。",
     "eventBackgroundTask": "后台任务",
-    "eventWorkTask": "待办任务"
+    "eventWorkTask": "待办任务",
+    "nativeAppNote": "在 Codeg App 里，提醒以 App 推送通知的形式发到这部手机，这里不使用浏览器通知。"
   },
   "WindowAttentionSettings": {
     "title": "任务栏 / Dock 提醒",
@@ -7032,6 +7036,7 @@
     "requeueSessionLabel": "下次运行的会话",
     "requeueSessionContinue": "继续原会话",
     "requeueSessionFresh": "新会话从头开始",
+    "moreActions": "更多操作",
     "actionArchive": "归档",
     "actionUnarchive": "取消归档",
     "actionDefer": "以后处理",
@@ -12309,7 +12314,8 @@
         "hiddenMark": "已隐藏",
         "setUpPrimary": "初始化主助手",
         "filter": "筛选",
-        "showHidden": "显示已隐藏的助手（{count}）"
+        "showHidden": "显示已隐藏的助手（{count}）",
+        "primary": "主助手"
       },
       "choice": {
         "other": "其他",
@@ -14169,6 +14175,12 @@
     "manageOnComputer": {
       "title": "SpaceRing 账号请在电脑上管理",
       "text": "登录、退出 SpaceRing 只能在直接打开的 Codeg 里操作（在运行它的电脑上，或通过直接访问），经中继或远程窗口访问时不可用。"
+    },
+    "readOnly": {
+      "signedOut": "这台电脑未登录 SRN",
+      "pending": "电脑上正在登录",
+      "unreadable": "请在电脑上重新登录",
+      "manageOnComputer": "在电脑上登录或管理"
     }
   },
   "SrnCallback": {
@@ -15079,5 +15091,135 @@
         "nameTaken": "你有一项名为 codeg-extension-authoring 的技能挡着。在 技能 › Codeg 管理的 中把它改名后，才能使用内置的这一项。"
       }
     }
+  },
+  "NativeShell": {
+    "saveFailed": "无法保存文件：{message}"
+  },
+  "Mobile": {
+    "tabs": {
+      "conversations": "会话",
+      "assistant": "助手",
+      "tasks": "任务",
+      "settings": "设置"
+    },
+    "tabBar": "主导航",
+    "back": "返回",
+    "linkNotFound": "未找到链接指向的会话",
+    "offer": {
+      "text": "在触屏设备上？移动版界面更顺手。",
+      "switch": "切换",
+      "dismiss": "关闭"
+    },
+    "conversations": {
+      "groups": {
+        "needs_you": "需要你处理",
+        "running": "运行中",
+        "pinned": "置顶",
+        "unread": "有新结果",
+        "recent": "最近"
+      },
+      "empty": "这里还没有会话",
+      "loadFailed": "会话加载失败",
+      "retry": "重试",
+      "untitled": "未命名会话",
+      "unread": "未读",
+      "open": "打开",
+      "markRead": "标为已读",
+      "markReadFailed": "标为已读失败",
+      "delete": "删除",
+      "deleteTitle": "删除这个会话？",
+      "deleteText": "会话及其消息将被删除。",
+      "deleteFailed": "删除会话失败",
+      "cancel": "取消",
+      "emptyFiltered": "这个筛选下没有会话",
+      "markAllRead": "全部已读"
+    },
+    "conversation": {
+      "newTitle": "新会话",
+      "untitled": "未命名会话",
+      "chat": "对话",
+      "files": "文件与改动",
+      "more": "更多操作",
+      "newConversation": "新建会话",
+      "rename": "重命名",
+      "renameTitle": "重命名会话",
+      "renameFailed": "重命名会话失败",
+      "save": "保存",
+      "cancel": "取消",
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "delete": "删除",
+      "deleteTitle": "删除这个会话？",
+      "deleteText": "会话及其消息将被删除。",
+      "deleteFailed": "删除会话失败",
+      "notFound": "这个会话已经不存在了",
+      "folderNotFound": "工作区里没有这个文件夹",
+      "terminal": "终端"
+    },
+    "files": {
+      "title": "文件与改动",
+      "close": "关闭"
+    },
+    "me": {
+      "machine": "电脑",
+      "thisMachine": "这台机器",
+      "current": "当前",
+      "addMachine": "添加其它机器",
+      "addMachineHint": "在这里切换你的多台电脑",
+      "switchMachine": "切换电脑",
+      "switchMachineHint": "打开你的其它电脑，或添加一台",
+      "comingSoon": "即将推出",
+      "workbench": "工作台",
+      "extensions": "扩展",
+      "status": "服务状态",
+      "projects": "项目",
+      "system": "系统",
+      "agentsModels": "智能体与模型",
+      "preferences": "偏好"
+    },
+    "newConversation": "新会话",
+    "row": {
+      "needs": {
+        "permission": "待批准",
+        "question": "待回答",
+        "plan": "待确认计划",
+        "other": "待处理"
+      },
+      "cancelled": "已取消"
+    },
+    "filter": {
+      "title": "筛选",
+      "tags": "标签",
+      "scope": "范围",
+      "all": "全部会话",
+      "chatHint": "不绑定项目",
+      "count": "{count} 个",
+      "branchWithWorktrees": "{branch} +{count} 工作树",
+      "ungrouped": "未分组"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "待办",
+        "prs": "Pull Request",
+        "issues": "Issues"
+      },
+      "switchTo": "显示",
+      "closeMenu": "关闭菜单"
+    },
+    "split": {
+      "showList": "显示列表",
+      "hideList": "隐藏列表",
+      "emptyConversations": "选择一个会话",
+      "emptyConversationsHint": "从列表中选一个，或者新建会话。",
+      "emptyAssistant": "选择一个助手",
+      "emptyAssistantHint": "从列表中选一个助手开始对话。",
+      "emptySettings": "选择一个页面",
+      "emptySettingsHint": "从列表中选一个页面，在这里打开。"
+    }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "编辑顺序",
+    "done": "完成",
+    "chooseAgent": "选择一个智能体查看详情。"
   }
 }

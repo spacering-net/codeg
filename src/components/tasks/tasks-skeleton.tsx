@@ -43,13 +43,11 @@ export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
           and the settings entry live in the window's chrome cluster). The
           status select is list-only, exactly as in the live toolbar. */}
       <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-4">
-        <Skeleton className="h-8 w-36 rounded-full" />
-        <Skeleton className="h-8 w-20 rounded-full" />
-        {mode === "list" ? (
-          <Skeleton className="h-8 w-28 rounded-full" />
-        ) : null}
+        <Skeleton className="h-8 w-36 rounded-4xl" />
+        <Skeleton className="h-8 w-20 rounded-4xl" />
+        {mode === "list" ? <Skeleton className="h-8 w-28 rounded-4xl" /> : null}
         <div className="flex-1" />
-        <Skeleton className="h-8 w-24 rounded-full" />
+        <Skeleton className="h-8 w-24 rounded-4xl" />
       </div>
 
       {mode === "list" ? (
@@ -87,7 +85,7 @@ export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
                   className={cn(TASK_LIST_LINE, "min-h-[2.875rem] py-2")}
                 >
                   <div className={TASK_LIST_CELLS.status}>
-                    <Skeleton className="h-5 w-16 rounded-full" />
+                    <Skeleton className="h-5 w-16 rounded-4xl" />
                   </div>
                   <div className={TASK_LIST_CELLS.title}>
                     <Skeleton className={cn("h-3.5 rounded", width)} />
@@ -102,9 +100,9 @@ export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
                     <Skeleton className="h-3 w-6 rounded" />
                   </div>
                   <div className={cn(TASK_LIST_CELLS.actions, "flex gap-1")}>
-                    <Skeleton className="size-6 rounded-full" />
-                    <Skeleton className="size-6 rounded-full" />
-                    <Skeleton className="size-6 rounded-full" />
+                    <Skeleton className="size-6 rounded-4xl" />
+                    <Skeleton className="size-6 rounded-4xl" />
+                    <Skeleton className="size-6 rounded-4xl" />
                   </div>
                 </div>
               ))}
@@ -120,12 +118,12 @@ export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
               <div className="flex h-6 shrink-0 items-center gap-2 px-0.5">
                 <span
                   className={cn(
-                    "h-3.5 w-[3px] shrink-0 rounded-full",
+                    "h-3.5 w-[3px] shrink-0 rounded-4xl",
                     COLUMN_TONE[col]
                   )}
                 />
                 <Skeleton className="h-3 w-12 rounded" />
-                <Skeleton className="h-4 w-6 rounded-full" />
+                <Skeleton className="h-4 w-6 rounded-4xl" />
               </div>
               <div className="flex flex-col gap-4">
                 {GHOST_CARDS[col].map((width, i) => (
@@ -135,7 +133,7 @@ export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <Skeleton className={cn("h-3.5 rounded", width)} />
-                      <Skeleton className="h-4 w-10 shrink-0 rounded-full" />
+                      <Skeleton className="h-4 w-10 shrink-0 rounded-4xl" />
                     </div>
                     <Skeleton className="h-2.5 w-2/5 rounded" />
                     <div className="mt-1 border-t border-border/60 pt-3">

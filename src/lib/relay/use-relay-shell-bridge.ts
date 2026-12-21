@@ -19,7 +19,10 @@ import {
   isRelayEmbedded,
   SHELL_FEATURE_LOCALE,
 } from "./embedded"
-import { openConversationFromShell } from "./open-conversation"
+import {
+  openConversationFromShell,
+  resumeCarriedConversation,
+} from "./open-conversation"
 import { refreshRelayPushStatus } from "./push-api"
 
 export function useRelayShellBridge(): void {
@@ -28,6 +31,8 @@ export function useRelayShellBridge(): void {
     let cancelled = false
     let stop: (() => void) | undefined
 
+    // A tap the phone's home page took just before loading the phone UI.
+    resumeCarriedConversation()
     void refreshRelayPushStatus()
     // Read again whenever the link to the Host is back: a start-up read that
     // failed leaves the status unknown, and it may have changed meanwhile.

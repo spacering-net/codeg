@@ -10,7 +10,7 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
-import { handleMiddleClickClose } from "@/lib/utils"
+import { cn, handleMiddleClickClose } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
   ContextMenu,
@@ -33,12 +33,16 @@ interface TerminalTabBarProps {
   keybarCollapsed?: boolean
   /** 点击键盘按钮的回调。 */
   onToggleKeybar?: () => void
+  /** 桌面工作区的终端岛：顶栏是岛标题行（无底色、留出圆角的内边距、分割线），选中的
+   *  标签在岛的底色上换成 muted 底才看得出来。 */
+  island?: boolean
 }
 
 export function TerminalTabBar({
   showKeybarToggle = false,
   keybarCollapsed = false,
   onToggleKeybar,
+  island = false,
 }: TerminalTabBarProps) {
   const t = useTranslations("Folder.terminal")
   const ime = useImeGuard()
@@ -84,16 +88,30 @@ export function TerminalTabBar({
   }
 
   return (
-    <div className="flex items-center h-8 bg-muted/50 border-b gap-0.5 px-1 shrink-0">
+    <div
+      className={cn(
+        "flex items-center gap-0.5 shrink-0",
+        island
+          ? "h-9 island-px border-b border-border/50"
+          : "h-8 bg-muted/50 border-b px-1"
+      )}
+    >
       {tabs.map((tab) => (
         <ContextMenu key={tab.id}>
           <ContextMenuTrigger asChild>
             <div
-              className={`flex items-center gap-1 h-6 px-2 rounded-sm text-xs cursor-pointer select-none ${
+              className={cn(
+                "flex items-center gap-1 h-6 px-2 rounded-sm text-xs cursor-pointer select-none",
                 tab.id === activeTabId
-                  ? "bg-background text-foreground"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted"
-              }`}
+                  ? island
+                    ? // A tint, not an opaque `bg-muted`: in the island it has
+                      // to stay see-through with a workspace background image.
+                      "bg-foreground/[0.07] text-foreground"
+                    : "bg-background text-foreground"
+                  : island
+                    ? "text-muted-foreground hover:text-foreground hover:bg-foreground/[0.04]"
+                    : "text-muted-foreground hover:text-foreground hover:bg-muted"
+              )}
               onClick={() => switchTerminal(tab.id)}
               onMouseDown={(event) => {
                 if (editingId === tab.id) return

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type {
+  DirectDevice,
   RelayDevice,
   RelayLinkStatus,
   RelayStatus,
@@ -11,6 +12,7 @@ import enMessages from "@/i18n/messages/en.json"
 import {
   deviceKind,
   deviceQuotaNote,
+  pairDeviceGroups,
   linkStateText,
   linkTone,
   onlineRelayLinks,
@@ -204,6 +206,49 @@ describe("relay-text", () => {
     expect(deviceQuotaNote(unlimited, status([]), t)).toBe(null)
     expect(deviceKind(device.userAgent)).toBe("phone")
     expect(deviceKind("Mozilla/5.0 (Windows NT 10.0)")).toBe("computer")
+    expect(deviceKind("CodegMobile/0.1.0 (iOS 18.2; iPhone17,3)")).toBe("ios")
+    expect(deviceKind("CodegMobile/0.1.0 (iPadOS 18.2; iPad16,3)")).toBe("ios")
+    expect(deviceKind("CodegMobile/0.1.0 (Android 16; Pixel 10)")).toBe(
+      "android"
+    )
+    // Only the app's own UA names the platform; a browser stays a phone.
+    expect(deviceKind("Mozilla/5.0 (Linux; Android 16)")).toBe("phone")
+  })
+
+  it("shows a phone with both routes as one row", () => {
+    const relay = (id: number, group?: string): RelayDevice => ({
+      id,
+      name: `relay ${id}`,
+      userAgent: "CodegMobile/0.1.0 (iOS 18.2; iPhone17,3)",
+      pairedAt: 0,
+      lastSeenAt: 0,
+      online: false,
+      viaRelayId: null,
+      lastRelayId: null,
+      excludedFrom: [],
+      push: false,
+      group,
+    })
+    const direct = (id: number, group?: string): DirectDevice => ({
+      id,
+      name: `direct ${id}`,
+      userAgent: "CodegMobile/0.1.0 (iOS 18.2; iPhone17,3)",
+      createdAt: 0,
+      lastSeenAt: 0,
+      online: false,
+      current: false,
+      group,
+    })
+    const rows = pairDeviceGroups(
+      [relay(1, "g1"), relay(2), relay(3, "g3")],
+      [direct(10, "g1"), direct(11), direct(12, "other")]
+    )
+    expect(rows.relay.map((row) => [row.relay.id, row.direct?.id])).toEqual([
+      [1, 10],
+      [2, undefined],
+      [3, undefined],
+    ])
+    expect(rows.direct.map((device) => device.id)).toEqual([11, 12])
   })
 
   it("words the account with the parts it has", () => {

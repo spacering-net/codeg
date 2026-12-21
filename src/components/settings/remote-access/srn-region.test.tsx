@@ -22,6 +22,8 @@ const relayApi = vi.hoisted(() => ({
   setSrnRegion: vi.fn<(regionId: string) => Promise<unknown>>(),
   refreshSrnRegions: vi.fn<() => Promise<unknown>>(),
   measureSrnRegions: vi.fn<() => Promise<unknown>>(),
+  getSrnAccountAutoApprove: vi.fn<() => Promise<boolean>>(),
+  setSrnAccountAutoApprove: vi.fn<(enabled: boolean) => Promise<boolean>>(),
   addOwnRelay: vi.fn<(p: unknown) => Promise<unknown>>(),
   updateOwnRelay: vi.fn<(p: unknown) => Promise<unknown>>(),
   removeOwnRelay: vi.fn<(id: string) => Promise<void>>(),
@@ -161,6 +163,7 @@ beforeEach(() => {
   relayApi.setRelaySrnEnabled.mockResolvedValue(undefined)
   relayApi.refreshSrnRegions.mockResolvedValue(relay())
   relayApi.measureSrnRegions.mockResolvedValue(relay())
+  relayApi.getSrnAccountAutoApprove.mockResolvedValue(false)
 })
 
 afterEach(() => {

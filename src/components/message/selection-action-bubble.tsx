@@ -640,7 +640,7 @@ export function SelectionActionBubble({
             // panel's overflow-hidden shearing it off; the button row is left
             // to size itself, where a cap would squeeze labels.
             "max-w-[calc(100%-1rem)] rounded-2xl p-1.5"
-          : "flex items-center gap-0.5 rounded-full p-0.5 select-none"
+          : "flex items-center gap-0.5 rounded-4xl p-0.5 select-none"
       )}
       style={{
         left: state.x,

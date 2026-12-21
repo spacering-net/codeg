@@ -2,7 +2,9 @@ pub mod auth;
 pub mod browser_bridge;
 pub mod browser_tunnel;
 pub mod compression;
+pub mod device_groups;
 pub mod direct_devices;
+pub mod direct_pairing;
 pub use codeg_core::web::event_bridge;
 pub mod handlers;
 pub mod port_probe;
@@ -697,7 +699,13 @@ pub(crate) async fn do_start_web_server_with_state(
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
-        let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
+        // The peer address reaches the handlers (`ConnectInfo`): direct
+        // pairing shows it and limits failed attempts by it.
+        let serve = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
         });
         if let Err(e) = serve.await {
@@ -826,6 +834,21 @@ pub(crate) fn do_get_web_server_status(state: &WebServerState) -> Option<WebServ
     })
 }
 
+/// The direct-access listener as it is now, `None` while it is off. The
+/// desktop's real [`WebServerState`] is the one Tauri manages (the one in
+/// [`AppState`] only stands in for it there); codeg-server's is in
+/// [`AppState`].
+pub(crate) fn direct_access_info(state: &AppState) -> Option<WebServerInfo> {
+    #[cfg(feature = "tauri-runtime")]
+    if let event_bridge::EventEmitter::Tauri(app) = &state.emitter {
+        use tauri::Manager;
+        if let Some(server) = app.try_state::<WebServerState>() {
+            return do_get_web_server_status(&server);
+        }
+    }
+    do_get_web_server_status(&state.web_server_state)
+}
+
 /// Probe whether the configured port (or `override_port`) is currently
 /// being LISTENed on by some process. Used by the settings page to
 /// surface "stopped here, but the port is held by an orphan / another
@@ -924,7 +947,13 @@ pub(crate) async fn do_start_web_server_tauri(
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let handle = tokio::spawn(async move {
-        let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
+        // The peer address reaches the handlers (`ConnectInfo`): direct
+        // pairing shows it and limits failed attempts by it.
+        let serve = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
             let _ = shutdown_rx.await;
         });
         if let Err(e) = serve.await {

@@ -801,7 +801,7 @@ function DiagramCard({
   if (!svg) {
     return (
       <div
-        className="my-4 flex min-h-28 items-center justify-center rounded-xl border border-border bg-card"
+        className="my-4 flex min-h-28 items-center justify-center rounded-xl border border-border bg-card ws-msg-card"
         ref={setRoot}
       >
         <span className="text-muted-foreground text-sm">
@@ -813,7 +813,7 @@ function DiagramCard({
 
   return (
     <div
-      className="relative my-4 overflow-hidden rounded-xl border border-border bg-card"
+      className="relative my-4 overflow-hidden rounded-xl border border-border bg-card ws-msg-card"
       data-codeg={`${kind}-block`}
       ref={setRoot}
     >
@@ -838,7 +838,7 @@ function DiagramCard({
       {controller.hasContentBelow && (
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-card to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-card to-transparent ws-no-fade"
         />
       )}
       <ControlChip className="top-2 right-2">

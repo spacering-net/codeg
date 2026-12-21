@@ -3,16 +3,35 @@
 /**
  * The pairing approvals this window puts in front of the person, shared by
  * the two places that can show them: the global approval dialog
- * (`approval-host.tsx`) and the "Add device" dialog, which answers a request
- * inline while it is open on the relay tab. Only one of them shows a request
- * at a time: while an inline surface is registered, the global dialog stays
- * away (other windows keep theirs; an answer resolves the request there too).
+ * (`approval-host.tsx`) and the "Add device" dialog, which answers requests
+ * inline while it is open: a relay device's while it shows the relay tab, a
+ * device that scanned the direct-access code always. Only one of them shows
+ * a request at a time: while an inline surface for its kind is registered,
+ * the global dialog leaves it be (other windows keep theirs; an answer
+ * resolves the request there too).
+ *
+ * Two kinds of request: a device pairing through a relay (with a code to
+ * compare) and one that scanned the direct-access code (no code: it is on
+ * the same network and presented the one-time code from the QR).
  */
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react"
 
-import type { RelayApprovalRequest } from "@/lib/remote-access/types"
-import { useRelayApprovals } from "@/lib/remote-access/use-remote-access"
+import type {
+  DirectApprovalRequest,
+  RelayApprovalRequest,
+} from "@/lib/remote-access/types"
+import {
+  useDirectApprovals,
+  useRelayApprovals,
+} from "@/lib/remote-access/use-remote-access"
+
+export type ApprovalKind = "relay" | "direct"
+
+/** A request either way in, told apart by `kind`. */
+export type PendingApproval =
+  | (RelayApprovalRequest & { kind: "relay" })
+  | (DirectApprovalRequest & { kind: "direct" })
 
 function createSignal() {
   const listeners = new Set<() => void>()
@@ -31,28 +50,31 @@ function createSignal() {
 
 // ── Inline surfaces ─────────────────────────────────────────────────────
 
-let inlineSurfaces = 0
+const inlineSurfaces: Record<ApprovalKind, number> = { relay: 0, direct: 0 }
 const inlineSignal = createSignal()
 
-/** Registers an inline approval surface while `active`: the global dialog in
- *  this window stands back meanwhile. */
-export function useInlineApprovalSurface(active: boolean): void {
+/** Registers an inline surface for `kind`'s requests while `active`: the
+ *  global dialog in this window leaves them be meanwhile. */
+export function useInlineApprovalSurface(
+  kind: ApprovalKind,
+  active: boolean
+): void {
   useEffect(() => {
     if (!active) return
-    inlineSurfaces += 1
+    inlineSurfaces[kind] += 1
     inlineSignal.notify()
     return () => {
-      inlineSurfaces -= 1
+      inlineSurfaces[kind] -= 1
       inlineSignal.notify()
     }
-  }, [active])
+  }, [kind, active])
 }
 
-/** Whether some inline surface in this window shows approvals now. */
-export function useInlineApprovalSurfaceOpen(): boolean {
+/** Whether some inline surface in this window shows `kind`'s requests now. */
+export function useInlineApprovalSurfaceOpen(kind: ApprovalKind): boolean {
   return useSyncExternalStore(
     inlineSignal.subscribe,
-    () => inlineSurfaces > 0,
+    () => inlineSurfaces[kind] > 0,
     () => false
   )
 }
@@ -150,8 +172,8 @@ function subscribeSetAside(onChange: () => void): () => void {
 // ── The queue ───────────────────────────────────────────────────────────
 
 export interface ApprovalQueue {
-  /** Requests to show, oldest first. */
-  queue: RelayApprovalRequest[]
+  /** Requests to show, both kinds, the first to expire first. */
+  queue: PendingApproval[]
   /** The answer went through: hide it everywhere in this window. */
   markAnswered: (id: string) => void
   /** The person went to the device list to make room: set the request aside
@@ -161,6 +183,7 @@ export interface ApprovalQueue {
 
 export function useApprovalQueue(): ApprovalQueue {
   const requests = useRelayApprovals()
+  const direct = useDirectApprovals()
   // Re-renders when a request is answered here (read below, from the set).
   useSyncExternalStore(
     answeredSignal.subscribe,
@@ -191,8 +214,13 @@ export function useApprovalQueue(): ApprovalQueue {
     if (kept.length !== stored.length) writeSetAside(kept)
   }, [requests])
 
-  const queue = requests.filter(
-    (r) => !answered.has(r.id) && !(r.noCapacity && setAside.has(r.id))
-  )
+  const queue: PendingApproval[] = [
+    ...requests
+      .filter((r) => !(r.noCapacity && setAside.has(r.id)))
+      .map((r) => ({ ...r, kind: "relay" as const })),
+    ...direct.map((r) => ({ ...r, kind: "direct" as const })),
+  ]
+    .filter((r) => !answered.has(r.id))
+    .sort((a, b) => a.expiresAt - b.expiresAt)
   return { queue, markAnswered, setAside: setRequestAside }
 }

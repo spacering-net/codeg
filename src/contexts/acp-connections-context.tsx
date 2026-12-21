@@ -9292,11 +9292,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     async (contextKey: string, requestId: string, optionId: string) => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) {
-        console.error(
-          "[AcpConnections] respondPermission: no connection for",
-          contextKey
+        // Throw, don't silently return (as `answerQuestion` below): the
+        // permission card awaits this and holds its options disabled and its
+        // collapse locked until it settles. A quiet resolve clears nothing, so
+        // the card would sit "sending" for good; the throw routes to its
+        // retryable inline error instead.
+        throw new Error(
+          `[AcpConnections] respondPermission: no connection for ${contextKey}`
         )
-        return
       }
       try {
         lastActivityRef.current.set(contextKey, Date.now())

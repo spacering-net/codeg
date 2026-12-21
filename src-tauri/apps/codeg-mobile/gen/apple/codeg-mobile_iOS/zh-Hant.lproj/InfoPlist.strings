@@ -1,0 +1,4 @@
+/* Permission prompts; the English text is also in Info.ios.plist. */
+"NSCameraUsageDescription" = "Codeg 需要掃描電腦上顯示的配對 QR 碼來新增這台電腦。";
+"NSLocalNetworkUsageDescription" = "Codeg 透過區域網路連線到你電腦上的 Codeg。";
+"NSPhotoLibraryAddUsageDescription" = "Codeg 會把你選擇儲存的圖片存入照片圖庫。";

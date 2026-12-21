@@ -1,6 +1,7 @@
-//! Posting a push message to a subscription's push service, retrying what
-//! the service says is temporary, and recording how it went. Nothing is
-//! queued: a message that cannot be delivered now is dropped.
+//! Posting a push message to a subscription's push service (Web Push) or to
+//! Codeg's push gateway (native), retrying what the service says is
+//! temporary, and recording how it went. Nothing is queued: a message that
+//! cannot be delivered now is dropped.
 
 use std::time::Duration;
 
@@ -9,9 +10,10 @@ use codeg_relay_proto::{b64u_decode_array, b64u_encode};
 use sea_orm::DatabaseConnection;
 
 use super::vapid::VAPID_TOKEN_SECS;
+use super::ways::{way_in_open, OpenWays, PushEnv, Subscription};
 use super::{ece, PushKind};
-use crate::db::entities::relay_push_subscription;
-use crate::db::service::relay_service;
+use crate::db::entities::{native_push_subscription, relay_push_subscription};
+use crate::db::service::{push_service, relay_service};
 
 /// How long a push service keeps a turn's end or error for an offline
 /// browser: within a working session the news still helps; a day later the
@@ -32,7 +34,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// The headers that tell the push service how to treat a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushOptions {
-    /// `Urgency: high` (a person is being waited on).
+    /// `Urgency: high`: delivered at once (`PushKind::immediate`).
     pub urgent: bool,
     /// `TTL`, in seconds.
     pub ttl: u32,
@@ -51,12 +53,21 @@ impl PushOptions {
         }
     }
 
+    /// A push of `kind`, no topic: delivered at once if it is
+    /// `immediate`, kept an hour only if it is `urgent`.
+    pub fn of(kind: PushKind) -> Self {
+        Self {
+            urgent: kind.immediate(),
+            ..Self::plain(kind.urgent())
+        }
+    }
+
     /// An event's push: a phone that was offline gets one per kind and
     /// conversation, the latest.
     pub fn event(host_id: &str, kind: PushKind, conversation_id: i32) -> Self {
         Self {
             topic: Some(topic(host_id, kind, conversation_id)),
-            ..Self::plain(kind.urgent())
+            ..Self::of(kind)
         }
     }
 }
@@ -64,7 +75,10 @@ impl PushOptions {
 /// The `Topic` of a push about `kind` in `conversation_id` of `host_id`: a
 /// digest, so the push service learns which pushes belong together but not
 /// the conversation. The host is in it because a self-hosted relay may serve
-/// several Hosts' pages from one origin, and so one subscription.
+/// several Hosts' pages from one origin, and so one subscription. A native
+/// push puts its subscription's `auth` where the host goes: a Host reached
+/// only directly may have no relay identity, and the secret is this Host's
+/// alone among the app's subscriptions.
 pub fn topic(host_id: &str, kind: PushKind, conversation_id: i32) -> String {
     let input = format!("{host_id}\n{}\n{conversation_id}", kind.as_str());
     let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
@@ -72,14 +86,25 @@ pub fn topic(host_id: &str, kind: PushKind, conversation_id: i32) -> String {
     b64u_encode(&digest.as_ref()[..TOPIC_MAX_CHARS / 4 * 3])
 }
 
+/// Where a push request goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushTarget {
+    /// A browser's push service.
+    WebPush {
+        endpoint: String,
+        /// `vapid t=…, k=…`.
+        authorization: String,
+    },
+    /// Codeg's push gateway, for the phone `handle` names.
+    Gateway { handle: String },
+}
+
 /// One push request, ready to post.
 #[derive(Debug, Clone)]
 pub struct PushRequest {
-    pub endpoint: String,
-    /// `vapid t=…, k=…`.
-    pub authorization: String,
+    pub target: PushTarget,
     pub options: PushOptions,
-    /// The `aes128gcm` body.
+    /// The `aes128gcm` message.
     pub body: Vec<u8>,
 }
 
@@ -116,19 +141,23 @@ pub struct HttpTransport;
 #[async_trait]
 impl PushTransport for HttpTransport {
     async fn post(&self, request: &PushRequest) -> Result<PushResponse, String> {
+        let PushTarget::WebPush {
+            endpoint,
+            authorization,
+        } = &request.target
+        else {
+            return Err("not a Web Push request".to_string());
+        };
         let client =
             crate::harness::client::account_api_client(true).map_err(|error| error.to_string())?;
         let options = &request.options;
         let mut builder = client
-            .post(request.endpoint.as_str())
+            .post(endpoint.as_str())
             .timeout(SEND_TIMEOUT)
             .header("TTL", options.ttl.to_string())
             .header(reqwest::header::CONTENT_ENCODING, "aes128gcm")
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .header(
-                reqwest::header::AUTHORIZATION,
-                request.authorization.as_str(),
-            )
+            .header(reqwest::header::AUTHORIZATION, authorization.as_str())
             .body(request.body.clone());
         if options.urgent {
             builder = builder.header("Urgency", "high");
@@ -137,15 +166,21 @@ impl PushTransport for HttpTransport {
             builder = builder.header("Topic", topic.as_str());
         }
         let response = builder.send().await.map_err(network_summary)?;
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| retry_after(value, chrono::Utc::now()));
-        Ok(PushResponse {
-            status: response.status().as_u16(),
-            retry_after,
-        })
+        Ok(answer(&response))
+    }
+}
+
+/// The status and `Retry-After` of a push service's (or the gateway's)
+/// answer.
+pub(super) fn answer(response: &reqwest::Response) -> PushResponse {
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| retry_after(value, chrono::Utc::now()));
+    PushResponse {
+        status: response.status().as_u16(),
+        retry_after,
     }
 }
 
@@ -166,7 +201,7 @@ pub fn retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Du
 
 /// A network error without the endpoint (its path is the subscription's
 /// secret-ish id).
-fn network_summary(error: reqwest::Error) -> String {
+pub(super) fn network_summary(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "the push service did not answer in time".to_string()
     } else if error.is_connect() {
@@ -187,8 +222,9 @@ pub enum Delivery {
     Expired { status: u16 },
     /// Anything else; `status` is `None` for a network or local error.
     Failed { status: Option<u16>, error: String },
-    /// Never posted: relay access was switched off, or the subscription was
-    /// replaced or removed, before the first try. Nothing to record.
+    /// Never posted: the way to the device closed (relay access switched
+    /// off, say), or the subscription was replaced or removed, before the
+    /// first try. Nothing to record.
     Withdrawn,
 }
 
@@ -207,9 +243,10 @@ impl Delivery {
             Self::Delivered { .. } => None,
             Self::Expired { status } => Some(status_summary(*status)),
             Self::Failed { error, .. } => Some(error.clone()),
-            Self::Withdrawn => {
-                Some("not sent: relay access is off or the subscription changed".to_string())
-            }
+            Self::Withdrawn => Some(
+                "not sent: the way to the device is closed or the subscription changed"
+                    .to_string(),
+            ),
         }
     }
 }
@@ -293,8 +330,8 @@ pub fn status_summary(status: u16) -> String {
 }
 
 /// Posts `request`, retrying per `policy`. `may_post` is asked before every
-/// try, the first included: relay access still on and the subscription still
-/// the one to push to. Refused before the first try it is
+/// try, the first included: the way to the device still open and the
+/// subscription still the one to push to. Refused before the first try it is
 /// [`Delivery::Withdrawn`]; before a retry, the last answer stands.
 pub async fn deliver<F, Fut>(
     transport: &dyn PushTransport,
@@ -337,27 +374,64 @@ where
     }
 }
 
-/// The request for `payload` to `subscription`: encrypted for it, signed
-/// with this Host's VAPID key for the endpoint's origin, `subject` the
-/// contact the push service sees.
+/// The request for `payload` to `subscription`: encrypted for it; for Web
+/// Push signed with this Host's VAPID key for the endpoint's origin,
+/// `subject` the contact the push service sees.
 pub async fn build_request(
+    subscription: &Subscription,
+    payload: &[u8],
+    options: &PushOptions,
+    subject: &str,
+    now_secs: i64,
+) -> Result<PushRequest, String> {
+    match subscription {
+        Subscription::Web(row) => build_web_request(row, payload, options, subject, now_secs).await,
+        Subscription::Native(row) => build_native_request(row, payload, options),
+    }
+}
+
+/// The message for `payload`, encrypted for the subscriber's keys.
+fn encrypt_for(p256dh: &str, auth: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let ua_public: [u8; ece::P256_POINT_LEN] = b64u_decode_array(p256dh)
+        .map_err(|_| "the stored subscription key is unusable".to_string())?;
+    let auth: [u8; ece::AUTH_SECRET_LEN] = b64u_decode_array(auth)
+        .map_err(|_| "the stored subscription secret is unusable".to_string())?;
+    ece::encrypt(&ua_public, &auth, payload).map_err(|error| error.to_string())
+}
+
+async fn build_web_request(
     subscription: &relay_push_subscription::Model,
     payload: &[u8],
     options: &PushOptions,
     subject: &str,
     now_secs: i64,
 ) -> Result<PushRequest, String> {
-    let ua_public: [u8; ece::P256_POINT_LEN] = b64u_decode_array(&subscription.p256dh)
-        .map_err(|_| "the stored subscription key is unusable".to_string())?;
-    let auth: [u8; ece::AUTH_SECRET_LEN] = b64u_decode_array(&subscription.auth)
-        .map_err(|_| "the stored subscription secret is unusable".to_string())?;
-    let body = ece::encrypt(&ua_public, &auth, payload).map_err(|error| error.to_string())?;
+    let body = encrypt_for(&subscription.p256dh, &subscription.auth, payload)?;
     let audience = endpoint_origin(&subscription.endpoint)?;
     let key = crate::relay::identity::vapid_key().await?;
     let authorization = key.authorization(&audience, now_secs + VAPID_TOKEN_SECS, subject)?;
     Ok(PushRequest {
-        endpoint: subscription.endpoint.clone(),
-        authorization,
+        target: PushTarget::WebPush {
+            endpoint: subscription.endpoint.clone(),
+            authorization,
+        },
+        options: options.clone(),
+        body,
+    })
+}
+
+/// The gateway request for a native subscription: the same encryption, no
+/// VAPID (the gateway is no Web Push service and the handle is the address).
+pub fn build_native_request(
+    subscription: &native_push_subscription::Model,
+    payload: &[u8],
+    options: &PushOptions,
+) -> Result<PushRequest, String> {
+    let body = encrypt_for(&subscription.p256dh, &subscription.auth, payload)?;
+    Ok(PushRequest {
+        target: PushTarget::Gateway {
+            handle: subscription.handle.clone(),
+        },
         options: options.clone(),
         body,
     })
@@ -369,44 +443,22 @@ pub fn endpoint_origin(endpoint: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
-/// [`send_with`] by urgency alone, no topic (the test push).
-pub async fn send(
-    transport: &dyn PushTransport,
-    db: &DatabaseConnection,
-    subscription: &relay_push_subscription::Model,
-    payload: &[u8],
-    urgent: bool,
-    subject: &str,
-    policy: RetryPolicy,
-) -> Delivery {
-    let options = PushOptions::plain(urgent);
-    send_with(
-        transport,
-        db,
-        subscription,
-        payload,
-        &options,
-        subject,
-        policy,
-    )
-    .await
-}
-
-/// Builds, posts and records one push. The outcome is written only to this
-/// very subscription: a replacement made meanwhile is left alone.
+/// Builds, posts and records one push, through `env`'s transport for the
+/// subscription's kind. The outcome is written only to this very
+/// subscription: a replacement made meanwhile is left alone.
 pub async fn send_with(
-    transport: &dyn PushTransport,
+    env: &PushEnv,
     db: &DatabaseConnection,
-    subscription: &relay_push_subscription::Model,
+    subscription: &Subscription,
     payload: &[u8],
     options: &PushOptions,
     subject: &str,
     policy: RetryPolicy,
 ) -> Delivery {
     let now = chrono::Utc::now().timestamp();
-    let may_post = move || may_post_to(db, subscription);
+    let may_post = move || may_post_to(env, db, subscription);
     let delivery = match build_request(subscription, payload, options, subject, now).await {
-        Ok(request) => deliver(transport, &request, policy, may_post).await,
+        Ok(request) => deliver(env.transport(subscription), &request, policy, may_post).await,
         Err(error) => Delivery::Failed {
             status: None,
             error,
@@ -416,62 +468,104 @@ pub async fn send_with(
     delivery
 }
 
-/// Whether a push may (still) be posted to `subscription`: relay access is
-/// on, and the device's subscription is still this one (same `created_at`
-/// and endpoint, not expired). A check that fails says no.
-async fn may_post_to(
+/// Whether a push may (still) be posted to `subscription`: the way to its
+/// device is open (`ways::way_in_open`), and the subscription is still this
+/// one (same `created_at`, same endpoint or handle, not expired). A check
+/// that fails says no.
+pub(super) async fn may_post_to(
+    env: &PushEnv,
     db: &DatabaseConnection,
-    subscription: &relay_push_subscription::Model,
+    subscription: &Subscription,
 ) -> bool {
-    if !crate::relay::runtime().is_some_and(|runtime| runtime.relay_enabled()) {
-        return false;
-    }
-    let device_id = subscription.device_id;
-    match relay_service::get_push_subscription(db, device_id).await {
-        Ok(Some(current)) => {
-            current.created_at == subscription.created_at
-                && current.endpoint == subscription.endpoint
-                && current.expired_at.is_none()
+    let open = OpenWays::of(env.ways.as_ref());
+    match subscription {
+        Subscription::Web(row) => {
+            if !way_in_open(subscription, None, open) {
+                return false;
+            }
+            let device_id = row.device_id;
+            match relay_service::get_push_subscription(db, device_id).await {
+                Ok(Some(current)) => {
+                    current.created_at == row.created_at
+                        && current.endpoint == row.endpoint
+                        && current.expired_at.is_none()
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    tracing::warn!(device_id, "[relay] push subscription not checked: {error}");
+                    false
+                }
+            }
         }
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(device_id, "[relay] push subscription not checked: {error}");
-            false
+        Subscription::Native(row) => {
+            if !open.any() {
+                return false;
+            }
+            match native_is_current(db, row).await {
+                Ok(Some(phone)) => way_in_open(subscription, Some(&phone), open),
+                Ok(None) => false,
+                Err(error) => {
+                    tracing::warn!(id = row.id, "[relay] native push subscription not checked: {error}");
+                    false
+                }
+            }
         }
     }
 }
 
+/// The phone of a native subscription that is still `row` (not replaced,
+/// removed or expired); `None` otherwise.
+async fn native_is_current(
+    db: &DatabaseConnection,
+    row: &native_push_subscription::Model,
+) -> Result<Option<push_service::Phone>, crate::db::error::DbError> {
+    let Some(current) = push_service::get_subscription(db, row.id).await? else {
+        return Ok(None);
+    };
+    if current.created_at != row.created_at
+        || current.handle != row.handle
+        || current.expired_at.is_some()
+    {
+        return Ok(None);
+    }
+    let Some(device) = push_service::device_of(&current) else {
+        return Ok(None);
+    };
+    push_service::phone_of(db, device).await
+}
+
 /// Writes the outcome to the subscription it was sent to: `last_ok_at`, or
 /// `last_error` (and `expired_at` for a subscription that is gone or refuses
-/// this Host's pushes). Nothing when the
-/// device has since subscribed again or unsubscribed.
-pub async fn record(
-    db: &DatabaseConnection,
-    subscription: &relay_push_subscription::Model,
-    delivery: &Delivery,
-) {
-    let (device_id, created_at) = (subscription.device_id, subscription.created_at);
-    let result = match delivery {
-        Delivery::Delivered { .. } => {
-            relay_service::record_push_ok(db, device_id, created_at).await
-        }
-        Delivery::Expired { status } => {
-            relay_service::record_push_error(
-                db,
-                device_id,
-                created_at,
-                &status_summary(*status),
-                true,
-            )
-            .await
-        }
-        Delivery::Failed { error, .. } => {
-            relay_service::record_push_error(db, device_id, created_at, error, false).await
-        }
+/// this Host's pushes). Nothing when the device has since subscribed again
+/// or unsubscribed.
+pub async fn record(db: &DatabaseConnection, subscription: &Subscription, delivery: &Delivery) {
+    // `None`: accepted.
+    let (error, expired) = match delivery {
+        Delivery::Delivered { .. } => (None, false),
+        Delivery::Expired { status } => (Some(status_summary(*status)), true),
+        Delivery::Failed { error, .. } => (Some(error.clone()), false),
         Delivery::Withdrawn => return,
     };
+    let result = match subscription {
+        Subscription::Web(row) => {
+            let (device_id, created_at) = (row.device_id, row.created_at);
+            match &error {
+                None => relay_service::record_push_ok(db, device_id, created_at).await,
+                Some(error) => {
+                    relay_service::record_push_error(db, device_id, created_at, error, expired)
+                        .await
+                }
+            }
+        }
+        Subscription::Native(row) => match &error {
+            None => push_service::record_ok(db, row.id, row.created_at).await,
+            Some(error) => {
+                push_service::record_error(db, row.id, row.created_at, error, expired).await
+            }
+        },
+    };
     if let Err(error) = result {
-        tracing::warn!(device_id, "[relay] push result not recorded: {error}");
+        tracing::warn!(key = ?subscription.key(), "[relay] push result not recorded: {error}");
     }
 }
 
@@ -524,8 +618,10 @@ mod tests {
 
     fn request() -> PushRequest {
         PushRequest {
-            endpoint: "https://fcm.googleapis.com/fcm/send/x".into(),
-            authorization: "vapid t=a.b.c, k=d".into(),
+            target: PushTarget::WebPush {
+                endpoint: "https://fcm.googleapis.com/fcm/send/x".into(),
+                authorization: "vapid t=a.b.c, k=d".into(),
+            },
             options: PushOptions::plain(false),
             body: vec![1, 2, 3],
         }
@@ -710,9 +806,17 @@ mod tests {
         let ask = PushOptions::event("h0st", PushKind::PermissionRequest, 7);
         assert!(ask.urgent);
         assert_eq!(ask.ttl, 3_600);
+        // A turn's end goes at once, but a phone offline for hours still
+        // gets it.
         let done = PushOptions::event("h0st", PushKind::TurnComplete, 7);
-        assert!(!done.urgent);
+        assert!(done.urgent);
         assert_eq!(done.ttl, TTL_SECS);
+        let error = PushOptions::event("h0st", PushKind::Error, 7);
+        assert!(!error.urgent);
+        assert_eq!(error.ttl, TTL_SECS);
+        // The test push too, which the person is looking out for.
+        let test = PushOptions::of(PushKind::Test);
+        assert_eq!((test.urgent, test.ttl, test.topic), (true, TTL_SECS, None));
 
         let topic = ask.topic.unwrap();
         assert_eq!(topic.len(), 32);

@@ -1,17 +1,22 @@
 "use client"
 
 /**
- * Push to this device — only for the app inside a relay Shell, where the Host
- * can reach the device through its browser's push service even with the page
- * closed. Sits beside the desktop-notification section because the two
- * divide the same events between them: while push is on, the events it
- * carries no longer raise the page's own notification (see
+ * Push to this device — for the app inside a relay Shell, where the Host can
+ * reach the device through its browser's push service even with the page
+ * closed, and for the Codeg mobile app, which takes native pushes through
+ * Codeg's push gateway. Sits beside the desktop-notification section because
+ * in the Shell the two divide the same events between them: while push is
+ * on, the events it carries no longer raise the page's own notification (see
  * `relayPushHandles`).
  *
- * The switch subscribes the Shell's service worker and hands the subscription
- * to the Host; the rest edits what the Host keeps for this device. Unlike the
- * neighbouring sections nothing here lives in localStorage: the Host decides
- * what to push, so the Host's answer is what the controls show.
+ * In the Shell the switch subscribes its service worker and hands the
+ * subscription to the Host. In the Codeg app (`isNativeShell`) Web Push is
+ * not offered: the switch asks the app (`setNativePush`), which holds the
+ * keys and subscribes the phone itself, and is shown only when the app lists
+ * `push` among its features. Either way the rest edits what the Host keeps
+ * for this device. Unlike the neighbouring sections nothing here lives in
+ * localStorage: the Host decides what to push, so the Host's answer (and,
+ * in the app, the app's switch) is what the controls show.
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -41,6 +46,14 @@ import {
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  NativePushError,
+  fetchNativePush,
+  hasNativeFeature,
+  setNativePush,
+  subscribeNativeEvents,
+  type NativePushState,
+} from "@/lib/native-shell"
 import { isRelayEmbedded } from "@/lib/relay/embedded"
 import {
   getPushStatus,
@@ -60,6 +73,7 @@ import {
   enablePush,
   pushSupported,
 } from "@/lib/relay/push-subscription"
+import { isNativeShell } from "@/lib/transport/detect"
 
 /** iPhone and iPad (iPadOS says it is a Mac, one with a touch screen). */
 function isAppleMobile(): boolean {
@@ -71,13 +85,20 @@ function isAppleMobile(): boolean {
 }
 
 /**
- * What the section can offer here: the switch, where push works; inside the
- * relay Shell without the Push API, why not — on iOS that means the page is
- * not on the Home Screen yet (Safari gives push only to a web app added
- * there), which the person can fix; nothing outside the Shell.
+ * What the section can offer here: the switch, where push works (`native`:
+ * through the Codeg app); inside the relay Shell without the Push API, why
+ * not — on iOS that means the page is not on the Home Screen yet (Safari
+ * gives push only to a web app added there), which the person can fix;
+ * nothing outside the Shell, nor in an app that offers no push.
  */
-type PushAvailability = "supported" | "homeScreen" | "unsupported" | "none"
+type PushAvailability =
+  | "supported"
+  | "native"
+  | "homeScreen"
+  | "unsupported"
+  | "none"
 
+/** Outside the Codeg app; there, `hasNativeFeature("push")` decides. */
 function pushAvailability(): PushAvailability {
   if (pushSupported()) return "supported"
   if (typeof window === "undefined" || !isRelayEmbedded()) return "none"
@@ -115,16 +136,39 @@ function standingFailure(
   return { at: error.at, message: error.message }
 }
 
+/** The message keys for the app's refusals (`{"error": code}`). */
+const NATIVE_ERROR_KEYS = {
+  permission_denied: "nativePermissionDenied",
+  unsupported: "nativeUnsupported",
+  no_token: "nativeNoToken",
+  rate_limited: "nativeRateLimited",
+  bad_token: "nativeGatewayFailed",
+  gateway: "nativeGatewayFailed",
+} as const
+
+/** The message key for the app's refusal, or null for a code with none (it
+ *  is shown as it came). */
+export function nativeFailureKey(
+  reason: string
+): (typeof NATIVE_ERROR_KEYS)[keyof typeof NATIVE_ERROR_KEYS] | null {
+  return Object.prototype.hasOwnProperty.call(NATIVE_ERROR_KEYS, reason)
+    ? NATIVE_ERROR_KEYS[reason as keyof typeof NATIVE_ERROR_KEYS]
+    : null
+}
+
 export function RelayPushSettingsSection() {
   const t = useTranslations("RelayPushSettings")
   const locale = useLocale()
   const eventLabel = useNotifyEventLabel()
 
   // Decided after mount: the static export renders without a browser, and
-  // whether this frame sits in a Shell with the Push API is only known there.
+  // whether this frame sits in a Shell with the Push API, or in an app that
+  // pushes, is only known there.
   const [availability, setAvailability] = useState<PushAvailability>("none")
-  const supported = availability === "supported"
+  const native = availability === "native"
+  const supported = availability === "supported" || native
   const [status, setStatus] = useState<PushStatus | null>(null)
+  const [nativeState, setNativeState] = useState<NativePushState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -134,9 +178,52 @@ export function RelayPushSettingsSection() {
   >(null)
 
   useEffect(() => {
+    if (isNativeShell()) {
+      // The app pushes, never the WebView: its Web Push is not offered.
+      let live = true
+      void hasNativeFeature("push").then((offered) => {
+        if (live && offered) setAvailability("native")
+      })
+      return () => {
+        live = false
+      }
+    }
     // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only read after mount, keeps the static export hydration-safe
     setAvailability(pushAvailability())
   }, [])
+
+  // The app's switch and the system's permission, read again whenever the
+  // app comes back to the front: the person may have changed the
+  // permission in the system's settings meanwhile.
+  useEffect(() => {
+    if (!native) return
+    let live = true
+    const refreshNative = () => {
+      fetchNativePush()
+        .then((next) => {
+          if (live) setNativeState(next)
+        })
+        .catch((err: unknown) => {
+          if (live) setLoadError(toErrorMessage(err))
+        })
+    }
+    refreshNative()
+    const unsubscribe = subscribeNativeEvents((event) => {
+      if (event !== "resumed") return
+      refreshNative()
+      getPushStatus()
+        .then((next) => {
+          if (live) setStatus(next)
+        })
+        .catch(() => {
+          // What was shown stays; the next change reads it again.
+        })
+    })
+    return () => {
+      live = false
+      unsubscribe()
+    }
+  }, [native])
 
   useEffect(() => {
     if (!supported) return
@@ -168,6 +255,35 @@ export function RelayPushSettingsSection() {
     (enabled: boolean) => {
       setSwitching(true)
       setTestResult(null)
+      if (native) {
+        // The app asks the system for permission and subscribes this phone
+        // with the computer itself; the answer is the computer's status.
+        void setNativePush(enabled)
+          .then((next) => {
+            setStatus(next)
+            setLoadError(null)
+          })
+          .catch((err: unknown) => {
+            let description: string
+            if (err instanceof NativePushError) {
+              const key = nativeFailureKey(err.reason)
+              description = key ? t(key) : err.reason
+            } else {
+              description = toErrorMessage(err)
+            }
+            toast.error(enabled ? t("enableFailed") : t("disableFailed"), {
+              description,
+            })
+          })
+          .then(() => fetchNativePush())
+          .then(setNativeState)
+          .catch(() => {
+            // The switch keeps what it showed; the app's next resume reads
+            // it again.
+          })
+          .finally(() => setSwitching(false))
+        return
+      }
       // Started synchronously inside the switch's click: the permission
       // prompt `enablePush` raises first needs the user's activation.
       const action = enabled
@@ -196,7 +312,7 @@ export function RelayPushSettingsSection() {
         })
         .finally(() => setSwitching(false))
     },
-    [status, t]
+    [native, status, t]
   )
 
   const saveSettings = useCallback(
@@ -269,25 +385,55 @@ export function RelayPushSettingsSection() {
   const events = pushEvents(status)
   const hideContent = status?.hideContent ?? false
   const failure = standingFailure(status)
+  // The app renews an expired subscription by itself the next time it
+  // opens this computer; a browser needs the person to turn push on again.
+  const expiredText = native ? t("nativeExpired") : t("expired")
+  const permission = nativeState?.permission ?? null
+  // In the app the switch is the app's: it stays on while the system has
+  // notifications off (the app unsubscribes meanwhile and subscribes again
+  // once they are back).
+  const switchOn = native ? (nativeState?.enabled ?? false) : on
+  const switchReady = native
+    ? nativeState !== null &&
+      (permission !== "unsupported" || nativeState.enabled)
+    : status !== null
 
   return (
     <SettingsSection
       icon={Smartphone}
       title={t("title")}
-      description={t("description")}
+      description={native ? t("nativeDescription") : t("description")}
       htmlFor="relay-push-enabled"
       control={
         <Switch
           id="relay-push-enabled"
           aria-label={t("title")}
-          checked={on}
-          disabled={status === null || switching}
+          checked={switchOn}
+          disabled={!switchReady || switching}
           onCheckedChange={onToggle}
         />
       }
     >
       {loadError !== null && (
         <SettingsError>{t("loadFailed", { error: loadError })}</SettingsError>
+      )}
+
+      {native && permission === "unsupported" && (
+        <SettingNote icon={Info}>{t("nativeUnsupported")}</SettingNote>
+      )}
+
+      {native && permission === "denied" && switchOn && (
+        <div
+          role="status"
+          className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400"
+        >
+          <span className="flex h-5 shrink-0 items-center">
+            <AlertTriangle className="size-3.5" aria-hidden="true" />
+          </span>
+          <span className="min-w-0 break-words">
+            {t("nativePermissionDenied")}
+          </span>
+        </div>
       )}
 
       {failure && (
@@ -300,10 +446,10 @@ export function RelayPushSettingsSection() {
           </span>
           <span className="min-w-0 break-words">
             {failure.message === null && failure.at === null
-              ? t("expired")
+              ? expiredText
               : t("lastFailure", {
                   time: failure.at === null ? "" : formatTime(failure.at),
-                  reason: failure.message ?? t("expired"),
+                  reason: failure.message ?? expiredText,
                 })}
           </span>
         </div>
@@ -405,7 +551,9 @@ export function RelayPushSettingsSection() {
         </SettingCard>
       )}
 
-      <SettingNote icon={Info}>{t("limitations")}</SettingNote>
+      <SettingNote icon={Info}>
+        {native ? t("nativeLimitations") : t("limitations")}
+      </SettingNote>
     </SettingsSection>
   )
 }

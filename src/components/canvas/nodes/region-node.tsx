@@ -122,7 +122,7 @@ export const RegionNode = memo(function RegionNode({
         // reserves, so type that grew with the appearance zoom would spill out
         // of them.
         "canvas-board-units relative flex h-full w-full flex-col rounded-2xl border bg-card/50 transition-colors",
-        collapsed && "rounded-full",
+        collapsed && "rounded-4xl",
         unresolved
           ? "border-dashed border-foreground/20"
           : "border-foreground/15",
@@ -134,7 +134,7 @@ export const RegionNode = memo(function RegionNode({
           capsule shape a collapsed region takes. */}
       <ColorWash
         color={dbNode.color}
-        className={collapsed ? "rounded-full" : "rounded-2xl"}
+        className={collapsed ? "rounded-4xl" : "rounded-2xl"}
       />
       <NodeResizer
         isVisible={Boolean(selected) && !collapsed}
@@ -193,7 +193,7 @@ export const RegionNode = memo(function RegionNode({
         )}
         {runningCount > 0 && (
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-1.5 py-px font-mono text-[10px] font-medium leading-4 text-primary"
+            className="inline-flex shrink-0 items-center gap-1 rounded-4xl bg-primary/10 px-1.5 py-px font-mono text-[10px] font-medium leading-4 text-primary"
             title={t("runningCount", { count: runningCount })}
           >
             <span className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse" />

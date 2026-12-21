@@ -1,9 +1,10 @@
 //! The webview's appearance settings as a snapshot domain.
 //!
-//! Theme colour, fonts, zoom, chat width, background display settings, the
-//! custom theme and custom CSS all live in the webview's `localStorage` — the
-//! pre-paint script reads them there before React exists, which is why they
-//! cannot simply move into the database. The backend cannot read
+//! Theme colour, fonts, zoom, chat width, island gap, background display
+//! settings, the custom theme and custom CSS all live in the webview's
+//! `localStorage` — the pre-paint script reads them there before React
+//! exists, which is why they cannot simply move into the database. The
+//! backend cannot read
 //! `localStorage`, so the frontend MIRRORS the synced keys into one
 //! `app_metadata` row ([`APPEARANCE_MIRROR_KEY`]) whenever they change, and the
 //! `appearance` domain carries that row.
@@ -46,9 +47,9 @@ pub const APPEARANCE_STORAGE_KEYS: &[&str] = &[
     "theme",
     "codeg-theme-color",
     "codeg-zoom-level",
-    "codeg-welcome-quick-actions",
     "codeg-chat-animations",
     "codeg-chat-content-width",
+    "codeg-island-gap",
     "codeg-ui-font",
     "codeg-ui-font-custom",
     "codeg-ui-font-stack",

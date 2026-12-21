@@ -766,7 +766,8 @@ export function ConfigSyncSettings() {
               <PopoverContent
                 align="end"
                 aria-label={t("rollbackTitle")}
-                className="w-80 gap-2"
+                // Never wider than the screen: a phone's is ~390px.
+                className="w-[min(20rem,calc(100vw-2rem))] gap-2"
               >
                 <p className="text-2xs text-muted-foreground leading-5">
                   {t("rollbackHint")}

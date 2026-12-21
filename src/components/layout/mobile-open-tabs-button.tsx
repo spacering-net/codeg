@@ -167,7 +167,7 @@ function CloseButton({
         event.stopPropagation()
         onClose()
       }}
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-4xl text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
       aria-label={label}
       title={label}
     >

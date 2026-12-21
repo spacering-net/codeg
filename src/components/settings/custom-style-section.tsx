@@ -104,10 +104,13 @@ function TokenField({
     onCommit(trimmed)
   }
 
+  // Narrower than `sm` (a phone) the token's name takes a line of its own,
+  // the swatch and the value under it: beside a `w-40` name the value field
+  // would be left a few characters wide.
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 max-sm:flex-wrap">
       <label
-        className="w-40 shrink-0 truncate font-mono text-2xs text-muted-foreground"
+        className="w-40 shrink-0 truncate font-mono text-2xs text-muted-foreground max-sm:w-full"
         htmlFor={`custom-token-${token}`}
         title={`--${token}`}
       >
@@ -134,7 +137,7 @@ function TokenField({
           if (e.key === "Enter") commit()
         }}
         className={cn(
-          "h-7 font-mono text-2xs",
+          "h-7 font-mono text-2xs max-sm:flex-1",
           invalid && "border-destructive focus-visible:ring-destructive/30"
         )}
       />

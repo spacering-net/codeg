@@ -1,6 +1,6 @@
 /**
- * The warning for a bundled skill the agent cannot use yet, shared by the
- * welcome page's quick actions and the composer's "+" menu.
+ * The warning for a bundled skill the agent cannot use yet, from the
+ * composer's "+" menu.
  *
  * Its button used to open the Settings window on the pack's page; those pages
  * are sections of the workspace's Harness page now. Pinned down here: inside

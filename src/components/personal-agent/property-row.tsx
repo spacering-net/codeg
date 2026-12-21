@@ -49,7 +49,7 @@ export function CopyPropertyButton({
       onClick={handleCopy}
       aria-label={copied ? copiedLabel : copyLabel}
       title={copied ? copiedLabel : copyLabel}
-      className="-me-1 ms-auto inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/prop:opacity-100 group-focus-within/prop:opacity-100"
+      className="-me-1 ms-auto inline-flex size-6 shrink-0 items-center justify-center rounded-4xl text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/prop:opacity-100 group-focus-within/prop:opacity-100"
     >
       {copied ? (
         <Check className="size-3 text-green-500" />

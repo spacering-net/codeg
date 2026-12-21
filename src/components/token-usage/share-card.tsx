@@ -61,6 +61,9 @@ export interface ShareCardTheme {
   washA: string
   washB: string
   fontFamily: string
+  /** The Appearance `--radius` in poster px (at 100% zoom), so the card's
+   *  corners follow the radius slider like the rest of the app. */
+  radius: number
 }
 
 /**
@@ -83,6 +86,17 @@ export function resolveShareCardTheme(scope: HTMLElement): ShareCardTheme {
     probe.style.color = css
     return getComputedStyle(probe).color
   }
+  // `--radius` is a rem (or px) length; the computed corner is px at the
+  // current zoom, so divide the root font size back out to get poster px.
+  const resolveRadius = (): number => {
+    probe.style.borderTopLeftRadius = "var(--radius)"
+    const px = parseFloat(getComputedStyle(probe).borderTopLeftRadius)
+    const rootPx = parseFloat(
+      getComputedStyle(document.documentElement).fontSize
+    )
+    const radius = rootPx > 0 ? (px / rootPx) * 16 : px
+    return Number.isFinite(radius) ? radius : 10
+  }
   try {
     return {
       bg: resolve("var(--background)"),
@@ -100,6 +114,7 @@ export function resolveShareCardTheme(scope: HTMLElement): ShareCardTheme {
       washA: resolve("color-mix(in oklab, var(--tu-accent) 13%, transparent)"),
       washB: resolve("color-mix(in oklab, var(--tu-accent) 7%, transparent)"),
       fontFamily: getComputedStyle(scope).fontFamily,
+      radius: resolveRadius(),
     }
   } finally {
     probe.remove()
@@ -247,7 +262,7 @@ function LegendChip({
         style={{
           width: 8,
           height: 8,
-          borderRadius: 2,
+          borderRadius: theme.radius * 0.2,
           backgroundColor: color,
         }}
       />
@@ -392,7 +407,7 @@ function RankRow({
           // logical, so RTL exports indent from the right.
           marginInlineStart: 26,
           height: 4,
-          borderRadius: 999,
+          borderRadius: theme.radius * 2.6,
           backgroundColor: theme.track,
           overflow: "hidden",
         }}
@@ -403,7 +418,7 @@ function RankRow({
           style={{
             width: `${Math.max(share * 100, 2)}%`,
             height: "100%",
-            borderRadius: 999,
+            borderRadius: theme.radius * 2.6,
             backgroundColor: theme.accent,
           }}
         />
@@ -475,7 +490,7 @@ export const ShareCard = forwardRef<HTMLDivElement, ShareCardProps>(
     const projectTotal = topProjects.reduce((s, p) => s + p.total_tokens, 0)
 
     const panelStyle = {
-      borderRadius: 16,
+      borderRadius: theme.radius * 1.6,
       backgroundColor: theme.panel,
       border: `1px solid ${theme.border}`,
     } as const
@@ -552,7 +567,7 @@ export const ShareCard = forwardRef<HTMLDivElement, ShareCardProps>(
                 alignItems: "center",
                 gap: 8,
                 padding: "8px 14px",
-                borderRadius: 999,
+                borderRadius: theme.radius * 2.6,
                 backgroundColor: theme.accentSoft,
                 border: `1px solid ${theme.border}`,
                 fontSize: 13,
@@ -665,7 +680,7 @@ export const ShareCard = forwardRef<HTMLDivElement, ShareCardProps>(
                     display: "flex",
                     gap: 2,
                     height: 8,
-                    borderRadius: 999,
+                    borderRadius: theme.radius * 2.6,
                     overflow: "hidden",
                   }}
                 >

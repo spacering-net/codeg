@@ -7,6 +7,13 @@
 //! account this computer is registered with, or read or change the other ways
 //! in (the direct-access token, command-line access) — any of which would let
 //! it keep a way in after the person at this computer removes it.
+//!
+//! The one sanctioned exception: the Codeg app may add direct access for
+//! itself (`POST /api/native/direct-route`, `web::handlers::native_routes`),
+//! and group the direct device it already holds with itself
+//! (`POST /api/native/group`). Either way the direct device is in its device
+//! group (`web::device_groups`), so removing the phone removes that way in
+//! too, and it cannot outlive the removal.
 
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -43,7 +50,7 @@ pub const RELAY_FORBIDDEN_ROUTES: &[&str] = &[
     // codeg-server's instance login `srn_instance_*`): which account it is,
     // and which scopes it grants, decide who may register this computer with
     // the hosted relay. A prefix, so account commands added later are refused
-    // too; `srn_asset` is let through below.
+    // too; `srn_asset` and `srn_account_summary` are let through below.
     "/api/srn_*",
     // Codeg Web's SpaceRing sign-in for direct-access browsers: session
     // cookies and the OAuth callback, meaningless and unwanted in a tunnel.
@@ -65,7 +72,12 @@ pub const RELAY_FORBIDDEN_ROUTES: &[&str] = &[
     // Direct access's devices: adding one would hand out a token that
     // outlives this device's removal, and listing or removing them is the
     // business of the person at this computer and the browsers themselves.
+    // The prefix covers pairing by code too (the dialog's hold on the code,
+    // the answers to the devices that scanned it).
     "/api/direct_devices_*",
+    // The Codeg app's direct-access pairing (no token, the scanned code is
+    // the credential): only ever over direct access itself.
+    "/api/direct/pair",
     // Command-line access: turning it on opens a loopback listener and
     // publishes a token for it; its status names where that token is.
     "/api/cli_access_*",
@@ -77,6 +89,12 @@ pub const RELAY_ALLOWED_ROUTES: &[&str] = &[
     // The Harness catalog's image proxy (avatars and icons from
     // SpaceRing): no account, no credentials, just pictures.
     "/api/srn_asset",
+    // Who this computer is signed in to SpaceRing as, and whether SpaceRing
+    // confirmed it — what the account's own event already tells every
+    // socket, a relayed one included. No authorization page, no scopes, no
+    // problem; it changes nothing, and says the account is managed on the
+    // computer.
+    "/api/srn_account_summary",
 ];
 
 /// The routes whose uploads the relay Shell sends itself (`shellUpload`),
@@ -191,6 +209,11 @@ mod tests {
             "direct_devices_register",
             "direct_devices_remove",
             "direct_devices_remove_all",
+            "direct_devices_pairing_start",
+            "direct_devices_pairing_cancel",
+            "direct_devices_list_approvals",
+            "direct_devices_decide_approval",
+            "direct/pair",
         ] {
             assert!(is_relay_forbidden(&format!("/api/{name}")), "{name}");
         }
@@ -199,6 +222,20 @@ mod tests {
         assert!(!is_relay_forbidden("/api/get_web_server_status_extra"));
         // Let through on purpose.
         assert!(!is_relay_forbidden("/api/srn_asset"));
+        assert!(!is_relay_forbidden("/api/srn_account_summary"));
+        // …and exactly: what the account's prefix covers stays refused.
+        for path in [
+            "/api/srn_account",
+            "/api/srn_account_summary_extra",
+            "/api/srn_account_summary/x",
+            "/api/srn_sign_out",
+            "/api/srn_cancel_sign_in",
+            "/api/srn_check_online",
+            "/api/srn_instance_begin_login",
+            "/api/srn_instance_complete",
+        ] {
+            assert!(is_relay_forbidden(path), "{path} must be refused");
+        }
         // Ordinary app routes.
         for path in [
             "/",
@@ -352,6 +389,9 @@ mod tests {
             "/api/direct_devices_register",
             "/api/direct_devices_remove",
             "/api/direct_devices_remove_all",
+            "/api/direct_devices_pairing_start",
+            "/api/direct_devices_decide_approval",
+            "/api/direct/pair",
         ] {
             let refused = server
                 .post(path)
@@ -360,11 +400,50 @@ mod tests {
                 .await;
             assert_eq!(refused.status_code(), StatusCode::FORBIDDEN, "{path}");
         }
+        // The app's pairing takes no token, and through a relay it is
+        // refused either way, its probe included.
+        for path in ["/api/direct/pair", "/api/direct/pair/", "/api/Direct/Pair"] {
+            let refused = server.get(path).await;
+            assert_eq!(refused.status_code(), StatusCode::FORBIDDEN, "{path}");
+        }
+        let refused = server
+            .post("/api/direct/pair")
+            .json(&json!({ "code": "x", "name": "Codeg iOS" }))
+            .await;
+        assert_eq!(refused.status_code(), StatusCode::FORBIDDEN);
 
         // Refused before authentication: a request without the token learns
         // nothing more than one with it.
         let refused = server.post("/api/relay_get_status").await;
         assert_eq!(refused.status_code(), StatusCode::FORBIDDEN);
+
+        // The SpaceRing account: its summary reads, read-only; the account
+        // itself and everything that changes it stay out of reach.
+        let summary = server
+            .post("/api/srn_account_summary")
+            .authorization_bearer("internal-relay-token")
+            .json(&json!({}))
+            .await;
+        assert_eq!(summary.status_code(), StatusCode::OK);
+        let body: Value = summary.json();
+        assert_eq!(body["manage"], "onComputer");
+        assert!(body.get("authorizationUrl").is_none());
+        assert!(body.get("relayScope").is_none());
+        for path in [
+            "/api/srn_account",
+            "/api/srn_sign_out",
+            "/api/srn_cancel_sign_in",
+            "/api/srn_check_online",
+            "/api/srn_instance_begin_login",
+            "/api/srn_instance_complete",
+        ] {
+            let refused = server
+                .post(path)
+                .authorization_bearer("internal-relay-token")
+                .json(&json!({}))
+                .await;
+            assert_eq!(refused.status_code(), StatusCode::FORBIDDEN, "{path}");
+        }
     }
 
     /// Widens either an integer limit or the protocol constant, whatever

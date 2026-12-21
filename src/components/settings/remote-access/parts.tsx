@@ -103,7 +103,7 @@ export function Pill({
   return (
     <span
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center rounded-4xl px-2 text-[11px] font-medium whitespace-nowrap",
         variant === "muted" && "bg-muted text-muted-foreground",
         variant === "outline" && "border text-muted-foreground",
         variant === "warn" && cn("bg-amber-500/15", WARN_TEXT)
@@ -125,7 +125,7 @@ export function IconBox({
   return (
     <span
       className={cn(
-        "relative grid size-9 shrink-0 place-items-center rounded-[10px] bg-muted text-muted-foreground",
+        "relative grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground",
         className
       )}
     >
@@ -313,25 +313,44 @@ export function SubRows({ children }: { children: ReactNode }) {
 }
 
 /** One setting of an expanded row: its name and a line on the left, its
- *  control (240px) on the right, flush with the switch above. */
+ *  control (240px) on the right, flush with the switch above.
+ *
+ *  Narrower than `sm` (a phone) a 240px control would leave the name a few
+ *  words a line, so the control goes under it, across the row — a field in
+ *  it marks itself `max-sm:flex-1` to fill that line. `inline` keeps a
+ *  control small enough for the name's line (a switch, one button) there. */
 export function SubRow({
   label,
   hint,
+  inline,
   children,
 }: {
   label: ReactNode
   hint?: ReactNode
+  inline?: boolean
   children: ReactNode
 }) {
   return (
-    <div className="flex min-h-[52px] items-center gap-4 border-t py-2 last:pb-0">
-      <div className="min-w-0 flex-1">
+    <div
+      className={cn(
+        "flex min-h-[52px] items-center gap-4 border-t py-2 last:pb-0",
+        !inline && "max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+      )}
+    >
+      <div className={cn("min-w-0 flex-1", !inline && "max-sm:flex-none")}>
         <div className="text-[13px] font-medium">{label}</div>
         {hint ? (
           <div className="mt-px text-xs text-muted-foreground">{hint}</div>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">{children}</div>
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-1.5",
+          !inline && "max-sm:empty:hidden"
+        )}
+      >
+        {children}
+      </div>
     </div>
   )
 }

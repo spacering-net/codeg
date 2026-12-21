@@ -147,7 +147,7 @@ export function WelcomeTip() {
 
   return (
     <div className="flex max-w-full justify-center">
-      <div className="flex max-w-full items-start gap-2 rounded-full border border-border/40 bg-muted/40 px-4 py-1.5 text-center text-xs text-muted-foreground/90">
+      <div className="flex max-w-full items-start gap-2 rounded-4xl border border-border/40 bg-muted/40 px-4 py-1.5 text-center text-xs text-muted-foreground/90">
         <span className="flex h-[1.375em] shrink-0 items-center">
           <Lightbulb aria-hidden className="h-3.5 w-3.5 text-primary" />
         </span>

@@ -24,6 +24,7 @@ import {
   takeQueryParamFromAddress,
   withoutQueryParam,
 } from "@/lib/workspace-address"
+import { homeRoute } from "@/lib/mobile-ui"
 
 export { AFTER_LOGIN_MAX_AGE_MS } from "@/lib/workspace-address"
 
@@ -131,13 +132,15 @@ export function forgetHarnessLinkForLogin(): void {
   forgetKeptForLogin(AFTER_LOGIN_KEY)
 }
 
-/** Where a successful login goes: the workspace, with the item kept for after
- *  the login — if there is one, and only this once. */
+/** Where a successful login goes: the workspace (the phone UI on a phone),
+ *  with the item kept for after the login — if there is one, and only this
+ *  once. */
 export function workspacePathAfterLogin(): string {
   const ref = takeHarnessLinkAfterLogin()
+  const home = homeRoute()
   return ref === null
-    ? "/workspace"
-    : `/workspace?${HARNESS_LINK_PARAM}=${encodeURIComponent(ref)}`
+    ? home
+    : `${home}?${HARNESS_LINK_PARAM}=${encodeURIComponent(ref)}`
 }
 
 /** Test-only: forget the waiting link, so one test's is not the next one's. */

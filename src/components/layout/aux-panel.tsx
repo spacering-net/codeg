@@ -59,6 +59,12 @@ import {
 } from "@/components/extensions/panel-context"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
+import { Island } from "./island"
+import {
+  AuxTabFrame,
+  AuxTabHeader,
+  AuxTabHeadersProvider,
+} from "./aux-panel-tab-header"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
 import { FileTreeTab } from "./aux-panel-file-tree-tab"
 import { GitChangesTab } from "./aux-panel-git-changes-tab"
@@ -170,7 +176,38 @@ export function resolveAuxTabView(
   }
 }
 
-export function AuxPanel() {
+/** A tab of a host's own after the panel's, in the phone layout only — the
+ *  phone UI's terminal. The host keeps whether it is the one shown. */
+export interface AuxPanelExtraTab {
+  /** Never one of the panel's own keys. */
+  key: string
+  label: string
+  icon: ReactNode
+  /** Rendered while it is the tab shown. */
+  content: ReactNode
+  selected: boolean
+  onSelectedChange: (selected: boolean) => void
+}
+
+interface AuxPanelProps {
+  /** The phone layout whatever the window's width (the phone UI's drawer,
+   *  which a phone turned sideways would otherwise get the rail in). */
+  phoneLayout?: boolean
+  extraTab?: AuxPanelExtraTab
+  /** Phone layout only: what goes above the row of tabs, given the shown
+   *  tab's title (a drawer's header). */
+  renderHeader?: (title: string) => ReactNode
+  /** A tab the user picked (one of the panel's own, or the extra tab's key):
+   *  never the panel's own falling back from a tab it cannot show. */
+  onTabPicked?: (key: string) => void
+}
+
+export function AuxPanel({
+  phoneLayout = false,
+  extraTab,
+  renderHeader,
+  onTabPicked,
+}: AuxPanelProps = {}) {
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
   const tAux = useTranslations("Folder.auxPanel")
@@ -188,7 +225,8 @@ export function AuxPanel() {
       ? activeFolder.id
       : null
     : activeFolderId
-  const isMobile = useIsMobile()
+  const narrow = useIsMobile()
+  const isMobile = phoneLayout || narrow
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
   // Extension workspace buttons widen the right chrome (extensions plan §8.5).
@@ -236,13 +274,24 @@ export function AuxPanel() {
     }
   }, [effectiveTab, activeTab, setActiveTab])
 
+  // The host's extra tab, shown in place of the panel's own (phone only).
+  const shownExtra = isMobile && extraTab?.selected ? extraTab : null
+  const extraShown = shownExtra != null
+  const shownValue: string = shownExtra ? shownExtra.key : effectiveTab
   const handleTabValueChange = useCallback(
     (value: string) => {
+      if (extraTab && value === extraTab.key) {
+        extraTab.onSelectedChange(true)
+        onTabPicked?.(value)
+        return
+      }
+      extraTab?.onSelectedChange(false)
       if (isAuxPanelTab(value) || isExtensionAuxTab(value)) {
         setActiveTab(value)
+        onTabPicked?.(value)
       }
     },
-    [setActiveTab]
+    [setActiveTab, extraTab, onTabPicked]
   )
 
   // Clicking the tab that is already showing hides the panel, on the desktop
@@ -338,8 +387,10 @@ export function AuxPanel() {
     [filesDisabled, tAux]
   )
 
-  // The mobile tab row scrolls once extensions add tabs to it.
-  const rowScrolls = shownTabs.length > AUX_PANEL_TAB_COUNT
+  // The mobile tab row scrolls once extensions (or a host's own tab) add
+  // tabs to it.
+  const rowScrolls =
+    shownTabs.length + (extraTab && isMobile ? 1 : 0) > AUX_PANEL_TAB_COUNT
 
   if (!isOpen) return null
 
@@ -413,23 +464,32 @@ export function AuxPanel() {
           selected={tab.key === effectiveTab}
         />
       ))}
+      {extraTab && isMobile ? (
+        <TabsContent
+          value={extraTab.key}
+          className="mt-0 flex-1 min-h-0 overflow-hidden"
+        >
+          {shownExtra ? shownExtra.content : null}
+        </TabsContent>
+      ) : null}
     </>
   )
 
   return (
-    // Desktop: background matches the middle workspace (bg-background), not the
-    // darker sidebar shade, so the right column reads as one surface with it.
+    // Desktop: no background of its own — the top strip sits on the
+    // workspace canvas, and the tabs and the rail in one island (`Island`).
     // Mobile (Drawer) is unchanged — keep the sidebar shade.
     <aside
       className={cn(
         "group/aux-panel flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none",
-        // 桌面态背景交给 workspace 的 ws-surface wrapper，让背景图透出（未启用时
-        // wrapper 等价 bg-background，零回归）；移动态是抽屉，保持不透明。
-        isMobile ? "bg-sidebar" : ""
+        // 抽屉里的 ws-surface（会话详情吸顶的分组标题等）画抽屉自己的颜色，
+        // 否则会在 bg-sidebar 上叠出一条 bg-background 的色带。globals.css 里
+        // 的 .ws-surface 不在 layer 里，压得过工具类，所以要 `!`。
+        isMobile ? "bg-sidebar [&_.ws-surface]:bg-sidebar!" : ""
       )}
     >
       <Tabs
-        value={effectiveTab}
+        value={shownValue}
         onValueChange={handleTabValueChange}
         // The desktop switcher is a vertical rail, so ↑/↓ walk it; the mobile
         // row stays horizontal.
@@ -438,18 +498,27 @@ export function AuxPanel() {
       >
         {isMobile ? (
           <>
+            {renderHeader?.(
+              shownExtra ? shownExtra.label : tabLabel(effectiveTab)
+            )}
             {/* Mobile (Drawer): full-width underline tabs + a divider, in the
                 stored order. Not draggable — a sideways drag in the row would
                 fight the drawer's own swipe-to-close. */}
             <TabsList
-              variant="line"
+              // The phone UI's drawer: a segmented control, its two ends on
+              // the content's (the details' 1rem gutter), the tabs sharing
+              // its width evenly. Elsewhere, underline tabs over a divider.
+              variant={phoneLayout ? "default" : "line"}
               // A scrolling row keeps its swipes: in a right-to-left layout
               // it starts at the very edge Base UI dismisses the drawer from,
               // which would take the swipe that reveals the hidden tabs.
               // Swipes that start elsewhere still close the drawer.
               data-base-ui-swipe-ignore={rowScrolls ? "" : undefined}
               className={cn(
-                "h-10 w-full shrink-0 justify-start border-b border-border ws-chrome-border px-3 group-data-horizontal/tabs:h-10",
+                "shrink-0 justify-start",
+                phoneLayout
+                  ? "mx-4 mb-2 h-9 w-auto self-stretch group-data-horizontal/tabs:h-9"
+                  : "h-10 w-full border-b border-border px-3 ws-chrome-border group-data-horizontal/tabs:h-10",
                 // Extension tabs can outgrow the drawer's width: then the row
                 // scrolls sideways, so every tab stays reachable. Without
                 // them, unchanged.
@@ -462,47 +531,52 @@ export function AuxPanel() {
                   key={tab}
                   tab={tab}
                   label={tabLabel(tab)}
-                  icon={tabIcon(tab, "h-3.5 w-3.5")}
-                  selected={tab === effectiveTab}
+                  icon={tabIcon(tab, phoneLayout ? "size-4" : "h-3.5 w-3.5")}
+                  selected={tab === shownValue}
                   disabledReason={disabledTabs.get(tab)}
                   onReselect={closePanel}
                   inScrollingRow={rowScrolls}
+                  segment={phoneLayout}
                 />
               ))}
+              {extraTab ? (
+                <MobileAuxTabTrigger
+                  tab={extraTab.key}
+                  label={extraTab.label}
+                  icon={extraTab.icon}
+                  selected={extraShown}
+                  onReselect={closePanel}
+                  inScrollingRow={rowScrolls}
+                  segment={phoneLayout}
+                />
+              ) : null}
               {/* Trailing drag region lets the empty part of the tab row move
-                  the window. */}
-              <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+                  the window. None in the phone UI's drawer: there is no
+                  window to move, and it would take a share of the row. */}
+              {phoneLayout ? null : (
+                <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+              )}
             </TabsList>
             {panels}
           </>
         ) : (
           <>
-            {/* Desktop top strip: the selected tab's title where the tabs used
-                to be (they moved to the rail below). It shares this h-10 row
-                with the fixed top-right window-chrome overlay, which floats
-                over the reserved slot at its end; the title and the empty
-                remainder are window-drag regions, the row being the window's
-                top edge.
-                Off-image `bg-muted` matches the conversation/file strips +
-                bottom StatusBar. With a workspace background image on, the
-                composition-family pair `ws-transparent-bg ws-strip-line` makes
-                this top strip go transparent (revealing the real background
-                like the column body / conversation + file tab strips do) and
-                draws a hairline bottom border to separate it from the tab
-                content — both are `[data-workspace-bg="on"]`-gated, so
-                off-image is unchanged. */}
-            <div className="flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3">
-              <h2
-                data-tauri-drag-region
-                className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"
-              >
-                {tabLabel(effectiveTab)}
-              </h2>
+            {/* Desktop top strip: on the canvas, empty but for the window
+                chrome. It shares this h-10 row with the fixed top-right
+                window-chrome overlay, which floats over the reserved slot at
+                its end; the rest is a window-drag region, the row being the
+                window's top edge. The tab's name heads its island below. */}
+            <div className="flex h-10 shrink-0 items-center">
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-              <ChromeReserve width={rightReserve} line={false} />
+              <ChromeReserve width={rightReserve} />
             </div>
-            <div className="flex min-h-0 flex-1">
-              <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
+            {/* One island: the tabs, which head themselves (see
+                `aux-panel-tab-header.tsx`), and the rail down its end edge —
+                they show and hide together. */}
+            <Island className="flex-1 flex-row">
+              <AuxTabHeadersProvider titleOf={tabLabel}>
+                <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
+              </AuxTabHeadersProvider>
               <AuxPanelTabRail
                 tabs={shownTabs}
                 visible={showFolderTabs || showChatTabs}
@@ -512,7 +586,7 @@ export function AuxPanel() {
                 disabledTabs={disabledTabs}
                 onReselect={closePanel}
               />
-            </div>
+            </Island>
           </>
         )}
       </Tabs>
@@ -530,8 +604,10 @@ function MobileAuxTabTrigger({
   disabledReason,
   onReselect,
   inScrollingRow,
+  segment = false,
 }: {
-  tab: AuxTabKey
+  /** One of the panel's tabs, or a host's extra one. */
+  tab: string
   label: string
   icon: ReactNode
   selected: boolean
@@ -541,6 +617,9 @@ function MobileAuxTabTrigger({
   /** The row scrolls (extension tabs): keep the tab's width, and lift the
    *  selected underline inside the row, which now clips what hangs below. */
   inScrollingRow: boolean
+  /** A segment of the phone drawer's control: round, inside its round
+   *  ends. */
+  segment?: boolean
 }) {
   const { triggerProps } = useTabReselect(selected, onReselect)
   return (
@@ -550,8 +629,11 @@ function MobileAuxTabTrigger({
       aria-label={label}
       disabled={disabledReason != null}
       className={cn(
+        segment && "rounded-4xl",
         inScrollingRow &&
-          "shrink-0 group-data-horizontal/tabs:after:bottom-[-3px]"
+          (segment
+            ? "shrink-0"
+            : "shrink-0 group-data-horizontal/tabs:after:bottom-[-3px]")
       )}
       {...triggerProps}
     >
@@ -586,15 +668,23 @@ function ExtensionAuxTabContent({
       className="mt-0 flex-1 min-h-0 overflow-hidden"
     >
       {mounted ? (
-        <ExtensionPanelShownProvider shown={shown}>
-          <ExtensionPanelHost
-            panelKey={tab.key}
-            placement="workspace"
-            context={context}
-            launchTarget
-            className="h-full min-h-0"
-          />
-        </ExtensionPanelShownProvider>
+        // On the desktop the island's header names the panel, as it does a
+        // built-in tab; the extension's own content goes under it.
+        <AuxTabFrame
+          header={
+            isExtensionAuxTab(tab.key) ? <AuxTabHeader tab={tab.key} /> : null
+          }
+        >
+          <ExtensionPanelShownProvider shown={shown}>
+            <ExtensionPanelHost
+              panelKey={tab.key}
+              placement="workspace"
+              context={context}
+              launchTarget
+              className="h-full min-h-0"
+            />
+          </ExtensionPanelShownProvider>
+        </AuxTabFrame>
       ) : null}
     </TabsContent>
   )

@@ -1,0 +1,17 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Cache-Control: public, max-age=300
+
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+
+/srn/*
+  ! Cache-Control
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-uYO7lfsrFETMWRAWs0n4QQov8ZWxPBwTVkmckgdr3oo='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Cache-Control: no-store
+
+/add
+  ! Cache-Control
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-tKca1NR+U0GjpnI08iNnCtQ0dpU6tv370HQk8jfUGiI='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Cache-Control: no-store

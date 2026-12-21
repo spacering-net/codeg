@@ -10,11 +10,7 @@ import {
 } from "react"
 import {
   DraftingCompass,
-  Crosshair,
-  Eye,
   FolderSync,
-  ListChevronsDownUp,
-  ListChevronsUpDown,
   LayoutTemplate,
   ListTodo,
   Map as MapIcon,
@@ -46,11 +42,8 @@ import {
   ExtensionSidebarNavRows,
 } from "@/components/extensions/nav-rows"
 import { LabelWithHint } from "@/components/layout/label-with-hint"
-import { Button } from "@/components/ui/button"
 import {
-  DropdownMenu,
   DropdownMenuCheckboxItem,
-  DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -58,7 +51,6 @@ import {
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useIsMac } from "@/hooks/use-is-mac"
@@ -109,6 +101,7 @@ import {
   SidebarTagFilterSubmenu,
 } from "@/components/conversations/sidebar-tag-filter"
 import { SidebarSectionOrderControl } from "./sidebar-section-order-control"
+import { SidebarListTools } from "./sidebar-list-tools"
 import { cn } from "@/lib/utils"
 import {
   ExtensionSidebarView,
@@ -125,7 +118,7 @@ import {
 // row is a `group`); font-mono renders the shortcut glyphs cleanly.
 const SHORTCUT_BADGE_CLASS = cn(
   "ml-auto inline-flex h-[0.9375rem] shrink-0 items-center justify-center",
-  "rounded-[0.3125rem] bg-primary/10 px-[0.25rem]",
+  "rounded-[calc(var(--radius)*0.5)] bg-primary/10 px-[0.25rem]",
   "font-mono text-[0.625rem] font-medium leading-none text-primary",
   "opacity-0 transition-opacity duration-150",
   "group-hover:opacity-100 group-focus-visible:opacity-100"
@@ -184,11 +177,13 @@ function SidebarNavButton({
       title={label}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group flex h-8 w-full items-center gap-[0.4375rem] rounded-full pl-[0.4375rem] pr-1.5",
+        "group flex h-8 w-full items-center gap-[0.4375rem] rounded-4xl pl-[0.4375rem] pr-1.5",
         "text-[0.875rem] text-sidebar-foreground outline-none",
         "transition-colors duration-150 hover:bg-sidebar-accent",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        active && "bg-sidebar-primary/8"
+        // `sidebar-row-selected` re-skins the tint where the sidebar sits on
+        // the desktop canvas (globals.css); the drawer keeps the tint.
+        active && "bg-sidebar-primary/8 sidebar-row-selected"
       )}
     >
       {leading ? (
@@ -278,13 +273,6 @@ export function Sidebar() {
     shortcuts.new_conversation,
     isMac
   )
-  // General umbrella name for the eye menu (tag filter + list toggles + nav
-  // rows + sort + section order). Kept generic so the accessible name / tooltip
-  // stays accurate as the menu gains options.
-  const viewOptionsLabel = t("viewOptions")
-  const toggleExpandLabel = allExpanded
-    ? t("collapseAllGroups")
-    : t("expandAllGroups")
   const hiddenSections = showRecent ? NO_HIDDEN_SECTIONS : RECENT_HIDDEN
 
   useEffect(() => {
@@ -379,6 +367,10 @@ export function Sidebar() {
     }
   }, [allExpanded])
 
+  const handleLocateActive = useCallback(() => {
+    listRef.current?.scrollToActive()
+  }, [])
+
   const handleNewConversation = useCallback(() => {
     // On mobile the sidebar is a Drawer overlay — close it so the new
     // conversation is visible (mirrors tapping a conversation card, which the
@@ -406,23 +398,165 @@ export function Sidebar() {
 
   if (!isOpen) return null
 
+  // The view-options menu's rows, built here because every row reads or
+  // writes the sidebar's own list state; `SidebarListTools` only hosts them.
+  // Five groups: what the list shows → which nav rows exist → which tabs the
+  // window shows → how the list is sorted → how its sections are stacked. The
+  // first group is the tag filter plus the list toggles, and those and the nav
+  // rows are hover-opened submenus rather than inline blocks. The two
+  // inventories are set-and-forget on/off sets, six checkboxes between them,
+  // and inlining all six left a fifteen-row menu with Sort by / Section order —
+  // the two settings people actually come back for — stranded at the bottom of
+  // it. The tag filter, which people come back for too, leads the menu instead:
+  // it is a whole panel (search, match mode, tag list) that only a submenu has
+  // room for. Sort by and Section order stay inline: a pair of radios and a
+  // ranked list read wrong behind another hop, and the order rows need this
+  // menu's width. Tabs-follow-folder is one inline checkbox: a single switch,
+  // and the sidebar is where it is used (clicking a folder header then selects
+  // that folder's tabs). Every option keeps the menu open on select (the
+  // default is to close): this menu is a settings panel, not a command list,
+  // and flipping two of them used to cost two round trips through the trigger.
+  const viewOptions = (
+    <>
+      {/* The extensions' sidebar views (plan §8.5); nothing while extensions
+          are off. */}
+      <ExtensionSidebarViewItems />
+      <SidebarTagFilterSubmenu
+        filter={tagFilter}
+        onChange={handleSetTagFilter}
+        onCloseMenu={closeViewOptions}
+      />
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>
+          <MessagesSquare className="text-muted-foreground" />
+          {t("listOptions")}
+        </DropdownMenuSubTrigger>
+        {/* No width override: unlike the root content — held at exactly
+            `min-w-56` and clipping overflow-x — the sub-content grows to fit
+            its rows, which is the headroom these (the longest labels in the
+            menu) want. */}
+        <DropdownMenuSubContent>
+          <DropdownMenuCheckboxItem
+            checked={showCompleted}
+            onCheckedChange={handleSetShowCompleted}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {t("showCompleted")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={showAssistant}
+            onCheckedChange={handleSetShowAssistant}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {t("showAssistant")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={showWorktrees}
+            onCheckedChange={handleSetShowWorktrees}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {t("showWorktrees")}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={showRecent}
+            onCheckedChange={handleSetShowRecent}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {t("showRecent")}
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>
+          <Menu className="text-muted-foreground" />
+          {t("navigationItems")}
+        </DropdownMenuSubTrigger>
+        {/* Driven by the id list itself, so a route added there can never
+            ship a row without its toggle. Each id doubles as its message key.
+            Hiding one only drops the sidebar shortcut: the status bar's
+            quick-actions menu still reaches every route, so no choice here can
+            strand the user on a page. */}
+        <DropdownMenuSubContent>
+          {SIDEBAR_NAV_ITEM_IDS.map((id) => {
+            const Icon = NAV_ITEM_ICONS[id]
+            return (
+              <DropdownMenuCheckboxItem
+                key={id}
+                checked={isNavItemVisible(navItems, id)}
+                onCheckedChange={(value) => handleSetNavItem(id, value)}
+                onSelect={(event) => event.preventDefault()}
+              >
+                <Icon className="text-muted-foreground" />
+                {t(id)}
+              </DropdownMenuCheckboxItem>
+            )
+          })}
+          {/* The extension pages' rows: under their own heading, kept while
+              the extension is away. */}
+          <ExtensionNavVisibilityItems
+            visibility={navItems}
+            onChange={handleSetExtensionNavItem}
+          />
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      <DropdownMenuSeparator />
+      <DropdownMenuCheckboxItem
+        checked={tabsFollowFolder}
+        onCheckedChange={setTabsFollowFolder}
+        onSelect={(event) => event.preventDefault()}
+        title={t("tabsFollowFolderHint")}
+      >
+        <FolderSync className="text-muted-foreground" />
+        {t("tabsFollowFolder")}
+      </DropdownMenuCheckboxItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>{t("sortBy")}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={sortMode}
+        onValueChange={handleSetSortMode}
+      >
+        <DropdownMenuRadioItem
+          value="created"
+          onSelect={(event) => event.preventDefault()}
+        >
+          {t("sortByCreatedAt")}
+        </DropdownMenuRadioItem>
+        <DropdownMenuRadioItem
+          value="updated"
+          onSelect={(event) => event.preventDefault()}
+        >
+          {t("sortByUpdatedAt")}
+        </DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>{t("sectionOrder")}</DropdownMenuLabel>
+      <SidebarSectionOrderControl
+        order={sectionOrder}
+        onMove={handleMoveSection}
+        hiddenSections={hiddenSections}
+      />
+    </>
+  )
+  const listTools = {
+    onLocate: handleLocateActive,
+    allExpanded,
+    onToggleExpandAll: handleToggleExpandAll,
+    viewOptionsOpen,
+    onViewOptionsOpenChange: setViewOptionsOpen,
+    viewOptions,
+  }
+
   return (
-    <aside className="@container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">
+    <aside className="group/sidebar @container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">
       <div
         className={cn(
           "flex h-10 shrink-0 items-center gap-2 pr-2",
-          // Desktop: the fixed left window-chrome overlay (reserved below) owns
-          // the top-left, so drop the header's own left padding. Off-image the
-          // divider is border-border/50, matching the conversation / file detail
-          // headers. But the sidebar sits on a FROSTED surface (ws-surface-sidebar)
-          // while those headers sit on the transparent canvas: with a workspace
-          // background image on, a border-border/50 hairline washes out against the
-          // frosted shade, so it takes the boosted `ws-chrome-border` (like the
-          // frosted status bar) to stay legible. Mobile (Drawer): keep the original
-          // title padding + a full-strength divider — mobile is unchanged.
-          isMobile
-            ? "border-b border-border pl-4"
-            : "border-b border-border/50 ws-chrome-border pl-0"
+          // Desktop: the header is only the window's top edge beside the fixed
+          // left window-chrome overlay (traffic lights, sidebar toggle,
+          // search), on the canvas above the sidebar's island, so it drops its
+          // own left padding and its divider. Mobile (Drawer): the original
+          // title padding + a full-strength divider — the drawer is unchanged.
+          isMobile ? "border-b border-border pl-4" : "pl-0"
         )}
       >
         {isMobile ? (
@@ -432,417 +566,247 @@ export function Sidebar() {
             </h2>
           </div>
         ) : (
-          // Reserve exactly the fixed left overlay's width so the view controls
-          // clear it; the empty reserved space is a window-drag region.
+          // Reserve exactly the fixed left overlay's width; the empty reserved
+          // space is a window-drag region.
           <div
             data-tauri-drag-region
             className="h-full shrink-0"
             style={{ width: leftReserve }}
           />
         )}
-        {/* Draggable filler between the two clusters — the header is the
-            window's top edge, so its empty space must move the window. */}
+        {/* Draggable filler — the header is the window's top edge, so its
+            empty space must move the window. */}
         <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-        <div className="flex items-center gap-0.5">
-          {/* Locate the active conversation in the list below (moved here from
-              the conversation detail header). Always shown, leading the header
-              cluster. The sidebar is unmounted while collapsed, so `listRef` is
-              live whenever this button is visible. */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6 shrink-0 text-muted-foreground"
-            onClick={() => listRef.current?.scrollToActive()}
-            title={t("locateActiveConversation")}
-            aria-label={t("locateActiveConversation")}
-          >
-            <Crosshair aria-hidden="true" className="h-3.5 w-3.5" />
-          </Button>
-          {/* Expand/collapse-all is an icon-only header button on every
-              viewport (it used to be a labelled row inside the view-options
-              menu on desktop): it acts on the list right now instead of storing
-              a display preference, so it does not belong among that menu's
-              settings rows — and it took two clicks there. The icon itself
-              states the direction, hence label-free with a tooltip. */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6 shrink-0 text-muted-foreground"
-            onClick={handleToggleExpandAll}
-            title={toggleExpandLabel}
-            aria-label={toggleExpandLabel}
-          >
-            {allExpanded ? (
-              <ListChevronsDownUp aria-hidden="true" className="h-3.5 w-3.5" />
-            ) : (
-              <ListChevronsUpDown aria-hidden="true" className="h-3.5 w-3.5" />
-            )}
-          </Button>
-          <DropdownMenu
-            open={viewOptionsOpen}
-            onOpenChange={setViewOptionsOpen}
-          >
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 shrink-0 text-muted-foreground"
-                title={viewOptionsLabel}
-                aria-label={viewOptionsLabel}
-              >
-                {/* An eye, not a funnel: the menu as a whole decides what the
-                    list shows and in what order. Its one filter, by tags, wears
-                    the funnel on its own row, and a filter that is on announces
-                    itself in the strip above the list. */}
-                <Eye aria-hidden="true" className="h-3.5 w-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            {/* Wider than the shared `min-w-48`: the section-order rows carry a
-                position chip and two move buttons beside the name, and the menu
-                clips overflow-x — 48 would start truncating longer localized
-                section names. */}
-            <DropdownMenuContent align="end" className="min-w-56">
-              {/* The extensions' sidebar views (plan §8.5); nothing while
-                  extensions are off. */}
-              <ExtensionSidebarViewItems />
-              {/* Five groups: what the list shows → which nav rows exist →
-                  which tabs the window shows → how the list is sorted → how its
-                  sections are stacked. The first group is the tag filter plus
-                  the list toggles, and those and the nav rows are hover-opened
-                  submenus rather than inline blocks. The two inventories are
-                  set-and-forget on/off sets, six checkboxes between them, and
-                  inlining all six left a fifteen-row menu with Sort by /
-                  Section order — the two settings people actually come back for
-                  — stranded at the bottom of it. The tag filter, which people
-                  come back for too, leads the menu instead: it is a whole panel
-                  (search, match mode, tag list) that only a submenu has room
-                  for. Sort by and Section order stay inline: a pair of radios
-                  and a ranked list read wrong behind another hop, and the order
-                  rows need this menu's width. Tabs-follow-folder is one inline
-                  checkbox: a single switch, and the sidebar is where it is used
-                  (clicking a folder header then selects that folder's tabs).
-                  Every option keeps the menu open on select (the default is to
-                  close): this menu is a settings panel, not a command list, and
-                  flipping two of them used to cost two round trips through the
-                  trigger. The one action it used to carry — expand/collapse
-                  all — is now a header button of its own. */}
-              <SidebarTagFilterSubmenu
-                filter={tagFilter}
-                onChange={handleSetTagFilter}
-                onCloseMenu={closeViewOptions}
-              />
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <MessagesSquare className="text-muted-foreground" />
-                  {t("listOptions")}
-                </DropdownMenuSubTrigger>
-                {/* No width override: unlike the root content — held at exactly
-                    `min-w-56` and clipping overflow-x — the sub-content grows to
-                    fit its rows, which is the headroom these three (the longest
-                    labels in the menu) want. */}
-                <DropdownMenuSubContent>
-                  <DropdownMenuCheckboxItem
-                    checked={showCompleted}
-                    onCheckedChange={handleSetShowCompleted}
-                    onSelect={(event) => event.preventDefault()}
-                  >
-                    {t("showCompleted")}
-                  </DropdownMenuCheckboxItem>
-                  <DropdownMenuCheckboxItem
-                    checked={showAssistant}
-                    onCheckedChange={handleSetShowAssistant}
-                    onSelect={(event) => event.preventDefault()}
-                  >
-                    {t("showAssistant")}
-                  </DropdownMenuCheckboxItem>
-                  <DropdownMenuCheckboxItem
-                    checked={showWorktrees}
-                    onCheckedChange={handleSetShowWorktrees}
-                    onSelect={(event) => event.preventDefault()}
-                  >
-                    {t("showWorktrees")}
-                  </DropdownMenuCheckboxItem>
-                  <DropdownMenuCheckboxItem
-                    checked={showRecent}
-                    onCheckedChange={handleSetShowRecent}
-                    onSelect={(event) => event.preventDefault()}
-                  >
-                    {t("showRecent")}
-                  </DropdownMenuCheckboxItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <Menu className="text-muted-foreground" />
-                  {t("navigationItems")}
-                </DropdownMenuSubTrigger>
-                {/* Driven by the id list itself, so a route added there can
-                    never ship a row without its toggle. Each id doubles as its
-                    message key. Hiding one only drops the sidebar shortcut: the
-                    status bar's quick-actions menu still reaches every route, so
-                    no choice here can strand the user on a page. */}
-                <DropdownMenuSubContent>
-                  {SIDEBAR_NAV_ITEM_IDS.map((id) => {
-                    const Icon = NAV_ITEM_ICONS[id]
-                    return (
-                      <DropdownMenuCheckboxItem
-                        key={id}
-                        checked={isNavItemVisible(navItems, id)}
-                        onCheckedChange={(value) => handleSetNavItem(id, value)}
-                        onSelect={(event) => event.preventDefault()}
-                      >
-                        <Icon className="text-muted-foreground" />
-                        {t(id)}
-                      </DropdownMenuCheckboxItem>
-                    )
-                  })}
-                  {/* The extension pages' rows: under their own heading,
-                      kept while the extension is away. */}
-                  <ExtensionNavVisibilityItems
-                    visibility={navItems}
-                    onChange={handleSetExtensionNavItem}
-                  />
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem
-                checked={tabsFollowFolder}
-                onCheckedChange={setTabsFollowFolder}
-                onSelect={(event) => event.preventDefault()}
-                title={t("tabsFollowFolderHint")}
-              >
-                <FolderSync className="text-muted-foreground" />
-                {t("tabsFollowFolder")}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>{t("sortBy")}</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={sortMode}
-                onValueChange={handleSetSortMode}
-              >
-                <DropdownMenuRadioItem
-                  value="created"
-                  onSelect={(event) => event.preventDefault()}
-                >
-                  {t("sortByCreatedAt")}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem
-                  value="updated"
-                  onSelect={(event) => event.preventDefault()}
-                >
-                  {t("sortByUpdatedAt")}
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>{t("sectionOrder")}</DropdownMenuLabel>
-              <SidebarSectionOrderControl
-                order={sectionOrder}
-                onMove={handleMoveSection}
-                hiddenSections={hiddenSections}
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
+        {/* The list tools act on the whole list, so they head it from the
+            header — beside the drawer's title, after the window-chrome
+            reserve on desktop. On desktop they show while the pointer is over
+            the sidebar (or a tool has focus, or its menu is open), so the
+            header beside the window-chrome buttons stays quiet; the drawer is
+            touch-first and keeps them shown, and so does a wide layout on a
+            device with no hover (a tablet), which could never reveal them. */}
+        <div
+          className={cn(
+            !isMobile &&
+              !viewOptionsOpen &&
+              "opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          )}
+          data-sidebar-list-tools=""
+        >
+          <SidebarListTools {...listTools} />
         </div>
       </div>
 
-      {/* Fixed actions above the scrollable list. `shrink-0` keeps them pinned —
-          they never scroll with the conversation list. Rows are `rounded-full`
+      {/* Desktop: everything under the header is the sidebar's island
+          (globals.css `.sidebar-island`), set apart from the window-chrome
+          buttons on the canvas above it. The drawer has no islands, so there
+          it is a plain column — the same element either way, so switching
+          layouts never remounts the list. */}
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          !isMobile && "island-bg relative overflow-hidden rounded-xl"
+        )}
+        data-island={isMobile ? undefined : ""}
+      >
+        {/* Fixed actions above the scrollable list. `shrink-0` keeps them pinned —
+          they never scroll with the conversation list. Rows are `rounded-4xl`
           like the conversation pills, and the icon/text geometry matches the
           folder header: a 0.875rem icon + 0.875rem label at a 0.4375rem gap, with
           the row's pl-[0.4375rem] (atop the container's px-1.5) placing the icon
           center on the same 0.875rem rail axis as the folder/conversation icons in
           the list below. Each row is a `group` so its shortcut hint reveals on
           hover / keyboard focus. */}
-      <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pt-1.5">
-        <SidebarNavButton
-          icon={SquarePen}
-          label={t("newChat")}
-          onClick={handleNewConversation}
-          trailing={
-            newConversationShortcutLabel ? (
-              <kbd className={SHORTCUT_BADGE_CLASS}>
-                {newConversationShortcutLabel}
-              </kbd>
-            ) : null
-          }
-        />
-        {/* Search is deliberately NOT a row here: it moved to the fixed top-left
+        <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pt-1.5">
+          <SidebarNavButton
+            icon={SquarePen}
+            label={t("newChat")}
+            onClick={handleNewConversation}
+            trailing={
+              newConversationShortcutLabel ? (
+                <kbd className={SHORTCUT_BADGE_CLASS}>
+                  {newConversationShortcutLabel}
+                </kbd>
+              ) : null
+            }
+          />
+          {/* Search is deliberately NOT a row here: it moved to the fixed top-left
             window chrome (`LeftEdgeChrome`, plus the mobile `FolderTitleBar`),
             which — unlike this sidebar — never unmounts, so the button survives
             a collapse. ⌘K still works from anywhere. */}
-        {/* Each route row can be switched off from the view-options menu's
+          {/* Each route row can be switched off from the view-options menu's
             "Navigation items" group — for a workspace that never uses one of
             them, this block is pure noise above the list. The routes stay
             reachable from the status bar's quick-actions menu either way.
             They all close the mobile Drawer on the way out, like tapping a
             conversation card (handled by the list wrapper below) — otherwise the
             page they just opened stays hidden behind the sidebar. */}
-        {isNavItemVisible(navItems, "automations") && (
-          <SidebarNavButton
-            icon={Zap}
-            label={t("automations")}
-            active={routeId === "automations"}
-            onClick={() => {
-              if (isMobile) toggle()
-              setRoute("automations")
-            }}
-            trailing={
-              unseenFailures > 0 ? (
-                <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-destructive/15 px-1 font-mono text-[0.625rem] font-medium leading-none text-destructive">
-                  {unseenFailures}
-                </span>
-              ) : null
-            }
-          />
-        )}
-        {isNavItemVisible(navItems, "tasks") && (
-          <SidebarNavButton
-            icon={ListTodo}
-            label={t("tasks")}
-            active={routeId === "tasks"}
-            onClick={() => {
-              if (isMobile) toggle()
-              setRoute("tasks")
-            }}
-            trailing={
-              attentionCount > 0 ? (
-                // Attention (not failure): tasks waiting on the user — primary
-                // tint like the shortcut chips, not destructive.
-                <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-primary/10 px-1 font-mono text-[0.625rem] font-medium leading-none text-primary">
-                  {attentionCount}
-                </span>
-              ) : null
-            }
-          />
-        )}
-        {isNavItemVisible(navItems, "forge") && (
-          <SidebarNavButton
-            icon={LayoutTemplate}
-            label={t("forge")}
-            active={routeId === "forge"}
-            onClick={() => {
-              if (isMobile) toggle()
-              setRoute("forge")
-            }}
-          />
-        )}
-        {isNavItemVisible(navItems, "canvas") && (
-          <SidebarNavButton
-            icon={MapIcon}
-            label={t("canvas")}
-            active={routeId === "canvas"}
-            onClick={() => {
-              if (isMobile) toggle()
-              // Coming from elsewhere returns to the canvas that was open;
-              // clicking it again from inside one goes up to the list — the
-              // route's own home, like re-tapping an active tab.
-              if (routeId === "canvas") {
-                useCanvasBoardsStore.getState().closeBoard()
-              }
-              setRoute("canvas")
-            }}
-          />
-        )}
-        {isNavItemVisible(navItems, "harness") && (
-          <SidebarNavButton
-            icon={DraftingCompass}
-            label={t("harness")}
-            hint={t("harnessHint")}
-            active={routeId === "harness"}
-            onClick={() => {
-              if (isMobile) toggle()
-              // Opens on the section the page was last on: which one that is
-              // lives in HarnessViewProvider, not in the route.
-              setRoute("harness")
-            }}
-            trailing={
-              harnessUpdates > 0 ? (
-                // Updates waiting (not a failure): the To-dos chip's primary
-                // tint.
-                <HarnessUpdatesBadge
-                  count={harnessUpdates}
-                  className="ml-auto"
-                />
-              ) : null
-            }
-          />
-        )}
-        {/* Extension pages, after the built-in routes, one per extension by
-            id. The icon is the panel's own (a packaged image or a lucide
-            name), in the glyph's slot; the extension name follows the
-            title in grey unless the two are the same. */}
-        <ExtensionSidebarNavRows
-          visibility={navItems}
-          renderRow={({ row, active, onOpen }) => (
+          {isNavItemVisible(navItems, "automations") && (
             <SidebarNavButton
-              icon={Puzzle}
-              leading={
-                <ExtensionIcon
-                  icon={row.icon}
-                  extension={row.extension}
-                  fallback={Puzzle}
-                  className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
-                />
-              }
-              label={row.title}
-              hint={row.hint ?? undefined}
-              active={active}
-              onClick={onOpen}
+              icon={Zap}
+              label={t("automations")}
+              active={routeId === "automations"}
+              onClick={() => {
+                if (isMobile) toggle()
+                setRoute("automations")
+              }}
               trailing={
-                row.badge ? (
-                  <ExtensionNavBadge
-                    count={row.badge.count}
-                    tone={row.badge.tone}
+                unseenFailures > 0 ? (
+                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl bg-destructive/15 px-1 font-mono text-[0.625rem] font-medium leading-none text-destructive">
+                    {unseenFailures}
+                  </span>
+                ) : null
+              }
+            />
+          )}
+          {isNavItemVisible(navItems, "tasks") && (
+            <SidebarNavButton
+              icon={ListTodo}
+              label={t("tasks")}
+              active={routeId === "tasks"}
+              onClick={() => {
+                if (isMobile) toggle()
+                setRoute("tasks")
+              }}
+              trailing={
+                attentionCount > 0 ? (
+                  // Attention (not failure): tasks waiting on the user — primary
+                  // tint like the shortcut chips, not destructive.
+                  <span className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-4xl bg-primary/10 px-1 font-mono text-[0.625rem] font-medium leading-none text-primary">
+                    {attentionCount}
+                  </span>
+                ) : null
+              }
+            />
+          )}
+          {isNavItemVisible(navItems, "forge") && (
+            <SidebarNavButton
+              icon={LayoutTemplate}
+              label={t("forge")}
+              active={routeId === "forge"}
+              onClick={() => {
+                if (isMobile) toggle()
+                setRoute("forge")
+              }}
+            />
+          )}
+          {isNavItemVisible(navItems, "canvas") && (
+            <SidebarNavButton
+              icon={MapIcon}
+              label={t("canvas")}
+              active={routeId === "canvas"}
+              onClick={() => {
+                if (isMobile) toggle()
+                // Coming from elsewhere returns to the canvas that was open;
+                // clicking it again from inside one goes up to the list — the
+                // route's own home, like re-tapping an active tab.
+                if (routeId === "canvas") {
+                  useCanvasBoardsStore.getState().closeBoard()
+                }
+                setRoute("canvas")
+              }}
+            />
+          )}
+          {isNavItemVisible(navItems, "harness") && (
+            <SidebarNavButton
+              icon={DraftingCompass}
+              label={t("harness")}
+              hint={t("harnessHint")}
+              active={routeId === "harness"}
+              onClick={() => {
+                if (isMobile) toggle()
+                // Opens on the section the page was last on: which one that is
+                // lives in HarnessViewProvider, not in the route.
+                setRoute("harness")
+              }}
+              trailing={
+                harnessUpdates > 0 ? (
+                  // Updates waiting (not a failure): the To-dos chip's primary
+                  // tint.
+                  <HarnessUpdatesBadge
+                    count={harnessUpdates}
                     className="ml-auto"
                   />
                 ) : null
               }
             />
           )}
-        />
-      </div>
-
-      {/* On mobile, clicking a conversation card auto-closes the Drawer */}
-      <div
-        className="flex flex-col flex-1 min-h-0 overflow-hidden pt-1.5"
-        onClick={
-          isMobile
-            ? (e) => {
-                const target = e.target as HTMLElement
-                // A conversation card, or an assistant on its group's row
-                // (`data-pa-roster-bot`, its set-up row too).
-                if (
-                  target.closest(
-                    "[data-conversation-id], [data-pa-roster-bot], [data-pa-roster-setup]"
-                  )
-                ) {
-                  toggle()
+          {/* Extension pages, after the built-in routes, one per extension by
+            id. The icon is the panel's own (a packaged image or a lucide
+            name), in the glyph's slot; the extension name follows the
+            title in grey unless the two are the same. */}
+          <ExtensionSidebarNavRows
+            visibility={navItems}
+            renderRow={({ row, active, onOpen }) => (
+              <SidebarNavButton
+                icon={Puzzle}
+                leading={
+                  <ExtensionIcon
+                    icon={row.icon}
+                    extension={row.extension}
+                    fallback={Puzzle}
+                    className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
+                  />
                 }
-              }
-            : undefined
-        }
-      >
-        {/* An extension's sidebar view takes the list's place (plan §8.5).
+                label={row.title}
+                hint={row.hint ?? undefined}
+                active={active}
+                onClick={onOpen}
+                trailing={
+                  row.badge ? (
+                    <ExtensionNavBadge
+                      count={row.badge.count}
+                      tone={row.badge.tone}
+                      className="ml-auto"
+                    />
+                  ) : null
+                }
+              />
+            )}
+          />
+        </div>
+
+        {/* On mobile, clicking a conversation card auto-closes the Drawer */}
+        <div
+          className="flex flex-col flex-1 min-h-0 overflow-hidden pt-1.5"
+          onClick={
+            isMobile
+              ? (e) => {
+                  const target = e.target as HTMLElement
+                  // A conversation card, or an assistant on its group's row
+                  // (`data-pa-roster-bot`, its set-up row too).
+                  if (
+                    target.closest(
+                      "[data-conversation-id], [data-pa-roster-bot], [data-pa-roster-setup]"
+                    )
+                  ) {
+                    toggle()
+                  }
+                }
+              : undefined
+          }
+        >
+          {/* An extension's sidebar view takes the list's place (plan §8.5).
             The list stays mounted, hidden by itself while the view shows,
             so its scroll, expansion and `listRef` survive the switch. */}
-        {activeExtensionView ? (
-          <ExtensionSidebarView panelKey={activeExtensionView} />
-        ) : (
-          <SidebarTagFilterBar
-            filter={tagFilter}
-            onChange={handleSetTagFilter}
+          {activeExtensionView ? (
+            <ExtensionSidebarView panelKey={activeExtensionView} />
+          ) : (
+            <SidebarTagFilterBar
+              filter={tagFilter}
+              onChange={handleSetTagFilter}
+            />
+          )}
+          <SidebarConversationList
+            ref={listRef}
+            showCompleted={showCompleted}
+            showAssistant={showAssistant}
+            showWorktrees={showWorktrees}
+            showRecent={showRecent}
+            sortMode={sortMode}
+            sectionOrder={sectionOrder}
+            tagFilter={tagFilter}
           />
-        )}
-        <SidebarConversationList
-          ref={listRef}
-          showCompleted={showCompleted}
-          showAssistant={showAssistant}
-          showWorktrees={showWorktrees}
-          showRecent={showRecent}
-          sortMode={sortMode}
-          sectionOrder={sectionOrder}
-          tagFilter={tagFilter}
-        />
+        </div>
       </div>
     </aside>
   )

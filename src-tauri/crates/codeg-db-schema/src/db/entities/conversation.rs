@@ -124,6 +124,18 @@ pub struct Model {
     /// one-time fallback, then frozen). Never bumps `updated_at`. See
     /// `m20261123_000001_conversation_selector_state`.
     pub selector_state: Option<String>,
+    /// When this conversation's latest turn ended (left `in_progress` for
+    /// `pending_review` or `cancelled`), Unix milliseconds on the server's
+    /// clock. Written only by the `conversation_turn_ended` trigger — never
+    /// set it from Rust; an update that leaves it out keeps it. `None` until
+    /// a turn ends (every conversation from before the column). See
+    /// `m20261218_000001_conversation_read_state`.
+    pub turn_ended_at: Option<i64>,
+    /// The read watermark: the `turn_ended_at` of the latest turn the user
+    /// has seen. Only ever moves forward (`conversation_service::
+    /// mark_read`). Unread ⟺ `turn_ended_at` is set and this is unset or
+    /// behind it.
+    pub read_through_at: Option<i64>,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

@@ -40,7 +40,7 @@ export function SegmentBar({
           <span
             key={s.key}
             data-pa-segment={s.key}
-            className={cn("min-w-1.5 basis-0 rounded-full", DOT[s.tone])}
+            className={cn("min-w-1.5 basis-0 rounded-4xl", DOT[s.tone])}
             style={{ flexGrow: s.value }}
           />
         ))}

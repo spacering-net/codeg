@@ -46,6 +46,12 @@ const hostHiddenMock = vi.hoisted(() => ({ current: false }))
 vi.mock("@/components/ui/overlay-host-hidden", () => ({
   useOverlayHostHidden: () => hostHiddenMock.current,
 }))
+// The OS the native view is on: what decides how a freeze frame is fitted.
+const platformMock = vi.hoisted(() => ({ current: "macos" }))
+vi.mock("@/hooks/use-platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-platform")>()),
+  detectPlatform: () => platformMock.current,
+}))
 
 import {
   BrowserSurfaceHost,
@@ -183,6 +189,7 @@ describe("BrowserSurfaceHost", () => {
     vi.restoreAllMocks()
     routeMock.current = null
     hostHiddenMock.current = false
+    platformMock.current = "macos"
   })
 
   // A maximized conversation covers the file column this host sits in. No CSS
@@ -681,6 +688,65 @@ describe("BrowserSurfaceHost", () => {
     )
   })
 
+  // An island clips its DOM to its rounded corners, but no CSS reaches a
+  // native view: the corners the placeholder shares with its island go out
+  // with the bounds, and the backend rounds the page to match.
+  it("sends the island corners the page fills, and sends them again when the radius changes", async () => {
+    const radius = { current: "14px" }
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
+      el instanceof HTMLElement && el.hasAttribute("data-island")
+        ? ({
+            // A header above the page: only the bottom corners are rounded
+            // where the page is.
+            borderTopLeftRadius: "0px",
+            borderTopRightRadius: "0px",
+            borderBottomRightRadius: radius.current,
+            borderBottomLeftRadius: radius.current,
+            borderLeftWidth: "0px",
+            borderTopWidth: "0px",
+            borderRightWidth: "0px",
+            borderBottomWidth: "0px",
+          } as CSSStyleDeclaration)
+        : real(el, pseudo)
+    )
+    api.browserOpenTab.mockImplementation(() =>
+      Promise.resolve(state("round1"))
+    )
+    render(
+      <div data-island="">
+        <BrowserSurfaceHost tab={tab("round1")} />
+      </div>
+    )
+    await flush()
+    expect(api.browserOpenTab.mock.calls[0][0].bounds).toEqual({
+      x: 100,
+      y: 50,
+      width: 800,
+      height: 600,
+      radii: { topLeft: 0, topRight: 0, bottomRight: 14, bottomLeft: 14 },
+    })
+
+    // The radius set under Appearance changes: nothing moves or resizes —
+    // only the root element's style does — and the corners follow at once.
+    api.browserSetBounds.mockClear()
+    radius.current = "20px"
+    act(() => document.documentElement.style.setProperty("--radius", "1rem"))
+    await flushPaint()
+    expect(api.browserSetBounds).toHaveBeenLastCalledWith(
+      "round1",
+      {
+        x: 100,
+        y: 50,
+        width: 800,
+        height: 600,
+        radii: { topLeft: 0, topRight: 0, bottomRight: 20, bottomLeft: 20 },
+      },
+      null
+    )
+    document.documentElement.style.removeProperty("--radius")
+  })
+
   // An owned window is sized to the device instead (`BrowserTabView`): it is
   // never zoomed, so no zoom goes out for one.
   it("pushes no bounds or zoom for an owned window", async () => {
@@ -837,6 +903,37 @@ describe("BrowserSurfaceHost", () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     expect(container.querySelector("img[data-browser-frozen-frame]")).toBeNull()
+  })
+
+  // Linux stops the live view short of a rounded island bottom, so its still
+  // is shorter than the placeholder: drawn at its own aspect from the top, it
+  // lines up with the page. Elsewhere the still is of the whole box.
+  it.each([
+    ["linux", "object-contain"],
+    ["windows", "object-cover"],
+    ["macos", "object-cover"],
+  ])("fits a %s freeze frame with %s", async (platform, fit) => {
+    platformMock.current = platform
+    api.browserOpenTab.mockImplementation(() => Promise.resolve(state("fit")))
+    api.browserFreezeFrame.mockImplementation(() =>
+      Promise.resolve({
+        mime: "image/jpeg",
+        data: "QUJD",
+        width: 1600,
+        height: 1172,
+      })
+    )
+    const { container } = render(<BrowserSurfaceHost tab={tab("fit")} />)
+    await flush()
+
+    await act(async () => {
+      acquireNativeSurfaceOcclusion("dialog")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const frame = container.querySelector("img[data-browser-frozen-frame]")
+    expect(frame?.classList.contains(fit)).toBe(true)
+    expect(frame?.classList.contains("object-left-top")).toBe(true)
+    await flushPaint()
   })
 
   // Close and reopen an overlay at once: the show issued for the close is

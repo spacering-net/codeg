@@ -343,7 +343,7 @@ describe("MCP — by server", () => {
     // The short words are chips beside the name: which definition, and
     // "Off" — "On" is the switch's to say.
     const chips = (name: string) =>
-      Array.from(agentRow(detail, name).querySelectorAll("span.rounded-full"))
+      Array.from(agentRow(detail, name).querySelectorAll("span.rounded-4xl"))
         .map((chip) => chip.textContent)
         // The switch's thumb is round too, and says nothing.
         .filter(Boolean)

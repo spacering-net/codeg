@@ -366,7 +366,7 @@ describe("StatusBarSrn — what each state shows", () => {
     // One control: the picture (or initial) and the name are inside it.
     expect(capsule.querySelector("[data-srn-avatar]")).not.toBeNull()
     expect(capsule).toHaveTextContent("Ada")
-    expect(capsule).toHaveClass("rounded-full")
+    expect(capsule).toHaveClass("rounded-4xl")
     await open()
     expect(capsule).toHaveAttribute("aria-expanded", "true")
   })

@@ -424,7 +424,7 @@ describe("activity timeline: the reference turn", () => {
     // end — and no full-width bar either: it hugs its own words.
     renderSettled(partsOf(MOCKUP_ASSISTANT_TURN))
     const header = activityHeader()
-    expect(header.className).toMatch(/\brounded-full\b/)
+    expect(header.className).toMatch(/\brounded-4xl\b/)
     const classes = header.className.split(/\s+/)
     expect(classes).toContain("w-fit")
     // `max-w-full` is not `w-full`: the capsule caps at the column, it does

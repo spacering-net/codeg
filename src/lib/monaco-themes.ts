@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import type { BeforeMount, Monaco } from "@monaco-editor/react"
 import type { editor as MonacoEditorNs } from "monaco-editor"
 import {
@@ -11,6 +11,8 @@ import {
 import { useCustomStyle, useWorkspaceBackground } from "@/hooks/use-appearance"
 import { observeEditorFonts } from "./monaco-font-metrics"
 import { toHexColor } from "./custom-style"
+import { usePathname } from "next/navigation"
+import { useIsMobile } from "@/hooks/use-mobile"
 
 // Editor canvas background per theme color = that theme's `--card` token (see the
 // [data-theme="…"] blocks in globals.css). The file editor is a card surface, so it
@@ -758,6 +760,59 @@ export function defineCustomCanvasTheme(
 // the frosted chrome — headers, toolbars, composer — not this canvas.)
 const WSBG_CANVAS_ALPHA = 0
 
+// The island colour (`--island-surface`, the theme's `--card` in dark mode) as
+// #rrggbb: a hidden probe resolves it to a concrete colour, then the canvas
+// conversion turns it into hex. It follows the theme and the custom palette,
+// which live on <html>'s class / style / data-theme, so that's what is
+// watched. <html>'s style also carries values that have nothing to do with
+// the colour (`--chat-content-width`, rewritten on every move of the chat
+// width handle), so the cache is keyed on what does decide it — the root's
+// own `--island-surface` (resolved, so a palette change shows in it) and the
+// page's background and foreground — and the probe only
+// runs when those change. getSnapshot runs on every render and every <html>
+// mutation, so the key read stays cheap: three custom properties.
+let islandSurfaceCache: { key: string; hex: string | null } | null = null
+function islandSurfaceKey(root: HTMLElement): string {
+  const style = getComputedStyle(root)
+  return [
+    root.className,
+    root.getAttribute("data-theme") ?? "",
+    style.getPropertyValue("--island-surface").trim(),
+    style.getPropertyValue("--background").trim(),
+    style.getPropertyValue("--foreground").trim(),
+  ].join("|")
+}
+export function readIslandSurfaceHex(): string | null {
+  if (typeof document === "undefined" || !document.body) return null
+  const key = islandSurfaceKey(document.documentElement)
+  if (islandSurfaceCache?.key === key) return islandSurfaceCache.hex
+  const probe = document.createElement("span")
+  probe.style.display = "none"
+  probe.style.color = "var(--island-surface)"
+  document.body.appendChild(probe)
+  const hex = toHexColor(getComputedStyle(probe).color)
+  probe.remove()
+  islandSurfaceCache = { key, hex }
+  return hex
+}
+function subscribeRootAppearance(onChange: () => void): () => void {
+  const observer = new MutationObserver(onChange)
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class", "style", "data-theme"],
+  })
+  return () => observer.disconnect()
+}
+const noSubscription = () => () => {}
+const noIslandSurface = () => null
+function useIslandSurfaceHex(enabled: boolean): string | null {
+  return useSyncExternalStore(
+    enabled ? subscribeRootAppearance : noSubscription,
+    enabled ? readIslandSurfaceHex : noIslandSurface,
+    noIslandSurface
+  )
+}
+
 // Like `useMonacoThemeSync`, but when a workspace background image is enabled it
 // swaps in a fully transparent-canvas theme (see `WSBG_CANVAS_ALPHA`) so the code
 // area reads like the conversation canvas rather than a frosted panel. Disabled →
@@ -775,12 +830,23 @@ export function useMonacoWorkspaceTheme(monaco: Monaco | null): string {
   const baseTheme = useMonacoThemeSync()
   const { workspaceBgEnabled } = useWorkspaceBackground()
   const { activeTokenOverrides } = useCustomStyle()
+  const isMobile = useIsMobile()
+  const pathname = usePathname()
+  // 桌面工作区暗色下编辑器都在岛里，画布跟着岛色（--island-surface，暗色是主题的
+  // --card）走，不然编辑器和岛不是同一块颜色。亮色岛色就是页面底色，与预设画布一致；
+  // 窄屏和独立的推送/提交/合并窗口没有岛。
+  const islandCanvas = useIslandSurfaceHex(
+    !isMobile &&
+      (pathname?.startsWith("/workspace") ?? false) &&
+      parseMonacoThemeName(baseTheme).dark
+  )
 
   // 用户在「自定义配色」里改了 --card / --muted 时，编辑器画布与当前行高亮跟着走。
   // 不做的话画布仍是 EDITOR_CANVAS_BG 里的硬编码预设色，与已经变色的界面明显割裂。
   // Monaco 的 defineTheme 只认 hex，所以 oklch/hsl 先经 canvas 转换；转不出来的
   // 罕见取值回落到预设值（局部退化，不会整块崩掉）。
-  const customCanvas = toHexColor(activeTokenOverrides.card ?? "")
+  const customCanvas =
+    islandCanvas ?? toHexColor(activeTokenOverrides.card ?? "")
   const customLine = toHexColor(activeTokenOverrides.muted ?? "")
 
   if (monaco && (customCanvas || customLine)) {

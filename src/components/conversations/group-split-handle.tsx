@@ -11,20 +11,28 @@ interface GroupSplitHandleProps {
   containerRef: RefObject<HTMLDivElement | null>
   /** Forwarded to the store's `resizeGroupSplit`. */
   onResize: (splitId: string, index: number, boundaryFraction: number) => void
+  /** The groups are islands with a canvas gap between them (the wide
+   *  workspace). Off = the narrow drawer layout's flush groups, divided by a
+   *  1px line. */
+  gap?: boolean
 }
 
 /**
- * Divider between two adjacent split groups: a 1px `bg-border` line (the
- * groups themselves draw no borders) with a centered ~9px pointer hit area,
- * thickening on hover/drag like the workspace `ResizableHandle`. Dragging maps
+ * Divider between two adjacent split groups: the canvas gap between their
+ * islands (the shells inset themselves by half a gap each), clear at rest,
+ * with a centered ~9px pointer hit area; hovered or dragged, a small grip
+ * shows in its middle, like the workspace's gap `ResizableHandle`. Dragging maps
  * the cursor to a boundary fraction within the owning split node — the rects
  * are plain percentages of the shared container, so the math is a straight
- * projection against the container's bounding box.
+ * projection against the container's bounding box. In the narrow drawer
+ * layout the groups are flush, and it is a 1px `bg-border` line thickening on
+ * hover/drag instead.
  */
 export function GroupSplitHandle({
   handle,
   containerRef,
   onResize,
+  gap = true,
 }: GroupSplitHandleProps) {
   const [dragging, setDragging] = useState(false)
   const draggingRef = useRef(false)
@@ -105,21 +113,35 @@ export function GroupSplitHandle({
       }
     >
       <div
-        className={cn(
-          "bg-border transition-[width,height,background-color] duration-150 ease-out",
-          verticalLine
+        className={
+          gap
             ? cn(
-                "h-full",
-                dragging ? "w-[3px]" : "w-px group-hover/split-handle:w-[3px]"
+                "shrink-0 rounded-4xl transition-colors duration-150 ease-out",
+                verticalLine ? "h-8 w-1" : "h-1 w-8",
+                dragging
+                  ? "bg-[var(--gap-drag)]"
+                  : "bg-transparent group-hover/split-handle:bg-[var(--gap-hover)]"
               )
             : cn(
-                "w-full",
-                dragging ? "h-[3px]" : "h-px group-hover/split-handle:h-[3px]"
-              ),
-          dragging
-            ? "bg-foreground/60"
-            : "group-hover/split-handle:bg-foreground/40"
-        )}
+                "bg-border transition-[width,height,background-color] duration-150 ease-out",
+                verticalLine
+                  ? cn(
+                      "h-full",
+                      dragging
+                        ? "w-[3px]"
+                        : "w-px group-hover/split-handle:w-[3px]"
+                    )
+                  : cn(
+                      "w-full",
+                      dragging
+                        ? "h-[3px]"
+                        : "h-px group-hover/split-handle:h-[3px]"
+                    ),
+                dragging
+                  ? "bg-foreground/60"
+                  : "group-hover/split-handle:bg-foreground/40"
+              )
+        }
       />
     </div>
   )

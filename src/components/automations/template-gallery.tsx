@@ -84,7 +84,7 @@ export function TemplateGallery({
             <span className="line-clamp-2 text-xs text-muted-foreground">
               {t(tpl.descKey)}
             </span>
-            <span className="mt-auto inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
+            <span className="mt-auto inline-flex items-center rounded-4xl bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
               {tpl.trigger_kind === "schedule" ? (
                 <ScheduleLabel cron={tpl.cron} />
               ) : (
@@ -125,14 +125,14 @@ export function TemplateGallery({
             </span>
           ) : null}
           <span className="mt-auto flex flex-wrap items-center gap-1">
-            <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
+            <span className="inline-flex items-center rounded-4xl bg-muted px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
               {tpl.trigger_kind === "schedule" ? (
                 <ScheduleLabel cron={tpl.cron} />
               ) : (
                 t("manual")
               )}
             </span>
-            <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary">
+            <span className="inline-flex items-center rounded-4xl bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-medium text-primary">
               {tExtensions("fromExtension")}
             </span>
           </span>

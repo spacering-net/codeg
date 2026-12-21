@@ -1,0 +1,4 @@
+/* Permission prompts; the English text is also in Info.ios.plist. */
+"NSCameraUsageDescription" = "O Codeg lê o código de pareamento que o seu computador mostra para adicioná-lo.";
+"NSLocalNetworkUsageDescription" = "O Codeg se conecta ao Codeg no seu computador pela sua rede local.";
+"NSPhotoLibraryAddUsageDescription" = "O Codeg salva na sua fototeca as imagens que você escolhe salvar.";

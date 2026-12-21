@@ -223,7 +223,7 @@ export function OwnerBubble({ item }: { item: OwnerItem }) {
       ) : readOnly ? null : (
         <button
           type="button"
-          className="inline-flex items-center gap-1 rounded-full px-1.5 text-foreground/80 transition-colors hover:text-foreground disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-4xl px-1.5 text-foreground/80 transition-colors hover:text-foreground disabled:opacity-50"
           disabled={busy}
           onClick={() => {
             setBusy(true)
@@ -271,7 +271,7 @@ export function OwnerBubble({ item }: { item: OwnerItem }) {
             aria-label={t("received")}
             title={t("received")}
             className={cn(
-              "absolute -start-2 -bottom-2 flex size-5 items-center justify-center rounded-full border border-border bg-background text-[0.6875rem] leading-none shadow-sm select-none",
+              "absolute -start-2 -bottom-2 flex size-5 items-center justify-center rounded-4xl border border-border bg-background text-[0.6875rem] leading-none shadow-sm select-none",
               !receivedAtFirst && "motion-pop"
             )}
           >

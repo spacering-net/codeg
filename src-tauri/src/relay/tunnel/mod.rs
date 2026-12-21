@@ -729,6 +729,9 @@ async fn write_loop<W>(
         bytes: 0,
         since: Instant::now(),
     };
+    // Sealed messages the socket never took because the tunnel started
+    // closing first; they go out ahead of the last words.
+    let mut held: Vec<Vec<u8>> = Vec::new();
     'run: loop {
         while let Ok(report) = consumed.try_recv() {
             lock(&inner.state).on_consumed(report);
@@ -774,9 +777,33 @@ async fn write_loop<W>(
                         break;
                     }
                 };
-                for message in messages {
-                    if !send_or_cancel(&inner, &mut sink, message).await {
-                        break 'run;
+                let mut messages = messages.into_iter();
+                while let Some(message) = messages.next() {
+                    let sent =
+                        send_or_cancel(&inner.cancel, config.write_timeout, &mut sink, message)
+                            .await;
+                    match sent {
+                        Sent::Yes => {}
+                        Sent::Closing(unsent) => {
+                            held.extend(unsent);
+                            held.extend(messages);
+                            break 'run;
+                        }
+                        Sent::Failed(err) => {
+                            tracing::debug!(
+                                "[RELAY] tunnel {}: send failed: {err}",
+                                inner.opts.conn_id
+                            );
+                            inner.remote_closed(ABNORMAL, String::new());
+                            break 'run;
+                        }
+                        Sent::TimedOut => {
+                            inner.fail(Fail {
+                                code: close::TIMEOUT,
+                                reason: "send timed out",
+                            });
+                            break 'run;
+                        }
                     }
                 }
             }
@@ -798,43 +825,65 @@ async fn write_loop<W>(
             }
         }
     }
-    close_socket(&inner, &mut sink, &mut clock).await;
+    close_socket(&inner, &mut sink, &mut clock, held).await;
+}
+
+/// How [`send_or_cancel`] ended.
+#[derive(Debug, PartialEq)]
+enum Sent {
+    Yes,
+    /// The tunnel started closing first. Carries the message when the
+    /// socket never took it: it is sealed already, so it still has to go out
+    /// before anything sealed after it (the `bye` it may be) or the Device
+    /// cannot read the rest.
+    Closing(Option<Vec<u8>>),
+    /// The socket failed.
+    Failed(String),
+    /// The socket did not take it all by the write timeout.
+    TimedOut,
 }
 
 /// Sends one encrypted message (one padded frame, at most 64 KiB) unless
 /// the tunnel starts closing first or the socket has not taken it all by
-/// the write timeout; `false` ends the writer.
-async fn send_or_cancel<W>(inner: &Inner, sink: &mut W, message: Vec<u8>) -> bool
+/// `write_timeout`.
+async fn send_or_cancel<W>(
+    cancel: &CancellationToken,
+    write_timeout: Duration,
+    sink: &mut W,
+    message: Vec<u8>,
+) -> Sent
 where
-    W: Sink<Message, Error = WsError> + Unpin,
+    W: Sink<Message> + Unpin,
+    W::Error: std::fmt::Display,
 {
-    let send = tokio::time::timeout(
-        inner.config.write_timeout,
-        sink.send(Message::Binary(message.into())),
-    );
-    tokio::select! {
-        _ = inner.cancel.cancelled() => false,
-        result = send => match result {
-            Ok(Ok(())) => true,
-            Ok(Err(err)) => {
-                tracing::debug!("[RELAY] tunnel {}: send failed: {err}", inner.opts.conn_id);
-                inner.remote_closed(ABNORMAL, String::new());
-                false
-            }
-            Err(_) => {
-                inner.fail(Fail {
-                    code: close::TIMEOUT,
-                    reason: "send timed out",
-                });
-                false
-            }
+    let deadline = tokio::time::sleep(write_timeout);
+    tokio::pin!(deadline);
+    // Until the socket takes the message it is still ours, and closing keeps
+    // it; once taken, the next send or the close flushes it.
+    let ready = tokio::select! {
+        _ = cancel.cancelled() => return Sent::Closing(Some(message)),
+        _ = &mut deadline => return Sent::TimedOut,
+        ready = std::future::poll_fn(|cx| sink.poll_ready_unpin(cx)) => ready,
+    };
+    let taken = ready.and_then(|()| sink.start_send_unpin(Message::Binary(message.into())));
+    let result = match taken {
+        Ok(()) => tokio::select! {
+            _ = cancel.cancelled() => return Sent::Closing(None),
+            _ = &mut deadline => return Sent::TimedOut,
+            flushed = sink.flush() => flushed,
         },
+        Err(err) => Err(err),
+    };
+    match result {
+        Ok(()) => Sent::Yes,
+        Err(err) => Sent::Failed(err.to_string()),
     }
 }
 
-/// The last words: any CTRL still queued (`bye`, `auth.fail`, …) unless the
-/// other side already left, then the close frame.
-async fn close_socket<W>(inner: &Inner, sink: &mut W, clock: &mut RekeyClock)
+/// The last words: what the writer had sealed but not sent, any CTRL still
+/// queued (`bye`, `auth.fail`, …) unless the other side already left, then
+/// the close frame.
+async fn close_socket<W>(inner: &Inner, sink: &mut W, clock: &mut RekeyClock, held: Vec<Vec<u8>>)
 where
     W: Sink<Message, Error = WsError> + Unpin,
 {
@@ -852,7 +901,13 @@ where
         };
         (info, ctrl)
     };
+    let held = if info.remote { Vec::new() } else { held };
     let flush = async {
+        for message in held {
+            if sink.send(Message::Binary(message.into())).await.is_err() {
+                return;
+            }
+        }
         for frame in ctrl {
             let Ok(plaintext) = encode_frame(&frame) else {
                 continue;

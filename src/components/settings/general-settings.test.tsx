@@ -90,6 +90,7 @@ import {
   updateSystemTerminalSettings,
 } from "@/lib/api"
 import { GeneralSettings } from "./general-settings"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import type { PlatformType } from "@/hooks/use-platform"
 import enMessages from "@/i18n/messages/en.json"
 
@@ -367,5 +368,41 @@ describe("GeneralSettings", () => {
     expect(
       screen.queryByLabelText("Disable hardware acceleration")
     ).not.toBeInTheDocument()
+  })
+})
+
+/**
+ * The phone's Settings tab opens this same page. Nothing on it is the
+ * desktop window's alone beyond what the platform gates already hide, so
+ * what changes there is the shared rows' layout: a field (the shell picker)
+ * goes under its heading at full width, a switch stays on its line.
+ */
+describe("GeneralSettings in the phone UI", () => {
+  beforeEach(() => {
+    platform.current = "macos"
+  })
+
+  it("mounts, with the shell picker under its heading", async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MobileUiProvider>
+          <GeneralSettings />
+        </MobileUiProvider>
+      </NextIntlClientProvider>
+    )
+
+    const shell = await screen.findByLabelText("Default Terminal")
+    expect(shell.parentElement).toHaveClass(
+      "has-[>[role=combobox]]:basis-full",
+      "[&>[role=combobox]]:w-full"
+    )
+    expect(screen.getByLabelText("Colorize command output")).toBeInTheDocument()
+  })
+
+  it("keeps the desktop's row as it was", async () => {
+    renderSettings()
+
+    const shell = await screen.findByLabelText("Default Terminal")
+    expect(shell.parentElement?.className).toBe("shrink-0")
   })
 })

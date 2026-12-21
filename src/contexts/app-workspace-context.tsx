@@ -74,6 +74,8 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
             syncOpenViewerDetail(change.summary.id)
           } else if (change.kind === "deleted") {
             store.applyConversationRemove(change.id)
+          } else if (change.kind === "read") {
+            store.applyConversationRead(change.id, change.read_through_at)
           } else {
             store.updateConversationLocal(change.id, {
               status: change.status,

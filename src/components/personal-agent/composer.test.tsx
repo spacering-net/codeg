@@ -145,6 +145,10 @@ import {
 } from "@/lib/message-input-draft"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
+import {
+  COMPOSER_FRAME_PAD,
+  COMPOSER_TEXT_LINE,
+} from "@/components/chat/composer/composer-frame"
 import { PersonalAgentComposer } from "./composer"
 
 const agent = { id: 7, workdir: "/tmp/pa" } as PersonalAgentInfo
@@ -398,26 +402,43 @@ describe("PersonalAgentComposer", () => {
     draw(null)
     const plus = screen.getByRole("button", { name: "add" })
     const send = screen.getByRole("button", { name: "Send" })
-    // 1.875rem buttons, the same 0.5rem all round them.
-    expect(plus.className).toContain("size-7.5")
-    expect(send.className).toContain("size-7.5")
+    // 2rem buttons, as the conversation's box, the same 0.5rem all round
+    // them and between the parts.
+    expect(plus.className).toContain("size-8")
+    expect(send.className).toContain("size-8")
     const grid = plus.closest(".grid")!
-    expect(grid.className).toContain("p-2")
-    // No gap between the columns: on one line, the editor's own 0.5rem
-    // start padding is the room after the plus; its 0.5rem over and under
-    // (half a pixel more under: the text centred to the eye) make its
-    // 1.375rem line as tall as the buttons.
-    expect(grid.className).not.toMatch(/(^| )gap-x-/)
+    expect(grid.className).toContain(COMPOSER_FRAME_PAD)
+    // On one line the text has no padding at the sides (the frame's gap is
+    // the room after the plus), and stands the buttons' height.
     const editor = screen.getByRole("textbox", {
       name: "Message to your personal agent",
     })
-    expect(editor.dataset.class).toContain("[&_.codeg-composer-scroll]:ps-2")
-    expect(editor.dataset.class).toContain(
-      "[&_.codeg-composer-scroll]:pt-[0.21875rem]"
-    )
-    expect(editor.dataset.class).toContain(
-      "[&_.codeg-composer-scroll]:pb-[0.28125rem]"
-    )
+    expect(editor.dataset.class).toContain(COMPOSER_TEXT_LINE)
+  })
+
+  it("stays one line on focus and with a short text, as on a phone", () => {
+    draw(null)
+    const editor = screen.getByRole("textbox", {
+      name: "Message to your personal agent",
+    }) as HTMLTextAreaElement
+    const shape = () =>
+      editor
+        .closest("[data-composer-shape]")!
+        .getAttribute("data-composer-shape")
+    expect(shape()).toBe("line")
+    // The "+" is there on one line too.
+    expect(screen.getByRole("button", { name: "add" })).toBeInTheDocument()
+    // Only what one line has no room for opens it (a second line of text, a
+    // quote, a picture), on the desktop as on a phone: not the focus, nor a
+    // text that fits.
+    act(() => editor.focus())
+    expect(shape()).toBe("line")
+    fireEvent.change(editor, { target: { value: "hi" } })
+    expect(shape()).toBe("line")
+    act(() => editor.blur())
+    expect(shape()).toBe("line")
+    // The shared text metrics, the same in both shapes.
+    expect(editor.closest(".codeg-composer-pill")).not.toBeNull()
   })
 
   /** The page's box, one per assistant (keyed by them), as the page

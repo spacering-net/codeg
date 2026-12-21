@@ -289,7 +289,7 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
       {expandable && expanded && (
         <div
           id={panelId}
-          className="mt-1 mb-1.5 overflow-hidden rounded-[0.625rem] border border-border bg-background ws-msg-card"
+          className="mt-1 mb-1.5 overflow-hidden rounded-lg border border-border bg-background ws-msg-card"
         >
           {/* Above the results and outside their scroll area: the decision is
               why the row opened, and its buttons must not scroll away. */}

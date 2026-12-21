@@ -70,8 +70,13 @@ interface ConversationShellProps {
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean
-  onRespondPermission: (requestId: string, optionId: string) => void
-  onAnswerQuestion: (answer: string) => void
+  /** A returned promise gives the card its in-flight state and inline
+   *  failure (see `PermissionDialog` / `QuestionDialog`). */
+  onRespondPermission: (
+    requestId: string,
+    optionId: string
+  ) => void | Promise<void>
+  onAnswerQuestion: (answer: string) => void | Promise<void>
   onAnswerAskQuestion: (
     questionId: string,
     answer: QuestionAnswer

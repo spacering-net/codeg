@@ -179,10 +179,13 @@
       "terminalLigaturesHint": "Terminal ligatures apply only to bundled coding fonts.",
       "preview": "Preview"
     },
-    "welcomePanel": {
-      "sectionTitle": "Mode selection area",
-      "sectionDescription": "The Code Development / Office Work shortcut cards shown above the composer on the new conversation page.",
-      "showQuickActions": "Show on the new conversation page"
+    "islandGap": {
+      "sectionTitle": "Island spacing",
+      "sectionDescription": "The spacing between the workspace's panels, such as conversations, files and the terminal.",
+      "options": {
+        "compact": "Compact",
+        "roomy": "Roomy"
+      }
     },
     "chatAnimations": {
       "sectionTitle": "Chat animations",
@@ -2346,6 +2349,7 @@
       "statusRunningBadge": "Running",
       "runningCountBadge": "{count, plural, one {# session running} other {# sessions running}}",
       "statusCancelledBadge": "Cancelled",
+      "unread": "Unread",
       "awaitingCountBadge": "{count, plural, one {# session waiting on you} other {# sessions waiting on you}}",
       "statusAwaiting": {
         "permission": "Needs your permission",
@@ -3713,12 +3717,11 @@
       "chatInput": {
         "connecting": "Connecting...",
         "agentResponding": "{agent} is responding...",
-        "sendMessage": "Type / for commands and skills · @ to mention files, agents and more"
+        "sendMessage": "Type / for commands and skills · @ to mention files, agents and more",
+        "askAnything": "Ask anything"
       },
       "messageInput": {
         "askAnything": "Type / for commands and skills · @ to mention files, agents and more",
-        "promptSuggestion": "{suggestion} (Tab to use)",
-        "usePromptSuggestion": "Use suggested reply",
         "removeAttachmentAria": "Remove {name}",
         "attachFiles": "Attach files",
         "attachLocalUpload": "Upload local file",
@@ -3788,7 +3791,8 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Skills",
         "mentionGroupAssistant": "Assistants",
-        "mentionManageAssistants": "Manage assistants…"
+        "mentionManageAssistants": "Manage assistants…",
+        "promptSuggestionHint": "Space to use"
       },
       "messageQueue": {
         "addToQueue": "Queue message",
@@ -3845,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel Workbook",
-          "excelDesc": "Data tables, formulas & charts",
           "word": "Word Document",
-          "wordDesc": "Reports, letters & memos",
           "ppt": "Presentation",
-          "pptDesc": "Slides with professional design",
           "pitchDeck": "Pitch Deck",
-          "pitchDeckDesc": "Fundraising deck with key metrics",
           "morph": "Morph Animation",
-          "morphDesc": "Cinematic slide transitions",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D models with camera moves",
           "academic": "Academic Paper",
-          "academicDesc": "Research with citations & structure",
           "financial": "Financial Model",
-          "financialDesc": "Statements, DCF & projections",
           "dashboard": "Data Dashboard",
-          "dashboardDesc": "KPIs & analytics from your data",
           "prompts": {
             "excel": "Create an Excel workbook with the following requirements:\n\n[describe your data, tables, formulas, and charts here]",
             "word": "Create a Word document with the following requirements:\n\n[describe your document content, structure, and formatting here]",
@@ -3871,54 +3866,14 @@
             "morph3d": "Create a 3D Morph presentation with GLB models and camera moves:\n\n[describe your topic and 3D visual concept here]",
             "academic": "Write an academic paper in Word with the following requirements:\n\n[describe your research topic, methodology, and key findings here]",
             "financial": "Create a financial model in Excel with the following requirements:\n\n[describe your financial statements, projections, and analysis here]",
-            "dashboard": "Create a data dashboard in Excel with the following requirements:\n\n[describe your data source, KPIs, and charts here]",
-            "scientific-brainstorming": "Help me brainstorm research directions — explore interdisciplinary connections, challenge assumptions, and surface promising gaps. The area I'm exploring: ",
-            "hypothesis-generation": "Help me turn these observations into testable hypotheses — with clear predictions, plausible mechanisms, and experiments to test them. My observations: ",
-            "experimental-design": "Help me design a rigorous experiment before I collect data — the design, randomization, controls, and how to avoid confounding. What I want to study: ",
-            "statistical-power": "Help me determine the sample size I need — walk me through a power analysis (effect size, alpha, power) for my design. Details: ",
-            "statistical-analysis": "Help me analyze this data properly — choose the right test, check assumptions, report effect sizes, and write it up. My data and question: ",
-            "exploratory-data-analysis": "Do an exploratory analysis of my data file — summarize its structure, quality, and notable patterns, then suggest next steps. The file is: ",
-            "scientific-visualization": "Help me make a publication-quality figure — clear layout, honest error bars, a colorblind-safe palette, and journal formatting. What I want to show: ",
-            "scientific-critical-thinking": "Help me critically appraise this study or claim — assess the evidence quality, spot biases and confounders, and weigh the conclusions. Here it is: ",
-            "paper-lookup": "Help me find relevant papers and open-access full text across scholarly databases, with citations I can reuse. I'm looking for: "
-          },
-          "paper-lookup": "Paper Lookup",
-          "paper-lookupDesc": "Search 18 scholarly APIs (PubMed, arXiv, OpenAlex, Crossref…) for papers, citations, and open-access full text.",
-          "scientific-critical-thinking": "Critical Thinking",
-          "scientific-critical-thinkingDesc": "Appraise scientific claims and evidence quality — spot biases and confounders, apply GRADE and risk-of-bias frameworks.",
-          "scientific-visualization": "Scientific Visualization",
-          "scientific-visualizationDesc": "Truthful, accessible publication figures — multi-panel layouts, uncertainty displays, color/contrast audits, and journal export planning.",
-          "exploratory-data-analysis": "Exploratory Data Analysis",
-          "exploratory-data-analysisDesc": "Bounded, local profiling of supported scientific data files — structure, missingness and outlier audits, and an EDA report.",
-          "statistical-analysis": "Statistical Analysis",
-          "statistical-analysisDesc": "Guided statistical analysis — test selection, assumption checks, effect sizes, and APA-style reporting.",
-          "statistical-power": "Statistical Power",
-          "statistical-powerDesc": "Sample-size and power analysis — how many subjects you need, minimum detectable effects, and power curves.",
-          "experimental-design": "Experimental Design",
-          "experimental-designDesc": "Design rigorous studies before collecting data — randomization, blocking, controls, and factorial/DOE layouts.",
-          "hypothesis-generation": "Hypothesis Generation",
-          "hypothesis-generationDesc": "Turn observations into testable hypotheses with predictions, mechanisms, and experiments to test them.",
-          "scientific-brainstorming": "Scientific Brainstorming",
-          "scientific-brainstormingDesc": "Open-ended research ideation — explore interdisciplinary links, challenge assumptions, and surface research gaps.",
-          "tabs": {
-            "office": "Office Work",
-            "coding": "Code Development",
-            "research": "Scientific Research"
-          },
-          "coding": {
-            "brainstormingDesc": "Explore intent & requirements before building",
-            "debuggingDesc": "Find the root cause before proposing fixes",
-            "writingSkillsDesc": "Create, edit & verify reusable skills"
+            "dashboard": "Create a data dashboard in Excel with the following requirements:\n\n[describe your data source, KPIs, and charts here]"
           },
           "notEnabled": {
             "title": "“{skill}” isn’t enabled for {agent} yet",
             "description": "Enable it in Harness Engineering › Skill Packs to use it here.",
             "action": "Enable",
-            "hint": "Skill not enabled",
             "showPlugin": "Show plugin"
-          },
-          "scrollPrev": "Show previous skills",
-          "scrollNext": "Show more skills"
+          }
         }
       },
       "agentSelector": {
@@ -3970,12 +3925,14 @@
         "changeScopeUser": "Saved to user settings",
         "changeScopeProject": "Saved to project settings",
         "changeScopeProjectLocal": "Saved to local project settings",
-        "changeScopePersistent": "Saved permanently"
+        "changeScopePersistent": "Saved permanently",
+        "respondFailed": "The answer didn't go through. Try again."
       },
       "questionDialog": {
         "title": "Agent is asking a question",
         "placeholder": "Type your answer...",
-        "send": "Send"
+        "send": "Send",
+        "sendFailed": "The answer wasn't sent. It's kept here — try again."
       },
       "messageBranch": {
         "previousBranchAria": "Previous branch",
@@ -4597,6 +4554,10 @@
       "proposedPlan": {
         "title": "Proposed plan",
         "planning": "Planning…"
+      },
+      "blockingCard": {
+        "expand": "Expand",
+        "collapse": "Collapse"
       }
     },
     "diffPreview": {
@@ -4638,9 +4599,7 @@
       "push": "Push",
       "merge": "Merge",
       "toasts": {
-        "folderChanged": "Switched to {name}",
         "openFolderFailed": "Failed to open folder",
-        "switchedToChatMode": "Switched to chat mode",
         "openStashFailed": "Failed to open stash window",
         "openMergeFailed": "Failed to open merge window"
       }
@@ -4766,6 +4725,7 @@
       "removeDevice": {
         "title": "Remove “{name}”?",
         "description": "It's disconnected at once and has to be paired again by QR code to get back in.",
+        "descriptionBoth": "It's disconnected at once, both directly and through the relay, and has to be added again to get back in.",
         "confirm": "Remove"
       },
       "removeRelay": {
@@ -4860,7 +4820,9 @@
         "limits": "Up to {hosts, plural, one {# computer} other {# computers}}, {devices, plural, one {# device} other {# devices}} each",
         "account": "Account",
         "manageAccount": "Manage in System settings",
-        "details": "SpaceRing relay settings"
+        "details": "SpaceRing relay settings",
+        "accountAutoApprove": "Devices signed in to the same SpaceRing account don't need confirmation",
+        "accountAutoApproveHint": "They connect without asking here first. If someone takes over your SpaceRing account, they can fully control this computer."
       },
       "region": {
         "label": "Region",
@@ -5112,12 +5074,29 @@
         }
       },
       "addedTitle": "Added {device}",
-      "addedDescription": "Next time, just open it on the phone (tip: “Add to Home Screen” in the phone's browser). You can remove it any time under Settings → Remote access → Devices.",
+      "addedDescription": "From now on, open it on the phone: in the Codeg app, or in the browser it was added from (tip: “Add to Home Screen”). You can remove it any time under Settings → Remote access → Devices.",
       "addAnother": "Add another",
       "finish": "Done",
       "qrPairingLabel": "QR code to pair a device",
       "qrAddressLabel": "QR code with the direct-access address",
-      "needsAccessToken": "confirming with the access token is needed"
+      "needsAccessToken": "confirming with the access token is needed",
+      "directScanSteps": {
+        "scan": {
+          "title": "Scan with the Codeg app",
+          "detail": "In the app on your phone, add a computer and scan this code"
+        },
+        "allow": {
+          "title": "Allow it here",
+          "detail": "The device's name shows up here; click Allow"
+        },
+        "done": {
+          "title": "Done",
+          "detail": "It connects on its own from now on, no access token needed"
+        }
+      },
+      "addManually": "Add manually",
+      "scanInstead": "Scan with the app",
+      "qrDirectPairingLabel": "QR code to add a device with the Codeg app"
     },
     "approval": {
       "title": "Add this device?",
@@ -5133,7 +5112,18 @@
       "via": "Via {relay}",
       "matchHint": "Click Allow only if both match",
       "fullControl": "This device will be able to fully control this computer. Removing it later only cuts off its access; it can't undo changes it has already made.",
-      "answerFailed": "Your answer didn't go through. Try again."
+      "answerFailed": "Your answer didn't go through. Try again.",
+      "viaDirect": "Direct access",
+      "directAsk": "{device} wants to connect via direct access",
+      "directFrom": "From <code>{address}</code>",
+      "directHint": "Allow only if you just scanned the code on that device.",
+      "directDevicesFull": "There's no room for another direct-access device. Remove one you no longer use under Devices, then scan again.",
+      "addsKnownDevice": "Already one of your devices",
+      "addsLanAsk": "{device} wants to add LAN access",
+      "addsRelayAsk": "{device} wants to add relay access",
+      "addsHint": "It can reach this computer one way already. Allow it to use this way too; removing the device later removes both.",
+      "accountAsk": "{device} on your SpaceRing account wants to connect to this computer",
+      "accountHint": "Allow only if you just chose this computer on that device."
     },
     "srnSignOut": {
       "title": "Sign out of SpaceRing?",
@@ -5334,7 +5324,8 @@
       "fr": "French",
       "pt": "Portuguese",
       "ar": "Arabic"
-    }
+    },
+    "moreActions": "More actions for {name}"
   },
   "ModelProviderSettings": {
     "sectionTitle": "Model Providers",
@@ -5638,7 +5629,9 @@
       "save": "Save",
       "delete": "Delete",
       "dragSort": "Drag to reorder",
-      "dragSortMessage": "Drag to reorder quick message: {name}"
+      "dragSortMessage": "Drag to reorder quick message: {name}",
+      "editOrder": "Edit order",
+      "doneOrder": "Done"
     },
     "fields": {
       "title": "Title",
@@ -5661,7 +5654,8 @@
       "created": "Quick message created",
       "saved": "Quick message saved",
       "deleted": "Quick message deleted"
-    }
+    },
+    "noMatch": "No quick messages match your search."
   },
   "ConversationTags": {
     "tags": "Tags",
@@ -6176,6 +6170,7 @@
     "disconnectedTitle": "Connection lost",
     "reconnectingDescription": "Trying to reconnect to the server. This usually recovers on its own within a few seconds.",
     "reconnectNow": "Reconnect now",
+    "switchComputer": "Switch computer",
     "sessionExpiredTitle": "Session expired",
     "sessionExpiredDescription": "Your session is no longer valid. Please sign in again to continue.",
     "proxySignInTitle": "Sign-in expired",
@@ -6215,7 +6210,15 @@
     "expired": "The subscription has expired. Turn push on again.",
     "limitations": "iOS needs 16.4 or later, with this page added to the Home Screen first. Chrome receives push through FCM, which the computer must be able to reach; on networks in mainland China it usually can't.",
     "homeScreenRequired": "On iPhone and iPad, push works only once this page is on the Home Screen: tap Share, choose “Add to Home Screen”, then open Codeg from there (iOS 16.4 or later).",
-    "unsupported": "This browser can't receive push notifications."
+    "unsupported": "This browser can't receive push notifications.",
+    "nativeDescription": "Get notified on this phone even when the Codeg app is closed or in the background.",
+    "nativeExpired": "This phone's push registration has expired. The app renews it the next time it opens this computer.",
+    "nativePermissionDenied": "Notifications for Codeg are turned off in the system settings. Turn them on there and push resumes by itself.",
+    "nativeUnsupported": "This phone has no Google push service, so Codeg can alert you only while the app is open.",
+    "nativeNoToken": "The phone's push service hasn't answered yet. Try again in a moment.",
+    "nativeRateLimited": "Codeg's push service asks to wait. Try again in a minute.",
+    "nativeGatewayFailed": "Codeg's push service couldn't be reached. Try again later.",
+    "nativeLimitations": "Pushes reach the phone through Codeg's push service and Apple or Google. They carry only encrypted contents that only this phone can read."
   },
   "LiveFeedback": {
     "placeholder": "Send a note to {agent} while it works…",
@@ -6329,7 +6332,8 @@
     "eventsTitle": "Events",
     "eventsHint": "Turn off any event that should not interrupt you. Repeats of the same event within a few seconds collapse into one notification. Permission requests include plan approvals.",
     "eventBackgroundTask": "Background task",
-    "eventWorkTask": "Work task"
+    "eventWorkTask": "Work task",
+    "nativeAppNote": "In the Codeg app, alerts reach this phone as the app's push notifications; browser notifications aren't used here."
   },
   "WindowAttentionSettings": {
     "title": "Taskbar and Dock alerts",
@@ -7032,6 +7036,7 @@
     "requeueSessionLabel": "Session for the next run",
     "requeueSessionContinue": "Continue the canceled session",
     "requeueSessionFresh": "Start over in a new session",
+    "moreActions": "More actions",
     "actionArchive": "Archive",
     "actionUnarchive": "Unarchive",
     "actionDefer": "Handle later",
@@ -12309,7 +12314,8 @@
         "hiddenMark": "Hidden",
         "setUpPrimary": "Set up the primary assistant",
         "filter": "Filter",
-        "showHidden": "Show hidden assistants ({count})"
+        "showHidden": "Show hidden assistants ({count})",
+        "primary": "Primary"
       },
       "choice": {
         "other": "Other",
@@ -14169,6 +14175,12 @@
     "manageOnComputer": {
       "title": "Manage the SpaceRing account on the computer",
       "text": "Signing in to or out of SpaceRing only works in Codeg opened directly (on the computer it runs on, or by direct access), not through a relay or a remote window."
+    },
+    "readOnly": {
+      "signedOut": "This computer isn't signed in to SRN",
+      "pending": "A sign-in is under way on the computer",
+      "unreadable": "Sign in again on the computer",
+      "manageOnComputer": "Sign in or manage on the computer"
     }
   },
   "SrnCallback": {
@@ -15079,5 +15091,135 @@
         "nameTaken": "A skill of yours named codeg-extension-authoring is in the way. Rename it in Skills › Codeg-managed to use the built-in one."
       }
     }
+  },
+  "NativeShell": {
+    "saveFailed": "Couldn't save the file: {message}"
+  },
+  "Mobile": {
+    "tabs": {
+      "conversations": "Sessions",
+      "assistant": "Assistant",
+      "tasks": "Tasks",
+      "settings": "Settings"
+    },
+    "tabBar": "Main",
+    "back": "Back",
+    "linkNotFound": "Linked conversation not found",
+    "offer": {
+      "text": "On a touch device? The touch layout fits it better.",
+      "switch": "Switch",
+      "dismiss": "Dismiss"
+    },
+    "conversations": {
+      "groups": {
+        "needs_you": "Needs you",
+        "running": "Running",
+        "pinned": "Pinned",
+        "unread": "New results",
+        "recent": "Recent"
+      },
+      "empty": "No conversations yet",
+      "loadFailed": "Couldn't load sessions",
+      "retry": "Retry",
+      "untitled": "Untitled session",
+      "unread": "Unread",
+      "open": "Open",
+      "markRead": "Mark as read",
+      "markReadFailed": "Couldn't mark it as read",
+      "delete": "Delete",
+      "deleteTitle": "Delete this session?",
+      "deleteText": "The session and its messages will be deleted.",
+      "deleteFailed": "Couldn't delete the session",
+      "cancel": "Cancel",
+      "emptyFiltered": "Nothing matches this filter",
+      "markAllRead": "Mark all read"
+    },
+    "conversation": {
+      "newTitle": "New conversation",
+      "untitled": "Untitled conversation",
+      "chat": "Chat",
+      "files": "Files & changes",
+      "more": "More actions",
+      "newConversation": "New conversation",
+      "rename": "Rename",
+      "renameTitle": "Rename conversation",
+      "renameFailed": "Couldn't rename the conversation",
+      "save": "Save",
+      "cancel": "Cancel",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "delete": "Delete",
+      "deleteTitle": "Delete this conversation?",
+      "deleteText": "The conversation and its messages will be deleted.",
+      "deleteFailed": "Couldn't delete the conversation",
+      "notFound": "This conversation no longer exists",
+      "folderNotFound": "That folder isn't in the workspace",
+      "terminal": "Terminal"
+    },
+    "files": {
+      "title": "Files & changes",
+      "close": "Close"
+    },
+    "me": {
+      "machine": "Computer",
+      "thisMachine": "This machine",
+      "current": "Current",
+      "addMachine": "Add another machine",
+      "addMachineHint": "Switch between your computers from here",
+      "switchMachine": "Switch computer",
+      "switchMachineHint": "Open another of your computers, or add one",
+      "comingSoon": "Coming soon",
+      "workbench": "Workbench",
+      "extensions": "Extensions",
+      "status": "Service status",
+      "projects": "Projects",
+      "system": "System",
+      "agentsModels": "Agents & models",
+      "preferences": "Preferences"
+    },
+    "newConversation": "New conversation",
+    "row": {
+      "needs": {
+        "permission": "Approve",
+        "question": "Answer",
+        "plan": "Review plan",
+        "other": "Waiting"
+      },
+      "cancelled": "Cancelled"
+    },
+    "filter": {
+      "title": "Filter",
+      "tags": "Tags",
+      "scope": "Scope",
+      "all": "All conversations",
+      "chatHint": "No project",
+      "count": "{count, plural, one {# conversation} other {# conversations}}",
+      "branchWithWorktrees": "{branch} +{count, plural, one {# worktree} other {# worktrees}}",
+      "ungrouped": "Ungrouped"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "To-dos",
+        "prs": "Pull requests",
+        "issues": "Issues"
+      },
+      "switchTo": "Show",
+      "closeMenu": "Close menu"
+    },
+    "split": {
+      "showList": "Show the list",
+      "hideList": "Hide the list",
+      "emptyConversations": "Choose a conversation",
+      "emptyConversationsHint": "Pick one from the list, or start a new conversation.",
+      "emptyAssistant": "Choose an assistant",
+      "emptyAssistantHint": "Pick one from the list to talk to it.",
+      "emptySettings": "Choose a page",
+      "emptySettingsHint": "Pick a page from the list to open it here."
+    }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "Edit order",
+    "done": "Done",
+    "chooseAgent": "Choose an agent to see its details."
   }
 }

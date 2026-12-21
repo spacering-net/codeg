@@ -18,7 +18,7 @@ import { SKIP_FLOW_DIRECTION_CHECK } from "@/components/ui/scroll-area"
 // the workspace with a long transcript: ~66ms resize frames (vs a 16ms
 // budget), back under the long-frame threshold without it; in the desktop app
 // that lag also held back the window itself, which waits on the webview.
-const BODY_FIXED_ROUTES = ["/workspace"]
+const BODY_FIXED_ROUTES = ["/workspace", "/mobile"]
 
 function isBodyFixedRoute(pathname: string | null): boolean {
   return BODY_FIXED_ROUTES.some(

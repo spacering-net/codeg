@@ -11640,6 +11640,23 @@ describe("AcpConnectionsProvider permission answer settlement", () => {
     )
   })
 
+  it("rejects when there is no connection, so a waiting card can fail", async () => {
+    await mountProvider()
+    vi.mocked(acpRespondPermission).mockClear()
+    let thrown: unknown
+    await act(async () => {
+      try {
+        await h.actions!.respondPermission("no-such-tab", "req-1", "allow-once")
+      } catch (e) {
+        thrown = e
+      }
+    })
+    // As `answerQuestion` does: a quiet resolve would leave the card sending.
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toContain("no connection")
+    expect(vi.mocked(acpRespondPermission)).not.toHaveBeenCalled()
+  })
+
   it("keeps the card on any other failure, as before", async () => {
     await connectWithPermission()
     vi.mocked(acpRespondPermission).mockRejectedValueOnce(

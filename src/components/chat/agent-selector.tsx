@@ -570,7 +570,7 @@ export function AgentSelector({
             : row.map((agent) => agent.agent_type)
         }
         onReorder={handleReorder}
-        className="relative inline-flex max-w-full items-center overflow-hidden rounded-full bg-muted/50 p-0.5 border border-border/50"
+        className="relative inline-flex max-w-full items-center overflow-hidden rounded-4xl bg-muted/50 p-0.5 border border-border/50"
       >
         {/* Sliding droplet indicator. Its `x` is the selected pill's drag
             offset (zero unless that pill is being dragged), and its slide is
@@ -580,7 +580,7 @@ export function AgentSelector({
         {indicator && selected && (
           <motion.div
             className={cn(
-              "absolute top-0.5 bottom-0.5 rounded-full bg-background shadow-sm ring-1 ring-border/50",
+              "absolute top-0.5 bottom-0.5 rounded-4xl bg-background shadow-sm ring-1 ring-border/50",
               draggedType !== selected &&
                 "transition-[left,width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
             )}
@@ -652,7 +652,7 @@ export function AgentSelector({
                   // `zIndex` (1 while the pill is moving, `unset` otherwise),
                   // and tree order already paints every pill over the droplet
                   // that precedes them.
-                  "relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full text-xs font-medium transition-[padding,color,opacity] duration-300",
+                  "relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-4xl text-xs font-medium transition-[padding,color,opacity] duration-300",
                   isSelected ? "px-3 py-2" : "px-2 py-2",
                   disabled || !agent.available
                     ? "cursor-not-allowed opacity-40"
@@ -721,7 +721,7 @@ export function AgentSelector({
                     // No z-index, like the pills: it already paints over the
                     // droplet by tree order, and a `z-10` would put it over a
                     // pill being dragged to the end of the row.
-                    "relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full px-2 py-2 text-muted-foreground transition-colors",
+                    "relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-4xl px-2 py-2 text-muted-foreground transition-colors",
                     "hover:text-foreground/70",
                     // Driven off `moreOpen`, NOT `data-[state=open]`: the
                     // wrapping TooltipTrigger's own `data-state` lands on this

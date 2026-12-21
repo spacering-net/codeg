@@ -51,7 +51,7 @@ const PANEL_TAB_STOPS = "button:not(:disabled), input:not(:disabled)"
 // the sidebar's To-dos attention count.
 const COUNT_CHIP_CLASS = cn(
   "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center",
-  "rounded-full bg-primary/10 px-1",
+  "rounded-4xl bg-primary/10 px-1",
   "font-mono text-[0.625rem] font-medium leading-none tabular-nums text-primary"
 )
 
@@ -130,7 +130,7 @@ function ModeToggle({
             title={option.hint}
             onClick={() => onChange(option.value)}
             className={cn(
-              "rounded-[0.3125rem] px-2 py-0.5 text-xs outline-none transition-colors",
+              "rounded-[calc(var(--radius)*0.5)] px-2 py-0.5 text-xs outline-none transition-colors",
               "focus-visible:ring-2 focus-visible:ring-ring",
               mode === option.value
                 ? "bg-background text-foreground shadow-sm"
@@ -295,7 +295,7 @@ function TagFilterPanel({
                     <span
                       aria-hidden
                       className={cn(
-                        "flex size-4 shrink-0 items-center justify-center rounded-[0.3125rem] border",
+                        "flex size-4 shrink-0 items-center justify-center rounded-[calc(var(--radius)*0.5)] border",
                         checked
                           ? "border-primary bg-primary text-primary-foreground"
                           : "border-input"
@@ -493,7 +493,7 @@ export const SidebarTagFilterBar = memo(function SidebarTagFilterBar({
             aria-label={t("remove", { name: tag.name })}
             style={tagChipStyle(tag.color)}
             className={cn(
-              "forge-label group/chip inline-flex h-[0.9375rem] max-w-[8rem] min-w-0 items-center gap-[0.125rem] rounded-full border pr-[0.1875rem] pl-[0.3125rem]",
+              "forge-label group/chip inline-flex h-[0.9375rem] max-w-[8rem] min-w-0 items-center gap-[0.125rem] rounded-4xl border pr-[0.1875rem] pl-[0.3125rem]",
               "text-[0.625rem] leading-none font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
             )}
           >

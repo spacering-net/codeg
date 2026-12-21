@@ -19,7 +19,6 @@ import {
   ClipboardPaste,
   Clock,
   Copy,
-  Lightbulb,
   MessageSquareText,
   Scissors,
   Send,
@@ -123,17 +122,24 @@ import {
   stripEmbeddedReferences,
 } from "@/components/chat/composer/reference-uri"
 import {
-  applyExpertReference,
   blankLineAfter,
   isComposerEmpty,
   restampExpertNames,
   restampSkillPrefixes,
 } from "@/components/chat/composer/composer-commands"
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
+import { COMPOSER_EDITOR_MAX_HEIGHT } from "@/components/chat/composer/composer-sizing"
 import {
-  composerBoxMinHeight,
-  composerEditableMinHeight,
-} from "@/components/chat/composer/composer-sizing"
+  COMPOSER_CELL_GAP,
+  COMPOSER_FRAME_PAD,
+  COMPOSER_PILL_ROUND,
+  COMPOSER_PLUS_FILL,
+  COMPOSER_TEXT_LINE,
+  COMPOSER_TEXT_OPEN,
+  ComposerFrame,
+  composerOpenShape,
+  useTextWrapped,
+} from "@/components/chat/composer/composer-frame"
 import {
   buildKnownInvocations,
   commandToReference,
@@ -174,22 +180,16 @@ import { useComposerAttachments } from "@/components/chat/composer/use-composer-
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 
 /**
- * Payload pushed into the composer from outside (e.g. a welcome-page quick
- * action, or a quoted transcript selection). `skill`, when present, is prepended
- * as the leading invocation badge (serializes to `${prefix}${id}` as the first
- * token).
+ * Payload pushed into the composer from outside (e.g. a quoted transcript
+ * selection, or the selection bubble's "ask about this" text).
  */
 export type ComposerInjectContent =
   | {
       text: string
-      /** `expertId`: an expert's own id, where `id` is the name the agent
-       *  sees it under (re-stamped when the agent changes). */
-      skill?: { id: string; label: string; expertId?: string }
       /**
        * How `text` lands in the composer.
        *
-       * - `"replace"` (default) swaps the whole document — the welcome
-       *   quick-action behaviour, where the card's prompt IS the message.
+       * - `"replace"` (default) swaps the whole document.
        * - `"append"` keeps whatever the user has already drafted and adds
        *   `text` as a trailing block, caret after it. Used for quoting a
        *   message selection, which is only ever the *start* of what the user
@@ -322,14 +322,6 @@ interface MessageInputProps {
    * and those for the active one while `isActive`. Left unset, it takes none.
    */
   conversationId?: number | null
-  /**
-   * Give the composer box the roomier floor, for the welcome (new-conversation)
-   * input; active and historical conversations keep the compact default. Owned
-   * here rather than passed as a `min-h-*` in `className` because the box's
-   * floor and the editable area's are two halves of one number, and only this
-   * component knows the action row that separates them.
-   */
-  tall?: boolean
 }
 
 // Non-image files attach as inline file badges in the editor (like `@`-file
@@ -350,6 +342,122 @@ interface MessageInputProps {
  *  `handleSend`), under one id: pressing Enter into the hold again updates the
  *  toast on screen instead of stacking another copy of it. */
 const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
+
+/** The box's two shapes (see `ComposerFrame`). One line: "+", the
+ *  extensions' buttons, the editor, the settings chip — its column capped at
+ *  45% so the placeholder keeps room — and send. Open: the image strip (when
+ *  there is one), the editor, then "+", the extensions' buttons, the chip
+ *  (taking what room is left) and send. The extensions' buttons are in the
+ *  same place in both, so they are on hand in either. */
+const SHAPE_LINE = {
+  areas: '"plus ext editor capsule send"',
+  columns: "auto auto minmax(0,1fr) fit-content(45%) auto",
+}
+const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto"
+const OPEN_BUTTONS = "plus ext capsule send"
+
+/** The "Space to use" pill after a suggested reply. */
+const SUGGESTION_PILL =
+  "rounded-4xl border border-muted-foreground/40 px-2 text-xs leading-[1.125rem] whitespace-nowrap"
+
+/**
+ * The predicted follow-up prompt over the empty editor, in the placeholder's
+ * place and colour, with what takes it — a Space (or a Tab) — in a pill right
+ * after it. In the editor's cell, over the editor (never in the way of a
+ * click: the editor under it takes the focus), on its lines: on the one line
+ * (`COMPOSER_TEXT_LINE`'s 2rem) in one line, and if it does not fit there —
+ * too wide, or more than one line of its own — it says so (`onOverflow`, read
+ * on the one line and as its width changes), for the box to open; open
+ * (`COMPOSER_TEXT_OPEN`), wrapped over as many 1.375rem lines as it takes, the
+ * pill at its end, the cell as tall as they are. Open, a change of its width
+ * (the box resized) asks for it to be measured on the one line again
+ * (`onRefit`): it may fit there now.
+ */
+function SuggestionHint({
+  suggestion,
+  hint,
+  open,
+  onOverflow,
+  onRefit,
+}: {
+  suggestion: string
+  hint: string
+  open: boolean
+  onOverflow: () => void
+  onRefit: () => void
+}) {
+  const textRef = useRef<HTMLSpanElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (open) return
+    const text = textRef.current
+    if (!text) return
+    // A line break of its own: never one line (the one line would run its
+    // lines together).
+    if (suggestion.includes("\n")) {
+      onOverflow()
+      return
+    }
+    // Layout px on both sides, so a zoomed canvas reads the same.
+    const read = () => {
+      if (text.scrollWidth > text.clientWidth + 1) onOverflow()
+    }
+    read()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(read)
+    ro.observe(text)
+    return () => ro.disconnect()
+  }, [open, suggestion, onOverflow])
+  useLayoutEffect(() => {
+    if (!open) return
+    const box = boxRef.current
+    if (!box || typeof ResizeObserver === "undefined") return
+    let width: number | null = null
+    const ro = new ResizeObserver(() => {
+      const now = box.offsetWidth
+      if (width !== null && now !== width) onRefit()
+      width = now
+    })
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [open, onRefit])
+
+  const tone =
+    "pointer-events-none z-10 text-base text-muted-foreground md:text-sm"
+  if (!open) {
+    return (
+      <div
+        aria-hidden
+        data-prompt-suggestion=""
+        className={cn(tone, "flex h-8 min-w-0 items-center gap-2")}
+      >
+        <span ref={textRef} className="min-w-0 truncate">
+          {suggestion}
+        </span>
+        <span className={cn(SUGGESTION_PILL, "shrink-0")}>{hint}</span>
+      </div>
+    )
+  }
+  return (
+    <div
+      ref={boxRef}
+      aria-hidden
+      data-prompt-suggestion=""
+      // Inset as the open text is (`COMPOSER_TEXT_OPEN`).
+      className={cn(
+        tone,
+        "min-w-0 px-1 leading-[1.375rem] break-words whitespace-pre-wrap"
+      )}
+    >
+      {suggestion}
+      <span
+        className={cn(SUGGESTION_PILL, "ms-2 inline-block align-[0.0625rem]")}
+      >
+        {hint}
+      </span>
+    </div>
+  )
+}
 
 function SelectorLoadingChip({ label }: { label: string }) {
   return (
@@ -403,7 +511,6 @@ export function MessageInput({
   onInjectConsumed,
   conversationId,
   getSentHistory,
-  tall = false,
 }: MessageInputProps) {
   const t = useTranslations("Folder.chat.messageInput")
   const tExt = useTranslations("extensions.X3")
@@ -460,9 +567,9 @@ export function MessageInput({
     !isPrompting && !disabled && !isEditingQueueItem
       ? promptSuggestion?.trim() || null
       : null
-  const shownPlaceholder = offeredSuggestion
-    ? t("promptSuggestion", { suggestion: offeredSuggestion })
-    : resolvedPlaceholder
+  // A suggestion takes the placeholder's place, drawn with its "Space to
+  // use" hint over the empty editor (`SuggestionHint`).
+  const shownPlaceholder = offeredSuggestion ? "" : resolvedPlaceholder
   const editorRef = useRef<RichComposerHandle>(null)
   // Prompt-history navigation. `historyRef` is seeded from `getSentHistory`
   // lazily, the first time the user steps into history, so a session that never
@@ -824,9 +931,10 @@ export function MessageInput({
   useEffect(() => {
     if (!injectContent || !composerReady) return
     const payload = injectContent
-    // Defer the editor mutation to the next frame. Inserting the skill badge
-    // creates a React NodeView, which @tiptap/react renders with a synchronous
-    // flushSync(); doing that here in the effect body runs flushSync during
+    // Defer the editor mutation to the next frame. Hydrating a handed-back
+    // message's badges creates React NodeViews, which @tiptap/react renders
+    // with a synchronous flushSync(); doing that here in the effect body runs
+    // flushSync during
     // React's commit phase and trips the "flushSync was called from inside a
     // lifecycle method" warning. Scheduling it out of the commit phase is the
     // same rAF pattern the hydration effects above use. onInjectConsumed fires
@@ -863,26 +971,6 @@ export function MessageInput({
           )
         } else {
           handle.setText(payload.text)
-          // Prepend the skill as the leading invocation badge, so the sent
-          // message opens with `${prefix}${id}`.
-          if (payload.skill) {
-            const editor = handle.getEditor()
-            if (editor) {
-              applyExpertReference(editor, {
-                refType: "skill",
-                id: payload.skill.id,
-                label: payload.skill.label,
-                uri: null,
-                meta: {
-                  invocationPrefix: skillPrefix,
-                  scope: "expert",
-                  ...(payload.skill.expertId
-                    ? { expertId: payload.skill.expertId }
-                    : {}),
-                },
-              })
-            }
-          }
           handle.focus()
         }
         setComposerEmpty(false)
@@ -890,13 +978,7 @@ export function MessageInput({
       onInjectConsumed?.()
     })
     return () => cancelAnimationFrame(raf)
-  }, [
-    injectContent,
-    composerReady,
-    skillPrefix,
-    onInjectConsumed,
-    hydrateFromBlocks,
-  ])
+  }, [injectContent, composerReady, onInjectConsumed, hydrateFromBlocks])
 
   // Drafts extensions ask for (`requestComposerDraft`, plan deltas D51): only
   // filled in, never sent. An empty composer takes the text as its draft; one
@@ -2146,11 +2228,61 @@ export function MessageInput({
   const hasImageAttachments = imageAttachments.length > 0
   const showDragActive = attach.isDragActive && !disabled
 
-  // The box's floor and the editable area's are two halves of one number — see
-  // composer-sizing.ts for the arithmetic and for why stating both is what
-  // keeps the layout off free-space distribution (#746).
-  const boxMinHeight = composerBoxMinHeight(tall)
-  const editableMinHeight = composerEditableMinHeight(tall, hasImageAttachments)
+  // One line — "+", the text, the settings chip, send — until what it holds
+  // has no room there, as the assistant's box (on the desktop as on a
+  // phone): open (the text over its row of buttons) once the text takes a
+  // second line, until it fits on one again or is gone (`useTextWrapped`),
+  // and for an attachment, a queued message being edited, or files dragged
+  // over it. The focus, a short text, a menu leave it one line. Same DOM in
+  // both shapes (see `ComposerFrame`), so the editor never remounts. No
+  // floor: opened, it is as tall as its text and its row of buttons, growing
+  // line by line from the one line.
+  //
+  // A suggested reply over the empty box is drawn as its text would be: on
+  // the one line while it fits there (with its "Space to use" pill), open
+  // once it does not (`SuggestionHint` says so, measured on the one line),
+  // wrapping over as many lines as it takes — until it is taken, typed over
+  // or withdrawn.
+  const suggestionShown = offeredSuggestion !== null && composerEmpty
+  // `SuggestionHint` is drawn only (aria-hidden, and the placeholder it
+  // replaces is empty): what a screen reader hears of it is this id's text,
+  // the editor's description while it is shown.
+  const suggestionDescriptionId = useId()
+  const [wideSuggestion, setWideSuggestion] = useState<string | null>(null)
+  // Gone (taken, typed over, withdrawn): forgotten, so one shown again is
+  // measured again.
+  if (!suggestionShown && wideSuggestion !== null) setWideSuggestion(null)
+  const suggestionOpen = suggestionShown && wideSuggestion === offeredSuggestion
+  const onSuggestionOverflow = useCallback(
+    () => setWideSuggestion(offeredSuggestion),
+    [offeredSuggestion]
+  )
+  // The box's width changed while it was open for the suggestion: measured
+  // on the one line again, where it may fit now.
+  const onSuggestionRefit = useCallback(() => setWideSuggestion(null), [])
+  const openAnyway =
+    attachments.length > 0 ||
+    isEditingQueueItem ||
+    showDragActive ||
+    suggestionOpen
+  const wrapped = useTextWrapped(editorRef, composerReady, openAnyway)
+  const open = wrapped || openAnyway
+
+  // The settings chip on the one line: the model and the effort while the
+  // box is empty, the agent's icon only once it holds text or a suggested
+  // reply, which leaves the text the room. Whatever the focus. Open, every
+  // value that fits.
+  const chipIconOnly = !open && (!composerEmpty || suggestionShown)
+  // Only the rows it has: an empty one would still take its gap.
+  const shapeOpen = useMemo(
+    () =>
+      composerOpenShape(
+        OPEN_COLUMNS,
+        [hasImageAttachments && "ctx", "editor"],
+        OPEN_BUTTONS
+      ),
+    [hasImageAttachments]
+  )
 
   // The agent's settings — its config options, or the legacy mode list for an
   // agent that publishes none (the two never show together, see
@@ -2178,13 +2310,6 @@ export function MessageInput({
     },
     [handleModeSelect, onConfigOptionChange]
   )
-
-  const handleUsePromptSuggestion = useCallback(() => {
-    const ed = editorRef.current
-    if (!ed || !offeredSuggestion) return
-    ed.setText(offeredSuggestion)
-    ed.focus()
-  }, [offeredSuggestion])
 
   const actionButtons = isEditingQueueItem ? (
     <div className="flex items-center gap-1">
@@ -2296,22 +2421,6 @@ export function MessageInput({
     </Button>
   ) : (
     <div className="flex items-center gap-1">
-      {/* The click twin of Tab for a keyboard without one (a phone reaching
-          the web build): fills the predicted follow-up prompt into the empty
-          composer, sending nothing. Gone as soon as the composer holds text,
-          the same moment the placeholder hint goes. */}
-      {offeredSuggestion && composerEmpty && (
-        <Button
-          onClick={handleUsePromptSuggestion}
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8"
-          title={t("usePromptSuggestion")}
-          aria-label={t("usePromptSuggestion")}
-        >
-          <Lightbulb className="size-4" />
-        </Button>
-      )}
       <Button
         onClick={handleSend}
         disabled={disabled || !hasSendableContent}
@@ -2465,8 +2574,10 @@ export function MessageInput({
                 // vanishes over a workspace background image); it adapts per theme
                 // (dark ink in light mode, light ink in dark) and stays legible.
                 // Focus still swaps to `border-ring` below.
-                "codeg-composer-chrome @container relative flex flex-col rounded-xl border border-foreground/20 bg-transparent transition-colors",
-                boxMinHeight,
+                "codeg-composer-chrome codeg-composer-pill @container relative flex flex-col border border-foreground/15 bg-transparent transition-colors",
+                // The assistant's box (`ComposerFrame`'s measure): round ends,
+                // kept as it opens, and the focus on the border alone.
+                COMPOSER_PILL_ROUND,
                 // Standard focus ring — always shown when the composer is
                 // focused (the plain default input style). `bg-background
                 // ws-transparent-bg`: opaque surface normally, but with a
@@ -2477,9 +2588,8 @@ export function MessageInput({
                 // solid surface + an INSET focus ring live here so the shared
                 // rounded box (clipped by the wrapper) reads as one control and
                 // the ring isn't clipped away.
-                folderBranchPickerAttached
-                  ? "bg-background ws-transparent-bg focus-within:border-ring focus-within:ring-[3px] focus-within:ring-inset focus-within:ring-ring/50"
-                  : "focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50",
+                folderBranchPickerAttached && "bg-background ws-transparent-bg",
+                "focus-within:border-ring",
                 // Active session, tiled across multiple sessions: a gradient
                 // flows around the border to mark which tile is active — but ONLY
                 // while the composer itself is not focused. Focusing it hides the
@@ -2496,55 +2606,109 @@ export function MessageInput({
               {showActiveFlow && (
                 <span aria-hidden="true" className="codeg-composer-flow-ring" />
               )}
-              <ConversationContextBar
-                hasExtraContent={hasImageAttachments}
-                scrollEndTrigger={attachments.length}
-                extraContent={
-                  <ComposerImageThumbnails
-                    attachments={imageAttachments}
-                    onRemove={attach.removeAttachment}
+              {/* 0.5rem in from the border and between the parts, the text
+                  included (see `COMPOSER_FRAME_PAD`). */}
+              <ComposerFrame
+                open={open}
+                line={SHAPE_LINE}
+                expanded={shapeOpen}
+                className={COMPOSER_FRAME_PAD}
+              >
+                {hasImageAttachments ? (
+                  // The strip keeps its own 0.5rem in (`px-2 pt-2`): out to
+                  // the frame's edges, so its pictures stand where the text
+                  // does.
+                  <div
+                    className="-mx-2 -mt-2 min-w-0"
+                    style={{ gridArea: "ctx" }}
+                  >
+                    <ConversationContextBar
+                      hasExtraContent={hasImageAttachments}
+                      scrollEndTrigger={attachments.length}
+                      extraContent={
+                        <ComposerImageThumbnails
+                          attachments={imageAttachments}
+                          onRemove={attach.removeAttachment}
+                        />
+                      }
+                    />
+                  </div>
+                ) : null}
+                {/* The editor and a suggested reply over it share one cell
+                    (`SuggestionHint`): as tall as the taller. */}
+                <div
+                  className={cn(
+                    "grid min-w-0 grid-cols-[minmax(0,1fr)] *:col-start-1 *:row-start-1",
+                    !open && COMPOSER_CELL_GAP
+                  )}
+                  style={{ gridArea: "editor" }}
+                >
+                  {suggestionShown && offeredSuggestion ? (
+                    <>
+                      <SuggestionHint
+                        suggestion={offeredSuggestion}
+                        hint={t("promptSuggestionHint")}
+                        open={open}
+                        onOverflow={onSuggestionOverflow}
+                        onRefit={onSuggestionRefit}
+                      />
+                      {/* Out of flow (`sr-only`), so the cell is sized as
+                          before. */}
+                      <span id={suggestionDescriptionId} className="sr-only">
+                        {offeredSuggestion} {t("promptSuggestionHint")}
+                      </span>
+                    </>
+                  ) : null}
+                  <RichComposer
+                    ref={editorRef}
+                    placeholder={shownPlaceholder}
+                    ariaLabel={resolvedPlaceholder}
+                    ariaDescribedBy={
+                      suggestionShown && offeredSuggestion
+                        ? suggestionDescriptionId
+                        : undefined
+                    }
+                    promptSuggestion={offeredSuggestion}
+                    autoFocus={autoFocus}
+                    referenceSearch={referenceSearch}
+                    mentionUiLabels={mentionUiLabels}
+                    tabLabels={referenceGroupLabels}
+                    // The `@` panel spans the whole composer and opens above it —
+                    // the same box the `/` menu hangs off (this container), so the
+                    // two read as one affordance.
+                    mentionAnchorRef={containerRef}
+                    knownInvocations={knownInvocations}
+                    onChange={handleComposerChange}
+                    onReady={handleComposerReady}
+                    onSubmit={handleSend}
+                    onFocus={onFocus}
+                    onPasteFiles={attach.handlePasteFiles}
+                    onDropFiles={attach.handleEditorDrop}
+                    onPlainPaste={handlePlainPasteShortcut}
+                    submitShortcut={shortcuts.send_message}
+                    newlineShortcut={shortcuts.newline_in_message}
+                    isExternalMenuOpen={slashMenuVisible}
+                    onExternalMenuKeyDown={handleExternalMenuKeyDown}
+                    onHistoryKeyDown={handleHistoryKeyDown}
+                    // The box's old 15rem cap, less the action row and border,
+                    // on the editor itself so it scrolls rather than being
+                    // clipped; the text's padding by the shape (see
+                    // `ComposerFrame`'s measure).
+                    className={cn(
+                      COMPOSER_EDITOR_MAX_HEIGHT,
+                      open ? COMPOSER_TEXT_OPEN : COMPOSER_TEXT_LINE
+                    )}
                   />
-                }
-              />
-              <RichComposer
-                ref={editorRef}
-                placeholder={shownPlaceholder}
-                ariaLabel={resolvedPlaceholder}
-                promptSuggestion={offeredSuggestion}
-                autoFocus={autoFocus}
-                referenceSearch={referenceSearch}
-                mentionUiLabels={mentionUiLabels}
-                tabLabels={referenceGroupLabels}
-                // The `@` panel spans the whole composer and opens above it —
-                // the same box the `/` menu hangs off (this container), so the
-                // two read as one affordance.
-                mentionAnchorRef={containerRef}
-                knownInvocations={knownInvocations}
-                onChange={handleComposerChange}
-                onReady={handleComposerReady}
-                onSubmit={handleSend}
-                onFocus={onFocus}
-                onPasteFiles={attach.handlePasteFiles}
-                onDropFiles={attach.handleEditorDrop}
-                onPlainPaste={handlePlainPasteShortcut}
-                submitShortcut={shortcuts.send_message}
-                newlineShortcut={shortcuts.newline_in_message}
-                isExternalMenuOpen={slashMenuVisible}
-                onExternalMenuKeyDown={handleExternalMenuKeyDown}
-                onHistoryKeyDown={handleHistoryKeyDown}
-                // `grow`, not `flex-1`: a content flex basis, so the editable
-                // area is always at least as tall as the text it holds even
-                // where no free space is handed out. A zero basis (`flex-1`)
-                // collapses it to 0px there and strands the action row at the
-                // top of the box (#746). `editableMinHeight` states its floor
-                // (see above); RichComposer explains the basis.
-                className={cn("grow", editableMinHeight)}
-              />
-              <div className="flex shrink-0 items-end justify-between gap-1 px-2 pb-2">
-                <div className="flex min-w-0 items-end gap-1">
+                </div>
+                <div className="flex" style={{ gridArea: "plus" }}>
                   <ComposerAddMenu
                     disabled={disabled}
                     attachments={attach}
+                    // The assistant's "+": round, on a wash of the text colour.
+                    triggerClassName={cn(
+                      "rounded-4xl border-0 text-foreground hover:text-foreground",
+                      COMPOSER_PLUS_FILL
+                    )}
                     shortcuts={menuShortcuts}
                     slashCommands={slashCommands}
                     onAddFeedback={onAddFeedback}
@@ -2558,31 +2722,59 @@ export function MessageInput({
                       />
                     }
                   />
-                  {hasAnySelector && (
-                    <SessionSettingsPicker
-                      agentType={agentType ?? null}
-                      settings={sessionSettings}
-                      loadingLabel={
-                        showSelectorsLoading
-                          ? showConfigLoading
-                            ? t("loadingSettings")
-                            : t("loadingMode")
-                          : null
-                      }
-                      onChange={handleSessionSettingChange}
-                    />
+                </div>
+                {/* Extension composer buttons (plan §8.5), in both shapes;
+                    nothing while extensions are off — the part then takes
+                    no room (`empty:hidden`, its gap a margin). */}
+                <div
+                  className={cn(
+                    "flex min-w-0 items-center gap-1 empty:hidden",
+                    COMPOSER_CELL_GAP
                   )}
-                  {/* Extension composer buttons (plan §8.5); nothing while
-                      extensions are off. */}
+                  style={{ gridArea: "ext" }}
+                >
                   <ExtensionComposerActions
                     conversationId={conversationId ?? null}
                     folderPath={defaultPath ?? null}
                     disabled={disabled}
                     onInsertText={handleExtensionInsertText}
+                    // One line: one button, so the text keeps its room in a
+                    // narrow box (a canvas card).
+                    collapsed={!open}
                   />
                 </div>
-                <div className="shrink-0">{actionButtons}</div>
-              </div>
+                {hasAnySelector && (
+                  // Beside send, fitted to its room: values drop by
+                  // priority (model, then mode, then effort) rather than all
+                  // squeezing. On one line its column is capped at 45% of the
+                  // row so the placeholder keeps some (see SHAPE_LINE), and it
+                  // reads the model and the effort only — the agent's icon
+                  // only while the box is written in (`chipIconOnly`).
+                  <SessionSettingsPicker
+                    agentType={agentType ?? null}
+                    settings={sessionSettings}
+                    loadingLabel={
+                      showSelectorsLoading
+                        ? showConfigLoading
+                          ? t("loadingSettings")
+                          : t("loadingMode")
+                        : null
+                    }
+                    onChange={handleSessionSettingChange}
+                    fit
+                    brief={!open}
+                    iconOnly={chipIconOnly}
+                    slotClassName={COMPOSER_CELL_GAP}
+                    slotStyle={{ gridArea: "capsule" }}
+                  />
+                )}
+                <div
+                  className={cn("flex", COMPOSER_CELL_GAP)}
+                  style={{ gridArea: "send" }}
+                >
+                  {actionButtons}
+                </div>
+              </ComposerFrame>
               {showDragActive && (
                 <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">
                   {t("dropFilesToAttach")}

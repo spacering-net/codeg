@@ -66,6 +66,7 @@ pub mod file_io;
 pub mod folder_commands;
 pub mod folder_links;
 pub use codeg_core::commands::folders;
+pub use codeg_acp::commands::inbox;
 pub use codeg_work::commands::forge;
 /// The `ui-render` skill and the agents it is enabled for (Skill Packs > UI).
 pub use codeg_harness::commands::generative_ui;

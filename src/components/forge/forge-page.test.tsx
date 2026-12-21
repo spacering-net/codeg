@@ -203,7 +203,7 @@ beforeEach(() => {
   resetAppWorkspaceStore()
   // Module-scoped: a page from the previous test would otherwise leave its
   // handler behind for the next one's chrome button.
-  useForgeRefreshStore.setState({ refresh: null, busy: false })
+  useForgeRefreshStore.setState({ refresh: null, busy: false, newIssue: null })
   useAppWorkspaceStore.setState({
     folders: [
       { id: 1, name: "codeg", parent_id: null, kind: "regular" },
@@ -643,6 +643,19 @@ describe("ForgePage pagination", () => {
     await waitFor(() => expect(sentQueries()[0].tab).toBe("prs"))
   })
 
+  it("held to one kind of item, shows no switcher and remembers nothing", async () => {
+    vi.mocked(forgeListIssues).mockResolvedValue(listOf([issue(1, "a row")]))
+    localStorage.setItem("workspace:forge-tab", "issues")
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ForgePage tab="prs" />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() => expect(sentQueries()[0].tab).toBe("prs"))
+    expect(screen.queryByRole("tab", { name: /Pull requests/ })).toBeNull()
+    expect(localStorage.getItem("workspace:forge-tab")).toBe("issues")
+  })
+
   it("opens on Issues when nothing was remembered, or the entry is junk", async () => {
     vi.mocked(forgeListIssues).mockResolvedValue(listOf([issue(1, "a row")]))
     mount()
@@ -748,6 +761,60 @@ describe("ForgePage reload button", () => {
     await screen.findByText("a row")
     await waitFor(() => expect(reloadButton()).toBeEnabled())
     expect(reloadButton().querySelector(".animate-spin")).toBeNull()
+  })
+})
+
+/**
+ * The phone's header carries "new issue" (`newIssueInChrome`): the page hands
+ * it over through the same store as reload, and draws no button of its own.
+ */
+describe("ForgePage new issue in the header", () => {
+  function ChromeShell({ page = true }: { page?: boolean }) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ForgeChromeActions
+          buttonClassName="h-6 w-6"
+          iconClassName="size-3.5"
+        />
+        {page ? <ForgePage tab="issues" newIssueInChrome /> : null}
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("stays beside the repository picker on the desktop's page", async () => {
+    vi.mocked(forgeListIssues).mockResolvedValue(listOf([issue(1, "a row")]))
+    mount()
+    await screen.findByText("a row")
+    // One button — the page's; the chrome offers none.
+    expect(screen.getAllByRole("button", { name: "New issue" })).toHaveLength(1)
+    expect(useForgeRefreshStore.getState().newIssue).toBeNull()
+  })
+
+  it("moves to the header, opens the dialog, and goes with the page", async () => {
+    const user = userEvent.setup()
+    vi.mocked(forgeListIssues).mockResolvedValue(listOf([issue(1, "a row")]))
+    const { rerender } = render(<ChromeShell />)
+    const button = await screen.findByRole("button", { name: "New issue" })
+    expect(screen.getAllByRole("button", { name: "New issue" })).toHaveLength(1)
+    await user.click(button)
+    expect(
+      await screen.findByText(enMessages.Forge.newIssueTitle)
+    ).toBeInTheDocument()
+
+    rerender(<ChromeShell page={false} />)
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "New issue" })).toBeNull()
+    )
+  })
+
+  it("is not offered while there is no repository to file it in", async () => {
+    vi.mocked(folderForgeRemote).mockResolvedValue({
+      ...REMOTE,
+      supported: false,
+    })
+    render(<ChromeShell />)
+    await screen.findByRole("button", { name: "Add an account" })
+    expect(screen.queryByRole("button", { name: "New issue" })).toBeNull()
   })
 })
 

@@ -1,0 +1,57 @@
+[package]
+name = "codeg-mobile-core"
+# Versioned with the mobile app (`apps/codeg-mobile`), which is released on
+# its own: not the product version every other member inherits.
+version = "2.0.0"
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg mobile app core: the loopback proxy that serves each computer's own /mobile page to the app's WebView, the computer list, direct-access pairing, relay connections and the SpaceRing account (no Tauri)"
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { version = "1" }
+# SpaceRing's dates (`last_seen_at`).
+chrono = { workspace = true }
+codeg-relay-client = { workspace = true }
+# The region configuration and the computers' signatures (`srn`).
+codeg-relay-proto = { workspace = true }
+# Decoding the gzip the static file cache asks computers for (pure Rust
+# miniz_oxide backend: cross-compiles for iOS and Android).
+flate2 = { workspace = true }
+futures-util = { workspace = true }
+http = { workspace = true }
+http-body-util = { version = "0.1" }
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "service"] }
+# Each computer's push subscription key (P-256, RFC 8291): the private
+# half is handed to the phone's own decryption (`push::keys`), so it must be
+# exportable, which ring's agreement keys are not.
+p256 = { version = "0.14", default-features = false, features = ["arithmetic", "std", "pkcs8"] }
+rand = { workspace = true }
+# rustls with ring: cross-compiles for iOS and Android without cmake. HTTP/2
+# for the computer's own HTTPS front ends; WebSocket upgrades use a separate
+# HTTP/1.1-only client (`proxy::Clients`).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "http2"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "sync", "time", "fs", "macros", "rt"] }
+tracing = { workspace = true }
+url = { workspace = true }
+# The page's side of a WebSocket carried through a relay tunnel: the
+# listener completes the handshake itself (`proxy::tunnel`).
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+# Opening the cross-language push vectors (`push-vectors.json`) the way the
+# phone's Swift and Kotlin code does (`push::keys` tests).
+aes-gcm = { version = "0.10" }
+axum = { workspace = true }
+hkdf = { version = "0.12" }
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
+tokio-tungstenite = { version = "0.26", features = ["connect"] }

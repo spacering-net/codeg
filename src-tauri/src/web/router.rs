@@ -395,6 +395,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::conversations::update_conversation_pinned),
         )
         .route(
+            "/mark_conversation_read",
+            post(handlers::conversations::mark_conversation_read),
+        )
+        .route(
             "/delete_conversation",
             post(handlers::conversations::delete_conversation),
         )
@@ -1348,8 +1352,12 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route("/harness_prompt", post(handlers::harness::harness_prompt))
         .route("/harness_blob", post(handlers::harness::harness_blob))
         .route("/srn_asset", post(handlers::harness::srn_asset))
-        // ─── SpaceRing account (this Codeg's, both runtimes; refused through a relay) ───
+        // ─── SpaceRing account (this Codeg's, both runtimes; refused through a relay but the summary) ───
         .route("/srn_account", post(handlers::srn_account::srn_account))
+        .route(
+            "/srn_account_summary",
+            post(handlers::srn_account::srn_account_summary),
+        )
         .route(
             "/srn_check_online",
             post(handlers::srn_account::srn_check_online),
@@ -1614,6 +1622,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/acp_list_connections",
             post(handlers::acp::acp_list_connections),
+        )
+        .route(
+            "/get_inbox_summary",
+            post(handlers::acp::get_inbox_summary),
         )
         .route(
             "/acp_get_session_snapshot",
@@ -2101,6 +2113,39 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/direct_devices_remove_all",
             post(handlers::direct_devices::direct_devices_remove_all),
         )
+        // Pairing by scanning the "Add device" dialog's code: the dialog's
+        // hold on it, and the person's answers to the devices that scanned.
+        .route(
+            "/direct_devices_pairing_start",
+            post(handlers::direct_devices::direct_devices_pairing_start),
+        )
+        .route(
+            "/direct_devices_pairing_cancel",
+            post(handlers::direct_devices::direct_devices_pairing_cancel),
+        )
+        .route(
+            "/direct_devices_list_approvals",
+            post(handlers::direct_devices::direct_devices_list_approvals),
+        )
+        .route(
+            "/direct_devices_decide_approval",
+            post(handlers::direct_devices::direct_devices_decide_approval),
+        )
+        // ─── The Codeg app adding its other way in ───
+        // A phone that came in one way (directly, or through a relay) gets
+        // the other for itself, in the same device group
+        // (`web::device_groups`). `direct-route` is called through a relay,
+        // the one exception to direct access being refused there.
+        .route(
+            "/native/direct-route",
+            post(handlers::native_routes::direct_route),
+        )
+        .route(
+            "/native/relay-route",
+            post(handlers::native_routes::relay_route),
+        )
+        .route("/native/group", post(handlers::native_routes::group))
+        .route("/native/forget", post(handlers::native_routes::forget))
         // ─── Relay access ───
         // Every one is refused when the request itself came in through a
         // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
@@ -2120,6 +2165,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/relay_measure_srn_regions",
             post(handlers::relay::relay_measure_srn_regions),
+        )
+        .route(
+            "/relay_get_srn_account_auto_approve",
+            post(handlers::relay::relay_get_srn_account_auto_approve),
+        )
+        .route(
+            "/relay_set_srn_account_auto_approve",
+            post(handlers::relay::relay_set_srn_account_auto_approve),
         )
         .route("/relay_add_own", post(handlers::relay::relay_add_own))
         .route("/relay_update_own", post(handlers::relay::relay_update_own))
@@ -2156,13 +2209,19 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/relay_reset_identity",
             post(handlers::relay::relay_reset_identity),
         )
-        // ─── Web Push to relay-paired devices ───
-        // Only for requests that came in through a relay tunnel: the handlers
-        // answer 403 without the tunnel's device. Not under `relay_*`, which
-        // the tunnel refuses.
+        // ─── Push to paired devices ───
+        // Only for a request from a device: through a relay tunnel, or with
+        // a direct-access device token (the Codeg app's native push); the
+        // handlers answer 403 to anyone else. Web Push (`push_vapid_key`,
+        // `push_subscribe`) is for relay devices alone. Not under `relay_*`,
+        // which the tunnel refuses.
         .route("/push_get_status", post(handlers::push::push_get_status))
         .route("/push_vapid_key", post(handlers::push::push_vapid_key))
         .route("/push_subscribe", post(handlers::push::push_subscribe))
+        .route(
+            "/push_native_subscribe",
+            post(handlers::push::push_native_subscribe),
+        )
         .route("/push_unsubscribe", post(handlers::push::push_unsubscribe))
         .route("/push_settings", post(handlers::push::push_settings))
         .route("/push_test", post(handlers::push::push_test))
@@ -2912,6 +2971,15 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/get_system_language_settings",
             post(handlers::system_settings::get_system_language_settings),
         )
+        // The Codeg app pairing over direct access: finding which address
+        // reaches this Codeg, then presenting the scanned pairing code (the
+        // code is the credential) and waiting for the person's answer.
+        // Refused through a relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route(
+            "/direct/pair",
+            get(handlers::direct_devices::direct_pair_probe)
+                .post(handlers::direct_devices::direct_pair),
+        )
         // The CLI's challenge, answered before any token is sent; signed with
         // the main token here (no port: a proxy may hide it).
         .merge(crate::cli_run::http::public_routes(
@@ -3104,16 +3172,35 @@ async fn static_cache_control(
     response
 }
 
-async fn health_check() -> impl IntoResponse {
+async fn health_check(Extension(state): Extension<Arc<AppState>>) -> impl IntoResponse {
     // Include the running version so the upgrade UI can confirm — using only a
     // local signal — that a restart actually landed on the new version (and
     // wasn't auto-rolled-back by the supervisor) without depending on the
     // remote update manifest.
-    Json(serde_json::json!({
+    //
+    // `nativeContract`: the version of the contract between this computer's
+    // `/mobile` page and the Codeg mobile app, which shows the page in its
+    // WebView (`apps/codeg-mobile`, `codeg_mobile_core::NATIVE_CONTRACT`).
+    // The app refuses a computer that reports none, or a lower one.
+    //
+    // `relayHostId`: this computer's relay identity, when it has one, so the
+    // app can tell that a computer it reaches directly is one it also paired
+    // through a relay (`web::device_groups`). Only callers already let in
+    // see it, and it is no secret to them: the relay pairing link has it.
+    let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-    }))
+        "nativeContract": NATIVE_CONTRACT,
+    });
+    if let Some(host_id) = handlers::direct_devices::relay_host_id(&state) {
+        body["relayHostId"] = serde_json::Value::String(host_id);
+    }
+    Json(body)
 }
+
+/// See `health_check`. Raised together with `codeg_mobile_core::NATIVE_CONTRACT`
+/// when the page starts relying on something new from the app.
+const NATIVE_CONTRACT: u32 = 1;
 
 async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
     // A mistyped frame resource URL carries a capability: never logged.
@@ -3150,14 +3237,16 @@ mod tests {
         }
     }
 
-    /// Push serves only requests that came in through a relay tunnel, so the
-    /// tunnel must let it through.
+    /// Push serves requests from devices, those that came in through a
+    /// relay tunnel among them, so the tunnel must let it through. (Direct
+    /// access reaches every route; the handlers tell the devices apart.)
     #[test]
     fn push_routes_are_reachable_through_a_relay() {
         let names = [
             "push_get_status",
             "push_vapid_key",
             "push_subscribe",
+            "push_native_subscribe",
             "push_unsubscribe",
             "push_settings",
             "push_test",
@@ -3183,6 +3272,8 @@ mod tests {
             ("relay", "relay_set_srn_region"),
             ("relay", "relay_refresh_srn_regions"),
             ("relay", "relay_measure_srn_regions"),
+            ("relay", "relay_get_srn_account_auto_approve"),
+            ("relay", "relay_set_srn_account_auto_approve"),
         ];
         assert_routed(&routes);
         for (_, name) in routes {

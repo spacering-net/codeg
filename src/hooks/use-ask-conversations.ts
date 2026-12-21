@@ -63,6 +63,8 @@ export function applyAskConversationChange(
     if (index < 0) return rows
     return rows.filter((row) => row.id !== summary.id)
   }
+  // Asks and checks take no part in unread.
+  if (change.kind === "read") return rows
   const index = rows.findIndex((row) => row.id === change.id)
   if (index < 0) return rows
   if (change.kind === "deleted") {

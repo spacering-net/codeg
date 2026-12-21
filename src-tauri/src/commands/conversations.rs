@@ -2191,6 +2191,49 @@ pub async fn update_conversation_pinned(
     Ok(())
 }
 
+/// The user saw the turn that ended at `seen_turn_ended_at` (the row's
+/// `turn_ended_at` as the client had it): move the read watermark up to it.
+/// Broadcasts a `read` change when it moved; a repeated, late or stale report
+/// moves nothing and says nothing.
+pub async fn mark_conversation_read_core(
+    conn: &sea_orm::DatabaseConnection,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+    seen_turn_ended_at: i64,
+) -> Result<(), AppCommandError> {
+    let moved = conversation_service::mark_read(conn, conversation_id, seen_turn_ended_at)
+        .await
+        .map_err(AppCommandError::from)?;
+    if let Some(read_through_at) = moved {
+        emit_event(
+            emitter,
+            CONVERSATION_CHANGED_EVENT,
+            ConversationChange::Read {
+                id: conversation_id,
+                read_through_at,
+            },
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn mark_conversation_read(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
+    conversation_id: i32,
+    seen_turn_ended_at: i64,
+) -> Result<(), AppCommandError> {
+    mark_conversation_read_core(
+        &db.conn,
+        &EventEmitter::from_app(&app),
+        conversation_id,
+        seen_turn_ended_at,
+    )
+    .await
+}
+
 pub async fn delete_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
@@ -6148,6 +6191,8 @@ mod tests {
                 created_at: at(-100),
                 updated_at: at(0),
                 pinned_at: None,
+                turn_ended_at: None,
+                read_through_at: None,
                 parent_id: None,
                 parent_tool_use_id: None,
                 delegation_call_id: None,

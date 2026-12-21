@@ -139,8 +139,10 @@ function AccountRow({
   onRemove: (account: GitHubAccount) => void
   t: ReturnType<typeof useTranslations<"VersionControlSettings">>
 }) {
+  // Narrower than `sm` (a phone) the actions take a line of their own under
+  // the account: beside up to four of them the name would be cut to a letter.
   return (
-    <div className="flex items-center gap-3 rounded-lg border bg-muted/10 px-3 py-2.5">
+    <div className="flex items-center gap-3 rounded-lg border bg-muted/10 px-3 py-2.5 max-sm:flex-wrap">
       {/* Having an avatar URL is not the same as being able to load it, so the
           initial is a fallback the primitive keeps mounted until the image
           actually decodes — not an else-branch for a missing URL. GitLab hands
@@ -179,7 +181,7 @@ function AccountRow({
         </div>
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1 shrink-0 max-sm:w-full max-sm:justify-end">
         <Button
           size="xs"
           variant="ghost"
@@ -501,7 +503,7 @@ export function VersionControlSettings() {
               )}
             </div>
             {gitInfo?.path && (
-              <p className="text-muted-foreground">
+              <p className="text-muted-foreground max-sm:break-all">
                 {t("gitPath")}: {gitInfo.path}
               </p>
             )}

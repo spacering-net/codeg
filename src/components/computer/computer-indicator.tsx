@@ -180,7 +180,7 @@ export function ComputerIndicator() {
         ref={stripRef}
         data-tauri-drag-region
         style={{ margin: MARGIN }}
-        className="flex w-max max-w-[680px] shrink-0 cursor-default select-none items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-xs text-foreground shadow-lg"
+        className="flex w-max max-w-[680px] shrink-0 cursor-default select-none items-center gap-2 rounded-4xl border border-border bg-background py-1 pr-1 pl-3 text-xs text-foreground shadow-lg"
       >
         {sharedKnown && summary && (
           <>
@@ -219,7 +219,7 @@ export function ComputerIndicator() {
           <Button
             size="xs"
             variant="destructive"
-            className="shrink-0 rounded-full"
+            className="shrink-0 rounded-4xl"
             onClick={() => void stop()}
             disabled={stopping || !sharedKnown}
             title={

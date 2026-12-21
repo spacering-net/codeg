@@ -126,8 +126,6 @@ const meta = (id: string, name: string, category = "planning") => ({
   category,
   icon: null,
   sort_order: 0,
-  featured: false,
-  accent: null,
   needs_key: false,
   needs_env: false,
   display_name: { en: name },

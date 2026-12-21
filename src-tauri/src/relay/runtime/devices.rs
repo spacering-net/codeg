@@ -75,6 +75,7 @@ mod tests {
             last_relay_id: None,
             inactive_hours: 0,
             counted_hour: 0,
+            device_group: None,
         }
     }
 

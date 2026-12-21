@@ -5,7 +5,15 @@
 //! handed to a [`Tunnel`]. Pairing: the msg1 must prove the armed pairing
 //! secret (or a recently spent one, answered with 4410), the person at this
 //! computer approves the device after comparing the code, and only then is
-//! the device stored and the tunnel made ready. Resume: the device's Noise
+//! the device stored and the tunnel made ready. Account pairing (§8.5): the
+//! msg1 carries a SpaceRing pairing ticket for this Host, for the account
+//! of the relay login the Device came through and for the Device's own
+//! Noise key, checked and taken before msg2 (`relay::srn_tickets`); then
+//! the person allows the device as for a pairing, without a code to compare
+//! — or the device is let in at once when they chose so for their account's
+//! devices. Never the QR pairing's way in without asking (a secret handed to
+//! one phone of a device group): a phone joins its group afterwards, through
+//! the direct-route grace of its first approval. Resume: the device's Noise
 //! key must belong to a stored device whose tag the relay and the msg1 both
 //! name. The connection is recorded (inactivity reset, `last_seen_at`) only
 //! once the Device sent a frame that decrypts: a msg1 replayed by someone
@@ -23,8 +31,8 @@ use std::time::Duration;
 
 use codeg_relay_proto::{
     b64u_decode_array, b64u_encode, close, offers_protocol, prologue, reason, sas_code, ConnKind,
-    Ctrl, Msg1Pair, Msg1Resume, Msg2, NoiseResponder, PAIR_APPROVAL_TIMEOUT_SECS, PROTOCOL_VERSION,
-    TICKET_TTL_SECS,
+    Ctrl, Msg1Account, Msg1Pair, Msg1Resume, Msg2, NoiseResponder, PAIR_APPROVAL_TIMEOUT_SECS,
+    PROTOCOL_VERSION, TICKET_TTL_SECS,
 };
 use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
@@ -34,9 +42,11 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::db::service::relay_service::NewRelayDevice;
+use crate::relay::dto::ApprovalSource;
 use crate::relay::link::DataSocket;
 use crate::relay::runtime::ports::{LinkHandle, RelayRouter, TunnelControl};
-use crate::relay::runtime::{Candidate, Claim, FirstCtrls, HostContext, RelayRuntime};
+use crate::relay::runtime::{Admission, Candidate, Claim, FirstCtrls, HostContext, RelayRuntime};
+use crate::relay::srn_tickets::Expected;
 use crate::relay::tunnel::{Tunnel, TunnelOptions};
 
 /// How long the Device has to send msg1 once the data connection is up.
@@ -108,6 +118,10 @@ pub(crate) struct SessionStart {
     pub ticket: String,
     pub kind: ConnKind,
     pub tag: Option<String>,
+    /// SpaceRing links: the account of the relay login the Device came
+    /// through (the `sub` of its token, or of its latest accepted
+    /// `auth.refresh`), which an account pairing's ticket must name.
+    pub account: Option<String>,
 }
 
 impl TunnelControl for Tunnel {
@@ -148,6 +162,7 @@ pub(crate) async fn run(runtime: Arc<RelayRuntime>, start: SessionStart) {
         ticket,
         kind,
         tag,
+        account,
     } = start;
     let socket = match link.open_data(&conn_id, &ticket).await {
         Ok(socket) => socket,
@@ -182,12 +197,12 @@ pub(crate) async fn run(runtime: Arc<RelayRuntime>, start: SessionStart) {
         link_id,
         generation,
         conn_id,
+        account,
     };
     match kind {
         ConnKind::Pair => session.pair(socket, msg1).await,
         ConnKind::Resume => session.resume(socket, msg1, tag).await,
-        // Account pairings (protocol §8.5) are not taken yet.
-        ConnKind::Account => refuse(socket, close::HOST_OUTDATED, "account").await,
+        ConnKind::Account => session.account(socket, msg1).await,
     }
 }
 
@@ -197,6 +212,31 @@ struct Session {
     link_id: String,
     generation: u64,
     conn_id: String,
+    /// See [`SessionStart::account`].
+    account: Option<String>,
+}
+
+/// A pairing whose msg1 was accepted, up to msg2: what the rest of the
+/// pairing needs, whichever way the Device came.
+struct Pairing {
+    responder: NoiseResponder,
+    device_name: String,
+    user_agent: String,
+    /// b64u of the Device's Noise static key.
+    noise_pk: String,
+    token_hash: String,
+    admission: PairAdmission,
+}
+
+/// How a pairing is let in.
+enum PairAdmission {
+    /// The person at this computer is asked (an account pairing may be let
+    /// in at once instead, when they chose so).
+    Ask(ApprovalSource),
+    /// A QR pairing handed to a phone already in `group`: in without
+    /// asking. `generation` is the secret's, armed again if the phone turns
+    /// out revoked.
+    Bound { group: String, generation: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,10 +252,10 @@ enum Outcome {
 }
 
 impl Session {
-    async fn pair(self, mut socket: DataSocket, msg1: Vec<u8>) {
+    async fn pair(self, socket: DataSocket, msg1: Vec<u8>) {
         let prologue = prologue(&self.host.host_id, &self.conn_id);
         let candidates = self.runtime.pairing_candidates();
-        let Some((generation, mut responder, payload, remote_static)) = read_pairing_msg1(
+        let Some((generation, responder, payload, remote_static)) = read_pairing_msg1(
             self.host.identity.noise_private_key(),
             &prologue,
             &candidates,
@@ -223,6 +263,27 @@ impl Session {
         ) else {
             refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
             return;
+        };
+        let noise_pk = b64u_encode(remote_static);
+        // A secret handed to one phone (`RelayRuntime::bind_pairing`) lets
+        // that phone in without asking, and nobody else at all. Refused
+        // before the claim, so the phone it is meant for can still use it.
+        let bound = match self.runtime.pairing_admission(generation, &noise_pk) {
+            Admission::Ask => None,
+            // Its phone was revoked meanwhile (and the grant with it, unless
+            // the rows went another way, the cleanup of unused devices).
+            Admission::Bound(group) if !self.runtime.group_is_live(&group).await => {
+                self.runtime.take_bound(&noise_pk);
+                self.runtime.restore_gate(generation);
+                refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
+                return;
+            }
+            Admission::Bound(group) => Some(group),
+            Admission::Refuse => {
+                self.runtime.restore_gate(generation);
+                refuse(socket, close::BAD_CREDENTIAL, "pairing secret not valid").await;
+                return;
+            }
         };
         match self.runtime.claim_pairing(generation) {
             Claim::Won => {}
@@ -248,6 +309,87 @@ impl Session {
                 return;
             }
         };
+        let admission = match bound {
+            Some(group) => PairAdmission::Bound { group, generation },
+            None => PairAdmission::Ask(ApprovalSource::Pair),
+        };
+        let pairing = Pairing {
+            responder,
+            device_name: label(&hello.name, "Device"),
+            user_agent: label(&hello.ua, ""),
+            noise_pk,
+            token_hash: hello.token_hash,
+            admission,
+        };
+        self.finish_pairing(socket, pairing).await;
+    }
+
+    /// An account pairing (§8.5): `Noise_IK` like a resume, the Device's
+    /// static key learned from msg1, and its ticket checked and taken
+    /// before msg2. Any ticket problem closes with 4401 `bad_ticket`.
+    async fn account(self, socket: DataSocket, msg1: Vec<u8>) {
+        let prologue = prologue(&self.host.host_id, &self.conn_id);
+        let Ok(mut responder) =
+            NoiseResponder::resume(self.host.identity.noise_private_key(), &prologue)
+        else {
+            refuse(socket, INTERNAL_ERROR, "host error").await;
+            return;
+        };
+        // A Device that cannot even complete msg1 used a Noise key of
+        // another identity (SpaceRing listed this Host's before a reset).
+        let Ok((payload, remote_static)) = responder.read_msg1(&msg1) else {
+            refuse(socket, close::BAD_CREDENTIAL, reason::BAD_TICKET).await;
+            return;
+        };
+        let hello = match serde_json::from_slice::<Msg1Account>(&payload) {
+            Ok(hello)
+                if offers_protocol(&hello.proto)
+                    && b64u_decode_array::<32>(&hello.token_hash).is_ok() =>
+            {
+                hello
+            }
+            _ => {
+                refuse(socket, close::PROTOCOL, "unsupported msg1").await;
+                return;
+            }
+        };
+        let expected = Expected {
+            host_id: &self.host.host_id,
+            account: self.account.as_deref(),
+            device_key: &remote_static,
+        };
+        if let Err(refusal) = self
+            .runtime
+            .check_pair_ticket(&hello.ticket, expected)
+            .await
+        {
+            tracing::info!(target: "codeg_lib::relay", "[RELAY] account pairing on {} refused: {refusal}", self.conn_id);
+            refuse(socket, close::BAD_CREDENTIAL, reason::BAD_TICKET).await;
+            return;
+        }
+        let pairing = Pairing {
+            responder,
+            device_name: label(&hello.name, "Device"),
+            user_agent: label(&hello.ua, ""),
+            noise_pk: b64u_encode(remote_static),
+            token_hash: hello.token_hash,
+            admission: PairAdmission::Ask(ApprovalSource::Account),
+        };
+        self.finish_pairing(socket, pairing).await;
+    }
+
+    /// The rest of a pairing, whichever way the Device came: msg2, the
+    /// tunnel, `pair.pending`, the approval, the device stored, `pair.ok`
+    /// (§9.3 step 5). The connection dropping before `pair.ok` voids it.
+    async fn finish_pairing(self, mut socket: DataSocket, pairing: Pairing) {
+        let Pairing {
+            mut responder,
+            device_name,
+            user_agent,
+            noise_pk,
+            token_hash,
+            admission,
+        } = pairing;
         let router = match self.runtime.relay_router().await {
             Ok(router) => router,
             Err(error) => {
@@ -256,8 +398,6 @@ impl Session {
                 return;
             }
         };
-        let device_name = label(&hello.name, "Device");
-        let user_agent = label(&hello.ua, "");
         let Some((msg2, handshake_hash)) = responder_msg2(&mut responder, &self.host, &router)
         else {
             refuse(socket, INTERNAL_ERROR, "handshake").await;
@@ -290,16 +430,38 @@ impl Session {
             return;
         };
         tunnel.send_ctrl(Ctrl::PairPending);
-        let sas = sas_code(&handshake_hash);
-        let (approval_id, decision) =
-            self.runtime
-                .raise_approval(&device_name, &user_agent, &self.link_id, &sas);
-        let outcome = await_decision(
-            decision,
-            closed.clone(),
-            Duration::from_secs(PAIR_APPROVAL_TIMEOUT_SECS),
-        )
-        .await;
+        let (approval_id, outcome) = match &admission {
+            PairAdmission::Bound { .. } => {
+                // Its phone was let in already, by the person at this computer
+                // or within its first approval's grace (`web::device_groups`).
+                // The pairing is used up when the device is stored.
+                tracing::info!(target: "codeg_lib::relay", "[RELAY] \"{device_name}\" adds its relay route to a device it already is");
+                (String::new(), Outcome::Allow)
+            }
+            PairAdmission::Ask(ApprovalSource::Account) if self.account_auto_approved().await => {
+                self.runtime.note_auto_approved(&device_name, &self.link_id);
+                (String::new(), Outcome::Allow)
+            }
+            PairAdmission::Ask(source) => {
+                // Only a QR pairing has a code to compare: an account
+                // pairing's Device was vouched for by SpaceRing instead.
+                let sas = matches!(source, ApprovalSource::Pair).then(|| sas_code(&handshake_hash));
+                let (approval_id, decision) = self.runtime.raise_approval(
+                    &device_name,
+                    &user_agent,
+                    &self.link_id,
+                    *source,
+                    sas.as_deref(),
+                );
+                let outcome = await_decision(
+                    decision,
+                    closed.clone(),
+                    Duration::from_secs(PAIR_APPROVAL_TIMEOUT_SECS),
+                )
+                .await;
+                (approval_id, outcome)
+            }
+        };
         match outcome {
             Outcome::Allow => {}
             Outcome::Deny | Outcome::Timeout => {
@@ -326,15 +488,37 @@ impl Session {
             }
         }
 
+        let bound = match &admission {
+            PairAdmission::Bound { group, generation } => Some((group.clone(), *generation)),
+            PairAdmission::Ask(_) => None,
+        };
         let device = NewRelayDevice {
             name: device_name,
             user_agent,
-            noise_pk: b64u_encode(remote_static),
+            noise_pk,
             tag: random_tag(),
-            token_hash: hello.token_hash,
+            token_hash,
+            device_group: bound.as_ref().map(|(group, _)| group.clone()),
         };
-        let row = match self.runtime.admit_device(device).await {
-            Ok(row) => row,
+        let admitted = match &bound {
+            Some((group, _)) => self.runtime.admit_bound_device(device, group).await,
+            None => self.runtime.admit_device(device).await.map(Some),
+        };
+        let row = match admitted {
+            Ok(Some(row)) => row,
+            // Its phone was revoked since the first look.
+            Ok(None) => {
+                tracing::info!(target: "codeg_lib::relay", "[RELAY] a pairing handed to a revoked phone was refused");
+                if let Some((_, generation)) = bound {
+                    self.runtime.restore_gate(generation);
+                }
+                tunnel.send_ctrl(Ctrl::PairDenied {
+                    reason: reason::REVOKED.into(),
+                });
+                tunnel.close(1000, reason::REVOKED);
+                self.runtime.unregister_tunnel(tunnel_id);
+                return;
+            }
             Err(error) => {
                 tracing::warn!(target: "codeg_lib::relay", "[RELAY] device not stored: {}", error.message);
                 tunnel.close(INTERNAL_ERROR, "host error");
@@ -364,6 +548,20 @@ impl Session {
         }
         wait_closed(closed).await;
         self.runtime.unregister_tunnel(tunnel_id);
+    }
+
+    /// Whether an account pairing goes in without asking: the person chose
+    /// so for their SpaceRing account's devices (read now, not when the
+    /// link started), and some relay has room for it — without room the
+    /// person is asked, and told there is none.
+    async fn account_auto_approved(&self) -> bool {
+        match self.runtime.srn_account_auto_approve().await {
+            Ok(on) => on && self.runtime.has_room(),
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] account pairing setting unreadable, asking instead: {}", error.message);
+                false
+            }
+        }
     }
 
     async fn resume(self, mut socket: DataSocket, msg1: Vec<u8>, tag: Option<String>) {

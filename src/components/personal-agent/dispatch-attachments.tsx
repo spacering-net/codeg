@@ -252,7 +252,7 @@ export function DispatchAttachments({
         <button
           type="button"
           className={cn(
-            "inline-flex h-7 items-center rounded-full px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+            "inline-flex h-7 items-center rounded-4xl px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
             INSET_HOVER
           )}
           onClick={() => setExpanded(true)}

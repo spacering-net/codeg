@@ -197,6 +197,9 @@ export interface RelayDevice {
   excludedFrom: RelayDeviceExclusion[]
   /** The device has a live (not expired) push subscription. */
   push: boolean
+  /** The phone's device group: its direct-access device has the same one,
+   *  and the lists show the two as one phone. `null` when alone. */
+  group?: string | null
 }
 
 export interface RelayApprovalRequest {
@@ -205,8 +208,12 @@ export interface RelayApprovalRequest {
   userAgent: string
   relayId: string
   relayName: string
-  /** Six-digit comparison code, shown on both sides. */
-  sas: string
+  /** How the device asks: `pair` scanned this computer's QR code;
+   *  `account` is signed in to this computer's SpaceRing account and chose
+   *  it from the account's computers (nothing to compare). */
+  source: "pair" | "account"
+  /** Six-digit comparison code, shown on both sides. Only for `pair`. */
+  sas?: string
   /** Unix ms. */
   expiresAt: number
   /** No online relay has room for another device: approving is impossible
@@ -245,6 +252,47 @@ export interface DirectDevice {
   online: boolean
   /** The device making this call. */
   current: boolean
+  /** The phone's device group: its relay device has the same one, and the
+   *  lists show the two as one phone. `null` when alone. */
+  group?: string | null
+}
+
+/** A dialog's hold on direct-access pairing (`direct_devices_pairing_start`). */
+export interface DirectPairingLease {
+  /** The armed code's generation; rises with every code armed. */
+  generation: number
+  /** The code, when this call armed it (the caller did not show the armed
+   *  one). `null` when the caller already shows it: the backend keeps only
+   *  its hash. */
+  code: string | null
+  /** Unix ms. A new code is armed after use or expiry while a dialog holds
+   *  pairing open, and announced by `DIRECT_PAIRING_CODE_EVENT`. */
+  expiresAt: number
+  /** What the phone is to call this computer. */
+  name: string
+}
+
+/** Payload of `DIRECT_PAIRING_CODE_EVENT`. */
+export interface DirectPairingCode {
+  generation: number
+  code: string
+  /** Unix ms. */
+  expiresAt: number
+}
+
+/** A device that scanned the direct-access code and waits for an answer. */
+export interface DirectApprovalRequest {
+  id: string
+  deviceName: string
+  userAgent: string
+  /** The address the request came from; empty when unknown. */
+  clientIp: string
+  /** Unix ms. */
+  expiresAt: number
+  /** Set when a device already let in asks to add another way in for its
+   *  phone (`lan`: direct access; `relay`: through a relay) rather than a
+   *  new device asking to come in. */
+  adds?: "lan" | "relay"
 }
 
 export interface DirectDevicesRemoved {
@@ -262,6 +310,14 @@ export const RELAY_DEVICES_CHANGED_EVENT = "relay://devices-changed"
 export const RELAY_APPROVAL_REQUESTED_EVENT = "relay://approval-requested"
 /** Payload `{ id: string }`: decided, timed out or the device left. */
 export const RELAY_APPROVAL_RESOLVED_EVENT = "relay://approval-resolved"
+/** Payload `DirectPairingCode`: a fresh direct-access pairing code. */
+export const DIRECT_PAIRING_CODE_EVENT = "direct-pairing://code"
+/** Payload `DirectApprovalRequest`. */
+export const DIRECT_APPROVAL_REQUESTED_EVENT =
+  "direct-pairing://approval-requested"
+/** Payload `{ id: string }`: decided, timed out or the device left. */
+export const DIRECT_APPROVAL_RESOLVED_EVENT =
+  "direct-pairing://approval-resolved"
 /** Payload `DirectAccessClients`. */
 export const DIRECT_ACCESS_CLIENTS_CHANGED_EVENT =
   "web-service://clients-changed"

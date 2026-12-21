@@ -1,29 +1,7 @@
 "use client"
 
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type ComponentType,
-  type ReactNode,
-} from "react"
-import {
-  Bot,
-  Bubbles,
-  Compass,
-  FileSpreadsheet,
-  GitBranch,
-  Globe,
-  Keyboard,
-  Menu,
-  MessageSquareText,
-  MonitorCog,
-  SendHorizontal,
-  Palette,
-  Server,
-  Settings,
-  SlidersHorizontal,
-} from "lucide-react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { Menu } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { usePathname } from "next/navigation"
 import { useRouter } from "next/navigation"
@@ -31,134 +9,15 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
-import { isRelayEmbedded } from "@/lib/relay/embedded"
-import { hasRemoteAccessUi } from "@/lib/remote-access/use-remote-access"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { desktopSettingsNav, showsRemoteAccessNav } from "./settings-catalog"
 
-interface SettingsNavItem {
-  href: string
-  labelKey:
-    | "general"
-    | "appearance"
-    | "agents"
-    | "model_providers"
-    | "collaboration"
-    | "browser"
-    | "computer_use"
-    | "quick_messages"
-    | "shortcuts"
-    | "version_control"
-    | "chat_channels"
-    | "system"
-    | "remote_access"
-    | "logs"
-  icon: ComponentType<{ className?: string }>
-}
-
-const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
-  {
-    href: "/settings/appearance",
-    labelKey: "appearance",
-    icon: Palette,
-  },
-  {
-    href: "/settings/general",
-    labelKey: "general",
-    icon: SlidersHorizontal,
-  },
-  {
-    href: "/settings/collaboration",
-    labelKey: "collaboration",
-    icon: Bubbles,
-  },
-  {
-    href: "/settings/agents",
-    labelKey: "agents",
-    icon: Bot,
-  },
-  {
-    href: "/settings/model-providers",
-    labelKey: "model_providers",
-    icon: Server,
-  },
-  {
-    href: "/settings/quick-messages",
-    labelKey: "quick_messages",
-    icon: MessageSquareText,
-  },
-  {
-    href: "/settings/browser",
-    labelKey: "browser",
-    icon: Compass,
-  },
-  {
-    href: "/settings/computer-use",
-    labelKey: "computer_use",
-    icon: MonitorCog,
-  },
-  {
-    href: "/settings/shortcuts",
-    labelKey: "shortcuts",
-    icon: Keyboard,
-  },
-  {
-    href: "/settings/version-control",
-    labelKey: "version_control",
-    icon: GitBranch,
-  },
-  {
-    href: "/settings/chat-channels",
-    labelKey: "chat_channels",
-    icon: SendHorizontal,
-  },
-  {
-    href: "/settings/remote-access",
-    labelKey: "remote_access",
-    icon: Globe,
-  },
-  {
-    href: "/settings/logs",
-    labelKey: "logs",
-    icon: FileSpreadsheet,
-  },
-  {
-    href: "/settings/system",
-    labelKey: "system",
-    icon: Settings,
-  },
-]
+export { showsRemoteAccessNav }
 
 interface SettingsShellProps {
   children: ReactNode
-}
-
-/**
- * The nav for one window. Only one entry is runtime-bound: Remote access is
- * listed where it can be managed — the desktop's own windows and a browser
- * on direct access — and inside a relay's Shell, where the page says to
- * manage it on the computer instead. A remote workspace window does not list
- * it: the remote access it would show is not this computer's.
- *
- * The Browser page is deliberately not runtime-bound. Most of what it holds
- * is a desktop browser engine, but site rules, what a server starting in a
- * terminal does and the terminal's link menu all still decide something in a
- * browser session, and that page is the only place they can be set.
- */
-export function settingsNavItemsFor(options: {
-  remoteAccess: boolean
-}): SettingsNavItem[] {
-  return SETTINGS_NAV_ITEMS.filter(
-    (item) => item.labelKey !== "remote_access" || options.remoteAccess
-  )
-}
-
-/** Whether this window lists the Remote access page (see
- *  {@link settingsNavItemsFor}). */
-export function showsRemoteAccessNav(): boolean {
-  if (typeof window === "undefined") return false
-  return hasRemoteAccessUi() || isRelayEmbedded()
 }
 
 function normalizePath(path: string): string {
@@ -215,9 +74,9 @@ export function SettingsShell({ children }: SettingsShellProps) {
     [router, setNavOpen]
   )
 
-  const filteredNavItems = settingsNavItemsFor({
-    remoteAccess: showsRemoteAccessNav(),
-  })
+  // From the one list of Settings pages (`settings-catalog`), which also
+  // decides what this window shows (Remote access, `showsRemoteAccessNav`).
+  const filteredNavItems = desktopSettingsNav()
 
   const navContent = (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -255,18 +114,20 @@ export function SettingsShell({ children }: SettingsShellProps) {
   )
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
       <AppTitleBar
         left={
           isMobile ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => setNavOpen(true)}
-            >
-              <Menu className="h-4 w-4" />
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => setNavOpen(true)}
+              >
+                <Menu className="h-4 w-4" />
+              </Button>
+            </div>
           ) : undefined
         }
         center={

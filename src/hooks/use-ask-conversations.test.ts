@@ -55,6 +55,17 @@ describe("applyAskConversationChange", () => {
     expect(rows.map((row) => row.id)).toEqual([2])
   })
 
+  it("keeps a listed ask a read change is about", () => {
+    const rows = [newer, older]
+    expect(
+      applyAskConversationChange(rows, 7, {
+        kind: "read",
+        id: 1,
+        read_through_at: 5,
+      })
+    ).toBe(rows)
+  })
+
   it("ignores conversations that aren't this one's asks", () => {
     const rows = [newer]
     expect(

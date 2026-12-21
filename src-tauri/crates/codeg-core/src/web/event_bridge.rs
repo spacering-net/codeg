@@ -323,6 +323,10 @@ pub enum ConversationChange {
     /// flows through, so the sidebar's status reaches every client (not just
     /// those attached to the connection).
     Status { id: i32, status: String },
+    /// The read watermark moved forward (`mark_conversation_read`): every
+    /// client patches the row's `read_through_at`, so a conversation read on
+    /// one device stops showing unread on the others.
+    Read { id: i32, read_through_at: i64 },
 }
 
 /// Global side-channel for cross-client folder list sync. Mirrors

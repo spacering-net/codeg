@@ -35,13 +35,13 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import {
   usePersonalAgentUi,
   type SettingsPage,
 } from "@/stores/personal-agent-ui-store"
 
+import { usePersonalAgentNarrow } from "../narrow-context"
 import { AboutPage } from "./about-page"
 import { AutomationPage, CommunicationPage, ProactivePage } from "./pref-pages"
 import { ProjectsPage } from "./projects-page"
@@ -65,7 +65,9 @@ const PAGE_ICONS: Record<SettingsPage, LucideIcon> = {
 
 export function SettingsView() {
   const t = useTranslations("PersonalAgent.settings")
-  const isMobile = useIsMobile()
+  // The page's narrow layout (a phone, or a tablet's touch UI with the list
+  // beside it): the navigation a select over the body.
+  const isMobile = usePersonalAgentNarrow()
   const settings = usePersonalAgentUi((s) => s.settings)
   const openSettings = usePersonalAgentUi((s) => s.openSettings)
   const showConversation = usePersonalAgentUi((s) => s.showConversation)
@@ -109,7 +111,7 @@ export function SettingsView() {
     <Button
       variant="ghost"
       size="sm"
-      className="h-8 w-fit max-w-full shrink-0 gap-2 rounded-full ps-2.5 pe-3.5 font-normal text-muted-foreground hover:text-foreground"
+      className="h-8 w-fit max-w-full shrink-0 gap-2 rounded-4xl ps-2.5 pe-3.5 font-normal text-muted-foreground hover:text-foreground"
       onClick={showConversation}
       data-pa-settings-back
     >
@@ -150,7 +152,7 @@ export function SettingsView() {
                     aria-current={on ? "page" : undefined}
                     onClick={() => openSettings(p)}
                     className={cn(
-                      "flex h-9 w-full items-center gap-2.5 rounded-full px-2.5 text-start text-sm transition-colors",
+                      "flex h-9 w-full items-center gap-2.5 rounded-4xl px-2.5 text-start text-sm transition-colors",
                       on
                         ? "bg-accent font-medium text-accent-foreground"
                         : "text-foreground/80 hover:bg-muted hover:text-foreground"
@@ -185,7 +187,7 @@ export function SettingsView() {
               >
                 <SelectTrigger
                   aria-label={t("viewTitle")}
-                  className="h-9 w-full rounded-full bg-background text-sm"
+                  className="h-9 w-full rounded-4xl bg-background text-sm"
                 >
                   <SelectValue />
                 </SelectTrigger>

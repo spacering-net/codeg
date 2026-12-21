@@ -43,6 +43,11 @@ import { requestTasksFocus } from "@/lib/workbench-focus"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "./git-toolbar-controls"
 import { AuxPanelNoFolderEmpty } from "./aux-panel-no-folder-empty"
+import {
+  AuxTabFrame,
+  AuxTabHeader,
+  useAuxTabHeaders,
+} from "./aux-panel-tab-header"
 
 /**
  * The board's four columns, stacked — in the order a glance down a sidebar
@@ -90,6 +95,7 @@ export function TasksAuxTab() {
   const projectFolderId = useActiveProjectFolderId()
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const { setRoute } = useWorkbenchRoute()
+  const headed = useAuxTabHeaders()
 
   const folderNames = useMemo(() => {
     const map = new Map<number, string>()
@@ -173,19 +179,64 @@ export function TasksAuxTab() {
     })
   }, [])
 
-  if (projectFolderId == null) return <AuxPanelNoFolderEmpty />
+  if (projectFolderId == null) {
+    return (
+      <AuxTabFrame header={<AuxTabHeader tab="tasks" />}>
+        <AuxPanelNoFolderEmpty />
+      </AuxTabFrame>
+    )
+  }
 
   const shownSections = SECTION_ORDER.filter(
     (column) => columns[column].length > 0
   )
   const hasAnyTask = projectTasks.length > 0
+  // What the list holds under the filters in force, folded sections included.
+  const shownCount = SECTION_ORDER.reduce(
+    (sum, column) => sum + columns[column].length,
+    0
+  )
+
+  // In the desktop island's header, otherwise at the end of the search band.
+  const actions = (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
+        title={t("new")}
+        aria-label={t("new")}
+        onClick={() => openNewTask()}
+      >
+        <Plus className="size-3.5" aria-hidden />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className={cn(GIT_TOOLBAR_ICON_BUTTON_CLASS, !headed && "-mr-1")}
+        title={tAux("openFullPage")}
+        aria-label={tAux("openFullPage")}
+        onClick={openBoard}
+      >
+        <SquareArrowOutUpRight className="size-3.5" aria-hidden />
+      </Button>
+    </>
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <AuxTabHeader
+        tab="tasks"
+        count={loading && tasks.length === 0 ? undefined : shownCount}
+        actions={actions}
+      />
       {/* The h-10 band every aux tab opens with: the search where the changes
-          tab keeps its commit field, then the two actions. */}
+          tab keeps its commit field, then the two actions (up in the island's
+          header on the desktop). */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-2 pr-2">
-        <InputGroup className="h-7 min-w-0 flex-1 rounded-full">
+        <InputGroup className="h-7 min-w-0 flex-1 rounded-4xl">
           <InputGroupAddon align="inline-start">
             <Search className="size-3.5" aria-hidden />
           </InputGroupAddon>
@@ -220,28 +271,7 @@ export function TasksAuxTab() {
           onValueChange={saveTasksTimeFilter}
           compact
         />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
-          title={t("new")}
-          aria-label={t("new")}
-          onClick={() => openNewTask()}
-        >
-          <Plus className="size-3.5" aria-hidden />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={cn(GIT_TOOLBAR_ICON_BUTTON_CLASS, "-mr-1")}
-          title={tAux("openFullPage")}
-          aria-label={tAux("openFullPage")}
-          onClick={openBoard}
-        >
-          <SquareArrowOutUpRight className="size-3.5" aria-hidden />
-        </Button>
+        {headed ? null : actions}
       </div>
 
       {loading && tasks.length === 0 ? (
@@ -324,7 +354,7 @@ export function TasksAuxTab() {
                     />
                     <span
                       className={cn(
-                        "h-3.5 w-[3px] shrink-0 rounded-full",
+                        "h-3.5 w-[3px] shrink-0 rounded-4xl",
                         SECTION_TONE[column]
                       )}
                       aria-hidden="true"
@@ -334,7 +364,7 @@ export function TasksAuxTab() {
                     </span>
                     <span
                       className={cn(
-                        "rounded-full px-1.5 py-0.5 text-[0.625rem] leading-none tabular-nums",
+                        "rounded-4xl px-1.5 py-0.5 text-[0.625rem] leading-none tabular-nums",
                         column === "attention"
                           ? "bg-amber-500/15 font-semibold text-amber-600 dark:text-amber-400"
                           : "bg-muted/70 font-medium text-muted-foreground"

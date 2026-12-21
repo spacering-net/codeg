@@ -168,7 +168,7 @@ export function FaceEditor({
                 key={p}
                 value={p}
                 data-pa-face-page={p}
-                className="h-8 flex-none rounded-full px-3.5 text-sm font-normal data-active:bg-muted data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-muted"
+                className="h-8 flex-none rounded-4xl px-3.5 text-sm font-normal data-active:bg-muted data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-muted"
               >
                 {t(`pages.${p}`)}
               </TabsTrigger>
@@ -179,7 +179,7 @@ export function FaceEditor({
               type="button"
               variant="ghost"
               size="sm"
-              className="ms-auto rounded-full px-3 font-normal text-muted-foreground"
+              className="ms-auto rounded-4xl px-3 font-normal text-muted-foreground"
               disabled={disabled || same(value, resetTo)}
               onClick={() => {
                 picture.clear()
@@ -407,14 +407,14 @@ function MakePage({ value, name, onChange, disabled }: FacePickerProps) {
           placeholder={t("typeOne")}
           aria-label={t("typeOne")}
           disabled={disabled}
-          className="h-8 rounded-full text-sm"
+          className="h-8 rounded-4xl text-sm"
           data-pa-face-typed
         />
         <Button
           type="button"
           size="sm"
           variant="secondary"
-          className="rounded-full"
+          className="rounded-4xl"
           disabled={disabled || !avatarEmojiFrom(typed)}
           onClick={use}
         >

@@ -46,6 +46,9 @@ interface TasksViewContextValue {
    *  branch of the tree — while the layout it drives renders in the page. */
   viewMode: TasksViewMode
   setViewMode: (mode: TasksViewMode) => void
+  /** Set under a `TasksViewModePin`: the layout is fixed there, so the
+   *  board ⇄ list switch has nothing to do. */
+  viewModePinned?: boolean
 }
 
 const TasksViewContext = createContext<TasksViewContextValue | null>(null)
@@ -69,6 +72,32 @@ export function useTasksView() {
     throw new Error("useTasksView must be used within TasksViewProvider")
   }
   return ctx
+}
+
+/**
+ * Fixes the board's layout for the pages under it without touching the
+ * stored pick, which the desktop shares (a phone shows the list: a board's
+ * columns are wider than its screen). `mode` null passes the stored pick
+ * through. Tasks and their refetch stay the provider's own.
+ */
+export function TasksViewModePin({
+  mode,
+  children,
+}: {
+  mode: TasksViewMode | null
+  children: ReactNode
+}) {
+  const ctx = useTasksView()
+  const value = useMemo<TasksViewContextValue>(
+    () =>
+      mode === null ? ctx : { ...ctx, viewMode: mode, viewModePinned: true },
+    [ctx, mode]
+  )
+  return (
+    <TasksViewContext.Provider value={value}>
+      {children}
+    </TasksViewContext.Provider>
+  )
 }
 
 export function TasksViewProvider({ children }: { children: ReactNode }) {

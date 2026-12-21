@@ -37,6 +37,7 @@ use tauri_runtime_wry::wry::{
 };
 
 use super::channel::{self, MessageSink};
+use super::corners;
 use super::doc_guest::{self, DocGrant, DocGuests, GuestNavigation};
 use super::events;
 use super::hooks;
@@ -98,7 +99,12 @@ fn run_on_main<R: Send + 'static>(
     rx.recv().map_err(|e| ChildError::Dispatch(e.to_string()))
 }
 
+/// Where wry is to put the view for `bounds`. On Linux that stops short of a
+/// rounded panel bottom (`corners::clear_of_rounded_bottom`): the GTK widget
+/// cannot be rounded, so it steps clear of the curve instead.
 fn rect(bounds: Bounds) -> Rect {
+    #[cfg(target_os = "linux")]
+    let bounds = corners::clear_of_rounded_bottom(bounds);
     Rect {
         position: dpi::Position::Logical(dpi::LogicalPosition::new(bounds.x, bounds.y)),
         size: dpi::Size::Logical(dpi::LogicalSize::new(bounds.width, bounds.height)),
@@ -106,15 +112,29 @@ fn rect(bounds: Bounds) -> Rect {
 }
 
 /// GTK must retain geometry across allocation passes; other platforms use Wry.
+/// The corners go with every move: a Windows region is sized to the window it
+/// clips, and either platform's rounding may have changed with the bounds.
 fn set_webview_bounds(webview: &wry::WebView, bounds: Bounds) -> wry::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        shim::set_bounds(webview, bounds)
+        shim::set_bounds(webview, corners::clear_of_rounded_bottom(bounds))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        webview.set_bounds(rect(bounds))
+        webview.set_bounds(rect(bounds))?;
+        fit_corners(webview, bounds);
+        Ok(())
     }
+}
+
+/// Main thread only: round the corners of the view that `bounds` says meet a
+/// rounded panel corner, and square the rest. Linux has nothing to do here —
+/// its placement already stops clear of the curve (see [`rect`]).
+fn fit_corners(webview: &wry::WebView, bounds: Bounds) {
+    #[cfg(not(target_os = "linux"))]
+    shim::round_corners(webview, corners::rounding(&bounds));
+    #[cfg(target_os = "linux")]
+    let _ = (webview, bounds);
 }
 
 /// Whether the engine can zoom a page: always on Windows, and on macOS from 11
@@ -1177,6 +1197,7 @@ pub fn create(
     run_on_main(&app.clone(), move || -> Result<(), String> {
         let kind = ChildKind::Page;
         let webview = build_child(&app, &owner, &id, &label, bounds, !background, devtools, None, &kind, &profile)?;
+        fit_corners(&webview, bounds);
         attach_engine_hooks(&app, &id, &kind, &webview);
         SURFACES.with(|s| s.borrow_mut().insert(id, webview));
         Ok(())
@@ -1214,6 +1235,7 @@ pub fn create_document(
         // A guest's store is its own (non-persistent); the profile only names
         // the WebView2 environment it would share on Windows.
         let webview = build_child(&app, &owner, &id, &label, bounds, !background, devtools, None, &kind, profile::DEFAULT_PROFILE_ID)?;
+        fit_corners(&webview, bounds);
         attach_engine_hooks(&app, &id, &kind, &webview);
         SURFACES.with(|s| s.borrow_mut().insert(id, webview));
         Ok(())
@@ -1324,6 +1346,7 @@ fn new_window_handler(
             let platform = tauri_runtime_wry::wry::WebViewExtWindows::webview(&webview);
             #[cfg(target_os = "linux")]
             let platform = tauri_runtime_wry::wry::WebViewExtUnix::webview(&webview);
+            fit_corners(&webview, bounds);
             attach_engine_hooks(&app, &tab_id, &kind, &webview);
             SURFACES.with(|s| s.borrow_mut().insert(tab_id.clone(), webview));
             let handle = ChildHandle {

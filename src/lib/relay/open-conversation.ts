@@ -8,6 +8,8 @@
 // understands. A conversation that is gone (deleted, or never this Host's)
 // opens the home page instead.
 
+import { homeRoute, onHomeRoute } from "@/lib/mobile-ui"
+import { isMobileUiPath } from "@/lib/mobile-ui-path"
 import type { DbConversationSummary } from "@/lib/types"
 
 import { appNavigation } from "./open-app-path"
@@ -20,7 +22,63 @@ const WORKSPACE_WAIT_MS = 30_000
 /** The home page; it forwards to the workspace. */
 const HOME_PATH = "/"
 
-/** The workspace's deep link for one conversation (see DeepLinkBootstrap). */
+// A phone's home page forwards to the phone UI with a full load (the tab
+// store's mode is fixed per load, see `goToUi`), which ends this document and
+// any open still waiting in it — and the Shell hands a tap over only once. So
+// a tap that arrives there is carried in session storage across the load and
+// opened by the next document's bridge (`resumeCarriedConversation`). Older
+// than the cold-start wait, it is no longer the tap just made.
+const CARRIED_KEY = "codeg:relay-open-conversation"
+const CARRIED_MAX_AGE_MS = WORKSPACE_WAIT_MS
+
+function pathOf(): string {
+  return window.location.pathname.replace(/\/+$/, "") || "/"
+}
+
+/** Whether this document is the home page about to load the phone UI. */
+function leavingForPhoneUi(): boolean {
+  return pathOf() === HOME_PATH && isMobileUiPath(homeRoute())
+}
+
+function carry(conversationId: number): void {
+  try {
+    window.sessionStorage.setItem(
+      CARRIED_KEY,
+      JSON.stringify({ id: conversationId, at: Date.now() })
+    )
+  } catch {
+    // Storage blocked: the tap is lost with this document, as it always was.
+  }
+}
+
+/** The tap carried over from the home page, if a fresh one is there; taken
+ *  (removed) either way. */
+export function takeCarriedConversation(): number | null {
+  let raw: string | null = null
+  try {
+    raw = window.sessionStorage.getItem(CARRIED_KEY)
+    if (raw !== null) window.sessionStorage.removeItem(CARRIED_KEY)
+  } catch {
+    return null
+  }
+  if (raw === null) return null
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (typeof value !== "object" || value === null) return null
+    const { id, at } = value as { id?: unknown; at?: unknown }
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) return null
+    if (typeof at !== "number" || Date.now() - at > CARRIED_MAX_AGE_MS) {
+      return null
+    }
+    return id
+  } catch {
+    return null
+  }
+}
+
+/** The workspace's deep link for one conversation (see DeepLinkBootstrap).
+ *  Loaded through `onHomeRoute`, so a phone gets it on the phone UI, which
+ *  reads the same query. */
 export function conversationDeepLink(
   summary: Pick<DbConversationSummary, "id" | "folder_id" | "agent_type">
 ): string {
@@ -32,10 +90,13 @@ export function conversationDeepLink(
   return `/workspace?${params.toString()}`
 }
 
-/** Whether this document is (or is about to become) the workspace. */
+/** Whether this document is (or is about to become) the workspace — the
+ *  desktop one or the phone UI, which opens a tab the same way (its route
+ *  bridge turns the activation into the conversation's screen). */
 function onWorkspacePage(): boolean {
-  const path = window.location.pathname.replace(/\/+$/, "") || "/"
-  return path === "/" || path === "/workspace"
+  if (isMobileUiPath(window.location.pathname)) return true
+  const path = pathOf()
+  return path === HOME_PATH || path === "/workspace"
 }
 
 async function findConversation(
@@ -97,17 +158,23 @@ async function workspaceReady(timeoutMs: number): Promise<boolean> {
 }
 
 async function openNow(conversationId: number): Promise<void> {
+  if (leavingForPhoneUi()) {
+    carry(conversationId)
+    return
+  }
   const summary = await findConversation(conversationId)
 
   if (!onWorkspacePage()) {
-    appNavigation.assign(summary ? conversationDeepLink(summary) : HOME_PATH)
+    appNavigation.assign(
+      summary ? onHomeRoute(conversationDeepLink(summary)) : HOME_PATH
+    )
     return
   }
   // Already on the home page.
   if (!summary) return
 
   if (!(await workspaceReady(WORKSPACE_WAIT_MS))) {
-    appNavigation.assign(conversationDeepLink(summary))
+    appNavigation.assign(onHomeRoute(conversationDeepLink(summary)))
     return
   }
 
@@ -136,6 +203,12 @@ async function openNow(conversationId: number): Promise<void> {
 // One at a time and in order: opening can wait on the workspace or a folder
 // load, and the tap that came last must end up in front.
 let queue: Promise<void> = Promise.resolve()
+
+/** Open the tap carried over from the home page (see `carry`), if any. */
+export function resumeCarriedConversation(): void {
+  const conversationId = takeCarriedConversation()
+  if (conversationId !== null) void openConversationFromShell(conversationId)
+}
 
 /** Open the conversation a notification named; never rejects. */
 export function openConversationFromShell(

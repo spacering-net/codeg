@@ -53,7 +53,7 @@ export const SEARCH_DEBOUNCE_MS = 300
 const ANY = "any value"
 
 const KIND_SEGMENT_CLASS = cn(
-  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-medium whitespace-nowrap",
+  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-4xl px-3 text-[0.8125rem] font-medium whitespace-nowrap",
   "@2xl/discover:px-3.5",
   "text-muted-foreground outline-none transition-colors hover:text-foreground",
   // Inset: a ring drawn outside the segment would run into its neighbours
@@ -180,7 +180,7 @@ export function DiscoverSearchBox({
         aria-keyshortcuts="/"
         placeholder={t("search.placeholder")}
         className={cn(
-          "peer h-10 w-full min-w-0 rounded-full border border-input bg-background ps-10 pe-11 text-sm shadow-xs outline-none transition-[color,box-shadow,border-color] ws-msg-chip",
+          "peer h-10 w-full min-w-0 rounded-4xl border border-input bg-background ps-10 pe-11 text-sm shadow-xs outline-none transition-[color,box-shadow,border-color] ws-msg-chip",
           "placeholder:text-muted-foreground",
           "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         )}
@@ -215,7 +215,7 @@ export function DiscoverSearchBox({
           size="icon-sm"
           aria-label={t("search.clear")}
           title={t("search.clear")}
-          className="absolute end-1 top-1/2 -translate-y-1/2 rounded-full text-muted-foreground"
+          className="absolute end-1 top-1/2 -translate-y-1/2 rounded-4xl text-muted-foreground"
           onClick={() => apply.filter({ text: "" })}
         >
           <X aria-hidden="true" />
@@ -269,7 +269,7 @@ export function DiscoverKindSwitch({
       // without a scrollbar leaves the last ones out of reach of a mouse
       // wheel. The radius is half of one row's height, so a single row is
       // the same pill as before and several rows a rounded block.
-      className="mx-auto flex max-w-full min-w-0 flex-wrap items-center justify-center gap-0.5 rounded-[1.125rem] bg-muted/70 p-0.5 ws-msg-chip"
+      className="mx-auto flex max-w-full min-w-0 flex-wrap items-center justify-center gap-0.5 rounded-2xl bg-muted/70 p-0.5 ws-msg-chip"
     >
       {kinds.map((kind) => {
         const total = narrowed ? undefined : totals?.[kind]
@@ -449,7 +449,7 @@ export function DiscoverLayoutSwitch() {
         if (isLayout(value)) setDiscoverLayout(slots, value)
       }}
       aria-label={t("label")}
-      className="flex h-8 shrink-0 items-center gap-0.5 rounded-full bg-muted/70 p-0.5 ws-msg-chip max-md:h-9"
+      className="flex h-8 shrink-0 items-center gap-0.5 rounded-4xl bg-muted/70 p-0.5 ws-msg-chip max-md:h-9"
     >
       {items.map(({ value, Icon }) => (
         <ToggleGroup.Item
@@ -458,7 +458,7 @@ export function DiscoverLayoutSwitch() {
           aria-label={t(value)}
           title={t(value)}
           className={cn(
-            "inline-flex h-full w-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground",
+            "inline-flex h-full w-8 items-center justify-center rounded-4xl text-muted-foreground outline-none transition-colors hover:text-foreground",
             "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             "data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm"
           )}

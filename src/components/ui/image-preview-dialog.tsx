@@ -72,7 +72,7 @@ function ImagePreviewDialog({
                   e.stopPropagation()
                   onCopy()
                 }}
-                className="rounded-full bg-background/60 p-1.5 text-foreground/80 hover:bg-background/80 hover:text-foreground"
+                className="rounded-4xl bg-background/60 p-1.5 text-foreground/80 hover:bg-background/80 hover:text-foreground"
                 aria-label={copyLabel ?? "Copy image"}
                 title={copyLabel ?? "Copy image"}
               >
@@ -86,7 +86,7 @@ function ImagePreviewDialog({
                   e.stopPropagation()
                   onDownload()
                 }}
-                className="rounded-full bg-background/60 p-1.5 text-foreground/80 hover:bg-background/80 hover:text-foreground"
+                className="rounded-4xl bg-background/60 p-1.5 text-foreground/80 hover:bg-background/80 hover:text-foreground"
                 aria-label={downloadLabel ?? "Download"}
                 title={downloadLabel ?? "Download"}
               >
@@ -96,7 +96,7 @@ function ImagePreviewDialog({
             <button
               type="button"
               onClick={() => onOpenChange(false)}
-              className="rounded-full bg-background/60 p-1.5 text-foreground/80 hover:bg-background/80 hover:text-foreground"
+              className="rounded-4xl bg-background/60 p-1.5 text-foreground/80 hover:bg-background/80 hover:text-foreground"
               aria-label="Close"
             >
               <X className="h-5 w-5" />

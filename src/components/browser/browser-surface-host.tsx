@@ -14,6 +14,7 @@ import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
 import { useWorkspaceView } from "@/contexts/workspace-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { detectPlatform } from "@/hooks/use-platform"
 import {
   browserFreezeFrame,
   browserOpenTab,
@@ -51,6 +52,11 @@ import {
   useNativeSurfaceOccluded,
   useNativeSurfaceOcclusionPassive,
 } from "@/lib/browser/native-surface-occlusion"
+import {
+  isSquare,
+  measureSurfaceCorners,
+  sameCorners,
+} from "@/lib/browser/surface-corners"
 import type { Bounds, BrowserTabState } from "@/lib/browser/types"
 import { browserTabBackendId } from "@/lib/file-tab-id"
 import { cn } from "@/lib/utils"
@@ -125,9 +131,18 @@ function nextPaint(): Promise<void> {
   })
 }
 
+/** The placeholder's rect, and the corners of it that meet a rounded corner
+ *  of the island it sits in (left out while all are square). */
 function measure(el: HTMLElement): Bounds {
   const rect = el.getBoundingClientRect()
-  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+  const bounds: Bounds = {
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+  }
+  const radii = measureSurfaceCorners(el, rect)
+  return isSquare(radii) ? bounds : { ...bounds, radii }
 }
 
 function sameBounds(a: Bounds | null, b: Bounds): boolean {
@@ -136,7 +151,8 @@ function sameBounds(a: Bounds | null, b: Bounds): boolean {
     Math.abs(a.x - b.x) < 0.5 &&
     Math.abs(a.y - b.y) < 0.5 &&
     Math.abs(a.width - b.width) < 0.5 &&
-    Math.abs(a.height - b.height) < 0.5
+    Math.abs(a.height - b.height) < 0.5 &&
+    sameCorners(a.radii, b.radii)
   )
 }
 
@@ -487,6 +503,16 @@ export function NativeSurfaceHost({
         : null
     observer?.observe(el)
     window.addEventListener("resize", schedule)
+    // The island's corner radius follows the Appearance radius and the zoom,
+    // both set on the root element (`--radius` and friends, the root font
+    // size). A radius-only change moves nothing a ResizeObserver hears, so a
+    // change to the root's attributes re-measures at once rather than on the
+    // next poll (which would also catch it).
+    const appearance =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(schedule)
+        : null
+    appearance?.observe(document.documentElement, { attributes: true })
     // The poll catches visibility flips that move no geometry, but a hidden
     // window cannot flip anything the user can see, and each tick costs a
     // forced layout (getBoundingClientRect + checkVisibility). Skip the reads
@@ -502,6 +528,7 @@ export function NativeSurfaceHost({
     return () => {
       if (frame) cancelAnimationFrame(frame)
       observer?.disconnect()
+      appearance?.disconnect()
       window.removeEventListener("resize", schedule)
       document.removeEventListener("visibilitychange", onVisibility)
       window.clearInterval(poll)
@@ -603,7 +630,15 @@ export function NativeSurfaceHost({
           alt=""
           draggable={false}
           data-browser-frozen-frame=""
-          className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-left-top"
+          className={cn(
+            "pointer-events-none absolute inset-0 h-full w-full select-none object-left-top",
+            // Linux stops the live view short of a rounded island bottom
+            // (`corners::clear_of_rounded_bottom`), so its still is shorter
+            // than this box: drawn at its own aspect from the top it lines
+            // up with the page it stands in for, where `cover` would stretch
+            // it over the strip below. Elsewhere the still is of the whole box.
+            detectPlatform() === "linux" ? "object-contain" : "object-cover"
+          )}
         />
       ) : null}
       {createOutcome?.kind === "failed" && showCreateError ? (

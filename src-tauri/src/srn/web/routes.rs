@@ -53,8 +53,10 @@ pub const ACCOUNT_PATH: &str = "/api/account/srn";
 pub const LOGIN_PATH: &str = "/api/account/srn/login";
 pub const LOGOUT_PATH: &str = "/api/account/srn/logout";
 
-/// Where a sign-in that came back sends the browser, with `?srn=<result>`.
-pub const RETURN_PATH: &str = "/workspace";
+/// Where a sign-in that came back sends the browser, with `?srn=<result>`:
+/// the root page, which keeps the query and goes on into the UI this browser
+/// gets — the workspace, or the phone UI at `/mobile`.
+pub const RETURN_PATH: &str = "/";
 
 /// The bodies are a few dozen bytes.
 const MAX_BODY_BYTES: usize = 4096;
@@ -157,7 +159,7 @@ async fn logout(Extension(handle): Extension<Handle>, headers: HeaderMap, body: 
 }
 
 /// `GET /auth/srn/callback?code=…&state=…` (or `?error=access_denied&state=…`):
-/// always a 303 to `/workspace?srn=<result>`.
+/// always a 303 to `/?srn=<result>` (see [`RETURN_PATH`]).
 async fn callback(
     Extension(handle): Extension<Handle>,
     method: Method,

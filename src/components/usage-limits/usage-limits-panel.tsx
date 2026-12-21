@@ -113,7 +113,7 @@ export function UsageLimitsPanel() {
           <Button
             type="button"
             variant="ghost"
-            className="h-8 rounded-full bg-muted/70 px-3 text-[0.8125rem] text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="h-8 rounded-4xl bg-muted/70 px-3 text-[0.8125rem] text-muted-foreground hover:bg-muted hover:text-foreground"
             disabled={!snapshot.settings.enabled || reports.length === 0}
             onClick={() => refresh()}
           >
@@ -129,7 +129,7 @@ export function UsageLimitsPanel() {
           </Button>
           <Button
             type="button"
-            className="h-8 rounded-full px-3 text-[0.8125rem]"
+            className="h-8 rounded-4xl px-3 text-[0.8125rem]"
             onClick={() => setSettingsOpen(true)}
           >
             <SlidersHorizontal />

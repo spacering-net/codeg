@@ -250,7 +250,7 @@ function TokenField({
   const [revealed, setRevealed] = useState(false)
 
   return (
-    <div className="flex h-[30px] w-60 items-center gap-0.5 rounded-full border border-input bg-background pr-1 pl-3">
+    <div className="flex h-[30px] w-60 items-center gap-0.5 rounded-4xl border border-input bg-background pr-1 pl-3 max-sm:flex-1">
       <input
         type={revealed ? "text" : "password"}
         aria-label={t("tokenLabel")}
@@ -455,7 +455,7 @@ export function DirectAccessRow({
       <SubRows>
         {tokenRow}
         <SubRow label={t("listen")} hint={t("listenServerHint")}>
-          <code className="w-60 text-right text-xs text-muted-foreground">
+          <code className="w-60 text-right text-xs text-muted-foreground max-sm:flex-1 max-sm:text-left">
             {status.bindHost}:{status.port}
           </code>
         </SubRow>
@@ -483,7 +483,7 @@ export function DirectAccessRow({
             disabled={running || direct.busy}
             min={1024}
             max={65535}
-            className="h-[30px] w-60 font-mono text-[12.5px]"
+            className="h-[30px] w-60 font-mono text-[12.5px] max-sm:flex-1"
           />
         </SubRow>
         <SubRow
@@ -501,7 +501,7 @@ export function DirectAccessRow({
           >
             <SelectTrigger
               size="sm"
-              className="h-[30px] w-60 text-[12.5px]"
+              className="h-[30px] w-60 text-[12.5px] max-sm:flex-1"
               aria-label={t("bindHost")}
             >
               <SelectValue />

@@ -142,7 +142,7 @@ function Thumbnail({ targetId }: { targetId: string }) {
         <img
           src={src}
           alt=""
-          className="absolute inset-0 m-auto max-h-[calc(100%-1rem)] max-w-[calc(100%-1rem)] rounded-[3px] shadow-sm ring-1 ring-black/5 dark:ring-white/10"
+          className="absolute inset-0 m-auto max-h-[calc(100%-1rem)] max-w-[calc(100%-1rem)] rounded-[calc(var(--radius)*0.3)] shadow-sm ring-1 ring-black/5 dark:ring-white/10"
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center">
@@ -197,12 +197,12 @@ function WindowTile({
       <div className="relative">
         <Thumbnail key={`${w.targetId}:${pictures}`} targetId={w.targetId} />
         {(w.minimized || w.hidden) && (
-          <span className="absolute start-2 top-2 rounded-full bg-background/85 px-2 py-0.5 text-2xs text-muted-foreground shadow-sm backdrop-blur-sm">
+          <span className="absolute start-2 top-2 rounded-4xl bg-background/85 px-2 py-0.5 text-2xs text-muted-foreground shadow-sm backdrop-blur-sm">
             {w.minimized ? t("minimized") : t("hidden")}
           </span>
         )}
         {(viaApp || viaScreen) && (
-          <span className="absolute end-2 top-2 rounded-full bg-background/85 px-2 py-0.5 text-2xs text-muted-foreground shadow-sm backdrop-blur-sm">
+          <span className="absolute end-2 top-2 rounded-4xl bg-background/85 px-2 py-0.5 text-2xs text-muted-foreground shadow-sm backdrop-blur-sm">
             {t(viaScreen ? "viaScreen" : "viaApp")}
           </span>
         )}
@@ -308,7 +308,7 @@ function LevelControl({
     <div
       role="group"
       aria-label={label}
-      className="grid grid-cols-3 gap-0.5 rounded-full bg-muted p-0.5"
+      className="grid grid-cols-3 gap-0.5 rounded-4xl bg-muted p-0.5"
     >
       {LEVELS.map(({ level: option, label }) => {
         const on = level === option
@@ -323,7 +323,7 @@ function LevelControl({
               if (!on) onLevel(option)
             }}
             className={cn(
-              "flex h-6 min-w-0 items-center justify-center gap-1 rounded-full px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-60",
+              "flex h-6 min-w-0 items-center justify-center gap-1 rounded-4xl px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-60",
               !on && "hover:bg-background/60 hover:text-foreground",
               on && "bg-background text-foreground shadow-sm",
               on &&

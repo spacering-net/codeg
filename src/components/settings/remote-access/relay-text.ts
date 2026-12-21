@@ -9,6 +9,7 @@ import {
   toErrorMessage,
 } from "@/lib/app-error"
 import type {
+  DirectDevice,
   OwnRelayProblem,
   RelayDevice,
   RelayErrorCode,
@@ -289,9 +290,50 @@ export function hostOf(address: string): string {
   }
 }
 
-/** A guess at the kind of device from its user agent, for the row icon. */
-export function deviceKind(userAgent: string): "phone" | "computer" {
+/** A guess at the kind of device from its user agent, for the row icon:
+ *  the Codeg app says which phone it runs on (`CodegMobile/2.0.0 (iOS 18.2;
+ *  iPhone17,3)`, `(Android 16; Pixel 10)`). */
+export function deviceKind(
+  userAgent: string
+): "ios" | "android" | "phone" | "computer" {
+  const app = /^CodegMobile\/\S+ \((iOS|iPadOS|Android)\b/.exec(userAgent)
+  if (app) return app[1] === "Android" ? "android" : "ios"
   return /iPhone|iPad|iPod|Android|Mobile/i.test(userAgent)
     ? "phone"
     : "computer"
+}
+
+/** A phone reached both ways: its relay device and the direct-access device
+ *  in the same device group, shown as one. */
+export interface DeviceGroupRow {
+  relay: RelayDevice
+  /** Its direct-access device, when the phone has one. */
+  direct: DirectDevice | null
+}
+
+/** The device lists as rows: each relay device with the direct-access
+ *  device of its group, and the direct-access devices left over. */
+export function pairDeviceGroups(
+  relay: readonly RelayDevice[],
+  direct: readonly DirectDevice[]
+): { relay: DeviceGroupRow[]; direct: DirectDevice[] } {
+  const byGroup = new Map<string, DirectDevice>()
+  for (const device of direct) {
+    if (device.group && !byGroup.has(device.group)) {
+      byGroup.set(device.group, device)
+    }
+  }
+  const paired = new Set<number>()
+  const rows = relay.map((device) => {
+    const sibling = device.group ? byGroup.get(device.group) : undefined
+    if (sibling && !paired.has(sibling.id)) {
+      paired.add(sibling.id)
+      return { relay: device, direct: sibling }
+    }
+    return { relay: device, direct: null }
+  })
+  return {
+    relay: rows,
+    direct: direct.filter((device) => !paired.has(device.id)),
+  }
 }

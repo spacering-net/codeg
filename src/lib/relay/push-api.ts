@@ -1,7 +1,9 @@
-// Push notifications to this device (`POST /api/push_*`). Only the Host's
-// relay bridge can answer these: it tells the handlers which paired device a
-// request came from, so every other caller (the desktop app, direct access)
-// gets 403.
+// Push notifications to this device (`POST /api/push_*`). Only a paired
+// device is answered: one that came through the Host's relay bridge (which
+// tells the handlers which device it is), or the Codeg app over direct
+// access with its own device token. Every other caller gets 403. Web Push
+// (`push_vapid_key`, `push_subscribe`) is for the relay Shell alone; the
+// Codeg app subscribes natively, through the app itself (`setNativePush`).
 
 import { getTransport } from "@/lib/transport"
 
@@ -21,6 +23,9 @@ export interface PushStatus {
   /** The push service said the subscription is gone (404/410); nothing is
    *  sent until the user turns push on again. */
   expired: boolean
+  /** Which subscription this is: the browser's Web Push, or the Codeg
+   *  app's native one (also what an unsubscribed device is told: `web`). */
+  kind?: "web" | "native"
 }
 
 export interface PushTestResult {

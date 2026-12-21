@@ -68,7 +68,10 @@ import { TaskList } from "./task-list"
 import { searchTerms, taskMatchesSearch } from "./task-search"
 import { TaskSettingsDialog } from "./task-settings-dialog"
 import { TaskTimeFilter } from "./task-time-filter"
-import { OPEN_TASK_SETTINGS_EVENT } from "./tasks-chrome-actions"
+import {
+  OPEN_NEW_TASK_EVENT,
+  OPEN_TASK_SETTINGS_EVENT,
+} from "./tasks-chrome-actions"
 import { TasksSkeleton } from "./tasks-skeleton"
 import { useTaskDialogs } from "./use-task-dialogs"
 import type { WorkTask } from "@/lib/types"
@@ -117,7 +120,21 @@ export function TasksPageTitle() {
  * every mutation is fire-and-refetch — the engine's `task://changed` nudges
  * keep all clients converged.
  */
-export function TasksPage() {
+export function TasksPage({
+  onOpenSettings,
+  newTaskInChrome = false,
+  stackedRows = false,
+}: {
+  /** Where the settings open instead of the dialog (with the board's folder
+   *  scope, `null` for all folders): the phone UI's own screen (plan S5). */
+  onOpenSettings?: (folderId: number | null) => void
+  /** "New task" is the header's (`OPEN_NEW_TASK_EVENT`), not the toolbar's:
+   *  the phone's tasks tab. The empty state keeps its own. */
+  newTaskInChrome?: boolean
+  /** The list's rows stacked, with no columns: a phone's width
+   *  (`TaskList`'s `stacked`). */
+  stackedRows?: boolean
+} = {}) {
   const t = useTranslations("Tasks")
   const { tasks, loading, refetch, viewMode } = useTasksView()
   const folders = useAppWorkspaceStore((s) => s.folders)
@@ -262,12 +279,28 @@ export function TasksPage() {
     [openDetail]
   )
 
+  // The header's "new task", prefilled with the folder in effect.
+  useEffect(() => {
+    if (!newTaskInChrome) return
+    const open = () => openNewTask()
+    window.addEventListener(OPEN_NEW_TASK_EVENT, open)
+    return () => window.removeEventListener(OPEN_NEW_TASK_EVENT, open)
+  }, [newTaskInChrome, openNewTask])
+
   const [settingsOpen, setSettingsOpen] = useState(false)
   // The settings entry lives in the chrome strip (TasksPageTitle), a separate
   // tree branch — it asks this page (which owns the dialog + folder scope) to
   // open via a window event.
+  const settingsTarget = useRef({ onOpenSettings, folderFilter })
   useEffect(() => {
-    const open = () => setSettingsOpen(true)
+    settingsTarget.current = { onOpenSettings, folderFilter }
+  })
+  useEffect(() => {
+    const open = () => {
+      const target = settingsTarget.current
+      if (target.onOpenSettings) target.onOpenSettings(target.folderFilter)
+      else setSettingsOpen(true)
+    }
     window.addEventListener(OPEN_TASK_SETTINGS_EVENT, open)
     return () => window.removeEventListener(OPEN_TASK_SETTINGS_EVENT, open)
   }, [])
@@ -547,7 +580,7 @@ export function TasksPage() {
               uses. Filters as you type (it is local, there is no request to
               debounce), and both views at once. A whole row to itself on a
               phone, where sharing one would leave too little to read back. */}
-          <InputGroup className="h-8 w-full rounded-full sm:w-56">
+          <InputGroup className="h-8 w-full rounded-4xl sm:w-56">
             <InputGroupAddon align="inline-start">
               <Search className="size-3.5" aria-hidden />
             </InputGroupAddon>
@@ -587,7 +620,7 @@ export function TasksPage() {
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-8 gap-1.5 rounded-full bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
+                className="h-8 gap-1.5 rounded-4xl bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
               >
                 <Funnel
                   className="size-3.5 text-muted-foreground"
@@ -595,7 +628,7 @@ export function TasksPage() {
                 />
                 {t("filter")}
                 {activeFilters > 0 ? (
-                  <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-primary tabular-nums">
+                  <span className="rounded-4xl bg-primary/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-primary tabular-nums">
                     {activeFilters}
                   </span>
                 ) : null}
@@ -662,7 +695,7 @@ export function TasksPage() {
                     ? t("statusFilterAll")
                     : t(COLUMN_LABEL_KEYS[statusFilter])
                 }`}
-                className="h-8 w-auto min-w-0 gap-1.5 rounded-full border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none ws-msg-chip hover:bg-muted"
+                className="h-8 w-auto min-w-0 gap-1.5 rounded-4xl border-transparent bg-muted/70 px-3 text-[0.8125rem] font-medium shadow-none ws-msg-chip hover:bg-muted"
               >
                 <Tag
                   className="size-3.5 text-muted-foreground"
@@ -683,17 +716,21 @@ export function TasksPage() {
             </Select>
           ) : null}
 
-          <div className="flex-1" />
+          {newTaskInChrome ? null : (
+            <>
+              <div className="flex-1" />
 
-          <Button
-            type="button"
-            size="sm"
-            className="h-8 gap-1 rounded-full px-3.5 text-[0.8125rem]"
-            onClick={() => openNewTask()}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            {t("new")}
-          </Button>
+              <Button
+                type="button"
+                size="sm"
+                className="h-8 gap-1 rounded-4xl px-3.5 text-[0.8125rem]"
+                onClick={() => openNewTask()}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                {t("new")}
+              </Button>
+            </>
+          )}
         </div>
       )}
 
@@ -737,6 +774,7 @@ export function TasksPage() {
           onClearSearch={() => setSearchInput("")}
           onOpen={openDetail}
           handlersFor={handlersFor}
+          stacked={stackedRows}
         />
       ) : (
         <div className="min-h-0 flex-1 overflow-x-auto">
@@ -775,7 +813,7 @@ export function TasksPage() {
                         Same tones as before. */}
                     <span
                       className={cn(
-                        "h-3.5 w-[3px] shrink-0 rounded-full",
+                        "h-3.5 w-[3px] shrink-0 rounded-4xl",
                         col === "todo" && "bg-muted-foreground/50",
                         col === "inProgress" && "bg-primary",
                         col === "attention" && "bg-amber-500",
@@ -789,11 +827,11 @@ export function TasksPage() {
                     {/* The count is a pill in the toolbar's muted-pill
                         language, so the two header rows read as one block. */}
                     {col === "attention" && colTasks.length > 0 ? (
-                      <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-none text-amber-600 tabular-nums dark:text-amber-400">
+                      <span className="rounded-4xl bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold leading-none text-amber-600 tabular-nums dark:text-amber-400">
                         {colTasks.length}
                       </span>
                     ) : (
-                      <span className="rounded-full bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-muted-foreground tabular-nums">
+                      <span className="rounded-4xl bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-muted-foreground tabular-nums">
                         {colTasks.length}
                       </span>
                     )}

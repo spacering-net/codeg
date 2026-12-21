@@ -38,7 +38,7 @@ import {
   STORAGE_KEY_ZOOM_LEVEL,
   STORAGE_KEY_CHAT_ANIMATIONS,
   STORAGE_KEY_CHAT_CONTENT_WIDTH,
-  STORAGE_KEY_WELCOME_QUICK_ACTIONS,
+  STORAGE_KEY_ISLAND_GAP,
   STORAGE_KEY_UI_FONT,
   STORAGE_KEY_UI_FONT_CUSTOM,
   STORAGE_KEY_UI_FONT_STACK,
@@ -63,6 +63,7 @@ import {
   STORAGE_KEY_CUSTOM_CSS,
   STORAGE_KEY_CUSTOM_CSS_ENABLED,
   STORAGE_KEY_CUSTOM_STYLE_SUSPENDED,
+  engineIgnoresFixedBackground,
 } from "@/lib/appearance-script"
 import {
   applyCustomCss,
@@ -78,7 +79,13 @@ import {
   notifyExtensionThemeApplied,
   useExtensionTheme,
 } from "@/lib/extensions/declarative-contributions"
+import {
+  DEFAULT_ISLAND_GAP,
+  isIslandGap,
+  type IslandGap,
+} from "@/lib/island-gap"
 import { readableAccent } from "@/lib/readable-accent"
+import { isTauriRuntime } from "@/lib/transport/detect"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import {
   isShortcutRecorderArmed,
@@ -109,17 +116,24 @@ import {
   scheduleAppearanceMirror,
 } from "@/lib/appearance-sync"
 
+/** 缩放档位落到 <html>：rem 基准字号，外加无单位的 --ui-zoom，给要「去掉缩放」的地方
+ *  用（画布板单位里的圆角，见 globals.css .canvas-board-units）。首帧由
+ *  appearance-script 做同样两件事。 */
+function applyZoomToRoot(zoom: number) {
+  const root = document.documentElement
+  root.style.fontSize = `${(16 * zoom) / 100}px`
+  root.style.setProperty("--ui-zoom", String(zoom / 100))
+}
+
 function syncTrafficLightPosition(zoom: number) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
-    return
+  if (!isTauriRuntime()) return
   import("@/lib/tauri").then((t) =>
     t.updateTrafficLightPosition(zoom).catch(() => {})
   )
 }
 
 function syncAppearanceMode(mode: string) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
-    return
+  if (!isTauriRuntime()) return
   import("@/lib/tauri").then((t) =>
     t.updateAppearanceMode(mode).catch(() => {})
   )
@@ -132,9 +146,6 @@ type AppearanceContextValue = {
   setThemeColor: (color: ThemeColor) => void
   zoomLevel: ZoomLevel
   setZoomLevel: (zoom: ZoomLevel) => void
-  /** 新会话欢迎页是否显示「模式选择区域」（QuickActions 快捷卡片），默认开启 */
-  showWelcomeQuickActions: boolean
-  setShowWelcomeQuickActions: (on: boolean) => void
   /** 聊天区域动画总开关，默认开启；关闭时 <html> 带 data-chat-animations="off" */
   chatAnimations: boolean
   setChatAnimations: (on: boolean) => void
@@ -151,6 +162,9 @@ type AppearanceContextValue = {
    * 宽度就结束时，手柄用它把已存的宽度放回 <html>。
    */
   getChatContentWidth: () => number | null
+  /** 工作区岛屿间距，默认紧凑；宽松时 <html> 带 data-island-gap="roomy" */
+  islandGap: IslandGap
+  setIslandGap: (gap: IslandGap) => void
   /** 界面字体（普通组件，驱动 --font-sans） */
   uiFont: FontSelection
   setUiFont: (id: string, custom?: string) => void
@@ -174,13 +188,13 @@ type AppearanceContextValue = {
   /** Workspace 背景图片总开关。关闭时不加载图片、不触发任何表面半透明。 */
   workspaceBgEnabled: boolean
   setWorkspaceBgEnabled: (on: boolean) => void
-  /** 暗化遮罩不透明度（朝 --background 的面纱，明暗自适配），0–0.9。 */
+  /** 面纱不透明度（朝所盖表面的底色：岛色 / 底色 / 窄屏的 --background），0–0.99。 */
   workspaceBgMaskOpacity: number
   setWorkspaceBgMaskOpacity: (v: number) => void
   /** 背景图片模糊半径（px），0–24。 */
   workspaceBgImageBlur: number
   setWorkspaceBgImageBlur: (v: number) => void
-  /** 结构性面板（侧栏/面板/标签条）不透明度，驱动 --ws-surface-alpha，0.3–1。 */
+  /** 结构性面板（侧栏/面板/标签条）不透明度，驱动 --ws-surface-alpha，0–1。 */
   workspaceBgPanelOpacity: number
   setWorkspaceBgPanelOpacity: (v: number) => void
   /** 背景图片填充模式（cover/contain/center/tile）。 */
@@ -326,6 +340,21 @@ function readNumber(
   }
 }
 
+function readIslandGap(): IslandGap {
+  if (typeof document === "undefined") return DEFAULT_ISLAND_GAP
+  const raw = readStored(STORAGE_KEY_ISLAND_GAP)
+  return isIslandGap(raw) ? raw : DEFAULT_ISLAND_GAP
+}
+
+/** 与 inline 脚本同一约定：只有宽松打属性，紧凑即无属性（globals.css 的 :root 默认）。 */
+function applyIslandGap(gap: IslandGap) {
+  if (gap === "roomy") {
+    document.documentElement.setAttribute("data-island-gap", "roomy")
+  } else {
+    document.documentElement.removeAttribute("data-island-gap")
+  }
+}
+
 function readWorkspaceBgFillMode(): WorkspaceBgFillMode {
   if (typeof document === "undefined") return DEFAULT_WORKSPACE_BG_FILL_MODE
   try {
@@ -433,11 +462,6 @@ export function AppearanceProvider({
       : DEFAULT_ZOOM_LEVEL
   })
 
-  // 新会话「模式选择区域」显示开关：默认开启，键缺失即回退为 true。
-  // QuickActions 仅在欢迎态客户端渲染，此处同步读 localStorage 不会造成首帧闪烁。
-  const [showWelcomeQuickActions, setShowWelcomeQuickActionsState] =
-    useState<boolean>(() => readBool(STORAGE_KEY_WELCOME_QUICK_ACTIONS, true))
-
   // 聊天区域动画开关：默认开启，键缺失即回退为 true。DOM 属性由 inline 脚本预置，
   // 这里的 effect 只负责让后续切换/跨窗口同步落到 <html>。
   const [chatAnimations, setChatAnimationsState] = useState<boolean>(() =>
@@ -450,6 +474,13 @@ export function AppearanceProvider({
       document.documentElement.setAttribute("data-chat-animations", "off")
     }
   }, [chatAnimations])
+
+  // 岛屿间距：DOM 属性由 inline 脚本预置，这里的 effect 只负责让后续切换/跨窗口
+  // 同步落到 <html>。
+  const [islandGap, setIslandGapState] = useState<IslandGap>(readIslandGap)
+  useEffect(() => {
+    applyIslandGap(islandGap)
+  }, [islandGap])
 
   // 聊天内容宽度：DOM 变量由 inline 脚本预置，这里持有状态供设置页回显。
   const [chatContentWidth, setChatContentWidthState] = useState<number | null>(
@@ -593,7 +624,7 @@ export function AppearanceProvider({
     if (zoomLevelRef.current === zoom) return
     zoomLevelRef.current = zoom
     setZoomLevelState(zoom)
-    document.documentElement.style.fontSize = `${(16 * zoom) / 100}px`
+    applyZoomToRoot(zoom)
     syncTrafficLightPosition(zoom)
     persist(STORAGE_KEY_ZOOM_LEVEL, String(zoom))
   }, [])
@@ -605,14 +636,14 @@ export function AppearanceProvider({
     [setZoomLevel]
   )
 
-  const setShowWelcomeQuickActions = useCallback((on: boolean) => {
-    setShowWelcomeQuickActionsState(on)
-    persist(STORAGE_KEY_WELCOME_QUICK_ACTIONS, on ? "1" : "0")
-  }, [])
-
   const setChatAnimations = useCallback((on: boolean) => {
     setChatAnimationsState(on)
     persist(STORAGE_KEY_CHAT_ANIMATIONS, on ? "1" : "0")
+  }, [])
+
+  const setIslandGap = useCallback((gap: IslandGap) => {
+    setIslandGapState(gap)
+    persist(STORAGE_KEY_ISLAND_GAP, gap)
   }, [])
 
   const setChatContentWidth = useCallback((px: number | null) => {
@@ -877,6 +908,26 @@ export function AppearanceProvider({
     }
   }, [workspaceBgEnabled, workspaceBgPanelOpacity])
 
+  // The islands redraw the background image under themselves (globals.css
+  // `.island-bg::before`). Only a real blur takes the filter and the overhang
+  // it needs: a `blur(0px)` filter still costs a layer re-rasterised on
+  // every frame of a gap drag or a panel slide.
+  useEffect(() => {
+    document.documentElement.setAttribute(
+      "data-ws-blur",
+      workspaceBgImageBlur > 0 ? "on" : "off"
+    )
+  }, [workspaceBgImageBlur])
+
+  // Engines that ignore `background-attachment: fixed` (iOS / iPadOS) can't
+  // line an island's redraw up with the image under the window, so there the
+  // islands paint only their veil over the panel. Fixed for the page's life.
+  useEffect(() => {
+    if (engineIgnoresFixedBackground()) {
+      document.documentElement.setAttribute("data-fixed-bg", "off")
+    }
+  }, [])
+
   // 背景图片异步从磁盘加载：仅在启用时拉取，未启用零开销。图片较大，晚到几十~
   // 几百 ms 只是装饰层淡入（底色是 --background），可接受。写/换/删与跨窗口同步复用
   // reload helper。
@@ -1095,15 +1146,9 @@ export function AppearanceProvider({
           // next local step continues from there and the no-op guard is honest.
           zoomLevelRef.current = zoom
           setZoomLevelState(zoom)
-          document.documentElement.style.fontSize = `${(16 * zoom) / 100}px`
+          applyZoomToRoot(zoom)
           syncTrafficLightPosition(zoom)
         }
-      }
-      // "0" 是合法值，故不做 newValue 真值判断，交给 readBool 处理 null→默认。
-      if (e.key === STORAGE_KEY_WELCOME_QUICK_ACTIONS) {
-        setShowWelcomeQuickActionsState(
-          readBool(STORAGE_KEY_WELCOME_QUICK_ACTIONS, true)
-        )
       }
       if (e.key === STORAGE_KEY_CHAT_CONTENT_WIDTH) {
         const next = readChatContentWidth()
@@ -1113,6 +1158,10 @@ export function AppearanceProvider({
       }
       if (e.key === STORAGE_KEY_CHAT_ANIMATIONS) {
         setChatAnimationsState(readBool(STORAGE_KEY_CHAT_ANIMATIONS, true))
+      }
+      // removeItem（newValue 为 null）同样走 readIslandGap，回落到紧凑。
+      if (e.key === STORAGE_KEY_ISLAND_GAP) {
+        setIslandGapState(readIslandGap())
       }
       if (e.key && FONT_KEYS.has(e.key)) {
         rehydrateFonts()
@@ -1216,14 +1265,14 @@ export function AppearanceProvider({
         setThemeColor,
         zoomLevel,
         setZoomLevel,
-        showWelcomeQuickActions,
-        setShowWelcomeQuickActions,
         chatAnimations,
         setChatAnimations,
         chatContentWidth,
         setChatContentWidth,
         previewChatContentWidth: applyChatContentWidth,
         getChatContentWidth,
+        islandGap,
+        setIslandGap,
         uiFont,
         setUiFont,
         editorFont,

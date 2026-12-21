@@ -1,0 +1,493 @@
+/* The launcher's own screens, over the Shell's styles (shell.css). */
+
+:root {
+  /* No generic family at the end: WebKit resolves a generic one for every
+     glyph it has to fall back for, which makes the first paint of emoji
+     slow; the system UI fonts cover what is shown here. */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, ui-sans-serif, "Segoe UI", Roboto,
+    "PingFang SC", "Hiragino Sans", "Noto Sans", "Noto Sans CJK SC";
+  --danger: #dc2626;
+  --danger-foreground: #ffffff;
+}
+
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn-danger {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--danger);
+}
+
+.busy-text {
+  margin-top: 14px;
+}
+
+.field {
+  display: block;
+  margin-top: 14px;
+}
+
+.form .card-warning {
+  margin: 0 0 4px;
+}
+
+.detail {
+  margin: 18px 0 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.about {
+  margin: 18px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* ---- Computer list ------------------------------------------------------ */
+
+.list-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: max(20px, env(safe-area-inset-top, 0px))
+    max(16px, env(safe-area-inset-right, 0px))
+    max(20px, env(safe-area-inset-bottom, 0px))
+    max(16px, env(safe-area-inset-left, 0px));
+}
+
+.list-title {
+  margin: 12px 4px 16px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.hosts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.host + .host {
+  border-top: 1px solid var(--border);
+}
+
+.host-row {
+  display: flex;
+  align-items: stretch;
+}
+
+.host-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 4px 12px 14px;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.host-open:active,
+.host-more:active {
+  background: var(--muted);
+}
+
+.host-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--muted);
+  display: grid;
+  place-items: center;
+}
+
+.host-icon .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.host-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.host-name {
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.host-address {
+  /* Its own line, so the badges below never squeeze it to "http:/…". */
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.host-more {
+  flex: none;
+  width: 48px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.host-menu {
+  display: flex;
+  gap: 8px;
+  padding: 0 14px 12px;
+}
+
+.host-menu .btn {
+  height: 36px;
+  font-size: 14px;
+}
+
+/* "Connect via" of a computer with both routes: a row of its own. */
+.route-menu {
+  flex-wrap: wrap;
+}
+
+.route-menu .label {
+  flex-basis: 100%;
+  margin-bottom: 0;
+  color: var(--muted-foreground);
+}
+
+.list-foot {
+  margin-top: 20px;
+}
+
+.badge-quiet {
+  color: var(--muted-foreground);
+}
+
+/* Whether the computer answers, on the corner of its icon. */
+.host-icon {
+  position: relative;
+}
+
+.status-dot {
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -2px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--background);
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+
+.status-online {
+  background: #16a34a;
+}
+
+.status-offline {
+  background: var(--danger);
+}
+
+.status-checking {
+  background: var(--border);
+}
+
+/* Opening: the row stays, with a spinner and a way to stop. */
+.host-busy .host-open {
+  opacity: 0.75;
+}
+
+.host-opening {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-end: 8px;
+}
+
+.spinner-sm {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-width: 2px;
+}
+
+.host-opening .btn {
+  width: auto;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.host-error {
+  padding-block: 0 12px;
+  padding-inline: 66px 14px;
+}
+
+.host-error-title {
+  margin: 0;
+  color: var(--danger);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.host-error-body {
+  margin: 2px 0 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.host-error-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.host-error-actions .btn {
+  width: auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+/* The previous Codeg app's computers, until they are added. */
+.pending {
+  margin-top: 20px;
+}
+
+.pending-title {
+  margin: 0 4px 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pending-host {
+  cursor: default;
+}
+
+.pending-host:active {
+  background: transparent;
+}
+
+.pending-status {
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.pending-failed {
+  color: var(--danger);
+}
+
+.pending-actions {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.pending-actions > .btn {
+  flex: none;
+  width: auto;
+  height: auto;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.pending-actions > .btn:disabled {
+  opacity: 0.4;
+}
+
+/* The "update the WebView" link looks like the buttons. */
+a.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+/* Adding by code. */
+.sas {
+  margin: 20px 0 0;
+  font-family: var(--font-mono);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.waiting {
+  margin: 18px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+/* Scanning: the camera shows behind the page (the plugin's windowed mode),
+   so the page is see-through but for the frame, the hint and the way out. */
+html.scanning,
+html.scanning body {
+  background: transparent !important;
+}
+
+.scan-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: calc(env(safe-area-inset-top) + 24px) 24px
+    calc(env(safe-area-inset-bottom) + 24px);
+  color: #ffffff;
+}
+
+.scan-frame {
+  width: min(68vw, 280px);
+  aspect-ratio: 1;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 24px;
+  /* Dims the camera around the frame. */
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.55);
+}
+
+/* Above the dimming the frame casts. */
+.scan-hint,
+.scan-overlay .btn {
+  position: relative;
+  z-index: 1;
+}
+
+.scan-hint {
+  max-width: 320px;
+  margin: 0;
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.scan-overlay .btn {
+  min-width: 160px;
+}
+
+/* Adding from SpaceRing: the account above its computers. */
+.srn-account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 4px 12px;
+}
+
+.srn-account-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.srn-account-name {
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srn-account-number {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.srn-account .btn {
+  flex: none;
+  width: auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.srn-hint,
+.srn-empty {
+  margin: 0 4px 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.srn-empty {
+  font-size: 14px;
+}
+
+/* The region: its own line, above the badges. */
+.srn-region {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-open:disabled {
+  cursor: default;
+}
+
+.host-open:disabled:active {
+  background: transparent;
+}

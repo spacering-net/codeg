@@ -41,6 +41,7 @@ vi.mock("@/lib/transport", () => ({
 }))
 vi.mock("@/lib/relay/embedded", () => ({
   isRelayEmbedded: () => runtime.embedded,
+  isReachedThroughRelay: () => runtime.embedded,
 }))
 
 import {
@@ -85,6 +86,7 @@ function approval(
     userAgent: "Mozilla/5.0 (iPhone)",
     relayId: "srn",
     relayName: "SpaceRing",
+    source: "pair",
     sas: "482913",
     expiresAt: Date.now() + 60_000,
     noCapacity: false,

@@ -6,10 +6,8 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent,
   type ReactNode,
 } from "react"
-import { Reorder, useDragControls } from "motion/react"
 import { useLocale, useTranslations } from "next-intl"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { useSearchParams } from "next/navigation"
@@ -23,7 +21,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  GripVertical,
   Loader2,
   Minus,
   PackagePlus,
@@ -54,6 +51,12 @@ import {
   AgentPanelGroup,
   AgentPanelSaveBar,
 } from "@/components/settings/agent-panel-layout"
+import {
+  AgentSettingsLayout,
+  agentListItem,
+  type AgentSettingsParts,
+} from "@/components/settings/agents/agent-settings-parts"
+import { renderAgentSettingsSplitLayout } from "@/components/settings/agents/agent-settings-split-layout"
 import { CustomAgentMcpToggle } from "@/components/settings/custom-agent-mcp-toggle"
 import { CustomAgentSkillsToggle } from "@/components/settings/custom-agent-skills-toggle"
 import {
@@ -5183,75 +5186,6 @@ export function getAgentChecks(
   )
 }
 
-interface AgentReorderItemProps {
-  agent: AcpAgentInfo
-  selected: boolean
-  reordering: boolean
-  dragging: AgentType | null
-  onDragStart: (agentType: AgentType) => void
-  onDragEnd: () => void
-  onSelect: (agentType: AgentType) => void
-  children: (
-    startDrag: (event: PointerEvent<HTMLButtonElement>) => void
-  ) => ReactNode
-}
-
-function AgentReorderItem({
-  agent,
-  selected,
-  reordering,
-  dragging,
-  onDragStart,
-  onDragEnd,
-  onSelect,
-  children,
-}: AgentReorderItemProps) {
-  const dragControls = useDragControls()
-
-  const startDrag = useCallback(
-    (event: PointerEvent<HTMLButtonElement>) => {
-      event.preventDefault()
-      event.stopPropagation()
-      dragControls.start(event)
-    },
-    [dragControls]
-  )
-
-  return (
-    <Reorder.Item
-      as="section"
-      value={agent}
-      data-agent-type={agent.agent_type}
-      drag={reordering ? false : "y"}
-      dragListener={false}
-      dragControls={dragControls}
-      dragMomentum={false}
-      layout="position"
-      className={cn(
-        "rounded-lg border bg-card p-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-        selected && "border-primary/60 bg-primary/5",
-        dragging === agent.agent_type && "border-primary/60 bg-primary/5"
-      )}
-      tabIndex={0}
-      onDragStart={() => {
-        onDragStart(agent.agent_type)
-      }}
-      onDragEnd={onDragEnd}
-      onClick={() => {
-        onSelect(agent.agent_type)
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key !== "Enter" && event.key !== " ") return
-        event.preventDefault()
-        onSelect(agent.agent_type)
-      }}
-    >
-      {children(startDrag)}
-    </Reorder.Item>
-  )
-}
-
 const CLAUDE_PROMPT_CACHE_SWITCHES = [
   { key: CLAUDE_PROMPT_CACHE_TTL_KEY, label: "claude.promptCacheMain" },
   {
@@ -5301,7 +5235,25 @@ function ClaudePromptCacheFields({
   )
 }
 
-export function AcpAgentSettings() {
+export interface AcpAgentSettingsProps {
+  /** The agent whose details are shown. Given (`null` for none), the page
+   *  leaves choosing it to its owner: it neither picks the first agent nor
+   *  follows `?agent=`, and asks for a new one with `onSelectAgent`. Left
+   *  out, the page keeps the selection itself. */
+  selectedAgentType?: AgentType | null
+  /** The user chose an agent, or `null` when the one shown went away (a
+   *  custom agent removed). */
+  onSelectAgent?: (agentType: AgentType | null) => void
+  /** Lays out the page's parts; by default the list beside the details
+   *  (`renderAgentSettingsSplitLayout`). */
+  renderLayout?: (parts: AgentSettingsParts) => ReactNode
+}
+
+export function AcpAgentSettings({
+  selectedAgentType: controlledSelectedAgentType,
+  onSelectAgent,
+  renderLayout = renderAgentSettingsSplitLayout,
+}: AcpAgentSettingsProps = {}) {
   const ime = useImeGuard()
   const locale = useLocale()
   const t = useTranslations("AcpAgentSettings")
@@ -5376,8 +5328,19 @@ export function AcpAgentSettings() {
   )
   // Check cards the user folded or unfolded by hand since this page mounted.
   const userToggledChecksRef = useRef<Set<string>>(new Set())
-  const [selectedAgentType, setSelectedAgentType] = useState<AgentType | null>(
-    null
+  const [ownSelectedAgentType, setSelectedAgentType] =
+    useState<AgentType | null>(null)
+  const controlledSelection = controlledSelectedAgentType !== undefined
+  const selectedAgentType =
+    controlledSelectedAgentType === undefined
+      ? ownSelectedAgentType
+      : controlledSelectedAgentType
+  const selectAgent = useCallback(
+    (agentType: AgentType | null) => {
+      if (!controlledSelection) setSelectedAgentType(agentType)
+      onSelectAgent?.(agentType)
+    },
+    [controlledSelection, onSelectAgent]
   )
   const [drafts, setDrafts] = useState<Partial<Record<AgentType, AgentDraft>>>(
     {}
@@ -5451,6 +5414,14 @@ export function AcpAgentSettings() {
   const busyActionRef = useRef<Set<AgentType>>(new Set())
   const handledSearchAgentRef = useRef<string | null>(null)
   const agentListRef = useRef<HTMLDivElement | null>(null)
+  // Handed to the layout as a callback: an object ref inside the parts would
+  // make every part read as a ref during the layout's render.
+  const setAgentListContainer = useCallback(
+    (element: HTMLDivElement | null) => {
+      agentListRef.current = element
+    },
+    []
+  )
   const installStream = useAgentInstallStream()
   const [streamAgentType, setStreamAgentType] = useState<AgentType | null>(null)
   const installLogEndRef = useRef<HTMLDivElement | null>(null)
@@ -5674,7 +5645,10 @@ export function AcpAgentSettings() {
     })
   }, [agentTypesKey, loadingAgents, runAllPreflight])
 
+  // `?agent=` is the desktop's way in; a page whose owner picks the agent
+  // (`selectedAgentType`) leaves the address to it.
   useEffect(() => {
+    if (controlledSelection) return
     if (!requestedAgentType) {
       handledSearchAgentRef.current = null
       return
@@ -5693,15 +5667,16 @@ export function AcpAgentSettings() {
       setSelectedAgentType(matched.agent_type)
     }
     handledSearchAgentRef.current = requestedAgentType
-  }, [requestedAgentType, sortedAgents])
+  }, [controlledSelection, requestedAgentType, sortedAgents])
 
   // Bring the selected agent into view when the selection changes, and again
   // when a reload returns the list: it is unmounted while agents load and
   // comes back scrolled to the top. Changes to the list itself must not
   // scroll it — a drag reorders the agents on every row it passes, and
   // following the selected agent then pulls the list away from the pointer.
+  // An owner that picks the agent lays the list out itself.
   useEffect(() => {
-    if (loadingAgents || !selectedAgentType) return
+    if (controlledSelection || loadingAgents || !selectedAgentType) return
     const container = agentListRef.current
     if (!container) return
     const selected = container.querySelector<HTMLElement>(
@@ -5709,11 +5684,13 @@ export function AcpAgentSettings() {
     )
     if (!selected) return
     selected.scrollIntoView({ block: "nearest", behavior: "smooth" })
-  }, [loadingAgents, selectedAgentType])
+  }, [controlledSelection, loadingAgents, selectedAgentType])
 
   // Ordered after the `?agent=` effect above: its queued selection is the
-  // `prev` this validates against the refreshed list.
+  // `prev` this validates against the refreshed list. An owner that picks the
+  // agent (`selectedAgentType`) is left to it: none until it picks one.
   useEffect(() => {
+    if (controlledSelection) return
     if (sortedAgents.length === 0) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- keeps the selection valid after the `?agent=` effect of the same commit
       setSelectedAgentType(null)
@@ -5725,7 +5702,7 @@ export function AcpAgentSettings() {
       }
       return sortedAgents[0].agent_type
     })
-  }, [sortedAgents])
+  }, [controlledSelection, sortedAgents])
 
   // Look up the selected agent's unreviewed latest release once per visit:
   // selecting it (by click, the first auto-select, or `?agent=`) is a visit,
@@ -6365,7 +6342,7 @@ export function AcpAgentSettings() {
       try {
         await acpDeleteCustomAgent(id, false)
         toast.success(t("customAgentRemoved", { name: agent.name }))
-        setSelectedAgentType(null)
+        selectAgent(null)
         await refreshAgents()
       } catch (err) {
         toast.error(toErrorMessage(err))
@@ -6373,7 +6350,7 @@ export function AcpAgentSettings() {
         setRemovingCustomAgent(false)
       }
     },
-    [refreshAgents, t]
+    [refreshAgents, selectAgent, t]
   )
 
   const runUninstallAction = useCallback(
@@ -6683,6 +6660,27 @@ export function AcpAgentSettings() {
     pendingOrderRef.current = reordered.map((agent) => agent.agent_type)
   }, [])
 
+  // A drag ended: save the order it reached (none if it moved nothing).
+  const commitReorder = useCallback(() => {
+    const order = pendingOrderRef.current
+    pendingOrderRef.current = null
+    setDragging(null)
+    if (order && !reordering) {
+      persistReorder(order).catch((err) => {
+        console.error("[Settings] reorder agents failed:", err)
+      })
+    }
+  }, [persistReorder, reordering])
+
+  const recheckAgent = useCallback(
+    (agentType: AgentType) => {
+      runPreflight(agentType, true).catch((err) => {
+        console.error("[Settings] single preflight failed:", err)
+      })
+    },
+    [runPreflight]
+  )
+
   // One package operation at a time across ALL agents: while any
   // install/upgrade/uninstall runs, every agent's package-action buttons are
   // disabled — the busy flag is keyed per agent, so without this, selecting
@@ -6790,13 +6788,15 @@ export function AcpAgentSettings() {
           </span>
         </button>
 
+        {/* Below `sm` the fixes go under the message, which then has the
+            row's width to itself. */}
         {expanded && (
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 text-2xs text-muted-foreground break-words">
               {check.message}
             </div>
             {check.fixes.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 justify-end max-w-[13.75rem] shrink-0">
+              <div className="flex flex-wrap gap-1.5 sm:justify-end sm:max-w-[13.75rem] shrink-0">
                 {check.fixes.map((fix, index) =>
                   renderFixButton(agent, fix, index)
                 )}
@@ -6813,10 +6813,11 @@ export function AcpAgentSettings() {
           flex default minimum; the offer takes what is left and only below
           its own longest word breaks inside one, which
           `overflow-wrap: anywhere` allows for a long version such as
-          `2026.10.03-abcdef1`.
+          `2026.10.03-abcdef1`. Below `sm` there is no room for that, and the
+          two go on lines of their own instead.
         */}
         {expanded && footerFixes.length > 0 && (
-          <div className="flex flex-nowrap items-start justify-end gap-1.5">
+          <div className="flex flex-wrap items-start justify-end gap-1.5 sm:flex-nowrap">
             {footerFixes.map((fix, index) =>
               renderFixButton(
                 agent,
@@ -9011,35 +9012,20 @@ export function AcpAgentSettings() {
     }
   }, [selectedAgent, codexLoginStatus, cancelCodexDeviceLogin])
 
-  if (loadingAgents) {
-    return (
-      <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
-        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-        {t("loadingAgents")}
-      </div>
-    )
-  }
+  const agentListItems = sortedAgents.map((agent) =>
+    agentListItem({
+      agent,
+      summary: summarizeChecks(
+        getAgentChecks(agent, checkState[agent.agent_type])
+      ),
+      checking: Boolean(checking[agent.agent_type]),
+      enabled: (drafts[agent.agent_type] ?? buildAgentDraft(agent)).enabled,
+      uncheckedLabel: t("status.unchecked"),
+    })
+  )
 
-  return (
-    <div className="h-full flex flex-col p-3 md:p-4">
-      <div className="flex items-center justify-between gap-3 pb-4">
-        <div>
-          <h2 className="text-base font-semibold">{t("title")}</h2>
-          <p className="text-xs text-muted-foreground mt-1">
-            {t("description")}
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-xs shrink-0"
-          onClick={() => setAddCustomOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5 mr-1" />
-          {t("addCustomAgent")}
-        </Button>
-      </div>
-
+  const dialogs = (
+    <>
       <AddCustomAgentDialog
         open={addCustomOpen}
         onOpenChange={setAddCustomOpen}
@@ -9059,162 +9045,298 @@ export function AcpAgentSettings() {
         />
       )}
 
-      {loadingError && (
-        <div className="mb-3 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
-          {loadingError}
-        </div>
-      )}
+      <AlertDialog
+        open={Boolean(openCodeDeleteProviderId)}
+        onOpenChange={(open) => {
+          if (!open) setOpenCodeDeleteProviderId(null)
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("dialogs.confirmDeleteProvider", {
+                providerId: openCodeDeleteProviderId ?? "",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("dialogs.confirmDeleteProviderDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={selectedIsSaving}>
+              {t("actions.cancel")}
+            </AlertDialogCancel>
+            <Button
+              variant="destructive"
+              onClick={confirmOpenCodeProviderDelete}
+              disabled={selectedIsSaving}
+            >
+              {selectedIsSaving ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t("actions.deleting")}
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t("actions.confirmDelete")}
+                </>
+              )}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      <div className="flex-1 min-h-0 grid gap-3 lg:grid-cols-[minmax(15rem,20rem)_1fr]">
-        <div className="min-h-0 min-w-0 rounded-lg border bg-card flex flex-col overflow-hidden">
-          <div className="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
-            {t("agentList")}
+      <AlertDialog
+        open={Boolean(uninstallConfirmAgent)}
+        onOpenChange={(open) => {
+          if (!open) setUninstallConfirmAgent(null)
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("dialogs.confirmUninstall", {
+                name: uninstallConfirmAgent?.name ?? "Agent",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("dialogs.confirmUninstallDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={
+                uninstallConfirmAgent
+                  ? Boolean(busyBinaryAction[uninstallConfirmAgent.agent_type])
+                  : false
+              }
+            >
+              {t("actions.cancel")}
+            </AlertDialogCancel>
+            <Button
+              variant="destructive"
+              onClick={confirmUninstall}
+              disabled={
+                uninstallConfirmAgent
+                  ? Boolean(busyBinaryAction[uninstallConfirmAgent.agent_type])
+                  : false
+              }
+            >
+              {uninstallConfirmAgent &&
+              busyBinaryAction[uninstallConfirmAgent.agent_type] ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t("actions.uninstalling")}
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t("actions.confirmUninstall")}
+                </>
+              )}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(removeConfirmAgent)}
+        onOpenChange={(open) => {
+          if (!open) setRemoveConfirmAgent(null)
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("customAgentRemove")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("customAgentRemoveConfirm", {
+                name: removeConfirmAgent?.name ?? "Agent",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removingCustomAgent}>
+              {t("actions.cancel")}
+            </AlertDialogCancel>
+            <Button
+              variant="destructive"
+              onClick={confirmRemoveCustomAgent}
+              disabled={removingCustomAgent}
+            >
+              {removingCustomAgent ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              {t("customAgentRemove")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(customInstallAgent)}
+        onOpenChange={(open) => {
+          if (!open) setCustomInstallAgent(null)
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("dialogs.customInstallTitle", {
+                name: customInstallAgent?.name ?? "Agent",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("dialogs.customInstallDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <label
+              htmlFor="custom-version-input"
+              className="text-xs font-medium"
+            >
+              {t("dialogs.customInstallVersionLabel")}
+            </label>
+            <Input
+              id="custom-version-input"
+              autoFocus
+              value={customVersionInput}
+              placeholder={customInstallAgent?.registry_version ?? "1.0.0"}
+              onChange={(e) => setCustomVersionInput(e.target.value)}
+              {...ime.props}
+              onKeyDown={(e) => {
+                if (ime.isComposing(e)) return
+                if (
+                  e.key === "Enter" &&
+                  isValidCustomVersion(customVersionInput)
+                ) {
+                  e.preventDefault()
+                  confirmCustomInstall()
+                }
+              }}
+            />
+            {customVersionInput.trim() !== "" &&
+              !isValidCustomVersion(customVersionInput) && (
+                <p className="text-2xs text-red-500">
+                  {t("dialogs.customInstallInvalid")}
+                </p>
+              )}
           </div>
-          <Reorder.Group
-            as="div"
-            axis="y"
-            values={sortedAgents}
-            onReorder={handleReorder}
-            ref={agentListRef}
-            className="flex-1 min-h-0 overflow-y-auto space-y-2 p-2"
-          >
-            {sortedAgents.map((agent) => {
-              const current = checkState[agent.agent_type]
-              const isChecking = Boolean(checking[agent.agent_type])
-              const draft = drafts[agent.agent_type] ?? buildAgentDraft(agent)
-              const allChecks = getAgentChecks(agent, current)
-              const summary = summarizeChecks(allChecks)
-              const displaySummary: CheckStatus | "unchecked" | "checking" =
-                isChecking ? "checking" : summary
-              const statusLabel =
-                displaySummary === "unchecked"
-                  ? t("status.unchecked")
-                  : displaySummary === "checking"
-                    ? "Checking"
-                    : displaySummary.toUpperCase()
-              const statusToneClass = !draft.enabled
-                ? "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
-                : displaySummary === "pass"
-                  ? "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400"
-                  : displaySummary === "fail"
-                    ? "border-red-500/40 bg-red-500/10 text-red-500"
-                    : displaySummary === "warn"
-                      ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400"
-                      : displaySummary === "checking"
-                        ? "border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400"
-                        : "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
+            <Button
+              onClick={confirmCustomInstall}
+              disabled={!isValidCustomVersion(customVersionInput)}
+            >
+              <PackagePlus className="h-3.5 w-3.5" />
+              {t("dialogs.customInstallSubmit")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-              return (
-                <AgentReorderItem
-                  key={agent.agent_type}
-                  agent={agent}
-                  selected={selectedAgentType === agent.agent_type}
-                  reordering={reordering}
-                  dragging={dragging}
-                  onDragStart={(agentType) => {
-                    setDragging(agentType)
-                  }}
-                  onDragEnd={() => {
-                    const order = pendingOrderRef.current
-                    pendingOrderRef.current = null
-                    setDragging(null)
-                    if (order && !reordering) {
-                      persistReorder(order).catch((err) => {
-                        console.error("[Settings] reorder agents failed:", err)
-                      })
-                    }
-                  }}
-                  onSelect={(agentType) => {
-                    setSelectedAgentType(agentType)
-                  }}
-                >
-                  {(startDrag) => (
-                    <div className="flex items-center justify-between gap-2 overflow-hidden">
-                      <div className="min-w-0 flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="text-muted-foreground cursor-grab active:cursor-grabbing rounded p-0.5 hover:bg-muted"
-                          title={t("actions.dragSort")}
-                          aria-label={t("actions.dragSortAgent", {
-                            name: agent.name,
-                          })}
-                          onPointerDown={startDrag}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                          }}
-                          disabled={reordering}
-                        >
-                          <GripVertical className="h-3.5 w-3.5" />
-                        </button>
-                        <AgentIcon
-                          agentType={agent.agent_type}
-                          className="h-4 w-4"
-                        />
-                        <span className="text-sm font-medium truncate">
-                          {agent.name}
-                        </span>
-                        {draft.enabled && (
-                          <span
-                            className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
-                            aria-label={t("status.agentEnabledAria", {
-                              name: agent.name,
-                            })}
-                            title={t("status.enabled")}
-                          />
-                        )}
-                      </div>
+      <AlertDialog
+        open={Boolean(upgradeLatestTarget)}
+        onOpenChange={(open) => {
+          if (!open) setUpgradeLatestTarget(null)
+        }}
+      >
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("dialogs.confirmUpgradeToLatest", {
+                name: upgradeLatestTarget?.agent.name ?? "Agent",
+                version: upgradeLatestTarget?.version ?? "",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("dialogs.confirmUpgradeToLatestDescription", {
+                name: upgradeLatestTarget?.agent.name ?? "Agent",
+                recommendedVersion:
+                  upgradeLatestTarget?.agent.registry_version ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
+            <Button
+              onClick={confirmUpgradeLatest}
+              disabled={anyBinaryActionBusy}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              {t("actions.upgrade")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "h-6 px-2 inline-flex items-center gap-1 text-xs leading-none",
-                            statusToneClass
-                          )}
-                        >
-                          <span>{statusLabel}</span>
-                          {displaySummary === "checking" && (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                          )}
-                          {!isChecking && (
-                            <button
-                              type="button"
-                              className="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10"
-                              title={t("actions.refreshCheck")}
-                              aria-label={t("actions.refreshCheckAgent", {
-                                name: agent.name,
-                              })}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                runPreflight(agent.agent_type, true).catch(
-                                  (err) => {
-                                    console.error(
-                                      "[Settings] single preflight failed:",
-                                      err
-                                    )
-                                  }
-                                )
-                              }}
-                            >
-                              <RefreshCw className="h-3 w-3 shrink-0" />
-                            </button>
-                          )}
-                        </Badge>
-                      </div>
-                    </div>
-                  )}
-                </AgentReorderItem>
-              )
-            })}
-          </Reorder.Group>
-        </div>
+      <OpencodePluginsModal
+        open={pluginModalOpen}
+        onOpenChange={setPluginModalOpen}
+        onCompleted={() => {
+          if (pluginModalAgent) {
+            runPreflight(pluginModalAgent)
+          }
+          setPluginModalAgent(null)
+        }}
+      />
+    </>
+  )
 
-        <div className="min-h-0 min-w-0 rounded-lg border bg-card">
-          {selectedAgent && selectedDraft ? (
+  return (
+    <AgentSettingsLayout
+      render={renderLayout}
+      parts={{
+        loading: loadingAgents,
+        toolbar: (
+          <div className="flex items-center justify-between gap-3 pb-4">
+            <div>
+              <h2 className="text-base font-semibold">{t("title")}</h2>
+              <p className="text-xs text-muted-foreground mt-1">
+                {t("description")}
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs shrink-0"
+              onClick={() => setAddCustomOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5 mr-1" />
+              {t("addCustomAgent")}
+            </Button>
+          </div>
+        ),
+        addCustomAgent: () => setAddCustomOpen(true),
+        error: loadingError ? (
+          <div className="mb-3 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
+            {loadingError}
+          </div>
+        ) : null,
+        list: agentListItems,
+        listContainer: setAgentListContainer,
+        selected: selectedAgentType,
+        select: selectAgent,
+        recheck: recheckAgent,
+        reorder: {
+          agents: sortedAgents,
+          preview: handleReorder,
+          busy: reordering,
+          dragging,
+          setDragging,
+          commit: commitReorder,
+        },
+        detail:
+          selectedAgent && selectedDraft ? (
             <div className="h-full flex flex-col">
               <div className="border-b px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0 flex items-center gap-2">
+                  {/* Below `sm` the badges take a line of their own under
+                      the name; from `sm` up their wrapper steps aside
+                      (`contents`) and they follow the name on its line. */}
+                  <div className="min-w-0 flex flex-wrap items-center gap-2 sm:flex-nowrap">
                     <AgentIcon
                       agentType={selectedAgent.agent_type}
                       className="h-5 w-5"
@@ -9222,26 +9344,28 @@ export function AcpAgentSettings() {
                     <h3 className="text-sm font-semibold truncate">
                       {selectedAgent.name}
                     </h3>
-                    <Badge variant="outline" className="shrink-0">
-                      {distributionLabel(selectedAgent.distribution_type)}
-                    </Badge>
-                    {/* Names the thing codeg actually installs, right next to
-                        the vendor's name — so the split is visible even before
-                        anyone reads the preflight card below. */}
-                    {selectedAgent.is_acp_adapter && (
-                      <Badge
-                        variant="secondary"
-                        className="shrink-0"
-                        title={t("adapter.badgeHint")}
-                      >
-                        {t("adapter.badge")}
+                    <div className="flex basis-full flex-wrap items-center gap-2 sm:contents">
+                      <Badge variant="outline" className="shrink-0">
+                        {distributionLabel(selectedAgent.distribution_type)}
                       </Badge>
-                    )}
-                    {isCustomAgentType(selectedAgent.agent_type) && (
-                      <Badge variant="secondary" className="shrink-0">
-                        {t("customAgentBadge")}
-                      </Badge>
-                    )}
+                      {/* Names the thing codeg actually installs, right next
+                          to the vendor's name — so the split is visible even
+                          before anyone reads the preflight card below. */}
+                      {selectedAgent.is_acp_adapter && (
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0"
+                          title={t("adapter.badgeHint")}
+                        >
+                          {t("adapter.badge")}
+                        </Badge>
+                      )}
+                      {isCustomAgentType(selectedAgent.agent_type) && (
+                        <Badge variant="secondary" className="shrink-0">
+                          {t("customAgentBadge")}
+                        </Badge>
+                      )}
+                    </div>
                   </div>
                   {/* Removing a custom agent lives in the danger row at the
                       bottom of the panel, not here: this line already carries
@@ -9266,7 +9390,7 @@ export function AcpAgentSettings() {
                       }
                       disabled={selectedIsSaving || selectedGrokSaving}
                       className={cn(
-                        "relative inline-flex h-5 w-9 items-center rounded-full transition-colors",
+                        "relative inline-flex h-5 w-9 items-center rounded-4xl transition-colors",
                         selectedDraft.enabled
                           ? "bg-primary"
                           : "bg-muted-foreground/30",
@@ -9301,7 +9425,7 @@ export function AcpAgentSettings() {
                     >
                       <span
                         className={cn(
-                          "inline-block h-4 w-4 rounded-full bg-background shadow-sm transition-transform",
+                          "inline-block h-4 w-4 rounded-4xl bg-background shadow-sm transition-transform",
                           selectedDraft.enabled
                             ? "translate-x-4 rtl:-translate-x-4"
                             : "translate-x-0.5 rtl:-translate-x-0.5"
@@ -9872,6 +9996,11 @@ export function AcpAgentSettings() {
                                 }))
                               }}
                               title={
+                                showApiKeys[selectedAgent.agent_type]
+                                  ? t("actions.hideApiKey")
+                                  : t("actions.showApiKey")
+                              }
+                              aria-label={
                                 showApiKeys[selectedAgent.agent_type]
                                   ? t("actions.hideApiKey")
                                   : t("actions.showApiKey")
@@ -10533,6 +10662,11 @@ base_url = "https://api.openai.com/v1"`}
                               }))
                             }}
                             title={
+                              showApiKeys[selectedAgent.agent_type]
+                                ? t("actions.hideKey")
+                                : t("actions.showKey")
+                            }
+                            aria-label={
                               showApiKeys[selectedAgent.agent_type]
                                 ? t("actions.hideKey")
                                 : t("actions.showKey")
@@ -11237,7 +11371,7 @@ base_url = "https://api.openai.com/v1"`}
                                                   event.target.value
                                                 )
                                               }}
-                                              className="w-[15rem]"
+                                              className="w-full sm:w-[15rem]"
                                               placeholder="new-model-id"
                                             />
                                             <Button
@@ -11706,6 +11840,11 @@ base_url = "https://api.openai.com/v1"`}
                                 ? t("actions.hideApiKey")
                                 : t("actions.showApiKey")
                             }
+                            aria-label={
+                              showApiKeys[selectedAgent.agent_type]
+                                ? t("actions.hideApiKey")
+                                : t("actions.showApiKey")
+                            }
                           >
                             {showApiKeys[selectedAgent.agent_type] ? (
                               <EyeOff className="h-3.5 w-3.5" />
@@ -11888,6 +12027,11 @@ base_url = "https://api.openai.com/v1"`}
                             }))
                           }}
                           title={
+                            showApiKeys[selectedAgent.agent_type]
+                              ? t("actions.hideToken")
+                              : t("actions.showToken")
+                          }
+                          aria-label={
                             showApiKeys[selectedAgent.agent_type]
                               ? t("actions.hideToken")
                               : t("actions.showToken")
@@ -12079,6 +12223,11 @@ base_url = "https://api.openai.com/v1"`}
                                   ? t("actions.hideApiKey")
                                   : t("actions.showApiKey")
                               }
+                              aria-label={
+                                showApiKeys[selectedAgent.agent_type]
+                                  ? t("actions.hideApiKey")
+                                  : t("actions.showApiKey")
+                              }
                             >
                               {showApiKeys[selectedAgent.agent_type] ? (
                                 <EyeOff className="h-3.5 w-3.5" />
@@ -12227,6 +12376,7 @@ base_url = "https://api.openai.com/v1"`}
                               }
                             }}
                             title={t("hermes.copyCommand")}
+                            aria-label={t("hermes.copyCommand")}
                           >
                             <Copy className="h-3 w-3" />
                           </Button>
@@ -12986,7 +13136,7 @@ base_url = "https://api.openai.com/v1"`}
                                   }
                                   aria-pressed={active}
                                   className={cn(
-                                    "rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors",
+                                    "rounded-4xl border px-2 py-0.5 font-mono text-2xs transition-colors",
                                     active
                                       ? "border-primary/40 bg-primary/10 text-foreground"
                                       : "border-border text-muted-foreground hover:bg-muted"
@@ -13431,6 +13581,11 @@ base_url = "https://api.openai.com/v1"`}
                                       }))
                                     }}
                                     title={
+                                      showApiKeys[selectedAgent.agent_type]
+                                        ? t("actions.hideApiKey")
+                                        : t("actions.showApiKey")
+                                    }
+                                    aria-label={
                                       showApiKeys[selectedAgent.agent_type]
                                         ? t("actions.hideApiKey")
                                         : t("actions.showApiKey")
@@ -13930,251 +14085,9 @@ base_url = "https://api.openai.com/v1"`}
                 )}
               </div>
             </div>
-          ) : (
-            <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
-              {t("emptyNoAgent")}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <AlertDialog
-        open={Boolean(openCodeDeleteProviderId)}
-        onOpenChange={(open) => {
-          if (!open) setOpenCodeDeleteProviderId(null)
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("dialogs.confirmDeleteProvider", {
-                providerId: openCodeDeleteProviderId ?? "",
-              })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("dialogs.confirmDeleteProviderDescription")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={selectedIsSaving}>
-              {t("actions.cancel")}
-            </AlertDialogCancel>
-            <Button
-              variant="destructive"
-              onClick={confirmOpenCodeProviderDelete}
-              disabled={selectedIsSaving}
-            >
-              {selectedIsSaving ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {t("actions.deleting")}
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t("actions.confirmDelete")}
-                </>
-              )}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={Boolean(uninstallConfirmAgent)}
-        onOpenChange={(open) => {
-          if (!open) setUninstallConfirmAgent(null)
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("dialogs.confirmUninstall", {
-                name: uninstallConfirmAgent?.name ?? "Agent",
-              })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("dialogs.confirmUninstallDescription")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={
-                uninstallConfirmAgent
-                  ? Boolean(busyBinaryAction[uninstallConfirmAgent.agent_type])
-                  : false
-              }
-            >
-              {t("actions.cancel")}
-            </AlertDialogCancel>
-            <Button
-              variant="destructive"
-              onClick={confirmUninstall}
-              disabled={
-                uninstallConfirmAgent
-                  ? Boolean(busyBinaryAction[uninstallConfirmAgent.agent_type])
-                  : false
-              }
-            >
-              {uninstallConfirmAgent &&
-              busyBinaryAction[uninstallConfirmAgent.agent_type] ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {t("actions.uninstalling")}
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t("actions.confirmUninstall")}
-                </>
-              )}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={Boolean(removeConfirmAgent)}
-        onOpenChange={(open) => {
-          if (!open) setRemoveConfirmAgent(null)
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("customAgentRemove")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("customAgentRemoveConfirm", {
-                name: removeConfirmAgent?.name ?? "Agent",
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={removingCustomAgent}>
-              {t("actions.cancel")}
-            </AlertDialogCancel>
-            <Button
-              variant="destructive"
-              onClick={confirmRemoveCustomAgent}
-              disabled={removingCustomAgent}
-            >
-              {removingCustomAgent ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-              {t("customAgentRemove")}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={Boolean(customInstallAgent)}
-        onOpenChange={(open) => {
-          if (!open) setCustomInstallAgent(null)
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("dialogs.customInstallTitle", {
-                name: customInstallAgent?.name ?? "Agent",
-              })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("dialogs.customInstallDescription")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="space-y-1.5">
-            <label
-              htmlFor="custom-version-input"
-              className="text-xs font-medium"
-            >
-              {t("dialogs.customInstallVersionLabel")}
-            </label>
-            <Input
-              id="custom-version-input"
-              autoFocus
-              value={customVersionInput}
-              placeholder={customInstallAgent?.registry_version ?? "1.0.0"}
-              onChange={(e) => setCustomVersionInput(e.target.value)}
-              {...ime.props}
-              onKeyDown={(e) => {
-                if (ime.isComposing(e)) return
-                if (
-                  e.key === "Enter" &&
-                  isValidCustomVersion(customVersionInput)
-                ) {
-                  e.preventDefault()
-                  confirmCustomInstall()
-                }
-              }}
-            />
-            {customVersionInput.trim() !== "" &&
-              !isValidCustomVersion(customVersionInput) && (
-                <p className="text-2xs text-red-500">
-                  {t("dialogs.customInstallInvalid")}
-                </p>
-              )}
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
-            <Button
-              onClick={confirmCustomInstall}
-              disabled={!isValidCustomVersion(customVersionInput)}
-            >
-              <PackagePlus className="h-3.5 w-3.5" />
-              {t("dialogs.customInstallSubmit")}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={Boolean(upgradeLatestTarget)}
-        onOpenChange={(open) => {
-          if (!open) setUpgradeLatestTarget(null)
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("dialogs.confirmUpgradeToLatest", {
-                name: upgradeLatestTarget?.agent.name ?? "Agent",
-                version: upgradeLatestTarget?.version ?? "",
-              })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("dialogs.confirmUpgradeToLatestDescription", {
-                name: upgradeLatestTarget?.agent.name ?? "Agent",
-                recommendedVersion:
-                  upgradeLatestTarget?.agent.registry_version ?? "",
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
-            <Button
-              onClick={confirmUpgradeLatest}
-              disabled={anyBinaryActionBusy}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              {t("actions.upgrade")}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <OpencodePluginsModal
-        open={pluginModalOpen}
-        onOpenChange={setPluginModalOpen}
-        onCompleted={() => {
-          if (pluginModalAgent) {
-            runPreflight(pluginModalAgent)
-          }
-          setPluginModalAgent(null)
-        }}
-      />
-    </div>
+          ) : null,
+        dialogs: loadingAgents ? null : dialogs,
+      }}
+    />
   )
 }

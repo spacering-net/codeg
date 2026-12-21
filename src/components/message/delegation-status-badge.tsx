@@ -77,7 +77,7 @@ export function StatusBadge({
 }) {
   return (
     <Badge
-      className="gap-1.5 rounded-full text-xs"
+      className="gap-1.5 rounded-4xl text-xs"
       variant="secondary"
       title={status === "err" ? (errorCode ?? undefined) : undefined}
     >

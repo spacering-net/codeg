@@ -304,7 +304,7 @@ function ComputerPopover() {
             <span className="flex items-center gap-1.5 truncate text-xs font-medium">
               {t("title")}
               {!status?.verifiedPlatform && (
-                <span className="rounded-full bg-muted px-1.5 py-0.5 text-3xs font-medium text-muted-foreground">
+                <span className="rounded-4xl bg-muted px-1.5 py-0.5 text-3xs font-medium text-muted-foreground">
                   {t("preview")}
                 </span>
               )}

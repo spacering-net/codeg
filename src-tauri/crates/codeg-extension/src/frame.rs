@@ -287,7 +287,7 @@ pub struct FrameTheme {
     /// Codeg's CSS custom properties and their current values, e.g.
     /// `{"--background": "oklch(1 0 0)"}`. Includes `--font-sans` (the
     /// interface font) and, only while Codeg shows a workspace background,
-    /// `--ws-surface-alpha` (the panels' opacity, 0.3–1).
+    /// `--ws-surface-alpha` (the panels' opacity, 0–1).
     pub variables: BTreeMap<String, String>,
     /// Codeg's zoom, in percent (80–300; 100 is the default): set the
     /// document's root font size to `16px * zoom / 100`. Absent from older

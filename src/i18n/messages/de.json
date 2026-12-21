@@ -179,10 +179,13 @@
       "terminalLigaturesHint": "Terminal-Ligaturen gelten nur für mitgelieferte Programmierschriftarten.",
       "preview": "Vorschau"
     },
-    "welcomePanel": {
-      "sectionTitle": "Modusauswahlbereich",
-      "sectionDescription": "Die Shortcut-Karten „Code-Entwicklung / Büroarbeit“ über dem Eingabefeld auf der Seite für eine neue Konversation.",
-      "showQuickActions": "Auf der Seite für neue Konversationen anzeigen"
+    "islandGap": {
+      "sectionTitle": "Inselabstand",
+      "sectionDescription": "Der Abstand zwischen den Bereichen des Arbeitsbereichs, etwa Unterhaltungen, Dateien und Terminal.",
+      "options": {
+        "compact": "Kompakt",
+        "roomy": "Großzügig"
+      }
     },
     "chatAnimations": {
       "sectionTitle": "Chat-Animationen",
@@ -2346,6 +2349,7 @@
       "statusRunningBadge": "Läuft",
       "runningCountBadge": "{count, plural, one {# laufende Sitzung} other {# laufende Sitzungen}}",
       "statusCancelledBadge": "Abgebrochen",
+      "unread": "Ungelesen",
       "awaitingCountBadge": "{count, plural, one {# Sitzung wartet auf dich} other {# Sitzungen warten auf dich}}",
       "statusAwaiting": {
         "permission": "Wartet auf Freigabe",
@@ -3713,12 +3717,11 @@
       "chatInput": {
         "connecting": "Verbinden...",
         "agentResponding": "{agent} antwortet...",
-        "sendMessage": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a."
+        "sendMessage": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
+        "askAnything": "Frag einfach"
       },
       "messageInput": {
         "askAnything": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
-        "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
-        "usePromptSuggestion": "Vorgeschlagene Antwort übernehmen",
         "removeAttachmentAria": "{name} entfernen",
         "attachFiles": "Dateien anhängen",
         "addActions": "Hinzufügen",
@@ -3788,7 +3791,8 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Fähigkeiten",
         "mentionGroupAssistant": "Assistenten",
-        "mentionManageAssistants": "Assistenten verwalten…"
+        "mentionManageAssistants": "Assistenten verwalten…",
+        "promptSuggestionHint": "Leertaste zum Übernehmen"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
@@ -3845,23 +3849,14 @@
         },
         "quickActions": {
           "excel": "Excel-Arbeitsmappe",
-          "excelDesc": "Datentabellen, Formeln & Diagramme",
           "word": "Word-Dokument",
-          "wordDesc": "Berichte, Briefe & Memos",
           "ppt": "Präsentation",
-          "pptDesc": "Folien mit professionellem Design",
           "pitchDeck": "Pitch Deck",
-          "pitchDeckDesc": "Investoren-Deck mit Kennzahlen",
           "morph": "Morph-Animation",
-          "morphDesc": "Filmreife Folienübergänge",
           "morph3d": "3D-Morph",
-          "morph3dDesc": "3D-Modelle mit Kamerafahrten",
           "academic": "Wissenschaftliche Arbeit",
-          "academicDesc": "Forschung mit Zitaten & Struktur",
           "financial": "Finanzmodell",
-          "financialDesc": "Abschlüsse, DCF & Prognosen",
           "dashboard": "Daten-Dashboard",
-          "dashboardDesc": "KPIs & Analysen aus deinen Daten",
           "prompts": {
             "excel": "Erstelle eine Excel-Arbeitsmappe mit den folgenden Anforderungen:\n\n[beschreibe hier deine Daten, Tabellen, Formeln und Diagramme]",
             "word": "Erstelle ein Word-Dokument mit den folgenden Anforderungen:\n\n[beschreibe hier Inhalt, Struktur und Formatierung des Dokuments]",
@@ -3871,54 +3866,14 @@
             "morph3d": "Erstelle eine 3D-Morph-Präsentation mit GLB-Modellen und Kamerafahrten:\n\n[beschreibe hier dein Thema und das visuelle 3D-Konzept]",
             "academic": "Schreibe eine wissenschaftliche Arbeit in Word mit den folgenden Anforderungen:\n\n[beschreibe hier dein Forschungsthema, die Methodik und die wichtigsten Ergebnisse]",
             "financial": "Erstelle ein Finanzmodell in Excel mit den folgenden Anforderungen:\n\n[beschreibe hier deine Finanzabschlüsse, Prognosen und Analysen]",
-            "dashboard": "Erstelle ein Daten-Dashboard in Excel mit den folgenden Anforderungen:\n\n[beschreibe hier deine Datenquelle, KPIs und Diagramme]",
-            "scientific-brainstorming": "Hilf mir beim Brainstorming von Forschungsrichtungen — erkunde interdisziplinäre Verbindungen, hinterfrage Annahmen und finde vielversprechende Lücken. Mein Themenbereich: ",
-            "hypothesis-generation": "Hilf mir, diese Beobachtungen in prüfbare Hypothesen zu überführen — mit klaren Vorhersagen, plausiblen Mechanismen und Experimenten. Meine Beobachtungen: ",
-            "experimental-design": "Hilf mir, vor der Datenerhebung ein rigoroses Experiment zu planen — Design, Randomisierung, Kontrollen und wie man Confounding vermeidet. Was ich untersuchen möchte: ",
-            "statistical-power": "Hilf mir, die benötigte Stichprobengröße zu bestimmen — führe mich durch eine Poweranalyse (Effektstärke, Alpha, Power) für mein Design. Details: ",
-            "statistical-analysis": "Hilf mir, diese Daten korrekt zu analysieren — den richtigen Test wählen, Annahmen prüfen, Effektstärken berichten und alles aufschreiben. Meine Daten und Frage: ",
-            "exploratory-data-analysis": "Führe eine explorative Analyse meiner Datendatei durch — fasse Struktur, Qualität und auffällige Muster zusammen und schlage nächste Schritte vor. Die Datei ist: ",
-            "scientific-visualization": "Hilf mir, eine publikationsreife Abbildung zu erstellen — klares Layout, ehrliche Fehlerbalken, eine farbenblindensichere Palette und Journal-Formatierung. Was ich zeigen möchte: ",
-            "scientific-critical-thinking": "Hilf mir, diese Studie oder Behauptung kritisch zu bewerten — beurteile die Evidenzqualität, erkenne Verzerrungen und Confounder und wäge die Schlussfolgerungen ab. Hier ist sie: ",
-            "paper-lookup": "Hilf mir, relevante Artikel und Open-Access-Volltexte in wissenschaftlichen Datenbanken zu finden, mit wiederverwendbaren Zitaten. Ich suche: "
-          },
-          "paper-lookup": "Publikationssuche",
-          "paper-lookupDesc": "18 wissenschaftliche APIs (PubMed, arXiv, OpenAlex, Crossref…) nach Artikeln, Zitationen und Open-Access-Volltext durchsuchen.",
-          "scientific-critical-thinking": "Kritisches Denken",
-          "scientific-critical-thinkingDesc": "Wissenschaftliche Aussagen und Evidenzqualität beurteilen — Verzerrungen und Confounder erkennen, GRADE anwenden.",
-          "scientific-visualization": "Wissenschaftliche Visualisierung",
-          "scientific-visualizationDesc": "Wahrheitsgetreue, barrierearme Publikationsabbildungen — Mehrfeld-Layouts, Unsicherheitsdarstellung, Farb- und Kontrastprüfung sowie Exportplanung für Journale.",
-          "exploratory-data-analysis": "Explorative Datenanalyse",
-          "exploratory-data-analysisDesc": "Begrenzte, lokale Exploration unterstützter wissenschaftlicher Datendateien — Struktur, Prüfung fehlender Werte und Ausreißer sowie ein EDA-Bericht.",
-          "statistical-analysis": "Statistische Analyse",
-          "statistical-analysisDesc": "Geführte statistische Analyse — Testauswahl, Annahmenprüfung, Effektstärken und Bericht im APA-Stil.",
-          "statistical-power": "Teststärke",
-          "statistical-powerDesc": "Stichprobengröße und Teststärke — benötigte Fallzahl, minimal nachweisbare Effekte und Powerkurven.",
-          "experimental-design": "Versuchsplanung",
-          "experimental-designDesc": "Rigorose Studien vor der Datenerhebung planen — Randomisierung, Blockbildung, Kontrollen und faktorielle/DOE-Designs.",
-          "hypothesis-generation": "Hypothesengenerierung",
-          "hypothesis-generationDesc": "Beobachtungen in prüfbare Hypothesen mit Vorhersagen, Mechanismen und Experimenten überführen.",
-          "scientific-brainstorming": "Wissenschaftliches Brainstorming",
-          "scientific-brainstormingDesc": "Offene Forschungsideen — interdisziplinäre Verbindungen erkunden, Annahmen hinterfragen, Forschungslücken finden.",
-          "tabs": {
-            "office": "Büroarbeit",
-            "coding": "Code-Entwicklung",
-            "research": "Forschung"
-          },
-          "coding": {
-            "brainstormingDesc": "Absicht & Anforderungen vor dem Bauen klären",
-            "debuggingDesc": "Erst die Ursache finden, dann Fixes vorschlagen",
-            "writingSkillsDesc": "Wiederverwendbare Skills erstellen, bearbeiten & prüfen"
+            "dashboard": "Erstelle ein Daten-Dashboard in Excel mit den folgenden Anforderungen:\n\n[beschreibe hier deine Datenquelle, KPIs und Diagramme]"
           },
           "notEnabled": {
             "title": "Skill „{skill}“ ist für {agent} noch nicht aktiviert",
             "description": "Aktiviere ihn unter Harness Engineering › Skill-Pakete, um ihn hier zu nutzen.",
             "action": "Aktivieren",
-            "hint": "Skill nicht aktiviert",
             "showPlugin": "Plugin zeigen"
-          },
-          "scrollPrev": "Vorherige Skills anzeigen",
-          "scrollNext": "Weitere Skills anzeigen"
+          }
         }
       },
       "agentSelector": {
@@ -3970,12 +3925,14 @@
         "changeScopeUser": "In Benutzereinstellungen gespeichert",
         "changeScopeProject": "In Projekteinstellungen gespeichert",
         "changeScopeProjectLocal": "In lokalen Projekteinstellungen gespeichert",
-        "changeScopePersistent": "Dauerhaft gespeichert"
+        "changeScopePersistent": "Dauerhaft gespeichert",
+        "respondFailed": "Die Antwort ist nicht angekommen. Bitte erneut versuchen."
       },
       "questionDialog": {
         "title": "Agent stellt eine Frage",
         "placeholder": "Antwort eingeben...",
-        "send": "Senden"
+        "send": "Senden",
+        "sendFailed": "Die Antwort wurde nicht gesendet. Sie bleibt hier erhalten – bitte erneut versuchen."
       },
       "messageBranch": {
         "previousBranchAria": "Vorheriger Branch",
@@ -4597,6 +4554,10 @@
       "proposedPlan": {
         "title": "Vorgeschlagener Plan",
         "planning": "Wird geplant…"
+      },
+      "blockingCard": {
+        "expand": "Ausklappen",
+        "collapse": "Einklappen"
       }
     },
     "diffPreview": {
@@ -4638,9 +4599,7 @@
       "push": "Push",
       "merge": "Merge",
       "toasts": {
-        "folderChanged": "Switched to {name}",
         "openFolderFailed": "Failed to open folder",
-        "switchedToChatMode": "In den Chat-Modus gewechselt",
         "openStashFailed": "Failed to open stash window",
         "openMergeFailed": "Failed to open merge window"
       }
@@ -4766,6 +4725,7 @@
       "removeDevice": {
         "title": "„{name}“ entfernen?",
         "description": "Es wird sofort getrennt und muss per QR-Code neu gekoppelt werden, um wieder hineinzukommen.",
+        "descriptionBoth": "Es wird sofort getrennt, direkt und über das Relay, und muss neu hinzugefügt werden, um wieder Zugang zu bekommen.",
         "confirm": "Entfernen"
       },
       "removeRelay": {
@@ -4860,7 +4820,9 @@
         "limits": "Bis zu {hosts, plural, one {# Computer} other {# Computer}}, je {devices, plural, one {# Gerät} other {# Geräte}}",
         "account": "Konto",
         "manageAccount": "In den Systemeinstellungen verwalten",
-        "details": "Einstellungen des SpaceRing-Relays"
+        "details": "Einstellungen des SpaceRing-Relays",
+        "accountAutoApprove": "Geräte, die im selben SpaceRing-Konto angemeldet sind, brauchen keine Bestätigung",
+        "accountAutoApproveHint": "Sie verbinden sich, ohne dass hier nachgefragt wird. Übernimmt jemand dein SpaceRing-Konto, kann er diesen Computer vollständig steuern."
       },
       "region": {
         "label": "Region",
@@ -5112,12 +5074,29 @@
         }
       },
       "addedTitle": "{device} hinzugefügt",
-      "addedDescription": "Beim nächsten Mal einfach am Handy öffnen (Tipp: im Browser „Zum Home-Bildschirm“). Entfernen kannst du es jederzeit unter Einstellungen → Fernzugriff → Geräte.",
+      "addedDescription": "Ab jetzt einfach auf dem Telefon öffnen: in der Codeg-App oder im Browser, in dem es hinzugefügt wurde (Tipp: „Zum Home-Bildschirm“). Entfernen kannst du es jederzeit unter Einstellungen → Fernzugriff → Geräte.",
       "addAnother": "Weiteres hinzufügen",
       "finish": "Fertig",
       "qrPairingLabel": "QR-Code zum Koppeln eines Geräts",
       "qrAddressLabel": "QR-Code mit der Adresse für den Direktzugriff",
-      "needsAccessToken": "eine Bestätigung mit dem Zugriffstoken ist nötig"
+      "needsAccessToken": "eine Bestätigung mit dem Zugriffstoken ist nötig",
+      "directScanSteps": {
+        "scan": {
+          "title": "Mit der Codeg-App scannen",
+          "detail": "Füge in der App auf deinem Telefon einen Computer hinzu und scanne diesen Code"
+        },
+        "allow": {
+          "title": "Hier erlauben",
+          "detail": "Der Name des Geräts erscheint hier; klicke auf Erlauben"
+        },
+        "done": {
+          "title": "Fertig",
+          "detail": "Ab jetzt verbindet es sich von selbst, ohne Zugriffstoken"
+        }
+      },
+      "addManually": "Manuell hinzufügen",
+      "scanInstead": "Mit der App scannen",
+      "qrDirectPairingLabel": "QR-Code zum Hinzufügen eines Geräts mit der Codeg-App"
     },
     "approval": {
       "title": "Dieses Gerät hinzufügen?",
@@ -5133,7 +5112,18 @@
       "via": "Über {relay}",
       "matchHint": "Nur bei Übereinstimmung auf „Zulassen“ klicken",
       "fullControl": "Dieses Gerät kann diesen Computer dann vollständig steuern. Es später zu entfernen, sperrt nur seinen Zugriff; bereits vorgenommene Änderungen macht das nicht rückgängig.",
-      "answerFailed": "Deine Antwort konnte nicht übermittelt werden. Versuche es erneut."
+      "answerFailed": "Deine Antwort konnte nicht übermittelt werden. Versuche es erneut.",
+      "viaDirect": "Direktzugriff",
+      "directAsk": "{device} möchte sich per Direktzugriff verbinden",
+      "directFrom": "Von <code>{address}</code>",
+      "directHint": "Erlaube es nur, wenn du gerade auf diesem Gerät den Code gescannt hast.",
+      "directDevicesFull": "Für ein weiteres Direktzugriffsgerät ist kein Platz. Entferne unter Geräte eines, das du nicht mehr nutzt, und scanne dann erneut.",
+      "addsKnownDevice": "Bereits eines deiner Geräte",
+      "addsLanAsk": "{device} möchte LAN-Zugriff hinzufügen",
+      "addsRelayAsk": "{device} möchte Relay-Zugriff hinzufügen",
+      "addsHint": "Es erreicht diesen Computer schon auf einem Weg. Erlaube ihm auch diesen; entfernst du das Gerät später, werden beide entfernt.",
+      "accountAsk": "{device} aus deinem SpaceRing-Konto möchte sich mit diesem Computer verbinden",
+      "accountHint": "Erlaube es nur, wenn du gerade auf diesem Gerät diesen Computer ausgewählt hast."
     },
     "srnSignOut": {
       "title": "Von SpaceRing abmelden?",
@@ -5314,7 +5304,8 @@
       "fr": "Französisch",
       "pt": "Portugiesisch",
       "ar": "Arabisch"
-    }
+    },
+    "moreActions": "Weitere Aktionen für {name}"
   },
   "ModelProviderSettings": {
     "sectionTitle": "Modellanbieter",
@@ -5618,7 +5609,9 @@
       "save": "Speichern",
       "delete": "Löschen",
       "dragSort": "Zum Neuordnen ziehen",
-      "dragSortMessage": "Schnellnachricht neu ordnen: {name}"
+      "dragSortMessage": "Schnellnachricht neu ordnen: {name}",
+      "editOrder": "Reihenfolge bearbeiten",
+      "doneOrder": "Fertig"
     },
     "fields": {
       "title": "Titel",
@@ -5641,7 +5634,8 @@
       "created": "Schnellnachricht erstellt",
       "saved": "Schnellnachricht gespeichert",
       "deleted": "Schnellnachricht gelöscht"
-    }
+    },
+    "noMatch": "Keine Schnellnachrichten passen zur Suche."
   },
   "ConversationTags": {
     "tags": "Tags",
@@ -6176,6 +6170,7 @@
     "disconnectedTitle": "Verbindung getrennt",
     "reconnectingDescription": "Verbindung zum Server wird wiederhergestellt. Das geschieht normalerweise innerhalb weniger Sekunden automatisch.",
     "reconnectNow": "Jetzt neu verbinden",
+    "switchComputer": "Computer wechseln",
     "sessionExpiredTitle": "Sitzung abgelaufen",
     "sessionExpiredDescription": "Deine Sitzung ist nicht mehr gültig. Bitte melde dich erneut an, um fortzufahren.",
     "proxySignInTitle": "Anmeldung abgelaufen",
@@ -6215,7 +6210,15 @@
     "expired": "Das Abonnement ist abgelaufen. Schalte Push erneut ein.",
     "limitations": "iOS benötigt Version 16.4 oder neuer, und diese Seite muss zuerst zum Home-Bildschirm hinzugefügt werden. Chrome empfängt Push über FCM, das der Computer erreichen können muss; in Netzwerken in Festlandchina klappt das meist nicht.",
     "homeScreenRequired": "Auf iPhone und iPad funktioniert Push erst, wenn diese Seite auf dem Home-Bildschirm liegt: Tippe auf „Teilen“, wähle „Zum Home-Bildschirm“ und öffne Codeg von dort (iOS 16.4 oder neuer).",
-    "unsupported": "Dieser Browser kann keine Push-Benachrichtigungen empfangen."
+    "unsupported": "Dieser Browser kann keine Push-Benachrichtigungen empfangen.",
+    "nativeDescription": "Benachrichtigungen auf diesem Telefon erhalten, auch wenn die Codeg-App geschlossen ist oder im Hintergrund läuft.",
+    "nativeExpired": "Die Push-Registrierung dieses Telefons ist abgelaufen. Die App erneuert sie, wenn sie diesen Computer das nächste Mal öffnet.",
+    "nativePermissionDenied": "Benachrichtigungen für Codeg sind in den Systemeinstellungen ausgeschaltet. Schalte sie dort ein, dann läuft Push von selbst wieder.",
+    "nativeUnsupported": "Dieses Telefon hat keinen Push-Dienst von Google; Codeg kann dich daher nur benachrichtigen, solange die App geöffnet ist.",
+    "nativeNoToken": "Der Push-Dienst des Telefons hat noch nicht geantwortet. Versuche es gleich noch einmal.",
+    "nativeRateLimited": "Der Push-Dienst von Codeg bittet um etwas Geduld. Versuche es in einer Minute erneut.",
+    "nativeGatewayFailed": "Der Push-Dienst von Codeg war nicht erreichbar. Versuche es später erneut.",
+    "nativeLimitations": "Pushes erreichen das Telefon über den Push-Dienst von Codeg und Apple oder Google. Sie enthalten nur verschlüsselte Inhalte, die nur dieses Telefon lesen kann."
   },
   "LiveFeedback": {
     "placeholder": "Sende {agent} eine Notiz, während er arbeitet…",
@@ -6329,7 +6332,8 @@
     "eventsTitle": "Ereignisse",
     "eventsHint": "Schalte Ereignisse ab, die dich nicht unterbrechen sollen. Wiederholungen desselben Ereignisses innerhalb weniger Sekunden werden zu einer Benachrichtigung zusammengefasst. Berechtigungsanfragen umfassen auch Plan-Genehmigungen.",
     "eventBackgroundTask": "Hintergrundaufgabe",
-    "eventWorkTask": "Arbeitsaufgabe"
+    "eventWorkTask": "Arbeitsaufgabe",
+    "nativeAppNote": "In der Codeg-App erreichen Hinweise dieses Telefon als Push-Benachrichtigungen der App; Browser-Benachrichtigungen werden hier nicht verwendet."
   },
   "WindowAttentionSettings": {
     "title": "Taskleisten- und Dock-Hinweise",
@@ -7032,6 +7036,7 @@
     "requeueSessionLabel": "Sitzung für den nächsten Lauf",
     "requeueSessionContinue": "Abgebrochene Sitzung fortsetzen",
     "requeueSessionFresh": "In einer neuen Sitzung neu beginnen",
+    "moreActions": "Weitere Aktionen",
     "actionArchive": "Archivieren",
     "actionUnarchive": "Dearchivieren",
     "actionDefer": "Später erledigen",
@@ -12309,7 +12314,8 @@
         "hiddenMark": "Ausgeblendet",
         "setUpPrimary": "Hauptassistenten einrichten",
         "filter": "Filtern",
-        "showHidden": "Ausgeblendete Assistenten anzeigen ({count})"
+        "showHidden": "Ausgeblendete Assistenten anzeigen ({count})",
+        "primary": "Haupt"
       },
       "choice": {
         "other": "Andere",
@@ -14169,6 +14175,12 @@
     "manageOnComputer": {
       "title": "Verwalte das SpaceRing-Konto auf dem Computer",
       "text": "An- und Abmelden bei SpaceRing geht nur in direkt geöffnetem Codeg (auf dem Computer, auf dem es läuft, oder per Direktzugriff) – nicht über ein Relay oder ein Remote-Fenster."
+    },
+    "readOnly": {
+      "signedOut": "Dieser Computer ist nicht bei SRN angemeldet",
+      "pending": "Auf dem Computer läuft gerade eine Anmeldung",
+      "unreadable": "Melde dich auf dem Computer erneut an",
+      "manageOnComputer": "Anmelden oder verwalten auf dem Computer"
     }
   },
   "SrnCallback": {
@@ -15079,5 +15091,135 @@
         "nameTaken": "Ein Skill von dir namens codeg-extension-authoring steht im Weg. Benenne ihn unter Skills › Von Codeg verwaltet um, um den mitgelieferten zu verwenden."
       }
     }
+  },
+  "NativeShell": {
+    "saveFailed": "Die Datei konnte nicht gespeichert werden: {message}"
+  },
+  "Mobile": {
+    "tabs": {
+      "conversations": "Sitzungen",
+      "assistant": "Assistent",
+      "tasks": "Aufgaben",
+      "settings": "Einstellungen"
+    },
+    "tabBar": "Hauptnavigation",
+    "back": "Zurück",
+    "linkNotFound": "Verlinkte Unterhaltung nicht gefunden",
+    "offer": {
+      "text": "Auf einem Touch-Gerät? Die mobile Ansicht ist dafür besser geeignet.",
+      "switch": "Wechseln",
+      "dismiss": "Schließen"
+    },
+    "conversations": {
+      "groups": {
+        "needs_you": "Braucht dich",
+        "running": "Läuft",
+        "pinned": "Angeheftet",
+        "unread": "Neue Ergebnisse",
+        "recent": "Zuletzt"
+      },
+      "empty": "Noch keine Unterhaltungen",
+      "loadFailed": "Sitzungen konnten nicht geladen werden",
+      "retry": "Erneut versuchen",
+      "untitled": "Unbenannte Sitzung",
+      "unread": "Ungelesen",
+      "open": "Öffnen",
+      "markRead": "Als gelesen markieren",
+      "markReadFailed": "Konnte nicht als gelesen markiert werden",
+      "delete": "Löschen",
+      "deleteTitle": "Diese Sitzung löschen?",
+      "deleteText": "Die Sitzung und ihre Nachrichten werden gelöscht.",
+      "deleteFailed": "Sitzung konnte nicht gelöscht werden",
+      "cancel": "Abbrechen",
+      "emptyFiltered": "Nichts passt zu diesem Filter",
+      "markAllRead": "Alle als gelesen markieren"
+    },
+    "conversation": {
+      "newTitle": "Neue Unterhaltung",
+      "untitled": "Unbenannte Unterhaltung",
+      "chat": "Chat",
+      "files": "Dateien & Änderungen",
+      "more": "Weitere Aktionen",
+      "newConversation": "Neue Unterhaltung",
+      "rename": "Umbenennen",
+      "renameTitle": "Unterhaltung umbenennen",
+      "renameFailed": "Unterhaltung konnte nicht umbenannt werden",
+      "save": "Speichern",
+      "cancel": "Abbrechen",
+      "pin": "Anheften",
+      "unpin": "Lösen",
+      "delete": "Löschen",
+      "deleteTitle": "Diese Unterhaltung löschen?",
+      "deleteText": "Die Unterhaltung und ihre Nachrichten werden gelöscht.",
+      "deleteFailed": "Unterhaltung konnte nicht gelöscht werden",
+      "notFound": "Diese Unterhaltung gibt es nicht mehr",
+      "folderNotFound": "Dieser Ordner ist nicht im Arbeitsbereich",
+      "terminal": "Terminal"
+    },
+    "files": {
+      "title": "Dateien & Änderungen",
+      "close": "Schließen"
+    },
+    "me": {
+      "machine": "Computer",
+      "thisMachine": "Dieser Rechner",
+      "current": "Aktuell",
+      "addMachine": "Weiteren Rechner hinzufügen",
+      "addMachineHint": "Hier zwischen deinen Computern wechseln",
+      "switchMachine": "Computer wechseln",
+      "switchMachineHint": "Einen anderen deiner Computer öffnen oder einen hinzufügen",
+      "comingSoon": "Demnächst",
+      "workbench": "Werkbank",
+      "extensions": "Erweiterungen",
+      "status": "Dienststatus",
+      "projects": "Projekte",
+      "system": "System",
+      "agentsModels": "Agenten & Modelle",
+      "preferences": "Präferenzen"
+    },
+    "newConversation": "Neue Unterhaltung",
+    "row": {
+      "needs": {
+        "permission": "Freigeben",
+        "question": "Antworten",
+        "plan": "Plan prüfen",
+        "other": "Wartet"
+      },
+      "cancelled": "Abgebrochen"
+    },
+    "filter": {
+      "title": "Filtern",
+      "tags": "Tags",
+      "scope": "Bereich",
+      "all": "Alle Unterhaltungen",
+      "chatHint": "Ohne Projekt",
+      "count": "{count, plural, one {# Unterhaltung} other {# Unterhaltungen}}",
+      "branchWithWorktrees": "{branch} +{count, plural, one {# Worktree} other {# Worktrees}}",
+      "ungrouped": "Ohne Gruppe"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "Aufgaben",
+        "prs": "Pull Requests",
+        "issues": "Issues"
+      },
+      "switchTo": "Anzeigen",
+      "closeMenu": "Menü schließen"
+    },
+    "split": {
+      "showList": "Liste anzeigen",
+      "hideList": "Liste ausblenden",
+      "emptyConversations": "Unterhaltung auswählen",
+      "emptyConversationsHint": "Wähle eine aus der Liste oder starte eine neue Unterhaltung.",
+      "emptyAssistant": "Assistent auswählen",
+      "emptyAssistantHint": "Wähle einen aus der Liste, um mit ihm zu sprechen.",
+      "emptySettings": "Seite auswählen",
+      "emptySettingsHint": "Wähle eine Seite aus der Liste, um sie hier zu öffnen."
+    }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "Reihenfolge bearbeiten",
+    "done": "Fertig",
+    "chooseAgent": "Wähle einen Agenten, um seine Details zu sehen."
   }
 }

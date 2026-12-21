@@ -2,7 +2,7 @@
 //! (`relay_endpoint`), the devices paired through a relay (`relay_device`),
 //! their Web Push subscriptions (`relay_push_subscription`) and the
 //! settings in `app_metadata` (`relay_srn_enabled`, `relay_srn_region`,
-//! the cached region list). Keys and tokens never come
+//! `relay_srn_account_auto_approve`, the cached region list). Keys and tokens never come
 //! here in the clear: a relay's access key lives in the system keyring, a
 //! device's reconnect token arrives already hashed.
 
@@ -10,13 +10,13 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, DatabaseConnection, DbErr,
-    EntityTrait, ExprTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set,
-    TransactionTrait,
+    EntityTrait, ExprTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    Set, TransactionTrait,
 };
 
-use crate::db::entities::{relay_device, relay_endpoint, relay_push_subscription};
+use crate::db::entities::{direct_device, relay_device, relay_endpoint, relay_push_subscription};
 use crate::db::error::DbError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{app_metadata_service, push_service};
 
 /// `app_metadata` key of the SpaceRing-hosted relay's switch.
 pub const RELAY_SRN_ENABLED_KEY: &str = "relay_srn_enabled";
@@ -25,6 +25,9 @@ pub const RELAY_SRN_ENABLED_KEY: &str = "relay_srn_enabled";
 pub const RELAY_SRN_REGION_KEY: &str = "relay_srn_region";
 /// `app_metadata` key of the last region list fetched from SpaceRing (JSON).
 pub const RELAY_SRN_REGIONS_KEY: &str = "relay_srn_regions";
+/// `app_metadata` key of the switch letting devices of this computer's
+/// SpaceRing account pair without asking the person at it.
+pub const RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY: &str = "relay_srn_account_auto_approve";
 /// A device that stayed away this many counted hours (90 days of this
 /// computer running with the access method on) is removed.
 pub const INACTIVE_LIMIT_HOURS: i32 = 2160;
@@ -85,6 +88,24 @@ pub async fn set_relay_srn_enabled(
     enabled: bool,
 ) -> Result<(), DbError> {
     set_switch(conn, RELAY_SRN_ENABLED_KEY, enabled).await
+}
+
+/// Whether a device that pairs with a pairing ticket of this computer's
+/// SpaceRing account is let in without asking. Off until the person turns
+/// it on: whoever takes over the account could then control this computer.
+#[codeg_macros::boxed_async]
+pub async fn get_relay_srn_account_auto_approve(
+    conn: &DatabaseConnection,
+) -> Result<bool, DbError> {
+    get_switch(conn, RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY).await
+}
+
+#[codeg_macros::boxed_async]
+pub async fn set_relay_srn_account_auto_approve(
+    conn: &DatabaseConnection,
+    on: bool,
+) -> Result<(), DbError> {
+    set_switch(conn, RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY, on).await
 }
 
 /// The selected SpaceRing region; none until the person picks one.
@@ -239,6 +260,8 @@ pub struct NewRelayDevice {
     pub tag: String,
     /// Base64url SHA-256 of the device's reconnect token.
     pub token_hash: String,
+    /// The phone's other device it joins (`relay_device.device_group`).
+    pub device_group: Option<String>,
 }
 
 /// The paired devices, in the order they paired.
@@ -301,11 +324,186 @@ pub async fn insert_relay_device(
         last_relay_id: Set(None),
         inactive_hours: Set(0),
         counted_hour: Set(0),
+        device_group: Set(device.device_group),
     }
     .insert(conn)
     .await
     .map_err(|e| conflict_or(e, "the device is already paired"))?;
     Ok(model)
+}
+
+/// Stores `device` into its group (`device.device_group`) only while the
+/// group has another member, in one write transaction: the insert takes
+/// SQLite's write lock first, so a revocation of the group by another
+/// process ([`delete_device_group`]) is either seen as committed or waits
+/// for this one, and then removes the new row with the rest. `None`: the
+/// group has nobody left (or the device names none), and nothing is
+/// stored. An error (the database busy) is no admission either.
+#[codeg_macros::boxed_async]
+pub async fn insert_relay_device_into_live_group(
+    conn: &DatabaseConnection,
+    device: NewRelayDevice,
+) -> Result<Option<relay_device::Model>, DbError> {
+    let Some(group) = device.device_group.clone() else {
+        return Ok(None);
+    };
+    let txn = conn.begin().await?;
+    let model = relay_device::ActiveModel {
+        id: NotSet,
+        name: Set(device.name.trim().to_string()),
+        user_agent: Set(device.user_agent),
+        noise_pk: Set(device.noise_pk),
+        tag: Set(device.tag),
+        token_hash: Set(device.token_hash),
+        created_at: Set(Utc::now()),
+        last_seen_at: Set(None),
+        last_relay_id: Set(None),
+        inactive_hours: Set(0),
+        counted_hour: Set(0),
+        device_group: Set(Some(group.clone())),
+    }
+    .insert(&txn)
+    .await
+    .map_err(|e| conflict_or(e, "the device is already paired"))?;
+    let others = relay_device::Entity::find()
+        .filter(relay_device::Column::DeviceGroup.eq(group.as_str()))
+        .filter(relay_device::Column::Id.ne(model.id))
+        .count(&txn)
+        .await?
+        + direct_device::Entity::find()
+            .filter(direct_device::Column::DeviceGroup.eq(group.as_str()))
+            .count(&txn)
+            .await?;
+    if others == 0 {
+        txn.rollback().await?;
+        return Ok(None);
+    }
+    txn.commit().await?;
+    Ok(Some(model))
+}
+
+/// The rows [`delete_device_group`] removed, by kind.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RemovedGroup {
+    pub direct: Vec<i32>,
+    pub relay: Vec<i32>,
+}
+
+/// Removes every device of `group`, direct-access and relay, in one
+/// transaction: a member another process added just before goes too.
+#[codeg_macros::boxed_async]
+pub async fn delete_device_group(
+    conn: &DatabaseConnection,
+    group: &str,
+) -> Result<RemovedGroup, DbError> {
+    let txn = conn.begin().await?;
+    // A write first (it changes nothing), so the transaction holds SQLite's
+    // write lock before it reads: what it reads is what it deletes.
+    relay_device::Entity::update_many()
+        .col_expr(
+            relay_device::Column::DeviceGroup,
+            Expr::col(relay_device::Column::DeviceGroup),
+        )
+        .filter(relay_device::Column::DeviceGroup.eq(group))
+        .exec(&txn)
+        .await?;
+    let direct: Vec<i32> = direct_device::Entity::find()
+        .filter(direct_device::Column::DeviceGroup.eq(group))
+        .all(&txn)
+        .await?
+        .into_iter()
+        .map(|device| device.id)
+        .collect();
+    direct_device::Entity::delete_many()
+        .filter(direct_device::Column::DeviceGroup.eq(group))
+        .exec(&txn)
+        .await?;
+    let relay: Vec<i32> = relay_device::Entity::find()
+        .filter(relay_device::Column::DeviceGroup.eq(group))
+        .all(&txn)
+        .await?
+        .into_iter()
+        .map(|device| device.id)
+        .collect();
+    relay_device::Entity::delete_many()
+        .filter(relay_device::Column::DeviceGroup.eq(group))
+        .exec(&txn)
+        .await?;
+    relay_push_subscription::Entity::delete_many()
+        .filter(relay_push_subscription::Column::DeviceId.is_in(relay.clone()))
+        .exec(&txn)
+        .await?;
+    push_service::delete_for_devices(&txn, &relay, &direct).await?;
+    txn.commit().await?;
+    Ok(RemovedGroup { direct, relay })
+}
+
+/// The devices of `group` (one phone's ways in), in the order they paired.
+#[codeg_macros::boxed_async]
+pub async fn relay_devices_in_group(
+    conn: &DatabaseConnection,
+    group: &str,
+) -> Result<Vec<relay_device::Model>, DbError> {
+    Ok(relay_device::Entity::find()
+        .filter(relay_device::Column::DeviceGroup.eq(group))
+        .order_by_asc(relay_device::Column::Id)
+        .all(conn)
+        .await?)
+}
+
+/// Puts a device into `group`. `false` when it is gone.
+#[codeg_macros::boxed_async]
+pub async fn set_relay_device_group(
+    conn: &DatabaseConnection,
+    id: i32,
+    group: &str,
+) -> Result<bool, DbError> {
+    let result = relay_device::Entity::update_many()
+        .set(relay_device::ActiveModel {
+            device_group: Set(Some(group.to_string())),
+            ..Default::default()
+        })
+        .filter(relay_device::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
+}
+
+/// Puts these relay and direct-access devices into `group`, making them one
+/// phone with its other members, and that phone's push subscriptions one
+/// ([`push_service`]), in one transaction. A device gone meanwhile is
+/// skipped. Callers hold `web::device_groups::writing`.
+#[codeg_macros::boxed_async]
+pub async fn join_device_group(
+    conn: &DatabaseConnection,
+    relay: &[i32],
+    direct: &[i32],
+    group: &str,
+) -> Result<(), DbError> {
+    let txn = conn.begin().await?;
+    if !relay.is_empty() {
+        relay_device::Entity::update_many()
+            .set(relay_device::ActiveModel {
+                device_group: Set(Some(group.to_string())),
+                ..Default::default()
+            })
+            .filter(relay_device::Column::Id.is_in(relay.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
+    if !direct.is_empty() {
+        direct_device::Entity::update_many()
+            .set(direct_device::ActiveModel {
+                device_group: Set(Some(group.to_string())),
+                ..Default::default()
+            })
+            .filter(direct_device::Column::Id.is_in(direct.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
+    push_service::consolidate_group(&txn, group).await?;
+    txn.commit().await?;
+    Ok(())
 }
 
 /// `NotFound` if there is no such device.
@@ -325,9 +523,10 @@ pub async fn rename_relay_device(
     Ok(active.update(conn).await?)
 }
 
-/// Removes a device and its push subscription; one that is not there is
-/// not an error. The subscription is deleted here as well as by the foreign
-/// key's cascade, so it goes even on a connection without foreign keys.
+/// Removes a device and its push subscriptions (Web Push and native); one
+/// that is not there is not an error. The subscriptions are deleted here as
+/// well as by the foreign keys' cascade, so they go even on a connection
+/// without foreign keys.
 #[codeg_macros::boxed_async]
 pub async fn delete_relay_device(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
     let txn = conn.begin().await?;
@@ -336,6 +535,7 @@ pub async fn delete_relay_device(conn: &DatabaseConnection, id: i32) -> Result<(
         .filter(relay_push_subscription::Column::DeviceId.eq(id))
         .exec(&txn)
         .await?;
+    push_service::delete_for_devices(&txn, &[id], &[]).await?;
     txn.commit().await?;
     Ok(())
 }
@@ -452,6 +652,7 @@ pub async fn delete_stale_relay_device(
             .filter(relay_push_subscription::Column::DeviceId.eq(id))
             .exec(&txn)
             .await?;
+        push_service::delete_for_devices(&txn, &[id], &[]).await?;
     }
     txn.commit().await?;
     Ok(removed)
@@ -474,7 +675,7 @@ pub struct NewPushSubscription {
     pub hide_content: bool,
 }
 
-fn events_json(events: &[String]) -> String {
+pub(crate) fn events_json(events: &[String]) -> String {
     serde_json::to_string(events).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -694,6 +895,93 @@ mod tests {
     use super::*;
     use crate::db::test_helpers::fresh_in_memory_db;
 
+    #[tokio::test]
+    async fn a_group_lists_its_members_only() {
+        let db = fresh_in_memory_db().await;
+        let a = insert_relay_device(
+            &db.conn,
+            NewRelayDevice {
+                device_group: Some("g1".into()),
+                ..device(1)
+            },
+        )
+        .await
+        .unwrap();
+        let b = insert_relay_device(&db.conn, device(2)).await.unwrap();
+        assert_eq!(a.device_group.as_deref(), Some("g1"));
+        assert!(set_relay_device_group(&db.conn, b.id, "g1").await.unwrap());
+        assert!(!set_relay_device_group(&db.conn, 999, "g1").await.unwrap());
+        let ids: Vec<i32> = relay_devices_in_group(&db.conn, "g1")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![a.id, b.id]);
+    }
+
+    async fn direct_in(db: &DatabaseConnection, group: &str) -> i32 {
+        use crate::db::service::direct_device_service::{insert_direct_device, NewDirectDevice};
+        insert_direct_device(
+            db,
+            NewDirectDevice {
+                name: "Phone".into(),
+                user_agent: "CodegMobile/0.1".into(),
+                token_hash: format!("hash-{group}"),
+                device_group: Some(group.into()),
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn a_device_joins_a_group_only_while_it_has_a_member() {
+        let db = fresh_in_memory_db().await;
+        let in_group = |n| NewRelayDevice {
+            device_group: Some("g1".into()),
+            ..device(n)
+        };
+        // Nobody in it: not stored.
+        assert_eq!(
+            insert_relay_device_into_live_group(&db.conn, in_group(1))
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(relay_devices_in_group(&db.conn, "g1")
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Its phone's direct device is there: stored.
+        let direct = direct_in(&db.conn, "g1").await;
+        let row = insert_relay_device_into_live_group(&db.conn, in_group(2))
+            .await
+            .unwrap()
+            .expect("stored");
+        assert_eq!(row.device_group.as_deref(), Some("g1"));
+
+        // The group revoked (from another connection of the same database
+        // all the same): every row of it goes, and the next one is refused.
+        let removed = delete_device_group(&db.conn, "g1").await.unwrap();
+        assert_eq!(
+            removed,
+            RemovedGroup {
+                direct: vec![direct],
+                relay: vec![row.id],
+            }
+        );
+        assert_eq!(
+            insert_relay_device_into_live_group(&db.conn, in_group(3))
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(list_relay_devices(&db.conn).await.unwrap().is_empty());
+    }
+
     fn device(n: u8) -> NewRelayDevice {
         NewRelayDevice {
             name: format!("Phone {n}"),
@@ -701,6 +989,7 @@ mod tests {
             noise_pk: format!("pk-{n}"),
             tag: format!("tag-{n}"),
             token_hash: format!("hash-{n}"),
+            device_group: None,
         }
     }
 
@@ -721,6 +1010,16 @@ mod tests {
                 .as_deref(),
             Some("false")
         );
+
+        assert!(!get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
+        set_relay_srn_account_auto_approve(&db.conn, true)
+            .await
+            .unwrap();
+        assert!(get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
+        set_relay_srn_account_auto_approve(&db.conn, false)
+            .await
+            .unwrap();
+        assert!(!get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
     }
 
     #[tokio::test]

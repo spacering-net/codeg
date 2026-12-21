@@ -60,7 +60,8 @@ use super::loopback::{self, Callback, Listener};
 use super::page::PageLanguage;
 use super::pkce::{AccessToken, AuthCode, FlowSecret};
 use super::relay::{
-    grants_relay, RelayApiError, RelayRegisterRequest, RelayRegisterResponse, RelayTokenResponse,
+    grants_relay, RelayApiError, RelayRegisterRequest, RelayRegisterResponse, RelayTokenRequest,
+    RelayTokenResponse,
 };
 use super::store::{self, SecretStore};
 use super::types::{
@@ -437,6 +438,12 @@ impl AccountService {
             tokio::spawn(async move { this.ensure_loaded().await });
         }
         public_state(&self.lock())
+    }
+
+    /// How this account's sign-in comes back: only [`ReturnMode::WebPage`]
+    /// lets a web page sign in.
+    pub fn return_mode(&self) -> ReturnMode {
+        self.config.return_mode
     }
 
     /// At startup: read the keychain, then check online.
@@ -1548,17 +1555,17 @@ impl AccountService {
         self.relay_answer(generation, answer).await
     }
 
-    /// A relay token for `host_id`, registered before by this account
-    /// (protocol §8.3), through `region`'s entry first. Never retried here.
-    /// A 401 signs the account out.
+    /// A relay token for the host `request` names, registered before by
+    /// this account (protocol §8.3), through `region`'s entry first. Never
+    /// retried here. A 401 signs the account out.
     #[codeg_macros::boxed_async]
     pub async fn relay_token(
         &self,
-        host_id: &str,
+        request: RelayTokenRequest,
         region: Option<&Origin>,
     ) -> Result<RelayTokenResponse, RelayApiError> {
         let (generation, token) = self.relay_session().await?;
-        let answer = self.api.relay_token(&token, host_id, region).await;
+        let answer = self.api.relay_token(&token, &request, region).await;
         self.relay_answer(generation, answer).await
     }
 

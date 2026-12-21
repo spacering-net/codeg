@@ -299,7 +299,7 @@ export function SelectionAskComposer({
           onClick={onClose}
           aria-label={t("selectionAskClose")}
           title={t("selectionAskClose")}
-          className="inline-flex size-[calc(var(--spacing)*9+2px)] shrink-0 items-center justify-center rounded-full border border-border/50 bg-muted/50 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="inline-flex size-[calc(var(--spacing)*9+2px)] shrink-0 items-center justify-center rounded-4xl border border-border/50 bg-muted/50 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <X className="size-4" />
         </button>

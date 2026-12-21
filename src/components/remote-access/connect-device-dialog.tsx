@@ -16,8 +16,15 @@
  *   The scanned device's approval is answered right here: while this tab is
  *   open, a request turns the dialog into the verification step (and the
  *   global approval dialog of this window stays away), then into "added".
- * - Direct access: the address as a QR code, and the access token every
- *   direct-access browser shares.
+ * - Direct access: a QR code for the Codeg app on a phone, naming this
+ *   computer's direct-access addresses and a one-time pairing code (never
+ *   the access token). It follows the relay's lease design: each dialog
+ *   holds pairing open under its own id, every open dialog shows the same
+ *   code, which is good for one device and five minutes; the backend arms
+ *   and announces a fresh one after a scan or on expiry. The device that
+ *   scanned it asks to be added, answered in this dialog whichever tab it
+ *   shows. The address as a QR code and the access token every
+ *   direct-access browser shares stay available under "Add manually".
  *
  * A tab whose method is off says why, with a way to turn it on.
  */
@@ -75,13 +82,21 @@ import {
   type WebServerInfo,
 } from "@/lib/api"
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
-import { cancelRelayPairing, startRelayPairing } from "@/lib/remote-access/api"
+import {
+  cancelDirectPairing,
+  cancelRelayPairing,
+  startDirectPairing,
+  startRelayPairing,
+} from "@/lib/remote-access/api"
 import { sharedTokenOf } from "@/lib/remote-access/direct-token"
+import { subscribe } from "@/lib/platform"
 import { ensureDeviceToken } from "@/lib/transport/web-auth"
-import type {
-  RelayApprovalRequest,
-  RelayPairing,
-  RelayStatus,
+import {
+  DIRECT_APPROVAL_REQUESTED_EVENT,
+  DIRECT_PAIRING_CODE_EVENT,
+  type DirectPairingCode,
+  type RelayPairing,
+  type RelayStatus,
 } from "@/lib/remote-access/types"
 import {
   toLocalDeadline,
@@ -103,7 +118,11 @@ import {
   DialogFooterBar,
   useApprovalDecision,
 } from "./approval-dialog"
-import { useApprovalQueue, useInlineApprovalSurface } from "./approval-queue"
+import {
+  useApprovalQueue,
+  useInlineApprovalSurface,
+  type PendingApproval,
+} from "./approval-queue"
 import {
   formatCountdown,
   openRemoteAccessSettings,
@@ -172,7 +191,7 @@ function CopyButton({
 /** The 196px white frame the QR code sits in. */
 function QrFrame({ children }: { children?: ReactNode }) {
   return (
-    <div className="relative size-[196px] rounded-[14px] bg-white p-2.5 ring-1 ring-border">
+    <div className="relative size-[196px] rounded-xl bg-white p-2.5 ring-1 ring-border">
       {children}
     </div>
   )
@@ -205,7 +224,7 @@ function QrCode({
 
 /** Stands where the QR code will be, while it is being made. */
 function QrPlaceholder() {
-  return <div className="size-[196px] animate-pulse rounded-[14px] bg-muted" />
+  return <div className="size-[196px] animate-pulse rounded-xl bg-muted" />
 }
 
 interface Step {
@@ -239,7 +258,7 @@ function Stepper({ steps, current }: { steps: Step[]; current: number }) {
           >
             <span
               className={cn(
-                "grid size-[23px] shrink-0 place-items-center rounded-full border bg-background text-[11px] font-semibold text-muted-foreground",
+                "grid size-[23px] shrink-0 place-items-center rounded-4xl border bg-background text-[11px] font-semibold text-muted-foreground",
                 now && "border-primary bg-primary text-primary-foreground",
                 done && "border-emerald-500 bg-emerald-500 text-white"
               )}
@@ -274,7 +293,7 @@ function Unavailable({
   children?: ReactNode
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-muted p-3.5 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-3 rounded-lg bg-muted p-3.5 text-xs text-muted-foreground">
       <span className="shrink-0 [&_svg]:size-[18px]">{icon ?? <Info />}</span>
       <div className="grid min-w-0 flex-1 gap-0.5">
         <p className="text-[13px] font-semibold text-foreground">{title}</p>
@@ -629,7 +648,7 @@ function RelayTabBody({
         left={
           <QrCode value={link} label={t("qrPairingLabel")}>
             {expired && (
-              <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-[14px] bg-white/95 p-3 text-center text-xs text-neutral-900">
+              <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-xl bg-white/95 p-3 text-center text-xs text-neutral-900">
                 <span>{t("expired")}</span>
                 <Button
                   type="button"
@@ -822,10 +841,226 @@ function DirectOff({ web }: { web: LocalWebServer }) {
   )
 }
 
+/** Where the Codeg app adds a computer from: the QR code's link. */
+export const DIRECT_PAIRING_LINK = "https://codeg.app/add"
+/** At most this many addresses go into the QR code. */
+export const MAX_DIRECT_PAIRING_URLS = 8
+
+function base64UrlNoPad(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ""
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+/**
+ * What the direct-access QR code holds for the Codeg app:
+ * `https://codeg.app/add#d=<base64url(JSON)>` with
+ * `{v:1, name, urls, code, exp}`, `urls` the base addresses best first (no
+ * trailing slash) and `exp` the code's expiry in Unix seconds.
+ */
+export function directPairingLink(params: {
+  name: string
+  urls: string[]
+  code: string
+  /** Unix ms. */
+  expiresAt: number
+}): string {
+  const urls: string[] = []
+  for (const url of params.urls) {
+    const base = url.replace(/\/+$/, "")
+    if (base && !urls.includes(base)) urls.push(base)
+  }
+  const payload = {
+    v: 1,
+    name: params.name,
+    urls: urls.slice(0, MAX_DIRECT_PAIRING_URLS),
+    code: params.code,
+    exp: Math.floor(params.expiresAt / 1000),
+  }
+  return `${DIRECT_PAIRING_LINK}#d=${base64UrlNoPad(JSON.stringify(payload))}`
+}
+
+interface ShownCode {
+  generation: number
+  code: string
+  /** Unix ms, on the backend's clock (what the QR code says). */
+  expiresAt: number
+  /** `expiresAt` on this window's clock. */
+  deadline: number
+}
+
+/** `next` replaces `shown` unless it is the same code or an older one. */
+function newerCode(
+  next: { generation: number; expiresAt: number },
+  shown: ShownCode | null
+): boolean {
+  if (!shown) return true
+  if (next.generation === shown.generation) return false
+  return (
+    next.expiresAt > shown.expiresAt ||
+    (next.expiresAt === shown.expiresAt && next.generation > shown.generation)
+  )
+}
+
+function isPairingCode(value: unknown): value is DirectPairingCode {
+  if (!value || typeof value !== "object") return false
+  const v = value as Partial<DirectPairingCode>
+  return (
+    typeof v.generation === "number" &&
+    typeof v.code === "string" &&
+    typeof v.expiresAt === "number"
+  )
+}
+
+/**
+ * Holds direct-access pairing open while `active`, renewing the lease, and
+ * follows the code the backend arms (after a scan, on expiry, or for another
+ * dialog: they all show the same one). A browser signed in as a device
+ * confirms with the access token (`confirm`) and is not sent the code
+ * events: it asks again when a device scanned the code.
+ */
+function useDirectPairing(active: boolean, confirm: SharedTokenConfirm["run"]) {
+  const t = useTranslations("RemoteAccess.connect")
+  const [holder] = useState(newPairingHolder)
+  const [shown, setShown] = useState<ShownCode | null>(null)
+  const [name, setName] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const sessionRef = useRef({ alive: false })
+  const shownRef = useRef<ShownCode | null>(null)
+  useEffect(() => {
+    shownRef.current = shown
+  })
+
+  const take = useCallback((next: Omit<ShownCode, "deadline">) => {
+    setShown((prev) =>
+      newerCode(next, prev)
+        ? { ...next, deadline: toLocalDeadline(next.expiresAt, Date.now()) }
+        : prev
+    )
+  }, [])
+
+  // `fresh`: a new code whatever this dialog shows (it was just opened, or
+  // the code it shows ran out). Otherwise the backend only arms one when
+  // this dialog does not show the armed code.
+  const arm = useCallback(
+    (session: { alive: boolean }, fresh: boolean): Promise<void> => {
+      const known = fresh ? null : (shownRef.current?.generation ?? null)
+      return Promise.resolve()
+        .then(() => confirm((...o) => startDirectPairing(holder, known, ...o)))
+        .then(
+          (lease) => {
+            if (!session.alive) {
+              // Answered after the dialog closed: let go again, unless this
+              // dialog holds pairing anew since.
+              if (!sessionRef.current.alive) {
+                void cancelDirectPairing(holder).catch(() => {})
+              }
+              return
+            }
+            setName(lease.name)
+            if (lease.code) {
+              take({
+                generation: lease.generation,
+                code: lease.code,
+                expiresAt: lease.expiresAt,
+              })
+            }
+            setError(null)
+          },
+          (e: unknown) => {
+            if (session.alive) {
+              setError(
+                isSharedTokenCancel(e)
+                  ? t("needsAccessToken")
+                  : t("pairingFailed", { message: toErrorMessage(e) })
+              )
+            }
+          }
+        )
+    },
+    [t, holder, take, confirm]
+  )
+
+  useEffect(() => {
+    if (!active) return
+    const session = { alive: true }
+    sessionRef.current = session
+    void arm(session, true)
+    const renew = setInterval(() => void arm(session, false), PAIRING_RENEW_MS)
+    return () => {
+      session.alive = false
+      clearInterval(renew)
+      void cancelDirectPairing(holder).catch(() => {})
+    }
+  }, [active, arm, holder])
+
+  // A code armed for another dialog, or after a scan or expiry.
+  useEffect(() => {
+    if (!active) return
+    let disposed = false
+    const offs: (() => void)[] = []
+    const keep = (unsubscribe: () => void) => {
+      if (disposed) unsubscribe()
+      else offs.push(unsubscribe)
+    }
+    void subscribe<unknown>(DIRECT_PAIRING_CODE_EVENT, (payload) => {
+      if (isPairingCode(payload)) take(payload)
+    })
+      .then(keep)
+      .catch(() => {})
+    // A scan used the code up: a browser that is not sent the code events
+    // (signed in as a device) asks for the one armed since.
+    void subscribe<unknown>(DIRECT_APPROVAL_REQUESTED_EVENT, () => {
+      void arm(sessionRef.current, false)
+    })
+      .then(keep)
+      .catch(() => {})
+    return () => {
+      disposed = true
+      for (const off of offs) off()
+    }
+  }, [active, take, arm])
+
+  const regenerate = async () => {
+    setBusy(true)
+    setError(null)
+    await arm(sessionRef.current, true)
+    setBusy(false)
+  }
+
+  return { shown, name, error, busy, regenerate }
+}
+
 function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
+  // The token confirmed once is used again for the renewals while the
+  // dialog stays open (in memory only).
+  const tokenConfirm = useSharedTokenConfirm({ remember: true })
+  return (
+    <>
+      <DirectTabBody server={server} web={web} confirm={tokenConfirm.run} />
+      {tokenConfirm.dialog}
+    </>
+  )
+}
+
+function DirectTabBody({
+  server,
+  web,
+  confirm,
+}: {
+  server: boolean
+  web: LocalWebServer
+  confirm: SharedTokenConfirm["run"]
+}) {
   const t = useTranslations("RemoteAccess.connect")
   const info = useDirectInfo(server, web.status)
   const [picked, setPicked] = useState("")
+  const [manual, setManual] = useState(false)
+  const on = server || Boolean(info)
+  const pairing = useDirectPairing(on, confirm)
+  const secondsLeft = useSecondsLeft(pairing.shown?.deadline ?? null)
 
   if (!server && info === undefined) {
     return <p className="text-sm text-muted-foreground">{t("loading")}</p>
@@ -850,14 +1085,136 @@ function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
   const token = info ? (sharedTokenOf(info) ?? "") : ""
   const tokenHidden = Boolean(info) && !token
 
+  const loopbackWarning = loopbackOnly && (
+    <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+      <span>{t("directLoopback", { address })}</span>
+    </div>
+  )
+
+  if (!manual) {
+    const shown = pairing.shown
+    const expired = shown !== null && secondsLeft === 0
+    const link =
+      shown && choices.length > 0
+        ? directPairingLink({
+            name: pairing.name,
+            urls: choices,
+            code: shown.code,
+            expiresAt: shown.expiresAt,
+          })
+        : null
+
+    let footStatus: ReactNode
+    if (pairing.error) {
+      footStatus = (
+        <span role="alert" className="min-w-0 text-xs text-destructive">
+          {pairing.error}
+        </span>
+      )
+    } else if (!link) {
+      footStatus = (
+        <span className="text-xs text-muted-foreground">{t("generating")}</span>
+      )
+    } else if (expired) {
+      footStatus = (
+        <span className="text-xs text-amber-700 dark:text-amber-400">
+          {t("expired")}
+        </span>
+      )
+    } else {
+      footStatus = (
+        <>
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="size-1.5 animate-pulse rounded-full bg-sky-500" />
+            {t("waiting")}
+          </span>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {t("renewsIn", { time: formatCountdown(secondsLeft) })}
+          </span>
+        </>
+      )
+    }
+
+    return (
+      <>
+        {loopbackWarning}
+        <DevicePane
+          left={
+            link ? (
+              <QrCode value={link} label={t("qrDirectPairingLabel")}>
+                {expired && (
+                  <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-xl bg-white/95 p-3 text-center text-xs text-neutral-900">
+                    <span>{t("expired")}</span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="border-neutral-200 bg-white text-neutral-900 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-200 dark:bg-white dark:hover:bg-neutral-100"
+                      disabled={pairing.busy}
+                      onClick={() => void pairing.regenerate()}
+                    >
+                      <RefreshCw />
+                      {t("regenerate")}
+                    </Button>
+                  </div>
+                )}
+              </QrCode>
+            ) : (
+              <QrPlaceholder />
+            )
+          }
+        >
+          <Stepper
+            current={0}
+            steps={[
+              {
+                title: t("directScanSteps.scan.title"),
+                detail: t("directScanSteps.scan.detail"),
+              },
+              {
+                title: t("directScanSteps.allow.title"),
+                detail: t("directScanSteps.allow.detail"),
+              },
+              {
+                title: t("directScanSteps.done.title"),
+                detail: t("directScanSteps.done.detail"),
+              },
+            ]}
+          />
+        </DevicePane>
+        <DialogFooterBar>
+          {footStatus}
+          <span className="grow" />
+          {pairing.error && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={pairing.busy}
+              onClick={() => void pairing.regenerate()}
+            >
+              <RefreshCw />
+              {t("retry")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setManual(true)}
+          >
+            <KeyRound />
+            {t("addManually")}
+          </Button>
+        </DialogFooterBar>
+      </>
+    )
+  }
+
   return (
     <>
-      {loopbackOnly && (
-        <div className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
-          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-          <span>{t("directLoopback", { address })}</span>
-        </div>
-      )}
+      {loopbackWarning}
       <DevicePane
         left={
           address ? (
@@ -889,6 +1246,14 @@ function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
         />
       </DevicePane>
       <DialogFooterBar>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => setManual(false)}
+        >
+          {t("scanInstead")}
+        </Button>
         {choices.length > 1 && (
           <>
             <span className="text-xs text-muted-foreground">
@@ -934,7 +1299,7 @@ function InlineApproval({
   onDecided,
   onManageDevices,
 }: {
-  request: RelayApprovalRequest
+  request: PendingApproval
   queued: number
   onDecided: (id: string, allowed: boolean) => void
   onManageDevices: () => void
@@ -979,7 +1344,7 @@ function Added({
         </DialogDescription>
       </DialogHeader>
       <div className="grid justify-items-center pt-2 pb-1">
-        <span className="grid size-14 place-items-center rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+        <span className="grid size-14 place-items-center rounded-[calc(var(--radius)*2.8)] bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
           <Check className="size-6" />
         </span>
       </div>
@@ -1022,12 +1387,16 @@ function ConnectDeviceBody({
   const tab: ConnectDeviceTab =
     chosen ?? (!relayReady && directReady ? "direct" : "relay")
 
-  // On the relay tab, requests are answered here rather than in the global
-  // dialog: it is where the person who just showed the code is looking.
+  // Requests are answered here rather than in the global dialog: it is
+  // where the person who just showed the code is looking. A relay device's
+  // while the relay tab shows; a device that scanned the direct-access code
+  // always (its code is only armed while a dialog like this one is open).
   const onRelay = tab === "relay"
-  useInlineApprovalSurface(onRelay)
+  useInlineApprovalSurface("relay", onRelay)
+  useInlineApprovalSurface("direct", true)
   const { queue, markAnswered, setAside } = useApprovalQueue()
-  const request = onRelay && added === null ? (queue[0] ?? null) : null
+  const mine = queue.filter((r) => r.kind === "direct" || onRelay)
+  const request = added === null ? (mine[0] ?? null) : null
   const locked = request !== null
 
   useEffect(() => {
@@ -1043,7 +1412,7 @@ function ConnectDeviceBody({
         <InlineApproval
           key={request.id}
           request={request}
-          queued={queue.length - 1}
+          queued={mine.length - 1}
           onDecided={(id, allowed) => {
             markAnswered(id)
             if (allowed) setAdded(request.deviceName)

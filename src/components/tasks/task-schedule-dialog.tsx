@@ -231,7 +231,7 @@ export function TaskScheduleDialog({
                 variant="ghost"
                 aria-pressed={value === preset.value}
                 className={cn(
-                  "h-7 rounded-full bg-muted/70 px-3 text-xs font-medium hover:bg-muted",
+                  "h-7 rounded-4xl bg-muted/70 px-3 text-xs font-medium hover:bg-muted",
                   value === preset.value && "bg-primary/10 text-primary"
                 )}
                 onClick={() => applyCombined(preset.value)}

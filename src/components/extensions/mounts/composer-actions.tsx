@@ -10,8 +10,8 @@
  *
  * Each extension shows at most its first four (the contract's limit). The
  * toolbar keeps one row: the first {@link MAX_INLINE_COMPOSER_ACTIONS} are
- * icon buttons, the rest (and, on a phone, all of them) go into one
- * "extension actions" menu.
+ * icon buttons, the rest (and, on a phone or an input on its one line, all of
+ * them) go into one "extension actions" menu.
  */
 
 import { useMemo } from "react"
@@ -66,6 +66,9 @@ export interface ExtensionComposerActionsProps {
   disabled: boolean
   /** Inserts text at the caret (an action's `insertText`). B1 wires it. */
   onInsertText?: (text: string) => void
+  /** All of them in the one menu, as on a phone: the input is on its one
+   *  line, where the text needs the room. */
+  collapsed?: boolean
 }
 
 interface ActionEntry {
@@ -82,9 +85,11 @@ export function ExtensionComposerActions({
   folderPath,
   disabled,
   onInsertText,
+  collapsed = false,
 }: ExtensionComposerActionsProps) {
   const extensions = useEnabledExtensions()
   const isMobile = useIsMobile()
+  const allInMenu = collapsed || isMobile
   const text = useExtensionText()
   const nameOf = useExtensionName()
   const t = useTranslations("extensions.B1")
@@ -140,8 +145,8 @@ export function ExtensionComposerActions({
     }
   }
 
-  const inline = isMobile ? [] : entries.slice(0, MAX_INLINE_COMPOSER_ACTIONS)
-  const overflow = isMobile
+  const inline = allInMenu ? [] : entries.slice(0, MAX_INLINE_COMPOSER_ACTIONS)
+  const overflow = allInMenu
     ? entries
     : entries.slice(MAX_INLINE_COMPOSER_ACTIONS)
 

@@ -1223,7 +1223,7 @@ export function ExtensionDetailPane({
                     {value === "settings" && settingsCount > 0 && (
                       <span
                         className={cn(
-                          "inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full px-1 text-2xs tabular-nums",
+                          "inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-4xl px-1 text-2xs tabular-nums",
                           waitsForSettings
                             ? "bg-tone-warning/15 text-tone-warning"
                             : "bg-muted text-muted-foreground"

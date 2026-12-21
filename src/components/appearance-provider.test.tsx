@@ -16,11 +16,13 @@ import {
   useChatAnimationsSetting,
   useChatContentWidth,
   useCustomStyle,
+  useWorkspaceBackground,
 } from "@/hooks/use-appearance"
 import {
   STORAGE_KEY_CHAT_ANIMATIONS,
   STORAGE_KEY_CHAT_CONTENT_WIDTH,
   STORAGE_KEY_CUSTOM_THEME,
+  STORAGE_KEY_WORKSPACE_BG_BLUR,
   STORAGE_KEY_ZOOM_LEVEL,
 } from "@/lib/appearance-script"
 
@@ -472,5 +474,90 @@ describe("the timeline's accent", () => {
     document.documentElement.style.setProperty("--activity-accent", "red")
     renderProbe()
     expect(accent()).toBe("")
+  })
+})
+
+// The islands redraw the workspace image under themselves; two root attributes
+// decide how (globals.css `.island-bg::before`).
+describe("island background attributes", () => {
+  const html = () => document.documentElement
+
+  function BlurProbe() {
+    const { setWorkspaceBgImageBlur } = useWorkspaceBackground()
+    return (
+      <>
+        <button onClick={() => setWorkspaceBgImageBlur(8)}>blur</button>
+        <button onClick={() => setWorkspaceBgImageBlur(0)}>sharp</button>
+      </>
+    )
+  }
+
+  beforeEach(() => {
+    html().removeAttribute("data-ws-blur")
+    html().removeAttribute("data-fixed-bg")
+  })
+
+  // Own properties shadow jsdom's prototype getters; deleting them restores
+  // the originals.
+  const SAFARI_MAC_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+  function stubNavigator(userAgent: string, maxTouchPoints: number) {
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: userAgent,
+    })
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      configurable: true,
+      value: maxTouchPoints,
+    })
+  }
+
+  afterEach(() => {
+    const nav = navigator as unknown as Record<string, unknown>
+    delete nav.userAgent
+    delete nav.maxTouchPoints
+  })
+
+  it("marks a real blur only, so a sharp image carries no filter", () => {
+    render(
+      <AppearanceProvider>
+        <BlurProbe />
+      </AppearanceProvider>
+    )
+    expect(html().getAttribute("data-ws-blur")).toBe("off")
+    fireEvent.click(screen.getByText("blur"))
+    expect(html().getAttribute("data-ws-blur")).toBe("on")
+    fireEvent.click(screen.getByText("sharp"))
+    expect(html().getAttribute("data-ws-blur")).toBe("off")
+  })
+
+  it("restores a stored blur on mount", () => {
+    localStorage.setItem(STORAGE_KEY_WORKSPACE_BG_BLUR, "6")
+    render(
+      <AppearanceProvider>
+        <BlurProbe />
+      </AppearanceProvider>
+    )
+    expect(html().getAttribute("data-ws-blur")).toBe("on")
+  })
+
+  it("marks an iPad, which ignores fixed backgrounds", () => {
+    stubNavigator(SAFARI_MAC_UA, 5)
+    render(
+      <AppearanceProvider>
+        <BlurProbe />
+      </AppearanceProvider>
+    )
+    expect(html().getAttribute("data-fixed-bg")).toBe("off")
+  })
+
+  it("leaves a desktop browser unmarked", () => {
+    stubNavigator(SAFARI_MAC_UA, 0)
+    render(
+      <AppearanceProvider>
+        <BlurProbe />
+      </AppearanceProvider>
+    )
+    expect(html().hasAttribute("data-fixed-bg")).toBe(false)
   })
 })

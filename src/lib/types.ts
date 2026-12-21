@@ -624,6 +624,13 @@ export interface DbConversationSummary {
    *  Drives the sidebar's "Pinned" section (sorted by this descending); a pinned
    *  conversation is shown there instead of in its folder group. */
   pinned_at: string | null
+  /** When the latest turn ended (Unix ms, server clock), or null before any
+   *  turn ended. Reported back once seen (`markConversationRead`). Always on
+   *  the wire; optional only for rows built locally (drafts, fixtures). */
+  turn_ended_at?: number | null
+  /** The read watermark: the `turn_ended_at` of the latest turn the user has
+   *  seen. See `isUnread` (`@/lib/conversation-read`). */
+  read_through_at?: number | null
   parent_id?: number | null
   parent_tool_use_id?: string | null
   delegation_call_id?: string | null
@@ -662,6 +669,8 @@ export type ConversationChange =
   | { kind: "upsert"; summary: DbConversationSummary }
   | { kind: "deleted"; id: number }
   | { kind: "status"; id: number; status: string }
+  /** The read watermark moved forward (on this client or another). */
+  | { kind: "read"; id: number; read_through_at: number }
 
 export const CONVERSATION_CHANGED_EVENT = "conversation://changed"
 
@@ -1138,6 +1147,56 @@ export type ConversationKind =
   | "personal"
   | "ask"
   | "check"
+
+// ─── The phone UI's inbox (`get_inbox_summary`, `inbox://changed`) ─────
+
+/** Where an inbox row goes, in order of priority. */
+export type InboxBucket = "needs_you" | "running" | "cancelled" | "done"
+
+/** What a needs-you row waits on. */
+export interface InboxBlocking {
+  kind: "permission" | "question" | "plan" | (string & {})
+  /** The command a permission would run, the question, the plan's first
+   *  line. */
+  preview: string
+  since: string
+  /** The delegation sub-session that waits, when not the row's own. */
+  child_conversation_id?: number
+}
+
+export interface InboxItem {
+  conversation_id: number
+  folder_id: number
+  agent_type: AgentType
+  kind: ConversationKind
+  title: string | null
+  bucket: InboxBucket
+  blocking: InboxBlocking | null
+  running_since: string | null
+  /** Further waits behind the one in `blocking`. */
+  pending_count: number
+  /** Delegation sub-sessions running or waiting right now. */
+  child_count: number
+  unread: boolean
+  /** Why the ended turn failed, while its connection can still say. */
+  last_error: string | null
+  turn_ended_at: number | null
+  updated_at: string
+}
+
+export interface InboxCounts {
+  needs_you: number
+  running: number
+  cancelled: number
+  done: number
+  /** The tab's badge: needs_you + cancelled. */
+  badge: number
+}
+
+export interface InboxSummary {
+  items: InboxItem[]
+  counts: InboxCounts
+}
 
 /** Mirrors Rust `FolderKind` (src-tauri/crates/codeg-db-schema/src/db/entities/folder.rs).
  *  `personal` is the personal agent's working directory: hidden everywhere,
@@ -7640,10 +7699,6 @@ export interface ScienceMetadata {
   category: string
   icon: string | null
   sort_order: number
-  /** Surface as a card in the new-session "Scientific Research" tab. */
-  featured: boolean
-  /** Color key indexing the ACCENTS map in quick-actions.tsx (featured only). */
-  accent: string | null
   /** Primary workflow requires an external API key. */
   needs_key: boolean
   /** Ships scripts that may need a Python/uv environment. */

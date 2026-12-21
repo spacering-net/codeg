@@ -558,7 +558,7 @@ describe("the roster", () => {
     expect(nav.querySelector(".size-24")).toBeNull()
     const primary = nav.querySelector<HTMLElement>("[data-pa-roster-bot='1']")!
     const row = nav.querySelector<HTMLElement>("[data-pa-roster-bot='2']")!
-    for (const cls of ["w-full", "gap-2.5", "px-2", "py-1.5", "rounded-full"]) {
+    for (const cls of ["w-full", "gap-2.5", "px-2", "py-1.5", "rounded-4xl"]) {
       expect(primary.className).toContain(cls)
       expect(row.className).toContain(cls)
     }
@@ -581,6 +581,46 @@ describe("the roster", () => {
     // No [+ new] at a foot: the section's head has it.
     expect(nav.querySelector("[data-pa-roster-foot]")).toBeNull()
     expect(document.querySelector("[data-pa-roster-add]")).toBeNull()
+  })
+
+  it("as a page, puts the primary on top, large, with a capsule to talk to it — nothing marked chosen, each opening its own", async () => {
+    usePersonalAgentUi.setState({ viewBot: null })
+    api.personalAgentBots.mockResolvedValue([
+      entry(1, "Nova", { last_line: { text: "All set.", at: iso(-5000) } }),
+      entry(2, "Dev"),
+    ])
+    const onPick = vi.fn()
+    wrap(
+      <PersonalAgentRoster
+        variant="page"
+        readOnly={false}
+        active={false}
+        onPick={onPick}
+      />
+    )
+    await screen.findByText("Dev")
+    const page = document.querySelector<HTMLElement>("[data-pa-roster-page]")!
+    const hero = page.querySelector<HTMLElement>("[data-pa-roster-hero]")!
+    expect(hero.textContent).toContain("Nova")
+    expect(hero.querySelector("[data-pa-roster-line]")?.textContent).toBe(
+      "All set."
+    )
+    // The rest are rows, none of them marked chosen.
+    const dev = page.querySelector<HTMLElement>("[data-pa-roster-bot='2']")!
+    expect(dev.getAttribute("aria-current")).toBeNull()
+    // No dragging, no hover cards, no foot.
+    expect(page.querySelector("[data-pa-roster-foot]")).toBeNull()
+    // No capsule to talk to it: its face opens its conversation.
+    expect(hero.querySelector("[data-pa-roster-ask]")).toBeNull()
+    fireEvent.click(
+      hero.querySelector<HTMLElement>("[data-pa-roster-primary]")!
+    )
+    expect(onPick).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 1, kind: "primary" })
+    )
+    fireEvent.click(dev)
+    expect(usePersonalAgentUi.getState().viewBot).toBe(2)
+    expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ id: 2 }))
   })
 
   it("before the primary is set up, has the row that sets it up first, the others waiting for it", async () => {
@@ -1114,7 +1154,7 @@ describe("the status line", () => {
     vi.useRealTimers()
     // One round pill, no chevron, the stop button inside it.
     const pill = document.querySelector("[data-pa-status-pill]")!
-    expect(pill.className).toContain("rounded-full")
+    expect(pill.className).toContain("rounded-4xl")
     expect(pill.querySelector("svg[class*='chevron']")).toBeNull()
     const stop = screen.getByRole("button", { name: "Stop the reply" })
     expect(pill.contains(stop)).toBe(true)

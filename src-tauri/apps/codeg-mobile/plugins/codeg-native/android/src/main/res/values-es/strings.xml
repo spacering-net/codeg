@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">Avisos de agentes</string>
+    <string name="push_channel_description">Respuestas terminadas, solicitudes de permiso y preguntas de los agentes de tus ordenadores</string>
+    <string name="push_turn_complete">%1$s ha terminado de responder</string>
+    <string name="push_turn_complete_generic">Un agente ha terminado de responder</string>
+    <string name="push_permission_request">%1$s necesita tu permiso</string>
+    <string name="push_permission_request_generic">Un agente necesita tu permiso</string>
+    <string name="push_question_request">%1$s espera tu respuesta</string>
+    <string name="push_question_request_generic">Un agente espera tu respuesta</string>
+    <string name="push_error">%1$s encontró un error</string>
+    <string name="push_error_generic">Un agente encontró un error</string>
+    <string name="push_test">Las notificaciones push funcionan</string>
+</resources>

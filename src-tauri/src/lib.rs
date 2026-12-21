@@ -61,6 +61,7 @@ pub use codeg_core::office_watch;
 pub use codeg_acp::parsers;
 pub use codeg_base::paths;
 pub use codeg_personal_agent::personal_agent;
+pub mod inbox_sessions;
 pub mod pet_sessions;
 pub mod pet_state_mapper;
 pub mod pets;
@@ -936,6 +937,15 @@ mod tauri_app {
                 .map_err(|e| e.to_string())?;
                 app.manage(database);
 
+                // Broadcast every turn's end, so each client sees the
+                // conversation turn unread. As soon as there is a database:
+                // before anything that can end a turn starts (the chat
+                // channels, the relay, the extension host, the web service).
+                crate::commands::conversations::install_turn_end_broadcast(
+                    web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<db::AppDatabase>().conn.clone(),
+                );
+
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the
                 // web service and the extension host below — and moved only by
@@ -1252,6 +1262,30 @@ mod tauri_app {
                             db_conn,
                         ),
                     );
+                }
+
+                // The inbox's aggregator (`inbox://changed`), for every
+                // client's phone UI — a browser on the desktop's web service
+                // too.
+                {
+                    let bus = app
+                        .state::<std::sync::Arc<crate::acp::InternalEventBus>>()
+                        .inner()
+                        .clone();
+                    let broadcaster = app
+                        .state::<std::sync::Arc<web::event_bridge::WebEventBroadcaster>>()
+                        .inner()
+                        .clone();
+                    let emitter = web::event_bridge::EventEmitter::from_app(app.handle());
+                    let manager = app.state::<ConnectionManager>().inner().clone_ref();
+                    let db_conn = app.state::<db::AppDatabase>().conn.clone();
+                    tauri::async_runtime::spawn(crate::inbox_sessions::inbox_subscriber_task(
+                        bus,
+                        broadcaster,
+                        emitter,
+                        manager,
+                        db_conn,
+                    ));
                 }
 
                 // Delegation broker + UDS listener. Built from the managed

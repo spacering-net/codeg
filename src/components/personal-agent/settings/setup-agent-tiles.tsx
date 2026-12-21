@@ -89,7 +89,7 @@ export function SetupAgentTiles({
               {on ? (
                 <span
                   aria-hidden
-                  className="absolute end-1.5 top-1.5 flex size-4 items-center justify-center rounded-full bg-primary text-primary-foreground"
+                  className="absolute end-1.5 top-1.5 flex size-4 items-center justify-center rounded-4xl bg-primary text-primary-foreground"
                 >
                   <Check className="size-2.5" strokeWidth={3} />
                 </span>

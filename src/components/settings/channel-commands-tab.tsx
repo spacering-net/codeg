@@ -109,13 +109,13 @@ export function ChannelCommandsTab() {
           {BUILT_IN_COMMANDS.map((cmd) => (
             <div
               key={cmd.name}
-              className="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
+              className="flex flex-col gap-1 rounded-lg border bg-card px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
             >
-              <code className="text-sm font-mono">
+              <code className="text-sm font-mono break-all">
                 {prefix}
                 {cmd.name}
               </code>
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs text-muted-foreground sm:text-end">
                 {t(cmd.descKey)}
               </span>
             </div>

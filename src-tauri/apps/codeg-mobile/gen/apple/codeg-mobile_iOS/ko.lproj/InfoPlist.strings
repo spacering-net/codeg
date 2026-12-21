@@ -1,0 +1,4 @@
+/* Permission prompts; the English text is also in Info.ios.plist. */
+"NSCameraUsageDescription" = "컴퓨터에 표시된 페어링 코드를 스캔해 추가하려면 Codeg가 카메라를 사용합니다.";
+"NSLocalNetworkUsageDescription" = "Codeg는 로컬 네트워크를 통해 컴퓨터의 Codeg에 연결합니다.";
+"NSPhotoLibraryAddUsageDescription" = "Codeg는 저장하기로 선택한 이미지를 사진 보관함에 저장합니다.";

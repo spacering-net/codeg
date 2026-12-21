@@ -223,7 +223,7 @@ export function StatusBarMcp() {
             <span
               title={pathsTitle}
               className={cn(
-                "flex items-center gap-1 rounded-full px-1.5 py-0.5 text-3xs font-medium",
+                "flex items-center gap-1 rounded-4xl px-1.5 py-0.5 text-3xs font-medium",
                 BADGE_TONE[state]
               )}
             >

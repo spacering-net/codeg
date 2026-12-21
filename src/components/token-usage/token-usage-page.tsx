@@ -308,7 +308,7 @@ function DeltaBadge({
   return (
     <span
       title={title}
-      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs font-medium text-muted-foreground"
+      className="inline-flex items-center gap-1 rounded-4xl bg-muted px-2 py-1 text-xs font-medium text-muted-foreground"
     >
       <Icon className="size-3.5" aria-hidden="true" />
       <span className="font-mono tabular-nums">
@@ -1022,7 +1022,7 @@ function TokenUsageView() {
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-8 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground"
+                  className="h-8 gap-1.5 rounded-4xl px-2.5 text-xs text-muted-foreground"
                   onClick={resetFilters}
                 >
                   <RotateCcw className="size-3.5" />
@@ -1049,7 +1049,7 @@ function TokenUsageView() {
                     type="button"
                     size="icon"
                     variant="ghost"
-                    className="size-8 rounded-full bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="size-8 rounded-4xl bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
                     aria-label={t("moreActions")}
                   >
                     {syncing ? (
@@ -1387,7 +1387,7 @@ function TokenUsageView() {
                               <span className="flex items-center gap-1.5">
                                 <span
                                   aria-hidden="true"
-                                  className="size-2 rounded-[2px]"
+                                  className="size-2 rounded-xs"
                                   style={{ backgroundColor: ACCENT }}
                                 />
                                 {t("cacheRead")}
@@ -1395,7 +1395,7 @@ function TokenUsageView() {
                               <span className="flex items-center gap-1.5">
                                 <span
                                   aria-hidden="true"
-                                  className="size-2 rounded-[2px]"
+                                  className="size-2 rounded-xs"
                                   style={{ backgroundColor: INK }}
                                 />
                                 {t("freshTokens")}

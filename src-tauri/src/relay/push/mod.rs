@@ -1,25 +1,37 @@
-//! Web Push to the devices paired through a relay: this Host posts an
-//! encrypted message straight to the push service of each device that
-//! subscribed, so a phone hears about a finished turn or a waiting
-//! permission request while the Shell page is closed.
+//! Push to the devices of the Codeg app and of the relay Shell: this Host
+//! posts an encrypted message for each device that subscribed, so a phone
+//! hears about a finished turn or a waiting permission request while the
+//! page is closed. Two kinds of subscription ([`Subscription`]):
+//!
+//! - Web Push: a relay Shell's browser subscribed (`relay_push_subscription`);
+//!   the message goes straight to the browser's push service.
+//! - Native: the Codeg mobile app subscribed (`native_push_subscription`),
+//!   through a relay or directly; the message goes to Codeg's push gateway
+//!   ([`gateway`]), which hands it to APNs or FCM.
 //!
 //! - [`vapid`] — this Host's VAPID key and the request token.
-//! - [`ece`] — RFC 8291 message encryption; the push service carries only
-//!   ciphertext.
+//! - [`ece`] — RFC 8291 message encryption; the push service and the gateway
+//!   carry only ciphertext.
 //! - [`subscription`] — what a device may subscribe with.
 //! - [`sender`] — posting, retries, recording the outcome.
+//! - [`gateway`] — posting to Codeg's push gateway.
+//! - [`ways`] — the two kinds of subscription and whether the way to the
+//!   device is open.
 //! - `notifier` — the `PushNotifier`: agent events off the ACP bus, gated by
-//!   relay access being on, the kind of conversation, page visibility and
-//!   the send gaps.
+//!   the way to each device being open, the kind of conversation, page
+//!   visibility and the send gaps.
 //!
-//! Only requests that came through a relay tunnel manage a subscription
-//! (`web::handlers::push`): the tunnel's device is the one subscribed.
+//! Web Push is managed only by requests that came through a relay tunnel
+//! (`web::handlers::push`); the Codeg app's devices, relay or direct-access,
+//! manage a native subscription.
 
 pub mod ece;
+pub mod gateway;
 mod notifier;
 pub mod sender;
 pub mod subscription;
 pub mod vapid;
+pub mod ways;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, Weak};
@@ -28,16 +40,17 @@ use std::time::{Duration, Instant};
 use sea_orm::DatabaseConnection;
 use serde::Serialize;
 
-use crate::db::entities::relay_push_subscription;
+use crate::db::entities::{native_push_subscription, relay_push_subscription};
 use crate::db::service::relay_service;
 use crate::relay::runtime::RelayRuntime;
+pub use ways::{PushEnv, SubKey, Subscription};
 
 /// Longest payload, in bytes, before encryption.
 pub const PAYLOAD_MAX_BYTES: usize = 1024;
 /// A title longer than this many characters is cut.
 const TITLE_MAX_CHARS: usize = 120;
 const AGENT_MAX_CHARS: usize = 64;
-/// One test push per device in this window.
+/// One test push per subscription in this window.
 pub const TEST_GAP: Duration = Duration::from_secs(10);
 /// `sub` of the request token when no relay in use has an `https` origin
 /// (RFC 8292 §2.1: a `mailto:` or `https:` contact; some push services
@@ -81,9 +94,18 @@ impl PushKind {
         Self::EVENTS.into_iter().find(|kind| kind.as_str() == name)
     }
 
-    /// Someone is being waited on: `Urgency: high`.
+    /// Someone is being waited on: always pushed, ahead of the rest, and
+    /// kept by the push service only an hour.
     pub fn urgent(self) -> bool {
         matches!(self, Self::PermissionRequest | Self::QuestionRequest)
+    }
+
+    /// Delivered at once (`Urgency: high`, which APNs and FCM deliver
+    /// without holding it back to save power): someone is being waited on,
+    /// the turn they were waiting for has ended, or they just asked for a
+    /// test. An error is routine.
+    pub fn immediate(self) -> bool {
+        self.urgent() || matches!(self, Self::TurnComplete | Self::Test)
     }
 }
 
@@ -134,8 +156,8 @@ pub(crate) async fn subject(db: &DatabaseConnection, page_origin: Option<String>
 #[derive(Serialize)]
 struct Payload<'a> {
     v: u8,
-    #[serde(rename = "hostId")]
-    host_id: &'a str,
+    #[serde(rename = "hostId", skip_serializing_if = "Option::is_none")]
+    host_id: Option<&'a str>,
     kind: &'static str,
     #[serde(rename = "conversationId", skip_serializing_if = "Option::is_none")]
     conversation_id: Option<i32>,
@@ -147,12 +169,15 @@ struct Payload<'a> {
     at: i64,
 }
 
-/// The push payload: `{v:1, hostId, kind, conversationId, title?, agent?,
-/// at}` (`at` in Unix seconds), at most [`PAYLOAD_MAX_BYTES`]. With
-/// `hide_content` the title and agent stay on this Host; otherwise a title
-/// too long to fit is cut.
+/// The push payload: `{v:1, hostId?, kind, conversationId?, title?,
+/// agent?, at}` (`at` in Unix seconds), at most [`PAYLOAD_MAX_BYTES`].
+/// `hostId` is this Host's relay identity: always there for Web Push; a
+/// native push carries it when this Host has one (the app tells the Host by
+/// the key that opens the message, so a Host with direct access only, and
+/// no relay identity, leaves it out). With `hide_content` the title and
+/// agent stay on this Host; otherwise a title too long to fit is cut.
 pub fn build_payload(
-    host_id: &str,
+    host_id: Option<&str>,
     kind: PushKind,
     conversation_id: Option<i32>,
     title: Option<&str>,
@@ -192,6 +217,17 @@ pub fn build_payload(
     }
 }
 
+/// Which kind of subscription a [`PushStatus`] describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushStatusKind {
+    /// Web Push (`push_subscribe`); also what a device without a native
+    /// subscription is told about.
+    Web,
+    /// The Codeg app's subscription (`push_native_subscribe`).
+    Native,
+}
+
 /// `push_get_status` and the other push routes' answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,6 +243,7 @@ pub struct PushStatus {
     /// The push service said the subscription is gone or no longer takes
     /// this Host's pushes: subscribe again.
     pub expired: bool,
+    pub kind: PushStatusKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -217,8 +254,48 @@ pub struct PushLastError {
     pub at: i64,
 }
 
+/// What a status shows of a stored subscription, of either kind.
+struct StoredSubscription<'a> {
+    events: &'a str,
+    hide_content: bool,
+    last_ok_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_error: Option<&'a String>,
+    last_error_at: Option<chrono::DateTime<chrono::Utc>>,
+    expired_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 impl PushStatus {
+    /// The status of a Web Push subscription, or of none.
     pub fn of(subscription: Option<&relay_push_subscription::Model>) -> Self {
+        Self::stored(
+            PushStatusKind::Web,
+            subscription.map(|sub| StoredSubscription {
+                events: &sub.events,
+                hide_content: sub.hide_content,
+                last_ok_at: sub.last_ok_at,
+                last_error: sub.last_error.as_ref(),
+                last_error_at: sub.last_error_at,
+                expired_at: sub.expired_at,
+            }),
+        )
+    }
+
+    /// The status of a native subscription.
+    pub fn of_native(subscription: &native_push_subscription::Model) -> Self {
+        Self::stored(
+            PushStatusKind::Native,
+            Some(StoredSubscription {
+                events: &subscription.events,
+                hide_content: subscription.hide_content,
+                last_ok_at: subscription.last_ok_at,
+                last_error: subscription.last_error.as_ref(),
+                last_error_at: subscription.last_error_at,
+                expired_at: subscription.expired_at,
+            }),
+        )
+    }
+
+    fn stored(kind: PushStatusKind, subscription: Option<StoredSubscription<'_>>) -> Self {
         let Some(sub) = subscription else {
             return Self {
                 subscribed: false,
@@ -230,14 +307,15 @@ impl PushStatus {
                 last_ok_at: None,
                 last_error: None,
                 expired: false,
+                kind,
             };
         };
         Self {
             subscribed: true,
-            events: serde_json::from_str(&sub.events).unwrap_or_default(),
+            events: serde_json::from_str(sub.events).unwrap_or_default(),
             hide_content: sub.hide_content,
             last_ok_at: sub.last_ok_at.map(|at| at.timestamp_millis()),
-            last_error: sub.last_error.clone().map(|message| PushLastError {
+            last_error: sub.last_error.cloned().map(|message| PushLastError {
                 message,
                 at: sub
                     .last_error_at
@@ -245,6 +323,7 @@ impl PushStatus {
                     .unwrap_or_default(),
             }),
             expired: sub.expired_at.is_some(),
+            kind,
         }
     }
 }
@@ -268,40 +347,41 @@ impl From<&sender::Delivery> for PushTestResult {
     }
 }
 
-/// When each device last sent a test push.
+/// When each subscription last had a test push.
 #[derive(Debug, Default)]
 pub(crate) struct TestGate {
-    last: HashMap<i32, Instant>,
+    last: HashMap<SubKey, Instant>,
 }
 
 impl TestGate {
-    /// Whether `device_id` may send a test push now; claims it when it may.
-    pub(crate) fn claim(&mut self, device_id: i32, now: Instant) -> bool {
+    /// Whether `key` may have a test push now; claims it when it may.
+    pub(crate) fn claim(&mut self, key: SubKey, now: Instant) -> bool {
         if self
             .last
-            .get(&device_id)
+            .get(&key)
             .is_some_and(|last| now.saturating_duration_since(*last) < TEST_GAP)
         {
             return false;
         }
         self.last
             .retain(|_, last| now.saturating_duration_since(*last) < TEST_GAP);
-        self.last.insert(device_id, now);
+        self.last.insert(key, now);
         true
     }
 }
 
 /// The process's [`TestGate`].
-pub(crate) fn claim_test(device_id: i32) -> bool {
+pub(crate) fn claim_test(key: SubKey) -> bool {
     static GATE: OnceLock<Mutex<TestGate>> = OnceLock::new();
     GATE.get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .claim(device_id, Instant::now())
+        .claim(key, Instant::now())
 }
 
 /// Starts the `PushNotifier` on the ACP event bus. Returns at once; the
-/// notifier stops when `runtime` is gone.
+/// notifier stops when `runtime` is gone. It runs whether relay access is on
+/// or not: a native subscription made over direct access needs no relay.
 pub fn start(runtime: Weak<RelayRuntime>, db: DatabaseConnection) {
     let Some(bus) = runtime
         .upgrade()
@@ -311,7 +391,7 @@ pub fn start(runtime: Weak<RelayRuntime>, db: DatabaseConnection) {
         return;
     };
     let events = bus.subscribe();
-    tokio::spawn(notifier::run(runtime, db, events));
+    tokio::spawn(notifier::run(PushEnv::live(runtime), db, events));
 }
 
 #[cfg(test)]
@@ -328,7 +408,7 @@ mod tests {
     #[test]
     fn the_payload_carries_host_kind_and_conversation() {
         let bytes = build_payload(
-            "h0st",
+            Some("h0st"),
             PushKind::PermissionRequest,
             Some(7),
             Some("  Fix the build  "),
@@ -347,7 +427,7 @@ mod tests {
     #[test]
     fn hidden_content_leaves_title_and_agent_out() {
         let bytes = build_payload(
-            "h0st",
+            Some("h0st"),
             PushKind::TurnComplete,
             Some(7),
             Some("secret plans"),
@@ -360,10 +440,30 @@ mod tests {
             json!({"v": 1, "hostId": "h0st", "kind": "turn_complete",
                    "conversationId": 7, "at": 1})
         );
-        let test = build_payload("h0st", PushKind::Test, None, None, None, true, 1);
+        let test = build_payload(Some("h0st"), PushKind::Test, None, None, None, true, 1);
         assert_eq!(
             parse(&test),
             json!({"v": 1, "hostId": "h0st", "kind": "test", "at": 1})
+        );
+    }
+
+    /// A Host with direct access only has no relay identity: a native push
+    /// leaves `hostId` out and is otherwise the same.
+    #[test]
+    fn a_payload_without_a_relay_identity_has_no_host_id() {
+        let bytes = build_payload(
+            None,
+            PushKind::QuestionRequest,
+            Some(7),
+            Some("Fix the build"),
+            Some("Codex"),
+            false,
+            1_765_000_000,
+        );
+        assert_eq!(
+            parse(&bytes),
+            json!({"v": 1, "kind": "question_request", "conversationId": 7,
+                   "title": "Fix the build", "agent": "Codex", "at": 1_765_000_000i64})
         );
     }
 
@@ -372,7 +472,7 @@ mod tests {
         let host = "a".repeat(52);
         let long = "题".repeat(5_000);
         let bytes = build_payload(
-            &host,
+            Some(&host),
             PushKind::Error,
             Some(i32::MAX),
             Some(&long),
@@ -395,7 +495,7 @@ mod tests {
         let control = "\u{1}".repeat(TITLE_MAX_CHARS);
         let host = "a".repeat(300);
         let bytes = build_payload(
-            &host,
+            Some(&host),
             PushKind::Error,
             Some(1),
             Some(&control),
@@ -421,6 +521,11 @@ mod tests {
         assert!(PushKind::QuestionRequest.urgent());
         assert!(!PushKind::TurnComplete.urgent());
         assert!(!PushKind::Error.urgent());
+        assert!(PushKind::PermissionRequest.immediate());
+        assert!(PushKind::QuestionRequest.immediate());
+        assert!(PushKind::TurnComplete.immediate());
+        assert!(PushKind::Test.immediate());
+        assert!(!PushKind::Error.immediate());
         assert!(wants(r#"["error","turn_complete"]"#, PushKind::Error));
         assert!(!wants(r#"["error"]"#, PushKind::TurnComplete));
         assert!(!wants("not json", PushKind::Error));
@@ -478,18 +583,48 @@ mod tests {
             json!({"subscribed": true, "events": ["error"], "hideContent": true,
                    "lastOkAt": 1_765_000_000_000i64,
                    "lastError": {"message": "HTTP 410 Gone", "at": 1_765_000_000_000i64},
-                   "expired": true})
+                   "expired": true, "kind": "web"})
+        );
+        assert_eq!(
+            serde_json::to_value(PushStatus::of(None)).unwrap()["kind"],
+            json!("web")
+        );
+
+        let native = native_push_subscription::Model {
+            id: 3,
+            relay_device_id: None,
+            direct_device_id: Some(4),
+            platform: "fcm".into(),
+            handle: "h1.x".into(),
+            p256dh: "p".into(),
+            auth: "a".into(),
+            events: r#"["turn_complete"]"#.into(),
+            hide_content: false,
+            created_at: at,
+            last_ok_at: Some(at),
+            last_error: None,
+            last_error_at: None,
+            expired_at: None,
+        };
+        assert_eq!(
+            serde_json::to_value(PushStatus::of_native(&native)).unwrap(),
+            json!({"subscribed": true, "events": ["turn_complete"], "hideContent": false,
+                   "lastOkAt": 1_765_000_000_000i64, "lastError": null,
+                   "expired": false, "kind": "native"})
         );
     }
 
     #[test]
-    fn a_test_push_per_device_every_ten_seconds() {
+    fn a_test_push_per_subscription_every_ten_seconds() {
         let mut gate = TestGate::default();
         let t0 = Instant::now();
-        assert!(gate.claim(1, t0));
-        assert!(gate.claim(2, t0));
-        assert!(!gate.claim(1, t0 + Duration::from_secs(9)));
-        assert!(gate.claim(1, t0 + TEST_GAP));
+        assert!(gate.claim(SubKey::Web(1), t0));
+        assert!(gate.claim(SubKey::Web(2), t0));
+        // A native subscription's id is not a relay device's.
+        assert!(gate.claim(SubKey::Native(1), t0));
+        assert!(!gate.claim(SubKey::Web(1), t0 + Duration::from_secs(9)));
+        assert!(!gate.claim(SubKey::Native(1), t0 + Duration::from_secs(9)));
+        assert!(gate.claim(SubKey::Web(1), t0 + TEST_GAP));
     }
 
     #[test]

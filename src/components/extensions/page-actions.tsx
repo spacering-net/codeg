@@ -142,7 +142,7 @@ export function ExtensionChromeActions({
               // under its corner does not show through the tint.
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute -end-1 -top-1 rounded-full bg-background"
+                className="pointer-events-none absolute -end-1 -top-1 rounded-4xl bg-background"
               >
                 <span
                   data-extension-page-action-badge=""
