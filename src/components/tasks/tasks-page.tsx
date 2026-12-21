@@ -68,7 +68,10 @@ import { TaskList } from "./task-list"
 import { searchTerms, taskMatchesSearch } from "./task-search"
 import { TaskSettingsDialog } from "./task-settings-dialog"
 import { TaskTimeFilter } from "./task-time-filter"
-import { OPEN_TASK_SETTINGS_EVENT } from "./tasks-chrome-actions"
+import {
+  OPEN_NEW_TASK_EVENT,
+  OPEN_TASK_SETTINGS_EVENT,
+} from "./tasks-chrome-actions"
 import { TasksSkeleton } from "./tasks-skeleton"
 import { useTaskDialogs } from "./use-task-dialogs"
 import type { WorkTask } from "@/lib/types"
@@ -119,10 +122,18 @@ export function TasksPageTitle() {
  */
 export function TasksPage({
   onOpenSettings,
+  newTaskInChrome = false,
+  stackedRows = false,
 }: {
   /** Where the settings open instead of the dialog (with the board's folder
    *  scope, `null` for all folders): the phone UI's own screen (plan S5). */
   onOpenSettings?: (folderId: number | null) => void
+  /** "New task" is the header's (`OPEN_NEW_TASK_EVENT`), not the toolbar's:
+   *  the phone's tasks tab. The empty state keeps its own. */
+  newTaskInChrome?: boolean
+  /** The list's rows stacked, with no columns: a phone's width
+   *  (`TaskList`'s `stacked`). */
+  stackedRows?: boolean
 } = {}) {
   const t = useTranslations("Tasks")
   const { tasks, loading, refetch, viewMode } = useTasksView()
@@ -267,6 +278,14 @@ export function TasksPage({
       }),
     [openDetail]
   )
+
+  // The header's "new task", prefilled with the folder in effect.
+  useEffect(() => {
+    if (!newTaskInChrome) return
+    const open = () => openNewTask()
+    window.addEventListener(OPEN_NEW_TASK_EVENT, open)
+    return () => window.removeEventListener(OPEN_NEW_TASK_EVENT, open)
+  }, [newTaskInChrome, openNewTask])
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   // The settings entry lives in the chrome strip (TasksPageTitle), a separate
@@ -697,17 +716,21 @@ export function TasksPage({
             </Select>
           ) : null}
 
-          <div className="flex-1" />
+          {newTaskInChrome ? null : (
+            <>
+              <div className="flex-1" />
 
-          <Button
-            type="button"
-            size="sm"
-            className="h-8 gap-1 rounded-4xl px-3.5 text-[0.8125rem]"
-            onClick={() => openNewTask()}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            {t("new")}
-          </Button>
+              <Button
+                type="button"
+                size="sm"
+                className="h-8 gap-1 rounded-4xl px-3.5 text-[0.8125rem]"
+                onClick={() => openNewTask()}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                {t("new")}
+              </Button>
+            </>
+          )}
         </div>
       )}
 
@@ -751,6 +774,7 @@ export function TasksPage({
           onClearSearch={() => setSearchInput("")}
           onOpen={openDetail}
           handlersFor={handlersFor}
+          stacked={stackedRows}
         />
       ) : (
         <div className="min-h-0 flex-1 overflow-x-auto">

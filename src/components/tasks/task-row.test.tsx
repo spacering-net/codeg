@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { WorkTask } from "@/lib/types"
-import { TaskRow } from "./task-row"
+import { TaskRow, TaskRowStacked } from "./task-row"
 
 function task(overrides?: Partial<WorkTask>): WorkTask {
   return {
@@ -45,7 +45,8 @@ function task(overrides?: Partial<WorkTask>): WorkTask {
 
 function renderRow(
   t: WorkTask,
-  handlers?: Partial<Record<string, () => void>>
+  handlers?: Partial<Record<string, () => void>>,
+  Row: typeof TaskRow = TaskRow
 ) {
   const noop = () => {}
   const props = {
@@ -72,7 +73,7 @@ function renderRow(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       {/* TaskList mounts one per list; the rows' action tooltips need it. */}
       <TooltipProvider>
-        <TaskRow
+        <Row
           task={t}
           folderName="repo"
           now={Date.parse("2026-08-01T01:00:00Z")}
@@ -290,5 +291,41 @@ describe("TaskRow", () => {
     )
     expect(onBack).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole("button", { name: "Merge" })).toBeNull()
+  })
+})
+
+describe("TaskRowStacked", () => {
+  it("stacks the title, its status, where it lives and its diff", () => {
+    renderRow(task({ result_summary: "Answered it" }), {}, TaskRowStacked)
+    expect(screen.getByText("Answer the question")).toBeInTheDocument()
+    expect(screen.getByText(enMessages.Tasks.statusReview)).toBeInTheDocument()
+    expect(screen.getByText("Answered it")).toBeInTheDocument()
+    expect(screen.getByText("repo")).toBeInTheDocument()
+    expect(screen.getByText("task/7")).toBeInTheDocument()
+    expect(screen.getByText("+10")).toBeInTheDocument()
+    expect(screen.getByText("-2")).toBeInTheDocument()
+  })
+
+  it("shows every action at once, and an action does not open the sheet", async () => {
+    const onOpen = vi.fn()
+    const onRetry = vi.fn()
+    const onArchive = vi.fn()
+    renderRow(
+      task({ status: "failed", last_error: "boom: exit 1" }),
+      { onOpen, onRetry, onArchive },
+      TaskRowStacked
+    )
+    expect(screen.getByText("boom: exit 1")).toBeInTheDocument()
+    const retry = screen.getByRole("button", { name: "Retry" })
+    // Waiting on the user: filled, as on the table's row.
+    expect(retry).toHaveAttribute("data-variant", "default")
+    await userEvent.click(retry)
+    await userEvent.click(screen.getByRole("button", { name: "Archive" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onArchive).toHaveBeenCalledTimes(1)
+    expect(onOpen).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByText("Answer the question"))
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 })

@@ -66,7 +66,18 @@ vi.mock("./task-detail-sheet", async () => {
     },
   }
 })
-vi.mock("./task-editor-dialog", () => ({ TaskEditorDialog: () => null }))
+vi.mock("./task-editor-dialog", () => ({
+  TaskEditorDialog: ({
+    open,
+    defaultFolderId,
+  }: {
+    open: boolean
+    defaultFolderId: number | null
+  }) =>
+    open ? (
+      <div data-testid="task-editor" data-folder={String(defaultFolderId)} />
+    ) : null,
+}))
 vi.mock("./task-merge-dialog", () => ({ TaskMergeDialog: () => null }))
 vi.mock("./task-complete-dialog", () => ({ TaskCompleteDialog: () => null }))
 vi.mock("./task-deliver-pr-dialog", () => ({
@@ -89,7 +100,10 @@ vi.mock("@/components/shared/folder-select", () => ({
   ),
 }))
 
-import { OPEN_TASK_SETTINGS_EVENT } from "./tasks-chrome-actions"
+import {
+  OPEN_NEW_TASK_EVENT,
+  OPEN_TASK_SETTINGS_EVENT,
+} from "./tasks-chrome-actions"
 import { TasksPage } from "./tasks-page"
 
 function task(overrides: Partial<WorkTask>): WorkTask {
@@ -246,5 +260,33 @@ describe("TasksPage settings", () => {
     })
     expect(onOpenSettings).toHaveBeenCalledWith(2)
     expect(screen.queryByTestId("settings-dialog")).toBeNull()
+  })
+})
+
+describe("TasksPage new task", () => {
+  it("keeps its own button, and ignores the header's ask", () => {
+    mount()
+    expect(screen.getByRole("button", { name: "New task" })).toBeInTheDocument()
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_NEW_TASK_EVENT))
+    })
+    expect(screen.queryByTestId("task-editor")).toBeNull()
+  })
+
+  it("leaves it to the header when told, prefilled with the board's folder", () => {
+    requestTasksFocus({ folderId: 2 })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TasksPage newTaskInChrome />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByRole("button", { name: "New task" })).toBeNull()
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_NEW_TASK_EVENT))
+    })
+    expect(screen.getByTestId("task-editor")).toHaveAttribute(
+      "data-folder",
+      "2"
+    )
   })
 })

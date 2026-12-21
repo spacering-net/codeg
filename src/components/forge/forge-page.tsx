@@ -634,12 +634,16 @@ export interface ForgePageEmbed {
 export function ForgePage({
   embed,
   tab: fixedTab,
+  newIssueInChrome = false,
 }: {
   embed?: ForgePageEmbed
   /** The full page held to one kind of item, its switcher not shown: the
    *  phone's tasks tab, whose title switches between them. The repository
    *  picker and everything else stay. */
   tab?: ForgeTab
+  /** "New issue" handed to the header's buttons (the phone's, through
+   *  `useForgeRefreshStore`) instead of drawn beside the repository picker. */
+  newIssueInChrome?: boolean
 } = {}) {
   const embedded = embed != null
   const t = useTranslations("Forge")
@@ -1169,9 +1173,12 @@ export function ForgePage({
   // above. The panel has its own reload button instead.
   const publishRefresh = useForgeRefreshStore((s) => s.publish)
   const withdrawRefresh = useForgeRefreshStore((s) => s.withdraw)
+  const canFileIssue = readable != null && effectiveFolderId != null
   useEffect(() => {
     if (embedded) return
     publishRefresh({
+      newIssue:
+        newIssueInChrome && canFileIssue ? () => setNewIssueOpen(true) : null,
       refresh:
         readable == null
           ? null
@@ -1188,6 +1195,8 @@ export function ForgePage({
     })
   }, [
     embedded,
+    newIssueInChrome,
+    canFileIssue,
     publishRefresh,
     fetchPage,
     fetchCount,
@@ -1850,7 +1859,7 @@ export function ForgePage({
               request tab too — "file an issue about this" is exactly the
               thought a review produces, and putting it behind a tab switch
               would be hiding it. */}
-            {readable != null && effectiveFolderId != null ? (
+            {canFileIssue && !newIssueInChrome ? (
               <Button
                 type="button"
                 size="sm"

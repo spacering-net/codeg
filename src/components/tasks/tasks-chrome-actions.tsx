@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { Kanban, List, Settings2 } from "lucide-react"
+import { Kanban, List, Plus, Settings2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useTasksView } from "@/contexts/tasks-view-context"
 import type { WorkbenchChromeActionsProps } from "@/components/workbench/workbench-content"
@@ -11,6 +11,11 @@ import type { WorkbenchChromeActionsProps } from "@/components/workbench/workben
  *  Lives here rather than in tasks-page.tsx because the sender is in the window
  *  chrome and the receiver is the page — neither should import the other. */
 export const OPEN_TASK_SETTINGS_EVENT = "codeg:open-task-settings"
+
+/** Fired by the phone header's "new task" (`TasksChromeActions`' `newTask`);
+ *  TasksPage owns the editor and the folder it prefills, and listens only
+ *  when told its own button is not drawn (`newTaskInChrome`). */
+export const OPEN_NEW_TASK_EVENT = "codeg:open-new-task"
 
 /**
  * The Tasks route's own entries in the window's top-right chrome cluster,
@@ -25,7 +30,12 @@ export const OPEN_TASK_SETTINGS_EVENT = "codeg:open-task-settings"
 export function TasksChromeActions({
   buttonClassName,
   iconClassName,
-}: WorkbenchChromeActionsProps) {
+  newTask = false,
+}: WorkbenchChromeActionsProps & {
+  /** "New task" here too, last: the phone's header, where the page's toolbar
+   *  does not draw its own (`TasksPage`'s `newTaskInChrome`). */
+  newTask?: boolean
+}) {
   const t = useTranslations("Tasks")
   const { tasks, viewMode, setViewMode, viewModePinned } = useTasksView()
   // A single toggle rather than a segmented pair, and it shows the mode it
@@ -67,6 +77,18 @@ export function TasksChromeActions({
       >
         <Settings2 className={iconClassName} />
       </Button>
+      {newTask ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          className={buttonClassName}
+          onClick={() => window.dispatchEvent(new Event(OPEN_NEW_TASK_EVENT))}
+          title={t("new")}
+          aria-label={t("new")}
+        >
+          <Plus className={iconClassName} />
+        </Button>
+      ) : null}
     </>
   )
 }

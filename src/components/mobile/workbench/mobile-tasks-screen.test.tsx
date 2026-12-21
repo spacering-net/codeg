@@ -4,14 +4,38 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ReactNode } from "react"
 
 vi.mock("@/components/tasks/tasks-page", () => ({
-  TasksPage: () => <div data-testid="tasks-page" />,
+  TasksPage: ({
+    newTaskInChrome,
+    stackedRows,
+  }: {
+    newTaskInChrome?: boolean
+    stackedRows?: boolean
+  }) => (
+    <div
+      data-testid="tasks-page"
+      data-new-in-chrome={String(newTaskInChrome)}
+      data-stacked={String(stackedRows)}
+    />
+  ),
 }))
 vi.mock("@/components/tasks/tasks-chrome-actions", () => ({
-  TasksChromeActions: () => <div data-testid="tasks-actions" />,
+  TasksChromeActions: ({ newTask }: { newTask?: boolean }) => (
+    <div data-testid="tasks-actions" data-new={String(newTask)} />
+  ),
 }))
 vi.mock("@/components/forge/forge-page", () => ({
-  ForgePage: ({ tab }: { tab: string }) => (
-    <div data-testid="forge-page" data-tab={tab} />
+  ForgePage: ({
+    tab,
+    newIssueInChrome,
+  }: {
+    tab: string
+    newIssueInChrome?: boolean
+  }) => (
+    <div
+      data-testid="forge-page"
+      data-tab={tab}
+      data-new-in-chrome={String(newIssueInChrome)}
+    />
   ),
 }))
 vi.mock("@/components/forge/forge-chrome-actions", () => ({
@@ -83,6 +107,17 @@ describe("MobileTasksScreen", () => {
     localStorage.setItem("codeg:mobile-tasks-mode", "issues")
     renderScreen()
     expect(screen.getByTestId("forge-page").dataset.tab).toBe("issues")
+  })
+
+  it("puts each kind's \"add\" in the header, and stacks a phone's rows", () => {
+    renderScreen()
+    expect(screen.getByTestId("tasks-actions").dataset.new).toBe("true")
+    const page = screen.getByTestId("tasks-page")
+    expect(page.dataset.newInChrome).toBe("true")
+    expect(page.dataset.stacked).toBe("true")
+    fireEvent.click(screen.getByRole("button", { name: T.modes.todo }))
+    fireEvent.click(screen.getByRole("menuitemradio", { name: T.modes.prs }))
+    expect(screen.getByTestId("forge-page").dataset.newInChrome).toBe("true")
   })
 
   it("pins a phone's page to the list without storing the pick", () => {

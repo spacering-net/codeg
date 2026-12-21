@@ -68,6 +68,63 @@ interface TaskRowProps extends TaskActionHandlers {
 }
 
 /**
+ * What a list row shows of its task — shared by the table's row and the
+ * phone's stacked one, so the two cannot say different things.
+ */
+function useTaskRowModel(task: WorkTask, handlers: TaskActionHandlers) {
+  const t = useTranslations("Tasks")
+  const archived = task.archived_at != null
+  // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
+  // record of its own — read once per project, shared by its rows.
+  const folderProvider = useFolderForgeProvider(
+    task.status === "review" &&
+      task.source_meta == null &&
+      task.delivery == null
+      ? task.folder_id
+      : null
+  )
+  const { primary, companion, secondaries } = buildTaskActions(
+    task,
+    t,
+    handlers,
+    folderProvider
+  )
+  // The filled primary is reserved for "this one is waiting on you". An
+  // archived task is settled by definition, however it got there — and one
+  // put aside to handle later is, by the user's own word, not waiting yet.
+  const needsUser =
+    !archived &&
+    !isDeferred(task) &&
+    (task.status === "review" ||
+      task.status === "awaiting_input" ||
+      task.status === "failed")
+
+  const showError = Boolean(
+    task.last_error && (task.status === "failed" || task.status === "review")
+  )
+  const note = showError
+    ? task.last_error
+    : (liveNote(task, t) ??
+      (task.status === "review" ? task.result_summary : null))
+  return {
+    archived,
+    primary,
+    companion,
+    secondaries,
+    needsUser,
+    showError,
+    note,
+  }
+}
+
+function taskWhen(task: WorkTask, now: number): string {
+  return formatRelative(
+    task.finished_at ?? task.settled_at ?? task.started_at ?? task.created_at,
+    now
+  )
+}
+
+/**
  * One list-view row: the same task the board draws as a card, laid out on a
  * single line so many of them can be scanned at once. It carries the same
  * action set the card does (`buildTaskActions`, so the two surfaces cannot
@@ -96,44 +153,16 @@ export function TaskRow({
   onOpen,
   ...handlers
 }: TaskRowProps) {
-  const t = useTranslations("Tasks")
-  const archived = task.archived_at != null
-  // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
-  // record of its own — read once per project, shared by its rows.
-  const folderProvider = useFolderForgeProvider(
-    task.status === "review" &&
-      task.source_meta == null &&
-      task.delivery == null
-      ? task.folder_id
-      : null
-  )
-  const { primary, companion, secondaries } = buildTaskActions(
-    task,
-    t,
-    handlers,
-    folderProvider
-  )
-  // The filled primary is reserved for "this one is waiting on you". An
-  // archived task is settled by definition, however it got there — and one
-  // put aside to handle later is, by the user's own word, not waiting yet.
-  const needsUser =
-    !archived &&
-    !isDeferred(task) &&
-    (task.status === "review" ||
-      task.status === "awaiting_input" ||
-      task.status === "failed")
-
-  const showError =
-    task.last_error && (task.status === "failed" || task.status === "review")
-  const note = showError
-    ? task.last_error
-    : (liveNote(task, t) ??
-      (task.status === "review" ? task.result_summary : null))
-
-  const when = formatRelative(
-    task.finished_at ?? task.settled_at ?? task.started_at ?? task.created_at,
-    now
-  )
+  const {
+    archived,
+    primary,
+    companion,
+    secondaries,
+    needsUser,
+    showError,
+    note,
+  } = useTaskRowModel(task, handlers)
+  const when = taskWhen(task, now)
   const hasStat = task.files_changed != null && task.files_changed > 0
 
   return (
@@ -265,6 +294,171 @@ export function TaskRow({
         ))}
       </div>
     </div>
+  )
+}
+
+/**
+ * The list's row on a phone, where there is no width for columns: the same
+ * task, stacked. The title leads and may take two lines, with the status
+ * where the board card keeps it, top right; the note under it; then where
+ * the task lives, its diff and its age, with the actions at the end of that
+ * line — every one of them shown, at a size a finger can hit, since there
+ * is no hover to reveal them.
+ */
+export function TaskRowStacked({
+  task,
+  folderName,
+  now,
+  mergeQueueRank,
+  onOpen,
+  ...handlers
+}: TaskRowProps) {
+  const {
+    archived,
+    primary,
+    companion,
+    secondaries,
+    needsUser,
+    showError,
+    note,
+  } = useTaskRowModel(task, handlers)
+  const when = taskWhen(task, now)
+  const hasStat = task.files_changed != null && task.files_changed > 0
+  const hasActions = primary != null || secondaries.length > 0
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        // As the table's row: only the row's own focus opens the sheet.
+        if (e.target !== e.currentTarget) return
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onOpen()
+        }
+      }}
+      className={cn(
+        "relative flex cursor-pointer gap-2.5 py-3 ps-4 pe-3 text-left transition-colors",
+        "active:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        archived && "opacity-60"
+      )}
+    >
+      <span
+        className={cn("absolute inset-y-0 left-0 w-[3px]", statusAccent(task))}
+        aria-hidden="true"
+      />
+
+      {/* In a gutter of its own, so every line after the title starts where
+          the title does. */}
+      <TaskAgentMark task={task} className="mt-[0.1875rem] size-4" />
+
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 items-start gap-2">
+          <span className="line-clamp-2 min-w-0 flex-1 break-words text-[0.9375rem] font-medium leading-snug">
+            {task.title}
+          </span>
+          <StatusChip task={task} className="mt-[0.0625rem] max-w-[7rem]" />
+        </div>
+
+        {note ? (
+          <span
+            className={cn(
+              "flex min-w-0 items-start gap-1 text-[0.8125rem] leading-snug",
+              showError ? "text-destructive" : "text-muted-foreground",
+              !showError && isLiveStatus(task) && "italic"
+            )}
+          >
+            {showError ? (
+              <CircleAlert
+                className="mt-[0.1875rem] size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+            ) : null}
+            <span className="line-clamp-2 min-w-0 break-words">{note}</span>
+          </span>
+        ) : null}
+
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+            {folderName ? (
+              <span className="min-w-0 max-w-full truncate">{folderName}</span>
+            ) : null}
+            {folderName && task.work_branch ? (
+              <span className="text-muted-foreground/40">/</span>
+            ) : null}
+            {task.work_branch ? (
+              <span className="min-w-0 max-w-full truncate font-mono text-[0.6875rem]">
+                {task.work_branch}
+              </span>
+            ) : null}
+            {hasStat ? (
+              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] tabular-nums">
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  +{task.additions ?? 0}
+                </span>
+                <span className="text-destructive">-{task.deletions ?? 0}</span>
+              </span>
+            ) : null}
+            {when ? (
+              <span className="shrink-0 tabular-nums">{when}</span>
+            ) : null}
+            <ScheduleChip task={task} />
+            <MergeQueuedChip task={task} rank={mergeQueueRank} />
+            <WorktreeRemovedChip task={task} />
+          </div>
+
+          {hasActions ? (
+            <div className="flex shrink-0 items-center gap-1.5 self-end">
+              {primary ? (
+                <StackedAction
+                  item={primary}
+                  variant={needsUser ? "default" : "outline"}
+                />
+              ) : null}
+              {companion ? (
+                <StackedAction item={companion} variant="outline" />
+              ) : null}
+              {secondaries.map((item) => (
+                <StackedAction key={item.label} item={item} variant="ghost" />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** One action of a stacked row: named for assistive tech, with no tooltip —
+ *  there is no hover on a touch screen to show one. */
+function StackedAction({
+  item,
+  variant,
+}: {
+  item: TaskActionItem
+  variant: "default" | "outline" | "ghost"
+}) {
+  return (
+    <Button
+      type="button"
+      size="icon-sm"
+      variant={variant}
+      className={cn(
+        "rounded-4xl [&_svg]:size-4",
+        variant === "ghost" && "bg-muted/60 text-muted-foreground"
+      )}
+      aria-label={item.label}
+      title={item.hint ?? item.label}
+      onClick={(e) => {
+        // The row itself opens the detail sheet — keep actions local.
+        e.stopPropagation()
+        item.onClick()
+      }}
+    >
+      <item.icon aria-hidden="true" />
+    </Button>
   )
 }
 

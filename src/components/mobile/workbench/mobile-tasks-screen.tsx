@@ -49,7 +49,8 @@ const MODE_ICONS: Record<
  * to-do list (a board's columns are wider than a phone) with its settings
  * on a screen of their own, or the repository panel fixed to one kind of
  * item, its repository picker, filters and detail drawer included. The
- * corner buttons are that page's.
+ * corner buttons are that page's, its "add" (a new task, a new issue) last
+ * among them rather than in the page's toolbar.
  */
 export function MobileTasksScreen() {
   const t = useTranslations("Mobile.tasks")
@@ -119,6 +120,7 @@ export function MobileTasksScreen() {
               <TasksChromeActions
                 buttonClassName={MOBILE_CHROME_BUTTON}
                 iconClassName={MOBILE_CHROME_ICON}
+                newTask
               />
             ) : (
               <ForgeChromeActions
@@ -130,11 +132,15 @@ export function MobileTasksScreen() {
         />
         <div className="min-h-0 flex-1 pb-[var(--mobile-tabbar-inset,0px)]">
           {mode === "todo" ? (
-            <TasksPage onOpenSettings={openSettings} />
+            <TasksPage
+              onOpenSettings={openSettings}
+              newTaskInChrome
+              stackedRows={compact}
+            />
           ) : hidden ? null : (
             // Its own instance per kind: switching starts the other clean (no
             // picks carried over), as the panel's own switcher does.
-            <ForgePage key={mode} tab={mode} />
+            <ForgePage key={mode} tab={mode} newIssueInChrome />
           )}
         </div>
         {menuOpen ? (
