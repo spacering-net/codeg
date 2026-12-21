@@ -105,6 +105,7 @@ beforeEach(() => {
 describe("MobileSettingsScreen", () => {
   it("pushes the workbench's pages", () => {
     renderMe()
+    expect(screen.getByText(M.switchToDesktop)).toBeTruthy()
     fireEvent.click(
       screen.getByRole("button", { name: enMessages.Folder.sidebar.forge })
     )
@@ -138,6 +139,8 @@ describe("MobileSettingsScreen", () => {
       renderMe()
       expect(await screen.findByText("Studio")).toBeTruthy()
       expect(screen.queryByText(M.comingSoon)).toBeNull()
+      // The app shows the phone UI only.
+      expect(screen.queryByText(M.switchToDesktop)).toBeNull()
       fireEvent.click(
         screen.getByRole("button", { name: new RegExp(M.switchMachine) })
       )

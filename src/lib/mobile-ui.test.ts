@@ -50,6 +50,7 @@ beforeEach(() => {
   platform.desktop = false
   localStorage.removeItem(UI_MODE_STORAGE_KEY)
   delete (window as unknown as { __codegShell?: unknown }).__codegShell
+  delete (window as unknown as { __CODEG_MOBILE__?: unknown }).__CODEG_MOBILE__
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -93,6 +94,15 @@ describe("prefersMobileUi", () => {
   it("always in a native wrapper", () => {
     device({ coarse: false, width: 1400 })
     ;(window as unknown as { __codegShell?: unknown }).__codegShell = {}
+    expect(prefersMobileUi()).toBe(true)
+  })
+
+  it("always in the Codeg app, even with the desktop UI picked", () => {
+    device({ coarse: false, width: 1400 })
+    writeUiModePref("desktop")
+    ;(window as unknown as { __CODEG_MOBILE__?: unknown }).__CODEG_MOBILE__ = {
+      shell: 1,
+    }
     expect(prefersMobileUi()).toBe(true)
   })
 

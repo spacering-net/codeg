@@ -55,6 +55,8 @@ pub(super) const PREFIX: &str = "/__codeg_native/";
 pub(super) const ENTER_PATH: &str = "/__codeg_native/enter";
 pub(super) const FORGET_PATH: &str = "/__codeg_native/forget";
 pub(super) const DEFAULT_PATH: &str = "/mobile";
+/// The computer's desktop UI, which the app never shows.
+const DESKTOP_UI_PATH: &str = "/workspace";
 const MAX_PATH_LEN: usize = 512;
 /// The JSON bodies of the app's own paths are a few words.
 const MAX_JSON_BODY: usize = 16 * 1024;
@@ -77,6 +79,12 @@ pub(super) fn safe_path(path: &str) -> Option<&str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~/?=&%+".contains(&b));
     ok.then_some(path)
+}
+
+/// Whether `path` is the desktop UI (`/workspace`, or under it).
+pub(super) fn is_desktop_ui(path: &str) -> bool {
+    path.strip_prefix(DESKTOP_UI_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn query_param<'a>(query: &'a str, name: &str) -> Option<std::borrow::Cow<'a, str>> {

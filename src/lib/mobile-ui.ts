@@ -1,5 +1,6 @@
 import { isMobileUiPath } from "@/lib/mobile-ui-path"
 import { isDesktop } from "@/lib/platform"
+import { isNativeShell } from "@/lib/transport/detect"
 
 export { isMobileUiPath }
 
@@ -37,17 +38,22 @@ export function writeUiModePref(pref: UiModePref): void {
   }
 }
 
-/** A native wrapper (the future phone app) announces itself on `window`. */
+/**
+ * A phone app showing this page: the Codeg app (`isNativeShell`), or the
+ * earlier native apps, which announce themselves as `__codegShell`.
+ */
 export function isMobileShell(): boolean {
   return (
     typeof window !== "undefined" &&
-    (window as unknown as { __codegShell?: unknown }).__codegShell != null
+    (isNativeShell() ||
+      (window as unknown as { __codegShell?: unknown }).__codegShell != null)
   )
 }
 
 /**
  * Whether this visit should get the phone UI. The Tauri app (a local or a
- * remote-workspace window) never does; a native wrapper always does; a
+ * remote-workspace window) never does; a phone app always does, whatever
+ * was picked (it has no way back from the desktop UI); a
  * browser does when the person said so, or — left on "auto" — when it is a
  * touch device, phone or tablet: `/mobile` lays itself out for the width it
  * gets. A desktop or laptop with a mouse keeps the desktop layout at any

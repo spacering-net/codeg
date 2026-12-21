@@ -453,6 +453,39 @@ async fn a_restored_page_without_the_session_goes_back_to_the_launcher() {
 }
 
 #[tokio::test]
+async fn a_page_going_to_the_desktop_ui_goes_back_to_the_launcher() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let res = s
+        .client
+        .get(s.url("/workspace?tab=conversations"))
+        .header("cookie", &session)
+        .header("sec-fetch-site", "same-origin")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body = res.text().await.unwrap();
+    assert!(
+        body.contains(&format!("{LAUNCHER}?from={HOST_ID}&error=host_too_old")),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_desktop_ui_is_the_workspace_and_under_it() {
+    use super::native::is_desktop_ui;
+    assert!(is_desktop_ui("/workspace"));
+    assert!(is_desktop_ui("/workspace/"));
+    assert!(is_desktop_ui("/workspace/x"));
+    assert!(!is_desktop_ui("/workspaces"));
+    assert!(!is_desktop_ui("/mobile"));
+    assert!(!is_desktop_ui("/"));
+}
+
+#[tokio::test]
 async fn streams_the_answer_as_it_arrives() {
     let s = setup().await;
     let session = s.enter().await;

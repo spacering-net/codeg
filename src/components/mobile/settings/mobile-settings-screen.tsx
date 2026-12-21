@@ -426,15 +426,19 @@ export function MobileSettingsScreen() {
               label={tSettings("title")}
               onClick={() => goToUi(MOBILE_SETTINGS_HREF)}
             />
-            <Row
-              icon={Smartphone}
-              label={tMe("switchToDesktop")}
-              hint={tMe("switchToDesktopHint")}
-              onClick={() => {
-                writeUiModePref("desktop")
-                goToUi(DESKTOP_UI_PATH)
-              }}
-            />
+            {/* The app shows the phone UI only: the desktop UI there would
+                leave no way back to the computers. */}
+            {native ? null : (
+              <Row
+                icon={Smartphone}
+                label={tMe("switchToDesktop")}
+                hint={tMe("switchToDesktopHint")}
+                onClick={() => {
+                  writeUiModePref("desktop")
+                  goToUi(DESKTOP_UI_PATH)
+                }}
+              />
+            )}
           </Section>
         </div>
       </ScrollArea>

@@ -736,6 +736,14 @@ async fn handle(
         );
         return plain(403, "Forbidden");
     }
+    // The app shows a computer's phone UI only; its pages stay on it there.
+    // One going to the desktop UI anyway (pages too old for the app, which
+    // see Tauri's globals and take the app for the desktop one) would leave
+    // nothing to get back to the list with: the launcher, saying to update
+    // Codeg on that computer.
+    if is_document_navigation(req.headers()) && native::is_desktop_ui(req.uri().path()) {
+        return native::to_launcher_with_error(&inner.app, &target.host_id, "host_too_old");
+    }
     if req.uri().path().starts_with(native::PREFIX) {
         return native::handle(&proxy, &target, req).await;
     }
