@@ -1028,6 +1028,9 @@ fn read_loop(
 ) {
     let output_event = format!("terminal://output/{}", terminal_id);
     let mut buf = [0u8; 8192];
+    // A read can end mid-character (a 3-byte box-drawing glyph split 1+2):
+    // the incomplete tail (at most 3 bytes) waits here for the next read
+    // instead of being decoded lossily into U+FFFD on each side.
     let mut pending = Vec::<u8>::new();
     // Thread-confined, so the carry buffer and the rate limit need no lock.
     let mut services = ServiceScanner::new();
@@ -1074,9 +1077,10 @@ fn read_loop(
         }
     }
 
+    // EOF or a PTY error with a character still incomplete: nothing more is
+    // coming, so flush what is left lossily rather than dropping it.
     if !pending.is_empty() {
         emit_chunk(String::from_utf8_lossy(&pending).into_owned());
-        pending.clear();
     }
 
     // Terminal exited — remove from map and clean up temp files. Poison-tolerant
