@@ -143,6 +143,7 @@ import {
   getTimelineTurns,
   promptExtensionMarkOf,
   releaseRuntimeSession,
+  sessionHoldsOnlyLiveReply,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
   userTurnExtensionFieldsOf,
@@ -1381,17 +1382,26 @@ export const ConversationTabView = memo(function ConversationTabView({
   // renders — its runtime key, not the row id. For a tab that started as a
   // draft the two differ, and reloading the row filled a second session nothing
   // shows: the transcript stayed as it was and the reload never reported back.
-  // The row binding is restated first, in case the session was recreated
-  // without it; `refetchDetail` fetches with it.
-  const reloadDetail = useCallback(
-    (rowId: number) => {
-      if (rowId !== effectiveConversationId) {
-        setDbConversationId(effectiveConversationId, rowId)
-      }
-      refetchDetail(effectiveConversationId)
-    },
-    [effectiveConversationId, refetchDetail, setDbConversationId]
-  )
+  const reloadRuntimeDetail = useCallback(() => {
+    if (dbConversationId == null) return
+    // The row binding is restated first, in case the session was recreated
+    // without it; `refetchDetail` fetches with it.
+    if (dbConversationId !== effectiveConversationId) {
+      setDbConversationId(effectiveConversationId, dbConversationId)
+    }
+    void refetchDetail(effectiveConversationId, {
+      // A live reply can arrive before its prompt is persisted. Check at
+      // response time so a turn completed during the read is not kept twice.
+      preserveLive: () =>
+        connStatusRef.current === "prompting" &&
+        sessionHoldsOnlyLiveReply(getRuntimeSession(effectiveConversationId)),
+    })
+  }, [
+    dbConversationId,
+    effectiveConversationId,
+    refetchDetail,
+    setDbConversationId,
+  ])
 
   useEffect(() => {
     if (dbConversationId == null) return
@@ -1401,8 +1411,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       signal: reloadSignal,
       sawLoading: false,
     }
-    reloadDetail(dbConversationId)
-  }, [dbConversationId, reloadSignal, reloadDetail])
+    reloadRuntimeDetail()
+  }, [dbConversationId, reloadSignal, reloadRuntimeDetail])
 
   useEffect(() => {
     const pending = pendingReloadState.current
@@ -2626,8 +2636,8 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (acpLoadError) {
       acpActions.clearAcpLoadError(tabId)
     }
-    reloadDetail(dbConversationId)
-  }, [acpActions, acpLoadError, dbConversationId, reloadDetail, tabId])
+    reloadRuntimeDetail()
+  }, [acpActions, acpLoadError, dbConversationId, reloadRuntimeDetail, tabId])
   // Open (or re-activate) the singleton draft tab BEFORE closing the failing
   // tab. closeTab auto-creates a replacement draft when it removes the last
   // tab, and `openNewConversationTab` reads `rawTabsRef.current` which

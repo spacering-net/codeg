@@ -2860,6 +2860,14 @@
       "processExited": "Prozess beendet",
       "processExitedWithCode": "Prozess beendet (Code {code})",
       "unavailable": "Terminalsitzung nicht verfügbar. Sie wurde möglicherweise beendet oder das Backend neu gestartet.",
+      "clipboard": {
+        "copy": "Kopieren",
+        "paste": "Einfügen",
+        "copyTitle": "Terminalausgabe kopieren",
+        "pasteTitle": "Ins Terminal einfügen",
+        "copyHint": "Wähle den gewünschten Text aus oder tippe auf „Kopieren“, um den gesamten angezeigten Text zu kopieren. Halte den Text gedrückt, um das Kopiermenü des Systems zu öffnen.",
+        "pasteHint": "Halte das Feld gedrückt, um Text aus der Zwischenablage einzufügen."
+      },
       "keybar": {
         "label": "Virtuelle Terminaltasten",
         "show": "Virtuelle Tasten anzeigen",

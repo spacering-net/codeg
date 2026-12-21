@@ -524,18 +524,20 @@ describe("a remounted view inherits its predecessor's runtime key", () => {
 describe("a conversation view reloads the session it renders", () => {
   it("routes both reload entry points through its runtime key", () => {
     expect(source).not.toMatch(/refetchDetail\(\s*dbConversationId/)
-    const helperStart = source.indexOf("const reloadDetail = useCallback(")
+    const helperStart = source.indexOf(
+      "const reloadRuntimeDetail = useCallback("
+    )
     expect(helperStart).toBeGreaterThan(-1)
     const helper = source.slice(
       helperStart,
       source.indexOf("useEffect(", helperStart)
     )
     expect(helper).toMatch(
-      /setDbConversationId\(effectiveConversationId, rowId\)/
+      /setDbConversationId\(effectiveConversationId, dbConversationId\)/
     )
-    expect(helper).toMatch(/refetchDetail\(effectiveConversationId\)/)
+    expect(helper).toMatch(/refetchDetail\(effectiveConversationId\b/)
     // The tab menu's reload signal and the error banner's retry.
-    expect(source.match(/reloadDetail\(dbConversationId\)/g)).toHaveLength(2)
+    expect(source.match(/reloadRuntimeDetail\(\)/g)).toHaveLength(2)
   })
 
   it("clears a runtime key an earlier view of the tab left on it", () => {

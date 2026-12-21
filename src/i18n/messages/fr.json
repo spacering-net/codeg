@@ -2860,6 +2860,14 @@
       "processExited": "Processus terminé",
       "processExitedWithCode": "Processus terminé (code {code})",
       "unavailable": "Session de terminal indisponible. Elle s'est peut-être terminée ou le serveur a redémarré.",
+      "clipboard": {
+        "copy": "Copier",
+        "paste": "Coller",
+        "copyTitle": "Copier la sortie du terminal",
+        "pasteTitle": "Coller dans le terminal",
+        "copyHint": "Sélectionnez le texte voulu ou touchez Copier pour copier tout le texte affiché ici. Vous pouvez aussi appuyer longuement pour ouvrir le menu de copie du système.",
+        "pasteHint": "Appuyez longuement sur le champ pour coller du texte depuis le presse-papiers."
+      },
       "keybar": {
         "label": "Touches virtuelles du terminal",
         "show": "Afficher les touches virtuelles",

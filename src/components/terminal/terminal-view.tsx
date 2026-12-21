@@ -25,6 +25,7 @@ import {
   type TermMods,
 } from "@/lib/terminal/keybar"
 import { TermKeybar } from "@/components/terminal/term-keybar"
+import { TerminalClipboard } from "@/components/terminal/terminal-clipboard"
 import {
   TerminalLinkMenu,
   terminalLinkClickOpensMenu,
@@ -138,7 +139,10 @@ export function TerminalView({
   const lastResizeRef = useRef<{ cols: number; rows: number } | null>(null)
   // Snapshot replays still waiting for xterm to draw them. A fit in that
   // window would lay the replay out at the pane's width, not the PTY's.
-  const replayGateRef = useRef<{ pending: number } | null>(null)
+  const replayGateRef = useRef<{
+    pending: number
+    generation: string | null
+  } | null>(null)
   const isActiveRef = useRef(isActive)
   const isVisibleRef = useRef(isVisible)
   const onProcessExitedRef = useRef(onProcessExited)
@@ -208,6 +212,47 @@ export function TerminalView({
     const data = termKeySeq(key, cur, appCursorKeys)
     if (cur.ctrl || cur.alt) setMods({ ctrl: false, alt: false }) // 闩锁被消费
     writeQueueRef.current?.enqueue(data)
+    termRef.current?.focus()
+  }
+
+  const getCopyText = () => {
+    const term = termRef.current
+    if (!term) return ""
+    if (term.hasSelection()) return term.getSelection()
+
+    // Touch devices can't reliably select xterm's rendered cells. Expose
+    // scrollback in a native selectable field using xterm's text extraction.
+    term.selectAll()
+    const text = term.getSelection()
+    term.clearSelection()
+    return text.replace(/[\r\n]+$/, "")
+  }
+
+  const preparePaste = () => {
+    const term = termRef.current
+    const queue = writeQueueRef.current
+    const generation = replayGateRef.current?.generation
+    if (!term || !queue) return null
+
+    return (text: string) => {
+      if (
+        termRef.current !== term ||
+        writeQueueRef.current !== queue ||
+        replayGateRef.current?.generation !== generation ||
+        !isActiveRef.current ||
+        !isVisibleRef.current
+      ) {
+        return false
+      }
+      // xterm normalizes line endings and applies bracketed paste, then
+      // emits onData into the same queue as typed input.
+      setMods({ ctrl: false, alt: false })
+      term.paste(text)
+      return true
+    }
+  }
+
+  const focusTerminal = () => {
     termRef.current?.focus()
   }
 
@@ -324,7 +369,7 @@ export function TerminalView({
 
       fitAddonRef.current = fitAddon
       termRef.current = term
-      const replays = { pending: 0 }
+      const replays = { pending: 0, generation: null as string | null }
       replayGateRef.current = replays
 
       if (terminalLigaturesRef.current) {
@@ -445,7 +490,6 @@ export function TerminalView({
       // snapshot names the current generation there is no telling which one
       // is this process's, and a stale one arriving after it must not hide it.
       let exitsWhileBuffering: TerminalEvent[] = []
-      let currentGeneration: string | null = null
       let exitShown = false
       const stopListening: (() => void)[] = []
       let reconnectGeneration = 0
@@ -479,6 +523,7 @@ export function TerminalView({
         if (exitShown) return
         exitShown = true
         writeQueue.dispose()
+        writeQueueRef.current = null
         onProcessExitedRef.current?.(terminalId)
         const message =
           code == null
@@ -488,15 +533,16 @@ export function TerminalView({
       }
 
       const isCurrentExit = (event: TerminalEvent) =>
-        !currentGeneration ||
+        !replays.generation ||
         !event.generation ||
-        event.generation === currentGeneration
+        event.generation === replays.generation
 
       const showUnavailable = (confirmedMissing: boolean) => {
         if (exitShown) return
         exitShown = true
         if (confirmedMissing) {
           writeQueue.dispose()
+          writeQueueRef.current = null
           onProcessExitedRef.current?.(terminalId)
         }
         term.write(`\r\n\x1b[90m[${tRef.current("unavailable")}]\x1b[0m\r\n`)
@@ -516,9 +562,9 @@ export function TerminalView({
         // seq 为 0/缺失 = 后端没能给出可比较的游标（旧后端、锁中毒）。此时
         // 宁可重复也不能丢：多打一行远比吞掉一行输出容易发现和容忍。
         if (
-          currentGeneration &&
+          replays.generation &&
           event.generation &&
-          event.generation !== currentGeneration
+          event.generation !== replays.generation
         )
           return
         const seq = event.seq ?? 0
@@ -588,7 +634,7 @@ export function TerminalView({
           onProcessRestoredRef.current?.(terminalId)
           exitShown = false
         }
-        currentGeneration = snapshot.generation ?? null
+        replays.generation = snapshot.generation ?? null
         if (snapshot.cols && snapshot.rows) {
           // Replay at the size the output was laid out for. Drawn narrower,
           // a full-width line wraps: zsh pads its end-of-output mark to the
@@ -909,7 +955,15 @@ export function TerminalView({
             mods={modsUi}
             onToggleMod={toggleMod}
             onPressKey={pressKey}
-          />
+          >
+            {!loading && (
+              <TerminalClipboard
+                getCopyText={getCopyText}
+                preparePaste={preparePaste}
+                focusTerminal={focusTerminal}
+              />
+            )}
+          </TermKeybar>
         )}
       </div>
       <TerminalLinkMenu

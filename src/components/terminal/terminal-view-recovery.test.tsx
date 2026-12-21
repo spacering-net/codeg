@@ -1,4 +1,11 @@
-import { act, render, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { TerminalView } from "./terminal-view"
@@ -75,7 +82,6 @@ vi.mock("@/components/terminal/terminal-link-menu", () => ({
   TerminalLinkMenu: () => null,
   terminalLinkClickOpensMenu: () => false,
 }))
-vi.mock("@/components/terminal/term-keybar", () => ({ TermKeybar: () => null }))
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     constructor() {
@@ -87,6 +93,9 @@ vi.mock("@xterm/xterm", () => ({
       addon.activate?.(this)
     }
     open() {}
+    paste(text: string) {
+      h.onData?.(text)
+    }
     attachCustomKeyEventHandler() {}
     onData(cb: (data: string) => void) {
       h.onData = cb
@@ -192,6 +201,43 @@ describe("TerminalView recovery", () => {
     h.handlers.clear()
     h.waitForRegistration = null
     h.ready = null
+  })
+
+  it("accepts native paste in the mobile field and sends it only on confirmation", async () => {
+    render(<TerminalView {...props} keybarVisible />)
+    const paste = await screen.findByRole("button", { name: "paste" })
+    fireEvent.pointerDown(screen.getByRole("button", { name: "ctrl" }))
+    fireEvent.click(paste)
+
+    const dialog = screen.getByRole("dialog", { name: "pasteTitle" })
+    const field = within(dialog).getByRole("textbox")
+    const payload = "printf 'first'\nprintf 'second'"
+    fireEvent.change(field, { target: { value: payload } })
+    expect(h.write).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "pasteTitle" }))
+    expect(h.write).toHaveBeenCalledExactlyOnceWith("terminal-1", payload)
+  })
+
+  it("does not send a pending mobile paste into a replacement PTY", async () => {
+    h.snapshot.mockResolvedValueOnce(snapshot("before", 2))
+    render(<TerminalView {...props} attach keybarVisible />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "paste" }))
+    const dialog = screen.getByRole("dialog", { name: "pasteTitle" })
+    fireEvent.change(within(dialog).getByRole("textbox"), {
+      target: { value: "echo from the old process" },
+    })
+
+    h.snapshot.mockResolvedValueOnce({
+      ...snapshot("replacement", 1),
+      generation: "replacement-generation",
+    })
+    act(() => h.ready?.())
+    await waitFor(() => expect(h.writes).toContain("replacement"))
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "pasteTitle" }))
+    expect(h.write).not.toHaveBeenCalled()
   })
 
   it("restores a live PTY, filters old-generation events, and fills WS gaps from a snapshot", async () => {

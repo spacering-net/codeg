@@ -305,6 +305,7 @@ mod tests {
             StatusBarItemUpdate {
                 id: "count".to_owned(),
                 text: "3".to_owned(),
+                compact_text: None,
                 icon: Some("bug".to_owned()),
                 tone: None,
                 tooltip: None,

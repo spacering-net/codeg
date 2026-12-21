@@ -4,7 +4,7 @@
   "description": "Every method an extension can call on Codeg (`x-codeg-methods`), with the schemas of its params and result. Params are always an object; results are always an object. Ids are strings, times are Unix epoch milliseconds, lists are paged with an opaque `cursor`.",
   "x-codeg-api": {
     "major": 1,
-    "minor": 4
+    "minor": 5
   },
   "x-codeg-methods": [
     {
@@ -3013,6 +3013,13 @@
         "text": {
           "type": "string",
           "description": "The text, at most 64 characters."
+        },
+        "compactText": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shorter text shown in compact/narrow status bars instead of collapsing\nto an icon alone, at most 24 characters."
         },
         "icon": {
           "type": [

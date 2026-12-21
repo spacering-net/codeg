@@ -96,6 +96,8 @@ pub const MAX_PANEL_STATE_BYTES: usize = 1024 * 1024;
 
 /// Longest status bar text, in characters.
 pub const MAX_STATUS_BAR_TEXT_CHARS: usize = 64;
+/// Maximum length of a status bar item's compact text, in Unicode scalar values.
+pub const MAX_STATUS_BAR_COMPACT_TEXT_CHARS: usize = 24;
 
 /// Longest status bar tooltip, in characters.
 pub const MAX_STATUS_BAR_TOOLTIP_CHARS: usize = 512;
@@ -239,6 +241,10 @@ pub struct StatusBarItemUpdate {
     /// The text, at most 64 characters.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// Shorter text shown in compact/narrow status bars instead of collapsing
+    /// to an icon alone, at most 24 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_text: Option<String>,
     /// A Lucide icon name shown before the text, e.g. `bug`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -426,6 +432,9 @@ pub struct StatusBarItem {
     pub alignment: StatusBarAlignment,
     /// The text.
     pub text: String,
+    /// Shorter text shown in compact/narrow status bars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_text: Option<String>,
     /// A Lucide icon name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -437,36 +446,52 @@ pub struct StatusBarItem {
     /// The command a click runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandRef>,
+    /// Panel id (`contributes.panels`) shown in an anchored popover on click
+    /// (from the manifest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popover: Option<String>,
     /// Whether the item is hidden.
     pub hidden: bool,
 }
 
 impl StatusBarItem {
     /// The item as declared, before the process set it: hidden.
-    pub fn declared(id: impl Into<String>, alignment: StatusBarAlignment) -> Self {
+    pub fn declared(
+        id: impl Into<String>,
+        alignment: StatusBarAlignment,
+        popover: Option<String>,
+    ) -> Self {
         Self {
             id: id.into(),
             alignment,
             text: String::new(),
+            compact_text: None,
             icon: None,
             tone: StatusBarTone::Neutral,
             tooltip: None,
             command: None,
+            popover,
             hidden: true,
         }
     }
 
     /// The item after the process's `update` (which replaces its whole
-    /// state; the alignment stays the manifest's).
-    pub fn updated(alignment: StatusBarAlignment, update: StatusBarItemUpdate) -> Self {
+    /// state; alignment and popover stay the manifest's).
+    pub fn updated(
+        alignment: StatusBarAlignment,
+        popover: Option<String>,
+        update: StatusBarItemUpdate,
+    ) -> Self {
         Self {
             id: update.id,
             alignment,
             text: update.text,
+            compact_text: update.compact_text,
             icon: update.icon,
             tone: update.tone.unwrap_or_default(),
             tooltip: update.tooltip,
             command: update.command,
+            popover,
             hidden: update.hidden,
         }
     }
@@ -1123,31 +1148,40 @@ mod tests {
         let update: StatusBarItemUpdate = serde_json::from_value(json!({
             "id": "errors",
             "text": "3 new",
+            "compactText": "3",
             "icon": "bug",
             "tone": "warning",
             "command": { "id": "open-errors", "args": { "range": "24h" } }
         }))
         .expect("deserialize");
-        let item = StatusBarItem::updated(StatusBarAlignment::Right, update);
+        let item = StatusBarItem::updated(
+            StatusBarAlignment::Right,
+            Some("quick-popover".to_owned()),
+            update,
+        );
         assert_eq!(
             serde_json::to_value(&item).expect("serialize"),
             json!({
                 "id": "errors",
                 "alignment": "right",
                 "text": "3 new",
+                "compactText": "3",
                 "icon": "bug",
                 "tone": "warning",
                 "command": { "id": "open-errors", "args": { "range": "24h" } },
+                "popover": "quick-popover",
                 "hidden": false
             })
         );
-        let hidden = StatusBarItem::declared("errors", StatusBarAlignment::Left);
+        let hidden = StatusBarItem::declared("errors", StatusBarAlignment::Left, None);
         assert!(hidden.hidden);
         assert_eq!(hidden.tone, StatusBarTone::Neutral);
+        assert_eq!(hidden.popover, None);
 
         let minimal = StatusBarItemUpdate {
             id: "x".to_owned(),
             text: String::new(),
+            compact_text: None,
             icon: None,
             tone: None,
             tooltip: None,
