@@ -679,9 +679,15 @@ function MobileFolderWorkspaceShell({
         swipeDirection="left"
         disablePointerDismissal={false}
       >
+        {/* The sidebar palette, not the popover's: the rows and the sticky
+            folder header paint `--sidebar` to occlude what scrolls under
+            them, so on the popover's white they showed up as grey blocks.
+            The swipe's overshoot strip stays transparent: it sits in the
+            inset margin beside the drawer, where it would show past the
+            rounded corners. */}
         <DrawerContent
           showCloseButton={false}
-          className="w-[85%] max-w-[22.5rem] p-0"
+          className="w-[85%] max-w-[22.5rem] bg-sidebar p-0"
         >
           <DrawerTitle className="sr-only">Sidebar</DrawerTitle>
           <Sidebar />

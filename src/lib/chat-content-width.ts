@@ -35,6 +35,15 @@ export const CHAT_CONTENT_GUTTER = 12
 /** CSS variable the `chat-content-w` utility reads for the gutter. */
 export const CHAT_GUTTER_VAR = "--chat-gutter"
 
+/**
+ * Side padding of what docks under the transcript (the composer, and the
+ * cards and banners stacked above it). In a narrow conversation (a small
+ * window, a phone: `ConversationShell` is the `chat-shell` query container)
+ * the gutter alone keeps it off the edge, so the composer is not sunk behind a
+ * wide margin; the transcript's rows tighten to match (`THREAD_ROW`).
+ */
+export const CHAT_DOCK_PX = "px-4 @max-[40rem]/chat-shell:px-0"
+
 /** Inline style that turns the gutter on for a subtree. */
 export const chatGutterStyle = {
   [CHAT_GUTTER_VAR]: `${CHAT_CONTENT_GUTTER}px`,

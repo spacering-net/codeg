@@ -63,6 +63,7 @@ import {
   MENU_SMALL_TEXT,
   MenuRow,
 } from "@/components/layout/status-bar-menu-rows"
+import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
 import { useSrnSignOutConfirm } from "@/components/remote-access/srn-sign-out-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import {
@@ -1101,8 +1102,7 @@ function AccountCapsule({ compact }: { compact: boolean }) {
             title={label}
             data-srn-status={state.status}
             className={cn(
-              "flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground",
-              withName && "pe-2"
+              "flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
             )}
           >
             {/* The glyph's box stays 1.5rem square and first in the capsule:
@@ -1137,9 +1137,16 @@ function AccountCapsule({ compact }: { compact: boolean }) {
                 />
               )}
             </span>
-            {/* Phones: the avatar alone — the bar has no width for a name. */}
+            {/* Phones: the avatar alone — the bar has no width for a name.
+                A short bar drops it too; the trailing padding rides on the
+                name, so the capsule turns back into a circle with it. */}
             {withName && (
-              <span className="max-w-40 truncate text-xs leading-4">
+              <span
+                className={cn(
+                  "max-w-40 truncate pe-2 text-xs leading-4",
+                  STATUS_BAR_LABEL
+                )}
+              >
                 {displayNameOf(signedIn)}
               </span>
             )}

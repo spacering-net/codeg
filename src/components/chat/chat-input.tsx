@@ -21,6 +21,7 @@ import {
 } from "@/components/chat/message-input"
 import { MessageQueueDisplay } from "@/components/chat/message-queue-display"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
 import { cn } from "@/lib/utils"
 
 interface ChatInputProps {
@@ -185,7 +186,7 @@ export const ChatInput = memo(function ChatInput({
   // px-4 gutter.
   return (
     <div
-      className={cn("pt-0", flush ? "pb-1" : "px-4 pb-1")}
+      className={cn("pt-0", flush ? "pb-1" : cn("pb-1", CHAT_DOCK_PX))}
       onContextMenu={(event) => event.stopPropagation()}
       // Touch and pen open a context menu from a LONG PRESS, which Radix arms on
       // pointerdown — and the whole conversation panel (composer included) sits

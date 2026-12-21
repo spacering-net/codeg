@@ -22,6 +22,7 @@ import {
 } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
+import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
 import { cn } from "@/lib/utils"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 import {
@@ -127,11 +128,14 @@ export function UsageLimitsStatusSummary() {
         type="button"
         onClick={openPage}
         aria-label={t("summaryLabel")}
+        title={t("summaryTitle")}
         data-testid="usage-limits-status-summary"
         className={STATUS_BAR_CAPSULE}
       >
         <Gauge className="h-3 w-3" aria-hidden="true" />
-        <span className="whitespace-nowrap">{t("tabLimits")}</span>
+        <span className={cn("whitespace-nowrap", STATUS_BAR_LABEL)}>
+          {t("tabLimits")}
+        </span>
       </button>
     )
   }
@@ -153,12 +157,18 @@ export function UsageLimitsStatusSummary() {
           {tight.length === 0 ? (
             <>
               <Gauge className="h-3 w-3" aria-hidden="true" />
-              <span className="whitespace-nowrap">{t("tabLimits")}</span>
+              <span className={cn("whitespace-nowrap", STATUS_BAR_LABEL)}>
+                {t("tabLimits")}
+              </span>
             </>
           ) : (
             // As many accounts as the bar has room for: one that does not
             // fit wraps onto a second line, which the fixed height hides.
-            <span className="flex h-4 min-w-0 flex-wrap items-center gap-x-1.5 overflow-hidden">
+            <span
+              // Cut short before the labels go (`STATUS_BAR_ELASTIC`).
+              data-status-bar-elastic=""
+              className="flex h-4 min-w-0 flex-wrap items-center gap-x-1.5 overflow-hidden"
+            >
               {tight.map(({ report, text, tone }, index) => {
                 return (
                   <span

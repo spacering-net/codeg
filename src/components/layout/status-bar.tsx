@@ -10,7 +10,12 @@ import { StatusBarRemoteAccess } from "@/components/layout/status-bar-remote-acc
 import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
 import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
+import {
+  STATUS_BAR_ROOT,
+  watchStatusBarFit,
+} from "@/components/layout/status-bar-layout"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { cn } from "@/lib/utils"
 
 export function StatusBar() {
   const isMobile = useIsMobile()
@@ -24,7 +29,13 @@ export function StatusBar() {
     // clusters. The SRN entry is its ring or avatar alone here: a name would
     // crowd the stats out.
     return (
-      <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between text-xs text-muted-foreground">
+      <div
+        ref={watchStatusBarFit}
+        className={cn(
+          STATUS_BAR_ROOT,
+          "h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between text-xs text-muted-foreground"
+        )}
+      >
         <div className="flex min-w-0 items-center gap-3">
           <StatusBarSrn compact />
           <StatusBarStats />
@@ -49,7 +60,15 @@ export function StatusBar() {
 
   return (
     // On the canvas under the islands: no fill and no top border of its own.
-    <div className="h-8 shrink-0 ps-[calc(0.5rem+var(--island-gap))] pe-4 flex items-center justify-between text-xs text-muted-foreground">
+    <div
+      // Short of room, the entries keep their icons and drop the words
+      // after them (`STATUS_BAR_LABEL`).
+      ref={watchStatusBarFit}
+      className={cn(
+        STATUS_BAR_ROOT,
+        "h-8 shrink-0 ps-[calc(0.5rem+var(--island-gap))] pe-4 flex items-center justify-between text-xs text-muted-foreground"
+      )}
+    >
       {/* The branch selector, context-window circle and agent connection status
           moved to the below-composer folder/branch row; the left side now
           carries the SRN account entry (the window's bottom-left corner) —

@@ -280,13 +280,17 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(conversationShellSource).toContain(
       'className="mx-auto w-full chat-content-w"'
     )
-    // Ordinary (active/historical) chat input keeps its own px-4 gutter to align
-    // with the sibling cards in conversation-shell AND a tight bottom gap (pb-1)
-    // matching the attached folder/branch row's `pt-1` top gap; only the welcome
-    // input drops the gutter via `flush` (the welcome column already provides
-    // px-4) and uses the same pb-1.
-    expect(chatInputSource).toContain(
-      'cn("pt-0", flush ? "pb-1" : "px-4 pb-1")'
+    // Ordinary (active/historical) chat input keeps the dock's own padding
+    // (`CHAT_DOCK_PX`, shared with the sibling cards in conversation-shell, so
+    // they stay aligned) AND a tight bottom gap (pb-1) matching the attached
+    // folder/branch row's `pt-1` top gap; only the welcome input drops the
+    // padding via `flush` (the welcome column already provides px-4) and uses
+    // the same pb-1.
+    expect(chatInputSource).toMatch(
+      /flush \? "pb-1" : cn\("pb-1", CHAT_DOCK_PX\)/
+    )
+    expect(conversationShellSource).toContain(
+      'cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)'
     )
     // No floor travels from out here: the box is as tall as its rows.
     expect(chatInputSource).not.toContain("tall")

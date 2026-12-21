@@ -7,6 +7,7 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { STATUS_BAR_CAPSULE } from "@/components/usage-limits/status-bar-summary"
+import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
 import { cn } from "@/lib/utils"
 
 /**
@@ -45,7 +46,9 @@ export function StatusBarStats() {
           title={`${remoteConnection.name}\n${remoteConnection.base_url}`}
         >
           <MonitorCloud className="h-3 w-3 shrink-0" />
-          <span className="truncate">{remoteConnection.name}</span>
+          <span className={cn("truncate", STATUS_BAR_LABEL)}>
+            {remoteConnection.name}
+          </span>
         </span>
       )}
       {stats && (
@@ -60,7 +63,7 @@ export function StatusBarStats() {
           )}
         >
           <ChartNoAxesColumn className="h-3 w-3" />
-          <span>
+          <span className={STATUS_BAR_LABEL}>
             {t("conversations", { count: stats.total_conversations })}
           </span>
         </button>

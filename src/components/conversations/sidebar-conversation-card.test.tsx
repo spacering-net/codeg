@@ -1185,7 +1185,7 @@ describe("SidebarConversationCard — assistant sub-sessions", () => {
   })
 })
 
-describe("SidebarConversationCard unread dot", () => {
+describe("SidebarConversationCard unread icon", () => {
   function renderCard(c: DbConversationSummary) {
     return renderWithIntl(
       <SidebarConversationCard
@@ -1210,9 +1210,12 @@ describe("SidebarConversationCard unread dot", () => {
   it("marks a turn not yet seen, and only that", () => {
     const unread = renderCard(done(1, null))
     expect(unread.getByTitle("Unread")).toBeTruthy()
+    // It takes the time's slot: no time beside it.
+    expect(unread.queryByText("1m")).toBeNull()
     unread.unmount()
     const read = renderCard(done(2, 10))
     expect(read.queryByTitle("Unread")).toBeNull()
+    expect(read.getByText("1m")).toBeTruthy()
     read.unmount()
     // From before read state: no turn end on record.
     const legacy = renderCard(conv(3))

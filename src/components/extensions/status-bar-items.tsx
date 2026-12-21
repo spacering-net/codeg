@@ -32,6 +32,7 @@ import type {
   StatusBarItem,
   StatusBarTone,
 } from "@/lib/extensions/types.gen"
+import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
 import { cn } from "@/lib/utils"
 import {
   selectStatusBarItems,
@@ -106,11 +107,17 @@ function StatusBarExtensionItem({
   const visibleText = compact && compactText ? compactText : text
   const tooltip = item.tooltip?.trim() || null
   const iconOnly = compact && !!item.icon && !compactText
+  // With an icon, the text gives way when the status bar runs out of room,
+  // as the built-in entries' words do (`STATUS_BAR_LABEL`); without one it
+  // is all the item shows, so it stays.
+  const collapsible = !!item.icon && !iconOnly
   // Extension text, shown as text: React escapes it, `title` never parses it.
   const title =
     [
       tooltip ??
-        (iconOnly || (compact && compactText && text !== compactText)
+        (iconOnly ||
+        collapsible ||
+        (compact && compactText && text !== compactText)
           ? text
           : null),
       name,
@@ -132,7 +139,13 @@ function StatusBarExtensionItem({
   ) : null
   const label =
     visibleText && !iconOnly ? (
-      <span className={cn("truncate", compact ? "max-w-16" : "max-w-40")}>
+      <span
+        className={cn(
+          "truncate",
+          compact ? "max-w-16" : "max-w-40",
+          collapsible && STATUS_BAR_LABEL
+        )}
+      >
         {visibleText}
       </span>
     ) : null

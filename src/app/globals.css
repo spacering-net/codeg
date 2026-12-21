@@ -1281,6 +1281,23 @@
   );
 }
 
+/* The same column for a transcript row, which sits inside the scrollport. The
+   scrollport keeps room for its scrollbar on both sides (`scrollbar-gutter:
+   stable both-edges`), so its content box is already narrower than the
+   transcript; capping at that box less the gutter took the window-edge
+   strip twice, and in a narrow window the text sat well inside the composer.
+   Here the cap is the transcript's full width (`100cqw`: `MessageListView`
+   makes the thread the query container) less the gutter — the composer's
+   own sum, so both share one centre line and one width; the row's box still
+   never outgrows the scrollport. Without a container `cqw` falls back to the
+   viewport, and the box's own width caps it as before. */
+@utility chat-row-w {
+  max-width: min(
+    var(--chat-content-width, 48rem),
+    100cqw - 2 * var(--chat-gutter, 0px)
+  );
+}
+
 /* Where machine text (a path, a package, an address — see `MachineText`) may
    break between lines, and where the browser may not break it by itself: an
    empty mark between two characters, whose generated zero-width space allows
@@ -2034,6 +2051,32 @@
 .scrollbar-thin {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
+}
+
+/* A narrow transcript (a small window, a phone): the scrollport keeps room for
+   its scrollbar on BOTH sides (`scrollbar-gutter: stable both-edges`, so the
+   column stays centred over the composer), and a platform bar's ~15px each
+   side is a wide blank strip there. A 6px bar drawn through the scrollbar
+   pseudo-elements instead, which Chromium only honours while the standard
+   properties are unset — hence `auto` for both. Engines without the
+   pseudo-elements keep `.scrollbar-thin`. */
+@supports selector(::-webkit-scrollbar) {
+  @container chat-thread (width < 40rem) {
+    .chat-scroll-port {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+    .chat-scroll-port::-webkit-scrollbar {
+      width: 6px;
+    }
+    .chat-scroll-port::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .chat-scroll-port::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background-color: var(--border);
+    }
+  }
 }
 
 /* A text field that scrolls inside its own box (a commit message): the

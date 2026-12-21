@@ -37,6 +37,7 @@ import {
 } from "@/stores/command-terminal-link-store"
 import { cn } from "@/lib/utils"
 import { CommandManageDialog } from "./command-manage-dialog"
+import { STATUS_BAR_LABEL } from "./status-bar-layout"
 
 function getSelectedCommandId(folderId: number): number | null {
   try {
@@ -333,9 +334,12 @@ export function CommandDropdown() {
           className="h-6 rounded-4xl px-2 text-xs gap-1 hover:text-foreground/80"
           onClick={() => setManageOpen(true)}
           disabled={bootstrapping}
+          title={bootstrapping ? t("loading") : t("addCommand")}
         >
           <Plus className="h-3 w-3" />
-          {bootstrapping ? t("loading") : t("addCommand")}
+          <span className={STATUS_BAR_LABEL}>
+            {bootstrapping ? t("loading") : t("addCommand")}
+          </span>
         </Button>
       ) : (
         // Has commands → one cohesive control: [name ▼ | run/stop]. The whole
@@ -350,10 +354,13 @@ export function CommandDropdown() {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                title={activeCmd?.name}
                 className="flex h-6 min-w-0 items-center gap-1 rounded-l-4xl pr-1.5 pl-2 text-muted-foreground outline-none transition-colors hover:text-foreground"
               >
                 <Terminal className="h-3 w-3 shrink-0" />
-                <span className="max-w-24 truncate">{activeCmd?.name}</span>
+                <span className={cn("max-w-24 truncate", STATUS_BAR_LABEL)}>
+                  {activeCmd?.name}
+                </span>
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-56">

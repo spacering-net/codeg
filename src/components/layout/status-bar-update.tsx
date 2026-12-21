@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react"
 import dynamic from "next/dynamic"
 import { ArrowUpCircle, Check, Sparkles } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
+import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
 import { useAppUpdate } from "@/components/providers/update-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -258,7 +259,9 @@ export function StatusBarUpdate() {
           )}
         >
           {triggerIcon}
-          {triggerLabel && <span>{triggerLabel}</span>}
+          {triggerLabel && (
+            <span className={STATUS_BAR_LABEL}>{triggerLabel}</span>
+          )}
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" className="w-80 gap-3 p-3">

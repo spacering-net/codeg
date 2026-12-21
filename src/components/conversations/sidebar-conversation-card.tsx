@@ -71,7 +71,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConversationStatusDot } from "./conversation-status-dot"
-import { UnreadDot } from "./unread-dot"
+import { UnreadIcon } from "./unread-icon"
 import {
   SidebarRelativeTime,
   type SidebarRelativeClock,
@@ -416,7 +416,8 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
   // Sub-sessions take no part in unread; a session that is running or waiting
-  // already says more than the dot would.
+  // already says more than the unread icon would. A cancelled one keeps its
+  // red mark: unread then waits behind it for the same slot.
   const showUnread =
     !isSubsession && !isAwaiting && !isRunning && isUnread(conversation)
 
@@ -687,12 +688,6 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         !isSubsession && "group-hover:hidden"
                       )}
                     >
-                      {showUnread ? (
-                        <UnreadDot
-                          label={tSidebar("unread")}
-                          className="me-1.5"
-                        />
-                      ) : null}
                       {awaiting != null ? (
                         // 最值得打断用户的一个状态，所以占用运行中转圈和时间
                         // 争的那一格。只画一个静态紫色的 Hand 图标：等待原因
@@ -743,6 +738,10 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             {tSidebar("statusCancelledBadge")}
                           </span>
                         </span>
+                      ) : showUnread ? (
+                        // 未读占时间那一格：同一个 0.875rem 图标盒，和上面
+                        // 几个状态图标落在同一个 x 上，显示时不再带时间。
+                        <UnreadIcon label={tSidebar("unread")} />
                       ) : relativeTimeClock && relativeTimeAt !== undefined ? (
                         <SidebarRelativeTime
                           timestamp={relativeTimeAt}
