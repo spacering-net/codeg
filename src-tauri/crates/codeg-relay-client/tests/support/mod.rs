@@ -616,6 +616,14 @@ async fn close_ws(ws: &mut Ws, code: u16) {
         reason: "".into(),
     };
     let _ = ws.close(Some(frame)).await;
+    // The closing handshake: read on until the peer's close. A socket
+    // dropped with data still unread is reset (Windows), and the relay then
+    // loses what it had not read yet, the frames sent just before the close
+    // among them.
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(_)) = ws.next().await {}
+    })
+    .await;
 }
 
 async fn serve_conn(
