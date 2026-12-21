@@ -6,13 +6,44 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+let disarmMiddleReleaseGuard: (() => void) | null = null
+
+/**
+ * Swallow the release of the middle-button press that just closed a tab.
+ * WebKitGTK and Chromium paste the primary selection on the middle *mouseup*
+ * into whatever editable holds focus, and closing a tab focuses the next
+ * conversation's composer before the button comes up. Only a mouseup whose
+ * default is prevented skips that paste. The listener is on `window` in the
+ * capture phase because the tab is already gone from the DOM by then. It ends
+ * at that release, or at the next press if the release happened outside the
+ * window, so a later deliberate middle-click paste is untouched.
+ */
+function swallowNextMiddleRelease(): void {
+  if (typeof window === "undefined") return
+  disarmMiddleReleaseGuard?.()
+  const onMouseUp = (event: globalThis.MouseEvent) => {
+    if (event.button !== 1) return
+    event.preventDefault()
+    disarm()
+  }
+  const disarm = () => {
+    window.removeEventListener("mouseup", onMouseUp, true)
+    window.removeEventListener("mousedown", disarm, true)
+    if (disarmMiddleReleaseGuard === disarm) disarmMiddleReleaseGuard = null
+  }
+  window.addEventListener("mouseup", onMouseUp, true)
+  window.addEventListener("mousedown", disarm, true)
+  disarmMiddleReleaseGuard = disarm
+}
+
 /**
  * Close a tab when it is middle-clicked, matching the browser/editor
  * convention. Wire this to a tab element's `onMouseDown`. Only the middle
  * button (`event.button === 1`) acts; left-click select and right-click context
- * menus fall through untouched. `preventDefault()` suppresses the default
- * middle-button behaviour (autoscroll on Windows, primary-selection paste on
- * Linux/X11).
+ * menus fall through untouched. `preventDefault()` suppresses the press's
+ * default (autoscroll on Windows). Linux pastes the primary selection on the
+ * release instead, so that release is swallowed too (see
+ * `swallowNextMiddleRelease`).
  */
 export function handleMiddleClickClose(
   event: MouseEvent,
@@ -20,6 +51,7 @@ export function handleMiddleClickClose(
 ): void {
   if (event.button !== 1) return
   event.preventDefault()
+  swallowNextMiddleRelease()
   onClose()
 }
 
