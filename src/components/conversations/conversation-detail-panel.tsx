@@ -48,7 +48,7 @@ import {
   useVisibleConversationLayout,
   shellGroupOfTab,
   isReparentUnmount,
-  reparentedViewRuntimeConversationId,
+  remountedViewRuntimeConversationId,
   trackConversationView,
 } from "@/stores/tab-store"
 import { computeRects, leafIds } from "@/lib/tab-group-layout"
@@ -505,12 +505,13 @@ export const ConversationTabView = memo(function ConversationTabView({
   // Stable runtime session key — set once at mount, never changes.
   // For new conversations this is a virtual (negative) ID; for existing
   // conversations opened from the sidebar it equals the real DB ID. A view
-  // remounted by a reparent carries on with its predecessor's key, which for a
-  // tab that started as a draft is still the virtual one (see
-  // `reparentedViewRuntimeConversationId`).
+  // remounted in place of its predecessor (a reparent, the desktop/mobile
+  // layout swap) carries on with that view's key, which for a tab that started
+  // as a draft is still the virtual one (see
+  // `remountedViewRuntimeConversationId`).
   const [effectiveConversationId] = useState(
     () =>
-      reparentedViewRuntimeConversationId(useTabStore.getState(), tabId) ??
+      remountedViewRuntimeConversationId(tabId) ??
       conversationId ??
       buildVirtualConversationId(`draft-${tabId}`)
   )
@@ -618,11 +619,18 @@ export const ConversationTabView = memo(function ConversationTabView({
   )
 
   // Expose the runtime session key to the tab so the aux panel (Diff sidebar)
-  // can look up live turns even before the DB conversation is created.
+  // can look up live turns even before the DB conversation is created. A view
+  // keyed by the row clears a key an earlier view of this tab left behind (it
+  // started as a draft, then the surface unmounted and came back fresh): that
+  // session was released with its view, and session details / message
+  // navigation reading it would come up empty.
   useEffect(() => {
-    if (effectiveConversationId !== conversationId) {
-      setTabRuntimeConversationId(tabId, effectiveConversationId)
-    }
+    setTabRuntimeConversationId(
+      tabId,
+      effectiveConversationId !== conversationId
+        ? effectiveConversationId
+        : undefined
+    )
   }, [
     tabId,
     effectiveConversationId,
@@ -1369,6 +1377,22 @@ export const ConversationTabView = memo(function ConversationTabView({
     setExternalId(effectiveConversationId, connSessionId)
   }, [connSessionId, effectiveConversationId, setExternalId])
 
+  // A manual reload (tab menu, error banner) reloads the session this view
+  // renders — its runtime key, not the row id. For a tab that started as a
+  // draft the two differ, and reloading the row filled a second session nothing
+  // shows: the transcript stayed as it was and the reload never reported back.
+  // The row binding is restated first, in case the session was recreated
+  // without it; `refetchDetail` fetches with it.
+  const reloadDetail = useCallback(
+    (rowId: number) => {
+      if (rowId !== effectiveConversationId) {
+        setDbConversationId(effectiveConversationId, rowId)
+      }
+      refetchDetail(effectiveConversationId)
+    },
+    [effectiveConversationId, refetchDetail, setDbConversationId]
+  )
+
   useEffect(() => {
     if (dbConversationId == null) return
     if (reloadSignal === latestReloadSignal.current) return
@@ -1377,8 +1401,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       signal: reloadSignal,
       sawLoading: false,
     }
-    refetchDetail(dbConversationId)
-  }, [dbConversationId, reloadSignal, refetchDetail])
+    reloadDetail(dbConversationId)
+  }, [dbConversationId, reloadSignal, reloadDetail])
 
   useEffect(() => {
     const pending = pendingReloadState.current
@@ -2602,8 +2626,8 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (acpLoadError) {
       acpActions.clearAcpLoadError(tabId)
     }
-    refetchDetail(dbConversationId)
-  }, [acpActions, acpLoadError, dbConversationId, refetchDetail, tabId])
+    reloadDetail(dbConversationId)
+  }, [acpActions, acpLoadError, dbConversationId, reloadDetail, tabId])
   // Open (or re-activate) the singleton draft tab BEFORE closing the failing
   // tab. closeTab auto-creates a replacement draft when it removes the last
   // tab, and `openNewConversationTab` reads `rawTabsRef.current` which

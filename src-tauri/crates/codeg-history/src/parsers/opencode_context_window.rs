@@ -173,17 +173,18 @@ impl ModelLimitSources {
     /// key plus `:` and `Hash.fast(source)`, the source's hex SHA-1 (a 2.2.0
     /// run against `http://127.0.0.1:18504` wrote
     /// `models-dev:v2:catalog:fb73518eae8e5cbcf17e14439fe08f166c8420a5`, a
-    /// 2.5.1 run against `http://127.0.0.1:18556`
-    /// `models-dev:v7:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9`).
+    /// 2.6.6 run against `http://127.0.0.1:18556`
+    /// `models-dev:v9:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9`).
     /// `<N>` moves with the cached shape: v2 through 2.2.x, v4 by 2.4.3, v5 in
-    /// 2.4.6–2.5.0, v7 in 2.5.1. Every version writes only its own key and
-    /// leaves the others in place, so the newest key present is read: the
-    /// catalog of the newest OpenCode that ran here (an older one run since
-    /// refreshes only its own, older key). [`index_cached_catalog`] reads
-    /// every shape.
+    /// 2.4.6–2.5.0, v7 in 2.5.1, v9 from 2.6.0 (no release wrote v8). Each
+    /// version writes only its own key, and 2.6.x also deletes the older keys
+    /// when it starts (a 2.6.6 run leaves only v9), so the newest key present
+    /// is read: the catalog of the newest OpenCode that ran here (an older one
+    /// run since refreshes only its own, older key). [`index_cached_catalog`]
+    /// reads every shape.
     pub fn database_catalog_keys(&self) -> Vec<String> {
         const DEFAULT_SOURCE: &str = "https://models.opencode.ai";
-        const VERSIONS: [u32; 6] = [7, 6, 5, 4, 3, 2];
+        const VERSIONS: [u32; 8] = [9, 8, 7, 6, 5, 4, 3, 2];
         if !self.database_catalog || self.catalog_file.is_some() {
             return Vec::new();
         }
@@ -444,6 +445,43 @@ fn token_count(value: &Value) -> Option<u64> {
         .filter(|count| *count > 0)
 }
 
+/// OpenCode 2.6.0's `opencode.provider.claude-context-caps` plugin: a catalog
+/// model of a Claude family (`family` starting `claude`) whose input window
+/// (`SessionCompaction.inputWindow`: the smaller of `limit.input` and
+/// `limit.context` when both are set, else whichever is) passes 432,000 tokens
+/// runs with `limit.context` 432,000, the `size` its `usage_update`s carry
+/// (measured on 2.6.6; 2.5.1 sent the catalog's 1M). A window the config
+/// declares is applied after the plugin and kept, so only catalog entries are
+/// capped.
+const CLAUDE_CONTEXT_CAP: u64 = 432_000;
+
+/// A catalog model's window as OpenCode runs it: `limit.context`, with
+/// [`CLAUDE_CONTEXT_CAP`] applied. Both catalog shapes keep `family`.
+fn catalog_model_window(model: &Value) -> Option<u64> {
+    let limit = model.get("limit");
+    let context = limit
+        .and_then(|limit| limit.get("context"))
+        .and_then(token_count);
+    let claude = model
+        .get("family")
+        .and_then(Value::as_str)
+        .is_some_and(|family| family.starts_with("claude"));
+    if !claude {
+        return context;
+    }
+    let input = limit
+        .and_then(|limit| limit.get("input"))
+        .and_then(token_count);
+    let window = match (input, context) {
+        (Some(input), Some(context)) => Some(input.min(context)),
+        (input, context) => input.or(context),
+    };
+    match window {
+        Some(window) if window > CLAUDE_CONTEXT_CAP => Some(CLAUDE_CONTEXT_CAP),
+        _ => context,
+    }
+}
+
 /// `provider → model → limit.context` for every model a catalog lists, all
 /// this needs of one. A model listed without a usable window maps to `None`.
 type ContextIndex = HashMap<String, HashMap<String, Option<u64>>>;
@@ -468,13 +506,9 @@ fn index_catalog(catalog: &Value) -> ContextIndex {
         let Some(models) = provider.get("models").and_then(Value::as_object) else {
             continue;
         };
-        let windows = models.iter().map(|(model_id, model)| {
-            let window = model
-                .get("limit")
-                .and_then(|limit| limit.get("context"))
-                .and_then(token_count);
-            (model_id.clone(), window)
-        });
+        let windows = models
+            .iter()
+            .map(|(model_id, model)| (model_id.clone(), catalog_model_window(model)));
         index.insert(provider_id.clone(), windows.collect());
     }
     index
@@ -601,8 +635,7 @@ fn index_cached_catalog(cached: &Value) -> Option<ContextIndex> {
                     let Some(id) = model.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    let window = model.pointer("/limit/context").and_then(token_count);
-                    windows.insert(id.to_string(), window);
+                    windows.insert(id.to_string(), catalog_model_window(model));
                 }
                 windows
             };
@@ -872,6 +905,36 @@ mod tests {
         assert!(models_path.database_catalog_keys().is_empty());
     }
 
+    /// 2.6.0 caps a Claude model's window at 432,000 tokens
+    /// (`claude-context-caps.ts`); other families, and Claude models whose
+    /// input window is within the cap, keep the catalog's window.
+    #[test]
+    fn claude_windows_over_432k_are_capped() {
+        let catalog = serde_json::json!({ "anthropic": { "models": {
+            "claude-big": { "family": "claude-opus", "limit": { "context": 1_000_000, "output": 128_000 } },
+            "claude-input": { "family": "claude-sonnet", "limit": { "context": 1_000_000, "input": 400_000 } },
+            "claude-small": { "family": "claude-sonnet", "limit": { "context": 200_000 } },
+            "gemini-big": { "family": "gemini-pro", "limit": { "context": 1_000_000 } }
+        } } });
+        let index = index_catalog(&catalog);
+        assert_eq!(
+            catalog_entry(&index, "anthropic", "claude-big"),
+            Some(Some(432_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "anthropic", "claude-input"),
+            Some(Some(1_000_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "anthropic", "claude-small"),
+            Some(Some(200_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "anthropic", "gemini-big"),
+            Some(Some(1_000_000))
+        );
+    }
+
     #[test]
     fn the_database_catalog_keys_follow_the_models_url() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -881,7 +944,7 @@ mod tests {
             models_url: url.map(str::to_string),
             ..sources(root.path())
         };
-        let default_keys: Vec<String> = [7, 6, 5, 4, 3, 2]
+        let default_keys: Vec<String> = [9, 8, 7, 6, 5, 4, 3, 2]
             .iter()
             .map(|version| format!("models-dev:v{version}:catalog"))
             .collect();
@@ -892,12 +955,16 @@ mod tests {
             with_url(Some("https://models.opencode.ai")).database_catalog_keys(),
             default_keys
         );
-        // The keys a real OpenCode 2.5.1 and 2.2.0 wrote for these mirrors.
+        // The keys a real OpenCode 2.6.6, 2.5.1 and 2.2.0 wrote for these
+        // mirrors.
         let keys = with_url(Some("http://127.0.0.1:18556")).database_catalog_keys();
         assert_eq!(
             keys.first().map(String::as_str),
-            Some("models-dev:v7:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9")
+            Some("models-dev:v9:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9")
         );
+        assert!(keys.contains(
+            &"models-dev:v7:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9".to_string()
+        ));
         assert!(with_url(Some("http://127.0.0.1:18504"))
             .database_catalog_keys()
             .contains(
