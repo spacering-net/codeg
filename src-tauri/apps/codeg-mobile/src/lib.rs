@@ -96,6 +96,8 @@ fn create_main_window(app: &tauri::AppHandle, state: MobileState) -> tauri::Resu
     let opener = app.clone();
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .initialization_script(native_marker_script())
+        // The Safari / Chrome inspector in development builds only.
+        .devtools(cfg!(debug_assertions))
         .on_navigation(move |url| {
             if stays_in_app(url, &state.proxy().ports()) {
                 return true;
