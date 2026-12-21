@@ -82,8 +82,9 @@ export interface OpenCodeNumberFieldMeta {
 const OPENCODE_WINDOW_SHARE = /^([1-9]\d?(\.\d+)?)%$/
 
 export const OPENCODE_NUMBER_FIELDS: readonly OpenCodeNumberFieldMeta[] = [
-  // NonNegativeInt; 0 means "sub-agents may not launch anything". Default 1.
-  { field: "experimental.subagent_depth", placeholder: "1", min: 0 },
+  // NonNegativeInt; 0 means "sub-agents may not launch anything". Default 2
+  // since 2.6.0 (`session/subagent-depth.ts`; 1 before).
+  { field: "experimental.subagent_depth", placeholder: "2", min: 0 },
   // NonNegativeInt; default 15000 (`session/compaction.ts`).
   { field: "compaction.keep.tokens", placeholder: "15000", min: 0 },
   // Percent or NonNegativeInt; unset keeps 15% of the window free, at least
