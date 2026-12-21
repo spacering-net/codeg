@@ -2,7 +2,7 @@
 
 Codeg Client, the Codeg app for iOS and Android, connects to Codeg running on your own computer or server and shows its interface.
 
-The developer does not collect personal data through the app: there are no analytics, advertising or tracking SDKs. The computers you add are kept on your device. Their access credentials are kept in the iOS Keychain on iOS; on Android they are encrypted with a key held in the Android Keystore and stored in the app's private storage.
+The app does not track you and has no analytics or advertising SDKs. The only data it collects is for the optional SpaceRing sign-in, described below. The computers you add are kept on your device. Their access credentials are kept in the iOS Keychain on iOS; on Android they are encrypted with a key held in the Android Keystore and stored in the app's private storage.
 
 **Your computer.** Projects, conversations, messages, files, terminal output and related activity are exchanged with the Codeg computer you add. How that data is handled depends on that computer and on the services you configure on it, such as model providers and code hosting.
 
