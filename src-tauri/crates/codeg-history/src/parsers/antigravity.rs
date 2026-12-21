@@ -54,8 +54,11 @@ mod failure;
 
 pub use failure::TransientFailure;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
@@ -435,6 +438,8 @@ pub struct ModelUsageStats {
     pub cache_write_tokens: u64,
     #[prost(uint64, tag = "5")]
     pub cache_read_tokens: u64,
+    #[prost(string, tag = "7")]
+    pub response_id: String,
 }
 
 /// `exa.codeium_common_pb.ModelInfo` — only the two human-readable names.
@@ -869,6 +874,17 @@ pub struct LaunchedSubagent {
 pub struct GenericRenderDetails {
     #[prost(message, optional, tag = "3")]
     pub command: Option<CommandResult>,
+    /// Repeated on the wire across multiple tag-10 `details` blocks for
+    /// multi-worker `swarm add` (`tasks` / `n`); protobuf merges repeated
+    /// occurrences of `GenericRender.details` so every worker lands here.
+    #[prost(message, repeated, tag = "4")]
+    pub swarm_workers: Vec<SwarmWorker>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SwarmWorker {
+    #[prost(string, tag = "1")]
+    pub conversation_id: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1296,6 +1312,126 @@ pub fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, c
     .unwrap();
 }
 
+/// Write a parent trajectory with a billed `swarm add` turn and a child
+/// trajectory billed at a later timestamp (all four token counters non-zero) —
+/// for `token_usage` integration tests outside `codeg-history`.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn write_test_billed_swarm_pair(dir: &Path, parent_id: &str, child_id: &str) {
+    let at = |seconds| {
+        Some(Timestamp {
+            seconds,
+            nanos: 0,
+        })
+    };
+    let swarm_call = ChatToolCall {
+        id: String::from("sw_test_1"),
+        name: SWARM_TOOL_NAME.into(),
+        arguments_json: String::from(r#"{"action":"add","brief":"work"}"#),
+    };
+    let parent_steps = [
+        Step {
+            metadata: Some(StepMetadata {
+                created_at: at(1_700_000_000),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: String::from("delegate work"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: at(1_700_000_010),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    cache_write_tokens: 5,
+                    cache_read_tokens: 50,
+                    response_id: String::from("p-1"),
+                }),
+                model_info: Some(ModelInfo {
+                    model_name: String::from("gemini-3.8-flash-high"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: String::from("Delegating."),
+                tool_calls: vec![swarm_call.clone()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: at(1_700_000_012),
+                tool_call: Some(swarm_call),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: String::from("Added worker"),
+                    render: Some(GenericRender {
+                        subject: None,
+                        details: Some(GenericRenderDetails {
+                            swarm_workers: vec![SwarmWorker {
+                                conversation_id: child_id.into(),
+                            }],
+                            ..Default::default()
+                        }),
+                    }),
+                }),
+            }),
+            ..Default::default()
+        },
+    ];
+    append_test_steps(dir, parent_id, &parent_steps);
+
+    let child_steps = [Step {
+        status: STEP_STATUS_DONE,
+        metadata: Some(StepMetadata {
+            created_at: at(1_700_000_090),
+            model_usage: Some(ModelUsageStats {
+                input_tokens: 300,
+                output_tokens: 60,
+                cache_write_tokens: 15,
+                cache_read_tokens: 400,
+                response_id: String::from("c-1"),
+            }),
+            model_info: Some(ModelInfo {
+                model_name: String::from("gemini-3.8-flash-low"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        planner_response: Some(PlannerResponse {
+            response: String::from("Worker done."),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    append_test_steps(dir, child_id, &child_steps);
+
+    let conn = Connection::open(dir.join(format!("{child_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+        [],
+    )
+    .unwrap();
+    let meta = TrajectoryMetadata {
+        parent_conversation_id: parent_id.into(),
+        ..Default::default()
+    };
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+        [meta.encode_to_vec()],
+    )
+    .unwrap();
+}
+
 /// Write a trajectory whose newest round, prompted at `prompted_at` (Unix
 /// seconds), is a `/compact` that went through — for the live path's tests.
 #[cfg(any(test, feature = "test-utils"))]
@@ -1612,43 +1748,227 @@ impl AntigravityParser {
         }
     }
 
-    /// Fill each `invoke_subagent` card with the child's own work, read from
-    /// the child's trajectory: the nested tool calls and the arrival-order
-    /// timeline the Agent card renders, as the Grok / Qoder parsers do for
-    /// their sub-agent sessions. The card already names the child (its
-    /// `antigravitySubagent` meta), so opening the full transcript needs none
-    /// of this; this is what makes the card readable without opening it.
+    /// Fill each direct `invoke_subagent` card with the child's own work and
+    /// fold every verified descendant trajectory's spend (`invoke_subagent` and
+    /// `swarm add`, across any depth) into `parsed.spend_elsewhere`.
+    ///
+    /// A single BFS verifies ownership against the current ancestor chain
+    /// *before* marking a child `seen`, so a borrowed or forged edge cannot
+    /// shadow the real parent's edge. Each child DB is opened at most once per
+    /// cache miss and skips `gen_metadata` / upload decoding.
     pub fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
+        let mut card_launches: HashMap<String, Vec<SubagentLaunch>> = HashMap::new();
+        let mut pending: VecDeque<(String, Vec<String>)> = VecDeque::new();
+        let root_ancestors = vec![parent_id.to_string()];
+
         for launch in &parsed.subagent_launches {
-            let Some(db_path) = self.resolve_db(&launch.child_id) else {
+            card_launches
+                .entry(launch.child_id.clone())
+                .or_default()
+                .push(launch.clone());
+            pending.push_back((launch.child_id.clone(), root_ancestors.clone()));
+        }
+        for child_id in &parsed.launched_children {
+            pending.push_back((child_id.clone(), root_ancestors.clone()));
+        }
+
+        let mut seen: HashSet<String> = HashSet::from([parent_id.to_string()]);
+        let mut seen_response_ids = std::mem::take(&mut parsed.seen_response_ids);
+
+        while let Some((child_id, ancestors)) = pending.pop_front() {
+            if seen.contains(&child_id) || !crate::parsers::is_safe_subagent_id(&child_id) {
+                continue;
+            }
+            let Some(db_path) = self.resolve_db(&child_id) else {
                 continue;
             };
-            let read = read_trajectory(&db_path, TrajectoryRead::Summary);
-            let child = project_steps_in(&read.steps, Some(&read.idx), Some(parent_id));
-            let Some(stats) = subagent_stats(&child.turns, launch) else {
+            let need_card = ancestors.len() == 1 && card_launches.contains_key(&child_id);
+            let Some(child) = self.child_trajectory(&child_id, &db_path, need_card) else {
                 continue;
             };
-            for block in parsed.turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
-                if let ContentBlock::ToolResult {
-                    tool_use_id: Some(id),
-                    agent_stats,
-                    ..
-                } = block
+            // Verify ownership BEFORE inserting into `seen` so an invalid edge
+            // cannot shadow the true parent's edge later in the queue.
+            let Some(declared_parent) = child.parent.as_deref().filter(|p| *p != child_id) else {
+                continue;
+            };
+            if !ancestors.iter().any(|a| a == declared_parent) {
+                continue;
+            }
+            seen.insert(child_id.clone());
+
+            if need_card {
+                if let (Some(launches), Some(Some(base))) =
+                    (card_launches.remove(&child_id), child.card_stats.as_ref())
                 {
-                    if *id == launch.call_id {
-                        *agent_stats = Some(stats);
-                        break;
+                    for launch in launches {
+                        let mut stats = base.clone();
+                        stats.agent_type = launch.type_name;
+                        for block in parsed.turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
+                            if let ContentBlock::ToolResult {
+                                tool_use_id: Some(id),
+                                agent_stats,
+                                ..
+                            } = block
+                            {
+                                if *id == launch.call_id {
+                                    *agent_stats = Some(stats);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (at, rid, usage) in &child.rounds {
+                if let Some(rid) = rid {
+                    if !seen_response_ids.insert(rid.clone()) {
+                        continue;
+                    }
+                }
+                parsed.spend_elsewhere.push((*at, usage.clone()));
+            }
+
+            if !child.spawned.is_empty() {
+                let mut next_ancestors = ancestors;
+                next_ancestors.push(child_id);
+                for grand_id in &child.spawned {
+                    if !seen.contains(grand_id) {
+                        pending.push_back((grand_id.clone(), next_ancestors.clone()));
                     }
                 }
             }
         }
     }
+
+    fn child_trajectory(
+        &self,
+        child_id: &str,
+        db_path: &Path,
+        need_card: bool,
+    ) -> Option<Arc<AntigravityChild>> {
+        type Cache = HashMap<PathBuf, (ChildCacheStamp, Arc<AntigravityChild>)>;
+        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        const MAX_ENTRIES: usize = 4096;
+
+        let stamp = (file_stamp(db_path)?, file_stamp(&wal_path(db_path)));
+        let cache = CACHE.get_or_init(Default::default);
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_stamp, hit)) = guard.get(db_path) {
+                if *cached_stamp == stamp && (!need_card || hit.card_stats.is_some()) {
+                    return Some(hit.clone());
+                }
+            }
+        }
+        let child = Arc::new(read_child_trajectory(child_id, db_path, need_card)?);
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() >= MAX_ENTRIES {
+                guard.clear();
+            }
+            // Avoid downgrading a cached entry that already computed card_stats
+            // when concurrent sync workers parse the same file stamp.
+            if let Some((cached_stamp, existing)) = guard.get(db_path) {
+                if *cached_stamp == stamp
+                    && existing.card_stats.is_some()
+                    && child.card_stats.is_none()
+                {
+                    return Some(existing.clone());
+                }
+            }
+            guard.insert(db_path.to_path_buf(), (stamp, child.clone()));
+        }
+        Some(child)
+    }
+}
+
+type FileStamp = (u64, Option<SystemTime>);
+type ChildCacheStamp = (FileStamp, Option<FileStamp>);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// Append `"-wal"` directly to the OS path bytes so filenames containing extra
+/// dots resolve to SQLite's actual WAL sidecar (never `with_extension`).
+fn wal_path(db_path: &Path) -> PathBuf {
+    let mut os = OsString::from(db_path.as_os_str());
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+struct AntigravityChild {
+    parent: Option<String>,
+    /// Post-cutoff billed rounds: `(created_or_completed_at, trimmed_non_empty_response_id, usage)`.
+    rounds: Vec<(Option<DateTime<Utc>>, Option<String>, TurnUsage)>,
+    /// Post-cutoff launched children (`invoke_subagent` + `swarm add`).
+    spawned: Vec<String>,
+    /// Lazily projected `invoke_subagent` card payload (`agent_type: None`).
+    /// `None` = not computed; `Some(stats)` = computed for `need_card == true`.
+    card_stats: Option<Option<AgentExecutionStats>>,
+}
+
+fn read_child_trajectory(
+    child_id: &str,
+    db_path: &Path,
+    need_card: bool,
+) -> Option<AntigravityChild> {
+    let conn = open_trajectory(db_path)?;
+    let parent = read_trajectory_metadata_from_conn(&conn)
+        .and_then(|meta| meta.parent())
+        .filter(|p| p != child_id);
+    let cutoff = read_fork_cutoff(&conn);
+    let read = read_steps(&conn, db_path);
+    let start = cutoff.map_or(0, |c| read.idx.partition_point(|&i| i <= c));
+    let own_steps = &read.steps[start..];
+    let own_idx = &read.idx[start..];
+
+    let mut rounds = Vec::new();
+    let mut spawned = Vec::new();
+    for step in own_steps {
+        if step.user_input.is_some() {
+            continue;
+        }
+        if let Some(meta) = step.metadata.as_ref() {
+            if let Some(usage) = meta.model_usage.as_ref().filter(|u| is_nonzero_usage(u)) {
+                let at = meta
+                    .created_at
+                    .as_ref()
+                    .and_then(Timestamp::to_utc)
+                    .or_else(|| meta.completed_at.as_ref().and_then(Timestamp::to_utc));
+                rounds.push((at, non_empty_response_id(usage), usage_from_proto(usage)));
+            }
+        }
+        step_launched_children(step, &mut spawned);
+    }
+
+    let card_stats = need_card.then(|| {
+        let child_parsed = project_steps_in(own_steps, Some(own_idx), parent.as_deref());
+        subagent_stats_with_type(&child_parsed.turns, None)
+    });
+
+    Some(AntigravityChild {
+        parent,
+        rounds,
+        spawned,
+        card_stats,
+    })
 }
 
 /// The Agent card's `agent_stats` for one sub-agent, from the child's projected
 /// turns: every tool call it made (with its result) and its thinking / text /
 /// tool activity in arrival order. `None` when the child did nothing yet.
-pub fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> Option<AgentExecutionStats> {
+pub fn subagent_stats(
+    child_turns: &[MessageTurn],
+    launch: &SubagentLaunch,
+) -> Option<AgentExecutionStats> {
+    subagent_stats_with_type(child_turns, launch.type_name.clone())
+}
+
+fn subagent_stats_with_type(
+    child_turns: &[MessageTurn],
+    agent_type: Option<String>,
+) -> Option<AgentExecutionStats> {
     // Bounds the card, not the child: a long-running sub-agent can make
     // hundreds of calls, and the full transcript is one click away.
     const MAX_CHILD_TEXT: usize = 4_000;
@@ -1720,7 +2040,7 @@ pub fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> O
         return None;
     }
     Some(AgentExecutionStats {
-        agent_type: launch.type_name.clone(),
+        agent_type,
         total_tool_use_count: u32::try_from(tool_calls.len()).ok().filter(|n| *n > 0),
         tool_calls,
         timeline,
@@ -2207,9 +2527,20 @@ pub struct TrajectoryWorkspaces {
     pub primary_uri: String,
 }
 
-/// A CLI session's own record of itself, from its trajectory `.db`.
-pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
-    let conn = open_trajectory(db_path)?;
+/// Row payload in `parent_references(idx, data)` for a forked trajectory.
+/// `cutoff_step_idx` is the inclusive last inherited step index (`0..=cutoff`
+/// matches the source trajectory; `cutoff + 1..` are this child's own steps).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ParentReference {
+    /// Internal trajectory UUID of the source (the source `.db` filename sits in tag 6).
+    #[prost(string, tag = "1")]
+    pub trajectory_id: String,
+    #[prost(int64, tag = "2")]
+    pub cutoff_step_idx: i64,
+}
+
+/// A CLI session's own record of itself, from its open trajectory connection.
+pub fn read_trajectory_metadata_from_conn(conn: &Connection) -> Option<TrajectoryMetadata> {
     let data: Vec<u8> = conn
         .query_row(
             "SELECT data FROM trajectory_metadata_blob ORDER BY id = 'main' DESC LIMIT 1",
@@ -2218,6 +2549,27 @@ pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
         )
         .ok()?;
     TrajectoryMetadata::decode(data.as_slice()).ok()
+}
+
+/// A CLI session's own record of itself, from its trajectory `.db`.
+pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
+    let conn = open_trajectory(db_path)?;
+    read_trajectory_metadata_from_conn(&conn)
+}
+
+/// Highest inclusive inherited step index across `parent_references` rows
+/// (handles fork-of-fork chains). Returns `None` when the table is missing or
+/// holds no valid reference.
+fn read_fork_cutoff(conn: &Connection) -> Option<i64> {
+    let mut stmt = conn.prepare("SELECT data FROM parent_references").ok()?;
+    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)).ok()?;
+    rows.flatten()
+        .filter_map(|data| ParentReference::decode(data.as_slice()).ok())
+        .filter(|pr| {
+            pr.cutoff_step_idx >= 0 && (!pr.trajectory_id.is_empty() || pr.cutoff_step_idx > 0)
+        })
+        .map(|pr| pr.cutoff_step_idx)
+        .max()
 }
 
 impl TrajectoryMetadata {
@@ -2419,6 +2771,11 @@ pub struct SessionParse {
     pub parent_conversation_id: Option<String>,
     /// Every `invoke_subagent` call whose child is known, in launch order.
     pub subagent_launches: Vec<SubagentLaunch>,
+    /// Every child conversation id launched by `invoke_subagent` or successful
+    /// `swarm add` (including compacted `status = 5` steps without result text).
+    pub launched_children: Vec<String>,
+    /// Trimmed non-empty `response_id` values from billed steps in this session.
+    pub seen_response_ids: HashSet<String>,
 }
 
 /// One `invoke_subagent` call and the child conversation it created.
@@ -2700,15 +3057,12 @@ pub fn project_steps_in(
         if let Some(failure) = step.turn_failure() {
             // What the failing call itself cost, should the step report it.
             if let Some(usage) = step.metadata.as_ref().and_then(|m| m.model_usage.as_ref()) {
-                parsed.spend_elsewhere.push((
-                    ts,
-                    TurnUsage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        cache_creation_input_tokens: usage.cache_write_tokens,
-                        cache_read_input_tokens: usage.cache_read_tokens,
-                    },
-                ));
+                if is_nonzero_usage(usage) {
+                    if let Some(rid) = non_empty_response_id(usage) {
+                        parsed.seen_response_ids.insert(rid);
+                    }
+                }
+                parsed.spend_elsewhere.push((ts, usage_from_proto(usage)));
             }
             if let Some(unshown) = pending.unshown_spend() {
                 parsed.spend_elsewhere.push(unshown);
@@ -2758,6 +3112,11 @@ pub fn project_steps_in(
         }
 
         if let Some(usage) = step.metadata.as_ref().and_then(|m| m.model_usage.as_ref()) {
+            if is_nonzero_usage(usage) {
+                if let Some(rid) = non_empty_response_id(usage) {
+                    parsed.seen_response_ids.insert(rid);
+                }
+            }
             // Per-step usage SUMS into the turn (cost accounting) while the
             // window gauge tracks only the latest step's input side.
             pending.usage.input_tokens = pending.usage.input_tokens.saturating_add(usage.input_tokens);
@@ -2833,6 +3192,11 @@ pub fn project_steps_in(
                 .extend(compaction_blocks(format!("agy-{idx}-compaction")));
             continue;
         }
+
+        // Collect launched children (`invoke_subagent` and `swarm add`) BEFORE
+        // `step_outcome(step)` so compacted `status = 5` steps whose result
+        // text was cleared still keep their descendant edges.
+        step_launched_children(step, &mut parsed.launched_children);
 
         // Everything else is a tool execution. `metadata.tool_call` is the
         // correlation key the planner announced; when it was NOT announced
@@ -3067,6 +3431,74 @@ pub fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
 
 /// Antigravity's native sub-agent launcher.
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+
+/// Antigravity's swarm worker launcher (`action == "add"`).
+pub const SWARM_TOOL_NAME: &str = "swarm";
+
+#[derive(serde::Deserialize)]
+struct SwarmCallAction {
+    action: Option<String>,
+}
+
+fn usage_from_proto(usage: &ModelUsageStats) -> TurnUsage {
+    TurnUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_creation_input_tokens: usage.cache_write_tokens,
+        cache_read_input_tokens: usage.cache_read_tokens,
+    }
+}
+
+fn is_nonzero_usage(usage: &ModelUsageStats) -> bool {
+    usage.input_tokens > 0
+        || usage.output_tokens > 0
+        || usage.cache_write_tokens > 0
+        || usage.cache_read_tokens > 0
+}
+
+fn non_empty_response_id(usage: &ModelUsageStats) -> Option<String> {
+    let rid = usage.response_id.trim();
+    (!rid.is_empty()).then(|| rid.to_string())
+}
+
+/// Collect child conversation ids launched by `step` (`invoke_subagent` or
+/// successful `swarm add`). Failed steps (`STEP_STATUS_ERROR`) are ignored.
+fn step_launched_children(step: &Step, out: &mut Vec<String>) {
+    if step.status == STEP_STATUS_ERROR {
+        return;
+    }
+    let Some(call) = correlating_call(step) else {
+        return;
+    };
+    if call.name == INVOKE_SUBAGENT_TOOL_NAME {
+        if let Some(child) = step.launched_subagent() {
+            out.push(child.conversation_id.clone());
+        }
+        return;
+    }
+    if call.name == SWARM_TOOL_NAME {
+        let Some(workers) = step
+            .generic_result()
+            .and_then(|r| r.render.as_ref())
+            .and_then(|r| r.details.as_ref())
+            .map(|d| d.swarm_workers.as_slice())
+            .filter(|w| !w.is_empty())
+        else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<SwarmCallAction>(&call.arguments_json) else {
+            return;
+        };
+        if parsed.action.as_deref() != Some("add") {
+            return;
+        }
+        for worker in workers {
+            if crate::parsers::is_safe_subagent_id(&worker.conversation_id) {
+                out.push(worker.conversation_id.clone());
+            }
+        }
+    }
+}
 
 /// The opening of agy's launch receipt (`Created the following subagent:\n{…}`,
 /// once its clock lines are off). The live path gives a launch this as its
@@ -3799,6 +4231,7 @@ mod tests {
                     output_tokens: 0,
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),
@@ -3855,6 +4288,7 @@ mod tests {
                         output_tokens: 20,
                         cache_read_tokens: 900,
                         cache_write_tokens: 5,
+                        ..Default::default()
                     }),
                     model_info: Some(ModelInfo {
                         model_name: "gemini-3.7-flash-high".into(),
@@ -6393,5 +6827,939 @@ mod tests {
             vec![("call_invoke".to_string(), CHILD.to_string())]
         );
         assert!(subagent_launches(dir.path(), "../escape").is_empty());
+    }
+
+    fn user_step(at: i64, query: &str) -> Step {
+        Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: query.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn billed_planner(
+        at: i64,
+        response: &str,
+        usage: (u64, u64, u64, u64),
+        response_id: &str,
+        tool_calls: Vec<ChatToolCall>,
+    ) -> Step {
+        let (input, output, cache_read, cache_write) = usage;
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: input,
+                    output_tokens: output,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    response_id: response_id.into(),
+                }),
+                model_info: Some(ModelInfo {
+                    model_name: "gemini-3.8-flash-high".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: response.into(),
+                tool_calls,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn swarm_call(id: &str, action: &str) -> ChatToolCall {
+        ChatToolCall {
+            id: id.into(),
+            name: SWARM_TOOL_NAME.into(),
+            arguments_json: format!(r#"{{"action":"{action}","brief":"do work"}}"#),
+        }
+    }
+
+    fn swarm_step(at: i64, status: i32, call: &ChatToolCall, workers: &[&str]) -> Step {
+        Step {
+            status,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                tool_call: Some(call.clone()),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: "Added worker".into(),
+                    render: Some(GenericRender {
+                        subject: None,
+                        details: Some(GenericRenderDetails {
+                            swarm_workers: workers
+                                .iter()
+                                .map(|id| SwarmWorker {
+                                    conversation_id: (*id).into(),
+                                })
+                                .collect(),
+                            ..Default::default()
+                        }),
+                    }),
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Encode a `GenericResult` containing one separate tag-10 `details` block
+    /// per worker id, matching agy's wire format for multi-worker `swarm add`.
+    fn swarm_step_split_details(at: i64, call: &ChatToolCall, workers: &[&str]) -> Step {
+        let mut render_bytes = Vec::new();
+        for id in workers {
+            let details = GenericRenderDetails {
+                swarm_workers: vec![SwarmWorker {
+                    conversation_id: (*id).into(),
+                }],
+                ..Default::default()
+            };
+            prost::encoding::message::encode(10, &details, &mut render_bytes);
+        }
+        let merged_render = GenericRender::decode(render_bytes.as_slice()).unwrap();
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                tool_call: Some(call.clone()),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: "Spawned workers".into(),
+                    render: Some(merged_render),
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn write_fork_refs(dir: &Path, session_id: &str, refs: &[(&str, i64)]) {
+        let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS parent_references (idx INTEGER PRIMARY KEY, data BLOB)",
+            [],
+        )
+        .unwrap();
+        for (idx, (traj_id, cutoff)) in refs.iter().enumerate() {
+            let pr = ParentReference {
+                trajectory_id: (*traj_id).into(),
+                cutoff_step_idx: *cutoff,
+            };
+            conn.execute(
+                "INSERT INTO parent_references (idx, data) VALUES (?1, ?2)",
+                rusqlite::params![idx as i64, pr.encode_to_vec()],
+            )
+            .unwrap();
+        }
+    }
+
+    fn total_input_output(detail: &ConversationDetail) -> (u64, u64) {
+        let u = detail
+            .session_stats
+            .as_ref()
+            .and_then(|s| s.total_usage.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        (u.input_tokens, u.output_tokens)
+    }
+
+    fn invoke_launch_call(id: &str) -> ChatToolCall {
+        ChatToolCall {
+            id: id.into(),
+            name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+            arguments_json: r#"{"TypeName":"research","Role":"Helper","Prompt":"go"}"#.into(),
+        }
+    }
+
+    fn invoke_launch_step(at: i64, status: i32, call: &ChatToolCall, child: &str, text: &str) -> Step {
+        generic_step(at, call, text, Some(launched(child))).tap_status(status)
+    }
+
+    trait StepTestExt: Sized {
+        fn tap_status(mut self, status: i32) -> Self {
+            self.set_status(status);
+            self
+        }
+        fn set_status(&mut self, status: i32);
+    }
+
+    impl StepTestExt for Step {
+        fn set_status(&mut self, status: i32) {
+            self.status = status;
+        }
+    }
+
+    #[test]
+    fn direct_invoke_subagent_reuses_child_read_for_card_and_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_launch_call("call_inv");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "investigate"),
+                billed_planner(1_700_000_001, "Launching.", (100, 20, 50, 0), "p-1", vec![call.clone()]),
+                invoke_launch_step(1_700_000_002, STEP_STATUS_DONE, &call, CHILD, "Created"),
+            ],
+        );
+        let cmd = ChatToolCall {
+            id: "cmd_1".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"echo hi"}"#.into(),
+        };
+        write_steps(
+            dir.path(),
+            CHILD,
+            &[
+                agent_message(1_700_000_003, PARENT, CHILD, "Run check"),
+                billed_planner(1_700_000_004, "Checking.", (400, 80, 900, 10), "c-1", vec![cmd.clone()]),
+                generic_step(1_700_000_005, &cmd, "hi", None),
+                billed_planner(1_700_000_010, "Done.", (50, 15, 0, 0), "c-2", vec![]),
+            ],
+        );
+        write_parent_reference(dir.path(), CHILD, PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let listed = parser.list_conversations().unwrap();
+        let parent_summary = listed.iter().find(|c| c.id == PARENT).unwrap();
+        // `ended_at` stays at parent's own latest step (1_700_000_002), not child's (1_700_000_010).
+        assert_eq!(parent_summary.ended_at, ts(1_700_000_002).unwrap().to_utc());
+
+        let detail = parser.get_conversation(PARENT).unwrap();
+        // Parent's assistant turn absorbs child's billed rounds (all four counters).
+        let usage = detail
+            .session_stats
+            .as_ref()
+            .and_then(|s| s.total_usage.as_ref())
+            .expect("total_usage");
+        assert_eq!(usage.input_tokens, 550);
+        assert_eq!(usage.output_tokens, 115);
+        assert_eq!(usage.cache_read_input_tokens, 950);
+        assert_eq!(usage.cache_creation_input_tokens, 10);
+        // Context window occupancy stays strictly parent's own latest step (100 + 50 = 150).
+        assert_eq!(
+            detail.session_stats.as_ref().unwrap().context_window_used_tokens,
+            Some(150)
+        );
+        // Card `agent_stats` is populated from the same single child read.
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } if id == "call_inv" => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("agent_stats populated");
+        assert_eq!(stats.agent_type.as_deref(), Some("research"));
+        assert_eq!(stats.tool_calls.len(), 1);
+    }
+
+    #[test]
+    fn swarm_add_variants_and_non_add_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let c_single = swarm_call("sw_single", "add");
+        let c_tasks = swarm_call("sw_tasks", "add");
+        let c_fork = swarm_call("sw_fork", "add");
+        let c_kill = swarm_call("sw_kill", "kill");
+        let c_model = swarm_call("sw_model", "model");
+        let c_manage = ChatToolCall {
+            id: "sw_manage".into(),
+            name: "manage_subagents".into(),
+            arguments_json: r#"{"action":"add"}"#.into(),
+        };
+        let c_fail = swarm_call("sw_fail", "add");
+
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "fan out"),
+                billed_planner(
+                    1_700_000_001,
+                    "Adding workers.",
+                    (10, 5, 0, 0),
+                    "p-1",
+                    vec![
+                        c_single.clone(),
+                        c_tasks.clone(),
+                        c_fork.clone(),
+                        c_kill.clone(),
+                        c_model.clone(),
+                        c_manage.clone(),
+                        c_fail.clone(),
+                    ],
+                ),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &c_single, &["w-single"]),
+                swarm_step_split_details(1_700_000_003, &c_tasks, &["w-t1", "w-t2"]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &c_fork, &["w-fork"]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &c_kill, &["w-killed"]),
+                swarm_step(1_700_000_006, STEP_STATUS_DONE, &c_model, &["w-modeled"]),
+                swarm_step(1_700_000_007, STEP_STATUS_DONE, &c_manage, &["w-managed"]),
+                swarm_step(1_700_000_008, STEP_STATUS_ERROR, &c_fail, &["w-failed"]),
+            ],
+        );
+
+        let write_child = |id: &str, input: u64, rid: &str| {
+            write_steps(
+                dir.path(),
+                id,
+                &[billed_planner(1_700_000_010, "ok", (input, 1, 0, 0), rid, vec![])],
+            );
+            write_parent_reference(dir.path(), id, PARENT);
+        };
+        write_child("w-single", 100, "r-s");
+        write_child("w-t1", 200, "r-t1");
+        write_child("w-t2", 300, "r-t2");
+        write_child("w-fork", 400, "r-f");
+        write_child("w-killed", 9000, "r-k");
+        write_child("w-modeled", 9000, "r-m");
+        write_child("w-managed", 9000, "r-mg");
+        write_child("w-failed", 9000, "r-fl");
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (10 + 100 + 200 + 300 + 400, 5 + 4));
+        // None of the swarm / manage calls produce `agent_stats`.
+        assert!(detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .all(|b| !matches!(
+                b,
+                ContentBlock::ToolResult {
+                    agent_stats: Some(_),
+                    ..
+                }
+            )));
+    }
+
+    #[test]
+    fn nested_swarm_add_and_invoke_subagent_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw_root = swarm_call("sw_root", "add");
+        let inv_root = invoke_launch_call("inv_root");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(1_700_000_001, "go", (10, 1, 0, 0), "p-0", vec![sw_root.clone(), inv_root.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_root, &["w1"]),
+                invoke_launch_step(1_700_000_003, STEP_STATUS_DONE, &inv_root, "inv1", "ok"),
+            ],
+        );
+
+        // root -> w1 -> h1 (h1.parent == root)
+        let sw_w1 = swarm_call("sw_w1", "add");
+        write_steps(
+            dir.path(),
+            "w1",
+            &[
+                billed_planner(1_700_000_004, "spawning", (20, 2, 0, 0), "w1-0", vec![sw_w1.clone()]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &sw_w1, &["h1"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "w1", PARENT);
+        write_steps(
+            dir.path(),
+            "h1",
+            &[billed_planner(1_700_000_006, "done", (30, 3, 0, 0), "h1-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "h1", PARENT);
+
+        // root -> inv1 -> w2 -> h2 (h2.parent == inv1)
+        let sw_inv1 = swarm_call("sw_inv1", "add");
+        write_steps(
+            dir.path(),
+            "inv1",
+            &[
+                billed_planner(1_700_000_007, "spawning", (40, 4, 0, 0), "i1-0", vec![sw_inv1.clone()]),
+                swarm_step(1_700_000_008, STEP_STATUS_DONE, &sw_inv1, &["w2"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "inv1", PARENT);
+        let sw_w2 = swarm_call("sw_w2", "add");
+        write_steps(
+            dir.path(),
+            "w2",
+            &[
+                billed_planner(1_700_000_009, "spawning", (50, 5, 0, 0), "w2-0", vec![sw_w2.clone()]),
+                swarm_step(1_700_000_010, STEP_STATUS_DONE, &sw_w2, &["h2"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "w2", "inv1");
+        write_steps(
+            dir.path(),
+            "h2",
+            &[billed_planner(1_700_000_011, "done", (60, 6, 0, 0), "h2-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "h2", "inv1");
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (210, 21));
+    }
+
+    #[test]
+    fn ownership_checks_and_borrowed_edge_does_not_shadow_true_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw_s1 = swarm_call("sw_s1", "add");
+        let sw_s2 = swarm_call("sw_s2", "add");
+        let sw_orphan = swarm_call("sw_orphan", "add");
+        let sw_foreign = swarm_call("sw_foreign", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(
+                    1_700_000_001,
+                    "go",
+                    (1, 0, 0, 0),
+                    "p-0",
+                    vec![sw_s1.clone(), sw_s2.clone(), sw_orphan.clone(), sw_foreign.clone()],
+                ),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_s1, &["s1"]),
+                swarm_step(1_700_000_003, STEP_STATUS_DONE, &sw_s2, &["s2"]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_orphan, &["orphan"]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &sw_foreign, &["foreign"]),
+            ],
+        );
+
+        // Standalone (no parent_conversation_id) and foreign-parented sessions are rejected.
+        write_steps(
+            dir.path(),
+            "orphan",
+            &[billed_planner(1_700_000_006, "no", (5000, 0, 0, 0), "o-0", vec![])],
+        );
+        write_steps(
+            dir.path(),
+            "foreign",
+            &[billed_planner(1_700_000_007, "no", (6000, 0, 0, 0), "f-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "foreign", "unrelated-root");
+
+        // `s1` carries a borrowed edge to `s2`'s child `g` (`g.parent == s2`).
+        let sw_borrow = swarm_call("sw_borrow", "add");
+        write_steps(
+            dir.path(),
+            "s1",
+            &[
+                billed_planner(1_700_000_008, "s1", (10, 0, 0, 0), "s1-0", vec![sw_borrow.clone()]),
+                swarm_step(1_700_000_009, STEP_STATUS_DONE, &sw_borrow, &["g"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "s1", PARENT);
+
+        let inv_real = invoke_launch_call("inv_real");
+        write_steps(
+            dir.path(),
+            "s2",
+            &[
+                billed_planner(1_700_000_010, "s2", (20, 0, 0, 0), "s2-0", vec![inv_real.clone()]),
+                invoke_launch_step(1_700_000_011, STEP_STATUS_DONE, &inv_real, "g", "ok"),
+            ],
+        );
+        write_parent_reference(dir.path(), "s2", PARENT);
+
+        write_steps(
+            dir.path(),
+            "g",
+            &[billed_planner(1_700_000_012, "g", (30, 0, 0, 0), "g-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "g", "s2");
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (1 + 10 + 20 + 30, 0));
+    }
+
+    #[test]
+    fn cycles_terminate_and_deep_chains_have_no_hard_cap() {
+        // Cycle: root -> a -> b -> a, and a -> root
+        let cycle_dir = tempfile::tempdir().unwrap();
+        let sw_r = swarm_call("sw_r", "add");
+        write_steps(
+            cycle_dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "cycle"),
+                billed_planner(1_700_000_001, "go", (1, 0, 0, 0), "r-0", vec![sw_r.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_r, &["a"]),
+            ],
+        );
+        let sw_a = swarm_call("sw_a", "add");
+        let sw_a_back = swarm_call("sw_a_back", "add");
+        write_steps(
+            cycle_dir.path(),
+            "a",
+            &[
+                billed_planner(1_700_000_003, "a", (10, 0, 0, 0), "a-0", vec![sw_a.clone(), sw_a_back.clone()]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_a, &["b"]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &sw_a_back, &[PARENT]),
+            ],
+        );
+        write_parent_reference(cycle_dir.path(), "a", PARENT);
+        let sw_b = swarm_call("sw_b", "add");
+        write_steps(
+            cycle_dir.path(),
+            "b",
+            &[
+                billed_planner(1_700_000_006, "b", (20, 0, 0, 0), "b-0", vec![sw_b.clone()]),
+                swarm_step(1_700_000_007, STEP_STATUS_DONE, &sw_b, &["a"]),
+            ],
+        );
+        write_parent_reference(cycle_dir.path(), "b", "a");
+        let detail = AntigravityParser::with_base_dir(cycle_dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (31, 0));
+
+        // 20-level deep chain (> 16): zero silent truncation
+        let deep_dir = tempfile::tempdir().unwrap();
+        let depth = 20usize;
+        let ids: Vec<String> = (0..=depth).map(|i| format!("n{i}")).collect();
+        for i in 0..=depth {
+            let mut steps = Vec::new();
+            if i == 0 {
+                steps.push(user_step(1_700_000_000, "deep"));
+            }
+            if i < depth {
+                let c = swarm_call(&format!("sw_{i}"), "add");
+                steps.push(billed_planner(
+                    1_700_000_001 + i as i64 * 2,
+                    "next",
+                    (10, 0, 0, 0),
+                    &format!("rid-{i}"),
+                    vec![c.clone()],
+                ));
+                steps.push(swarm_step(
+                    1_700_000_002 + i as i64 * 2,
+                    STEP_STATUS_DONE,
+                    &c,
+                    &[ids[i + 1].as_str()],
+                ));
+            } else {
+                steps.push(billed_planner(
+                    1_700_000_001 + i as i64 * 2,
+                    "leaf",
+                    (10, 0, 0, 0),
+                    &format!("rid-{i}"),
+                    vec![],
+                ));
+            }
+            write_steps(deep_dir.path(), &ids[i], &steps);
+            if i > 0 {
+                write_parent_reference(deep_dir.path(), &ids[i], &ids[i - 1]);
+            }
+        }
+        let deep_detail = AntigravityParser::with_base_dir(deep_dir.path().to_path_buf())
+            .get_conversation(&ids[0])
+            .unwrap();
+        assert_eq!(total_input_output(&deep_detail), ((depth as u64 + 1) * 10, 0));
+    }
+
+    #[test]
+    fn fork_parent_references_cutoff_dedup_and_card_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv_fork = invoke_launch_call("inv_fork");
+        let sw_legacy = swarm_call("sw_legacy", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(1_700_000_001, "go", (5, 0, 0, 0), "", vec![inv_fork.clone()]),
+                invoke_launch_step(1_700_000_002, STEP_STATUS_DONE, &inv_fork, "forked", "ok"),
+            ],
+        );
+
+        let inherited_cmd = ChatToolCall {
+            id: "old_cmd".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"old"}"#.into(),
+        };
+        let own_cmd = ChatToolCall {
+            id: "new_cmd".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"new"}"#.into(),
+        };
+        // Steps 0..=5 are inherited (cutoff max = 5 across rows [2, 5]).
+        // Even with empty response_id, steps <= 5 are skipped for billing,
+        // launch edges, and card stats; steps > 5 with empty response_id count.
+        write_steps(
+            dir.path(),
+            "forked",
+            &[
+                user_step(1_700_000_000, "inherited"),                                     // 0
+                billed_planner(1_700_000_001, "old1", (1000, 0, 0, 0), "", vec![inherited_cmd.clone()]), // 1
+                generic_step(1_700_000_002, &inherited_cmd, "old out", None),              // 2
+                billed_planner(1_700_000_003, "old2", (2000, 0, 0, 0), "", vec![sw_legacy.clone()]),     // 3
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_legacy, &["legacy_child"]), // 4
+                Step::default(),                                                           // 5
+                billed_planner(1_700_000_006, "own", (77, 7, 0, 0), "", vec![own_cmd.clone()]),          // 6
+                generic_step(1_700_000_007, &own_cmd, "new out", None),                    // 7
+            ],
+        );
+        write_parent_reference(dir.path(), "forked", PARENT);
+        write_fork_refs(dir.path(), "forked", &[("traj-a", 2), ("traj-b", 5)]);
+
+        // `legacy_child` must not be traversed because its launch edge was at idx 4 <= cutoff 5.
+        write_steps(
+            dir.path(),
+            "legacy_child",
+            &[billed_planner(1_700_000_008, "skip", (9999, 0, 0, 0), "", vec![])],
+        );
+        write_parent_reference(dir.path(), "legacy_child", PARENT);
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (5 + 77, 7));
+
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } if id == "inv_fork" => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("forked card stats");
+        assert_eq!(stats.tool_calls.len(), 1);
+        assert_eq!(stats.tool_calls[0].output_preview.as_deref(), Some("new out"));
+
+        // Verify missing `parent_references` table degrades cleanly to None.
+        let conn = Connection::open(dir.path().join("legacy_child.db")).unwrap();
+        assert_eq!(read_fork_cutoff(&conn), None);
+
+        // Directly verify `read_fork_cutoff` edge cases:
+        // cutoff == 0 with non-empty trajectory_id => Some(0);
+        // empty proto3 blob => None;
+        // negative cutoff_step_idx => None.
+        let edge_db = dir.path().join("cutoff_edges.db");
+        let econn = Connection::open(&edge_db).unwrap();
+        econn
+            .execute(
+                "CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB)",
+                [],
+            )
+            .unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [ParentReference {
+                    trajectory_id: "src".into(),
+                    cutoff_step_idx: 0,
+                }
+                .encode_to_vec()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), Some(0));
+        econn.execute("DELETE FROM parent_references", []).unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [Vec::<u8>::new()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), None);
+        econn.execute("DELETE FROM parent_references", []).unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [ParentReference {
+                    trajectory_id: "src".into(),
+                    cutoff_step_idx: -1,
+                }
+                .encode_to_vec()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), None);
+
+        // Non-contiguous step indices with cutoff = 5 skip idx <= 5 and keep idx > 5.
+        let sparse_path = dir.path().join("sparse_fork.db");
+        let sconn = Connection::open(&sparse_path).unwrap();
+        sconn
+            .execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                [],
+            )
+            .unwrap();
+        for (idx, input) in [(2_i64, 1000_u64), (5, 2000), (10, 44), (14, 55)] {
+            sconn
+                .execute(
+                    "INSERT INTO steps (idx, step_payload) VALUES (?1, ?2)",
+                    rusqlite::params![
+                        idx,
+                        billed_planner(1_700_000_000 + idx, "s", (input, 0, 0, 0), "", vec![])
+                            .encode_to_vec()
+                    ],
+                )
+                .unwrap();
+        }
+        drop(sconn);
+        write_fork_refs(dir.path(), "sparse_fork", &[("traj-sparse", 5)]);
+        write_parent_reference(dir.path(), "sparse_fork", PARENT);
+        let sparse = read_child_trajectory("sparse_fork", &sparse_path, false).unwrap();
+        let sparse_inputs: Vec<u64> = sparse.rounds.iter().map(|(_, _, u)| u.input_tokens).collect();
+        assert_eq!(sparse_inputs, vec![44, 55]);
+    }
+
+    #[test]
+    fn non_empty_response_id_dedup_across_parent_children_and_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw1 = swarm_call("sw1", "add");
+        let sw2 = swarm_call("sw2", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(1_700_000_001, "go", (10, 0, 0, 0), " shared-root ", vec![sw1.clone(), sw2.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw1, &["c1"]),
+                swarm_step(1_700_000_003, STEP_STATUS_DONE, &sw2, &["c2"]),
+            ],
+        );
+        write_steps(
+            dir.path(),
+            "c1",
+            &[
+                billed_planner(1_700_000_004, "dup-root", (1000, 0, 0, 0), "shared-root", vec![]),
+                billed_planner(1_700_000_005, "sib", (20, 0, 0, 0), "shared-sib", vec![]),
+                billed_planner(1_700_000_006, "empty-a", (30, 0, 0, 0), "", vec![]),
+            ],
+        );
+        write_parent_reference(dir.path(), "c1", PARENT);
+        write_steps(
+            dir.path(),
+            "c2",
+            &[
+                billed_planner(1_700_000_007, "dup-sib", (2000, 0, 0, 0), " shared-sib ", vec![]),
+                billed_planner(1_700_000_008, "empty-b", (40, 0, 0, 0), "", vec![]),
+                billed_planner(1_700_000_009, "uniq", (50, 0, 0, 0), "uniq-c2", vec![]),
+            ],
+        );
+        write_parent_reference(dir.path(), "c2", PARENT);
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (10 + 20 + 30 + 40 + 50, 0));
+    }
+
+    #[test]
+    fn parent_with_no_assistant_turn_folds_child_spend_to_session_total() {
+        let dir = tempfile::tempdir().unwrap();
+        write_steps(
+            dir.path(),
+            "c_only",
+            &[billed_planner(1_700_000_002, "spent", (123, 45, 0, 0), "only-1", vec![])],
+        );
+        write_parent_reference(dir.path(), "c_only", PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let mut parsed = SessionParse {
+            turns: vec![MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
+                id: "agy-0-user".into(),
+                role: TurnRole::User,
+                blocks: vec![ContentBlock::Text {
+                    text: "prompt".into(),
+                }],
+                timestamp: ts(1_700_000_000).unwrap().to_utc().unwrap(),
+                usage: None,
+                duration_ms: None,
+                model: None,
+                completed_at: None,
+                agent_message_id: None,
+            }],
+            launched_children: vec!["c_only".into()],
+            ..Default::default()
+        };
+        parser.attach_subagent_stats(PARENT, &mut parsed);
+        let mut unplaced = TurnUsage::default();
+        for (at, usage) in &parsed.spend_elsewhere {
+            if !crate::parsers::add_usage_to_turn_current_at(&mut parsed.turns, *at, usage) {
+                unplaced.input_tokens += usage.input_tokens;
+                unplaced.output_tokens += usage.output_tokens;
+            }
+        }
+        let stats = crate::parsers::add_unplaced_usage_to_total(
+            compute_session_stats(&parsed.turns),
+            &unplaced,
+        )
+        .unwrap();
+        assert_eq!(stats.total_usage.as_ref().unwrap().input_tokens, 123);
+        assert_eq!(stats.total_usage.as_ref().unwrap().output_tokens, 45);
+        assert_eq!(stats.total_tokens, Some(168));
+    }
+
+    #[test]
+    fn child_cache_invalidates_on_wal_growth() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw = swarm_call("sw_wal", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "wal test"),
+                billed_planner(1_700_000_001, "go", (1, 0, 0, 0), "p-wal", vec![sw.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw, &["wal_child"]),
+            ],
+        );
+
+        let child_db = dir.path().join("wal_child.db");
+        let writer = Connection::open(&child_db).unwrap();
+        writer
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        writer
+            .pragma_update(None, "wal_autocheckpoint", 0i64)
+            .unwrap();
+        writer
+            .execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                [],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+                [],
+            )
+            .unwrap();
+        let meta = TrajectoryMetadata {
+            parent_conversation_id: PARENT.into(),
+            ..Default::default()
+        };
+        writer
+            .execute(
+                "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+                [meta.encode_to_vec()],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                [billed_planner(1_700_000_003, "one", (100, 10, 0, 0), "w-1", vec![]).encode_to_vec()],
+            )
+            .unwrap();
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let first = parser.get_conversation(PARENT).unwrap();
+        assert_eq!(total_input_output(&first), (101, 10));
+
+        // Append a second billed step into the WAL sidecar without checkpointing `.db`.
+        writer
+            .execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (1, ?1)",
+                [billed_planner(1_700_000_004, "two", (200, 20, 0, 0), "w-2", vec![]).encode_to_vec()],
+            )
+            .unwrap();
+
+        let second = parser.get_conversation(PARENT).unwrap();
+        assert_eq!(total_input_output(&second), (301, 30));
+    }
+
+    #[test]
+    fn missing_empty_and_traversal_child_dbs_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw_missing = swarm_call("sw_missing", "add");
+        let sw_empty = swarm_call("sw_empty", "add");
+        let sw_traversal = swarm_call("sw_traversal", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "robust"),
+                billed_planner(
+                    1_700_000_001,
+                    "go",
+                    (42, 8, 0, 0),
+                    "p-r",
+                    vec![sw_missing.clone(), sw_empty.clone(), sw_traversal.clone()],
+                ),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_missing, &["does-not-exist"]),
+                swarm_step(1_700_000_003, STEP_STATUS_DONE, &sw_empty, &["zero-byte"]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_traversal, &["../escape"]),
+            ],
+        );
+        std::fs::write(dir.path().join("zero-byte.db"), []).unwrap();
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (42, 8));
+    }
+
+    #[test]
+    fn compacted_status_5_launch_with_empty_result_text_still_attributes_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = invoke_launch_call("inv_compact");
+        let sw = swarm_call("sw_compact", "add");
+        let mut compacted_swarm = swarm_step(1_700_000_003, 5, &sw, &["sw_child"]);
+        compacted_swarm
+            .generic_tool
+            .as_mut()
+            .unwrap()
+            .result
+            .as_mut()
+            .unwrap()
+            .text
+            .clear();
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "compacted"),
+                billed_planner(1_700_000_001, "launching", (10, 2, 0, 0), "p-c", vec![inv.clone(), sw.clone()]),
+                // Status 5 (compacted) with empty `result.text` — `step_outcome` returns None.
+                invoke_launch_step(1_700_000_002, 5, &inv, "inv_child", ""),
+                compacted_swarm,
+            ],
+        );
+        write_steps(
+            dir.path(),
+            "inv_child",
+            &[billed_planner(1_700_000_004, "inv done", (300, 30, 0, 0), "ic-1", vec![])],
+        );
+        write_parent_reference(dir.path(), "inv_child", PARENT);
+        write_steps(
+            dir.path(),
+            "sw_child",
+            &[billed_planner(1_700_000_005, "sw done", (400, 40, 0, 0), "sc-1", vec![])],
+        );
+        write_parent_reference(dir.path(), "sw_child", PARENT);
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (710, 72));
     }
 }
