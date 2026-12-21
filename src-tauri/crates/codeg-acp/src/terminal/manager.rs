@@ -10,6 +10,7 @@ use super::error::TerminalError;
 #[cfg(target_os = "windows")]
 use super::shell_flavor::ShellFamily;
 use super::types::{TerminalEvent, TerminalInfo, TerminalSnapshot};
+use super::utf8::decode_available_utf8;
 use crate::browser::service_url::ServiceScanner;
 use crate::browser::services::ServiceWatch;
 use codeg_protocol::browser::types::ServiceSource;
@@ -1027,41 +1028,59 @@ fn read_loop(
 ) {
     let output_event = format!("terminal://output/{}", terminal_id);
     let mut buf = [0u8; 8192];
+    // A read can end mid-character (a 3-byte box-drawing glyph split 1+2):
+    // the incomplete tail (at most 3 bytes) waits here for the next read
+    // instead of being decoded lossily into U+FFFD on each side.
+    let mut pending = Vec::<u8>::new();
     // Thread-confined, so the carry buffer and the rate limit need no lock.
     let mut services = ServiceScanner::new();
+
+    let mut emit_chunk = |data: String| {
+        if data.is_empty() {
+            return;
+        }
+        // Record BEFORE emitting, and take the seq from the same
+        // critical section: a snapshot read concurrent with this chunk
+        // either sees it (and reports a seq at least this high) or does
+        // not (and reports one below it). Either way the receiving
+        // client can tell overlap from new output — see `TerminalEvent`.
+        // A poisoned lock is not fatal here: the buffer is an
+        // optimisation, so fall back to an un-deduplicable seq of 0
+        // rather than killing the reader thread and the terminal with it.
+        let seq = scrollback
+            .lock()
+            .map(|mut s| s.append(&data))
+            .unwrap_or_default();
+        // Before the emit, not after: this is the only place a
+        // terminal's output passes through in one piece, and a viewer
+        // that is not mounted (the mobile drawer, a canvas card on
+        // another route) never sees it at all.
+        watch.feed(&mut services, &data, &terminal_id);
+        let event = TerminalEvent {
+            terminal_id: terminal_id.clone(),
+            data,
+            seq,
+            generation: generation.clone(),
+        };
+        crate::web::event_bridge::emit_event(emitter, &output_event, event);
+    };
 
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                let data = String::from_utf8_lossy(&buf[..n]).to_string();
-                // Record BEFORE emitting, and take the seq from the same
-                // critical section: a snapshot read concurrent with this chunk
-                // either sees it (and reports a seq at least this high) or does
-                // not (and reports one below it). Either way the receiving
-                // client can tell overlap from new output — see `TerminalEvent`.
-                // A poisoned lock is not fatal here: the buffer is an
-                // optimisation, so fall back to an un-deduplicable seq of 0
-                // rather than killing the reader thread and the terminal with it.
-                let seq = scrollback
-                    .lock()
-                    .map(|mut s| s.append(&data))
-                    .unwrap_or_default();
-                // Before the emit, not after: this is the only place a
-                // terminal's output passes through in one piece, and a viewer
-                // that is not mounted (the mobile drawer, a canvas card on
-                // another route) never sees it at all.
-                watch.feed(&mut services, &data, &terminal_id);
-                let event = TerminalEvent {
-                    terminal_id: terminal_id.clone(),
-                    data,
-                    seq,
-                    generation: generation.clone(),
-                };
-                crate::web::event_bridge::emit_event(emitter, &output_event, event.clone());
+                pending.extend_from_slice(&buf[..n]);
+                let data = decode_available_utf8(&mut pending);
+                emit_chunk(data);
             }
             Err(_) => break,
         }
+    }
+
+    // EOF or a PTY error with a character still incomplete: nothing more is
+    // coming, so flush what is left lossily rather than dropping it.
+    if !pending.is_empty() {
+        emit_chunk(String::from_utf8_lossy(&pending).into_owned());
     }
 
     // Terminal exited — remove from map and clean up temp files. Poison-tolerant
@@ -1853,5 +1872,118 @@ mod tests {
         assert_eq!(payload["terminalId"], "svc-e2e");
 
         let _ = manager.kill("svc-e2e");
+    }
+
+    struct ChunkedReader {
+        chunks: std::collections::VecDeque<std::io::Result<Vec<u8>>>,
+    }
+
+    impl std::io::Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.chunks.pop_front() {
+                None => Ok(0),
+                Some(Err(err)) => Err(err),
+                Some(Ok(chunk)) => {
+                    let len = chunk.len().min(buf.len());
+                    buf[..len].copy_from_slice(&chunk[..len]);
+                    if len < chunk.len() {
+                        self.chunks.push_front(Ok(chunk[len..].to_vec()));
+                    }
+                    Ok(len)
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn read_loop_reassembles_utf8_split_across_pty_reads() {
+        use crate::browser::services::ServiceWatch;
+        use crate::web::event_bridge::{EventEmitter, WebEventBroadcaster};
+        use codeg_protocol::browser::types::ServiceSource;
+        use std::collections::{HashMap, VecDeque};
+        use std::sync::{Arc, Mutex};
+
+        let expected = "└────┴────┘";
+        let bytes = expected.as_bytes();
+        // Split right inside the 3-byte box-drawing characters (1+2, 1+1+1, 2+1).
+        let chunks = VecDeque::from([
+            Ok(bytes[..4].to_vec()),    // └ (3) + first byte of ─ (1)
+            Ok(bytes[4..16].to_vec()),  // rest of ─ (2) + ─── (9) + first byte of ┴ (1)
+            Ok(bytes[16..17].to_vec()), // second byte of ┴ only (must emit nothing)
+            Ok(bytes[17..].to_vec()),   // third byte of ┴ + ────┘
+        ]);
+
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        let terminals = Arc::new(Mutex::new(HashMap::new()));
+        let completed = Arc::new(Mutex::new(super::CompletedTerminals::default()));
+        let scrollback = Arc::new(Mutex::new(Scrollback::default()));
+        let watch = ServiceWatch::new(emitter.clone(), "main".to_string(), ServiceSource::Terminal);
+
+        super::read_loop(
+            Box::new(ChunkedReader { chunks }),
+            "utf8-split".to_string(),
+            "gen-1".to_string(),
+            &emitter,
+            &terminals,
+            &completed,
+            &scrollback,
+            &watch,
+        );
+
+        let mut emitted = String::new();
+        let mut output_events = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.channel == "terminal://output/utf8-split" {
+                let data = ev.payload["data"].as_str().expect("data string");
+                assert!(!data.is_empty(), "must not emit empty chunks");
+                emitted.push_str(data);
+                output_events += 1;
+            }
+        }
+
+        assert_eq!(emitted, expected);
+        assert_eq!(output_events, 3);
+        let (stored, seq) = scrollback.lock().unwrap().read();
+        assert_eq!(stored, expected);
+        assert_eq!(seq, 3);
+    }
+
+    #[test]
+    fn read_loop_flushes_trailing_incomplete_utf8_on_eof_and_error() {
+        use crate::browser::services::ServiceWatch;
+        use crate::web::event_bridge::EventEmitter;
+        use codeg_protocol::browser::types::ServiceSource;
+        use std::collections::{HashMap, VecDeque};
+        use std::sync::{Arc, Mutex};
+
+        for trailing in [None, Some(Err(std::io::Error::other("simulated PTY EIO")))] {
+            let mut chunks = VecDeque::from([Ok(b"hi\xe2\x94".to_vec())]);
+            if let Some(err) = trailing {
+                chunks.push_back(err);
+            }
+
+            let emitter = EventEmitter::Noop;
+            let terminals = Arc::new(Mutex::new(HashMap::new()));
+            let completed = Arc::new(Mutex::new(super::CompletedTerminals::default()));
+            let scrollback = Arc::new(Mutex::new(Scrollback::default()));
+            let watch =
+                ServiceWatch::new(emitter.clone(), "main".to_string(), ServiceSource::Terminal);
+
+            super::read_loop(
+                Box::new(ChunkedReader { chunks }),
+                "utf8-eof".to_string(),
+                "gen-1".to_string(),
+                &emitter,
+                &terminals,
+                &completed,
+                &scrollback,
+                &watch,
+            );
+
+            let (stored, _) = scrollback.lock().unwrap().read();
+            assert_eq!(stored, "hi\u{FFFD}");
+        }
     }
 }
