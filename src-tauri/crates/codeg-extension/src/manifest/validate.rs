@@ -1799,6 +1799,25 @@ fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
             },
         );
     }
+    let panel_ids: BTreeSet<&str> = manifest
+        .contributes
+        .panels
+        .iter()
+        .map(|panel| panel.id.as_str())
+        .collect();
+    for (index, item) in manifest.contributes.status_bar.iter().enumerate() {
+        if let Some(panel) = &item.popover {
+            if !panel_ids.contains(panel.as_str()) {
+                report.error(
+                    format!("/contributes/statusBar/{index}/popover"),
+                    ManifestProblem::UnknownReference {
+                        contribution: ContributionKind::Panel,
+                        id: panel.as_str().to_owned(),
+                    },
+                );
+            }
+        }
+    }
 }
 
 /// A panel's page header actions (API 1.3).
@@ -2357,6 +2376,11 @@ fn mounted_panels(c: &super::Contributes) -> BTreeSet<&str> {
     }
     for view in &c.sidebar_views {
         panels.insert(view.panel.as_str());
+    }
+    for item in &c.status_bar {
+        if let Some(panel) = &item.popover {
+            panels.insert(panel.as_str());
+        }
     }
     panels
 }
@@ -3569,6 +3593,46 @@ mod tests {
                     capability: Capability::HooksSession
                 }
             ]
+        );
+    }
+
+    #[test]
+    fn validate_status_bar_popover_panel_ref() {
+        let ok_manifest = with(
+            with(
+                base(),
+                "runtime",
+                json!({ "node": ">=20", "main": "dist/index.js" }),
+            ),
+            "contributes",
+            json!({
+                "panels": [
+                    { "id": "quick", "title": { "en": "Quick" }, "placements": [], "ui": "declarative" }
+                ],
+                "statusBar": [{ "id": "gpu", "popover": "quick" }]
+            }),
+        );
+        assert!(
+            errors_at(&ok_manifest).is_empty(),
+            "valid popover panel with empty placements should pass"
+        );
+
+        let bad_manifest = with(
+            with(
+                base(),
+                "runtime",
+                json!({ "node": ">=20", "main": "dist/index.js" }),
+            ),
+            "contributes",
+            json!({
+                "statusBar": [{ "id": "gpu", "popover": "missing" }]
+            }),
+        );
+        let errs = errors_at(&bad_manifest);
+        assert!(
+            errs.iter()
+                .any(|(p, _)| p == "/contributes/statusBar/0/popover"),
+            "undeclared popover panel must fail validation: {errs:?}"
         );
     }
 

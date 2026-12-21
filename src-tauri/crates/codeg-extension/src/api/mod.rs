@@ -88,7 +88,9 @@ pub const API_MAJOR: u32 = 1;
 /// actions (`contributes.panels[].actions`, `ui/setPageAction`,
 /// `frame/action`). 4: the hook rule per call (`initialize`'s
 /// `hookScopedCalls`, a request's `hookRun`) and `git/status`'s `truncated`.
-pub const API_MINOR: u32 = 4;
+/// 5: status bar popovers (`contributes.statusBar[].popover`) and
+/// `ui/statusBar`'s `compactText`.
+pub const API_MINOR: u32 = 5;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -1095,7 +1097,7 @@ mod tests {
             ]
         );
         // The newest method of either table (host methods, window methods)
-        // is from 1.3; 1.4 only added fields.
+        // is from 1.3; 1.4 and 1.5 only added fields.
         let newest = METHODS
             .iter()
             .map(|spec| spec.since)
@@ -1483,7 +1485,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.4");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.5");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })

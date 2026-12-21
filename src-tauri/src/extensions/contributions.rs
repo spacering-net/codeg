@@ -57,7 +57,8 @@ use codeg_extension::contrib::{
     ContributionSnapshot, ContributionsChanged, DeltaChange, ExtensionContributions, NavBadge,
     NavBadgeUpdate, PanelPost, PanelSpec, PanelView, StatusBarItem, StatusBarItemUpdate,
     CONTRIBUTIONS_CHANGED_EVENT, CONTRIBUTIONS_DELTA_EVENT, MAX_PANEL_SPEC_BYTES,
-    MAX_PANEL_STATE_BYTES, MAX_STATUS_BAR_TEXT_CHARS, MAX_STATUS_BAR_TOOLTIP_CHARS,
+    MAX_PANEL_STATE_BYTES, MAX_STATUS_BAR_COMPACT_TEXT_CHARS, MAX_STATUS_BAR_TEXT_CHARS,
+    MAX_STATUS_BAR_TOOLTIP_CHARS,
 };
 use codeg_extension::gate::{InFlightKind, RevocationGate};
 use codeg_extension::ids::{ActivationRef, InstanceId, PanelKey};
@@ -1036,7 +1037,13 @@ impl InstanceContributions {
             .contributes
             .status_bar
             .iter()
-            .map(|item| StatusBarItem::declared(item.id.as_str(), item.alignment))
+            .map(|item| {
+                StatusBarItem::declared(
+                    item.id.as_str(),
+                    item.alignment,
+                    item.popover.as_ref().map(|p| p.as_str().to_owned()),
+                )
+            })
             .collect();
         for item in declared {
             changes.extend(self.set_status_bar(item));
@@ -1200,14 +1207,18 @@ fn status_bar_item(manifest: &Manifest, update: StatusBarItemUpdate) -> ExtResul
         }
     }
     let alignment = declared.alignment;
+    let popover = declared.popover.as_ref().map(|p| p.as_str().to_owned());
     let update = StatusBarItemUpdate {
         text: cut(update.text, MAX_STATUS_BAR_TEXT_CHARS),
+        compact_text: update
+            .compact_text
+            .map(|text| cut(text, MAX_STATUS_BAR_COMPACT_TEXT_CHARS)),
         tooltip: update
             .tooltip
             .map(|tooltip| cut(tooltip, MAX_STATUS_BAR_TOOLTIP_CHARS)),
         ..update
     };
-    Ok(StatusBarItem::updated(alignment, update))
+    Ok(StatusBarItem::updated(alignment, popover, update))
 }
 
 /// The badge `update` sets: only on the panel that declares
@@ -1362,7 +1373,13 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         .contributes
         .status_bar
         .iter()
-        .map(|item| StatusBarItem::declared(item.id.as_str(), item.alignment))
+        .map(|item| {
+            StatusBarItem::declared(
+                item.id.as_str(),
+                item.alignment,
+                item.popover.as_ref().map(|panel| panel.as_str().to_owned()),
+            )
+        })
         .collect();
 
     ExtensionContributions {
@@ -1667,6 +1684,7 @@ mod tests {
         StatusBarItemUpdate {
             id: id.to_owned(),
             text: text.to_owned(),
+            compact_text: None,
             icon: None,
             tone: None,
             tooltip: None,

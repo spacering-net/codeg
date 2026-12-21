@@ -7556,6 +7556,17 @@
           "$ref": "#/$defs/StatusBarAlignment",
           "description": "Which side it sits on.",
           "default": "right"
+        },
+        "popover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContributionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional panel id (`contributes.panels`) opened as an anchored popover\nabove this status bar item on click."
         }
       },
       "required": [
@@ -7577,6 +7588,13 @@
         "text": {
           "type": "string",
           "description": "The text."
+        },
+        "compactText": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shorter text shown in compact/narrow status bars."
         },
         "icon": {
           "type": [
@@ -7606,6 +7624,13 @@
             }
           ],
           "description": "The command a click runs."
+        },
+        "popover": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Panel id (`contributes.panels`) shown in an anchored popover on click\n(from the manifest)."
         },
         "hidden": {
           "type": "boolean",

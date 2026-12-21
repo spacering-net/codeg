@@ -7,7 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("@/lib/transport", async () =>
   (await import("@/lib/extensions/mock-transport")).mockTransportModule()
 )
-const h = vi.hoisted(() => ({ mobile: false, toastError: vi.fn() }))
+const h = vi.hoisted(() => ({
+  mobile: false,
+  enabled: true,
+  toastError: vi.fn(),
+}))
+vi.mock("@/lib/extensions/experimental", () => ({
+  useExtensionsEnabled: () => h.enabled,
+}))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => h.mobile }))
 // The built-in items, as the status bar's own test stands them in.
@@ -107,6 +114,7 @@ const guard = extension("acme.guard", "Guard", [
 ])
 
 function show(list: ExtensionContributions[], enabled = true) {
+  h.enabled = enabled
   useExtensionsStore.setState({
     enabled,
     phase: "ready",
@@ -127,6 +135,7 @@ let backend: MockTransport
 beforeEach(() => {
   backend = createMockTransport()
   h.mobile = false
+  h.enabled = true
   h.toastError.mockReset()
 })
 
@@ -245,6 +254,131 @@ describe("StatusBarExtensions", () => {
     expect(
       within(zone as HTMLElement).getByText("3 blocked today")
     ).toHaveClass("max-w-16")
+  })
+
+  it("keeps compactText visible in compact mode even when an icon is set", () => {
+    h.mobile = true
+    const gpu = extension("acme.gpu", "GPU", [
+      item("speed", {
+        text: "G4 · 378 tok/s · 981 CU",
+        compactText: "378t/s",
+        icon: "cpu",
+        tone: "success",
+      }),
+    ])
+    show([gpu])
+    render(
+      <Intl>
+        <StatusBar />
+      </Intl>
+    )
+    const zone = document.querySelector<HTMLElement>(
+      "[data-extension-status-items]"
+    )
+    expect(within(zone as HTMLElement).getByText("378t/s")).toBeInTheDocument()
+  })
+
+  it("opens an anchored popover panel on click when popover is declared", async () => {
+    const user = userEvent.setup()
+    const ext: ExtensionContributions = {
+      ...extension("acme.gpu", "GPU", [
+        item("speed", {
+          text: "378 tok/s",
+          icon: "cpu",
+          popover: "quick",
+          command: { id: "should-not-run" },
+        }),
+      ]),
+      panels: [
+        {
+          key: "ext:acme.gpu:quick",
+          panel: {
+            id: "quick",
+            title: { en: "GPU Quick" },
+            placements: [],
+            ui: "declarative",
+          },
+          spec: {
+            root: "root",
+            elements: {
+              root: {
+                type: "Text",
+                props: { text: "Live GPU Popover Content" },
+                children: [],
+              },
+            },
+          },
+        },
+      ],
+    }
+    show([ext])
+    render(
+      <Intl>
+        <StatusBarExtensions />
+      </Intl>
+    )
+    await user.click(screen.getByRole("button", { name: /378 tok\/s/ }))
+    await waitFor(() => {
+      expect(screen.getByText("Live GPU Popover Content")).toBeInTheDocument()
+    })
+    expect(backend.calls).toEqual([])
+  })
+
+  it("runs the popover panel's actions with the window context", async () => {
+    backend.answer("extensions_panel_request", { kind: "ok", value: null })
+    const user = userEvent.setup()
+    const ext: ExtensionContributions = {
+      ...extension("acme.gpu", "GPU", [
+        item("speed", { text: "378 tok/s", icon: "cpu", popover: "quick" }),
+      ]),
+      panels: [
+        {
+          key: "ext:acme.gpu:quick",
+          panel: {
+            id: "quick",
+            title: { en: "GPU Quick" },
+            placements: [],
+            ui: "declarative",
+          },
+          spec: {
+            root: "reset",
+            elements: {
+              reset: {
+                type: "Button",
+                props: { label: "Reset counters" },
+                on: {
+                  press: {
+                    action: "codeg.request",
+                    params: { name: "reset" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    }
+    show([ext])
+    render(
+      <Intl>
+        <StatusBarExtensions />
+      </Intl>
+    )
+    await user.click(screen.getByRole("button", { name: /378 tok\/s/ }))
+    await user.click(
+      await screen.findByRole("button", { name: "Reset counters" })
+    )
+
+    // An open popover is on screen: the press is not held back as it would
+    // be for a `workspace` panel whose aux tab is not the active one.
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_panel_request")).toHaveLength(1)
+    )
+    expect(backend.lastCall("extensions_panel_request")?.args).toMatchObject({
+      key: "ext:acme.gpu:quick",
+      name: "reset",
+      context: { folderId: null, conversationId: null },
+    })
   })
 
   it("renders nothing while the switch is off", () => {
