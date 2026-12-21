@@ -1226,7 +1226,7 @@ mod tests {
                 request.options.topic.as_deref(),
                 Some(topic(AUTH, PushKind::TurnComplete, world.conversation_id).as_str())
             );
-            assert!(!request.options.urgent);
+            assert!(request.options.urgent);
             // And the outcome was recorded on its row.
             let row = push_service::get_subscription(&world.db.conn, world.direct_native.id)
                 .await

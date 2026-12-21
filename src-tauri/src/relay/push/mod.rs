@@ -94,9 +94,18 @@ impl PushKind {
         Self::EVENTS.into_iter().find(|kind| kind.as_str() == name)
     }
 
-    /// Someone is being waited on: `Urgency: high`.
+    /// Someone is being waited on: always pushed, ahead of the rest, and
+    /// kept by the push service only an hour.
     pub fn urgent(self) -> bool {
         matches!(self, Self::PermissionRequest | Self::QuestionRequest)
+    }
+
+    /// Delivered at once (`Urgency: high`, which APNs and FCM deliver
+    /// without holding it back to save power): someone is being waited on,
+    /// the turn they were waiting for has ended, or they just asked for a
+    /// test. An error is routine.
+    pub fn immediate(self) -> bool {
+        self.urgent() || matches!(self, Self::TurnComplete | Self::Test)
     }
 }
 
@@ -512,6 +521,11 @@ mod tests {
         assert!(PushKind::QuestionRequest.urgent());
         assert!(!PushKind::TurnComplete.urgent());
         assert!(!PushKind::Error.urgent());
+        assert!(PushKind::PermissionRequest.immediate());
+        assert!(PushKind::QuestionRequest.immediate());
+        assert!(PushKind::TurnComplete.immediate());
+        assert!(PushKind::Test.immediate());
+        assert!(!PushKind::Error.immediate());
         assert!(wants(r#"["error","turn_complete"]"#, PushKind::Error));
         assert!(!wants(r#"["error"]"#, PushKind::TurnComplete));
         assert!(!wants("not json", PushKind::Error));

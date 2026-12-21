@@ -35,18 +35,20 @@ class CodegMessagingService : FirebaseMessagingService() {
     val body = PushCrypto.decodeBase64(sealed) ?: return
     val opened = PushCrypto.openPush(body, PushState.keys(applicationContext)) ?: return
     val payload = opened.payload
-    // The page of that computer on screen tells of it itself; what waits for
-    // the person is shown all the same (a HIGH message that shows nothing
-    // would have Firebase lower the app's priority), and so is a test push,
-    // which the person just asked for.
-    val always = payload.urgent || payload.kind == "test"
-    if (!always && PushState.foreground && PushState.openHost == opened.hostId) return
-    show(opened, message.data["t"])
+    // The page of that computer on screen tells of it itself, so the rest
+    // stays quiet there; what waits for the person is shown all the same,
+    // and so is a test push, which the person just asked for. A quiet one
+    // sent HIGH (a turn's end) is still posted, silently: a HIGH message that
+    // shows nothing would have Firebase lower the app's priority.
+    val onScreen = PushState.foreground && PushState.openHost == opened.hostId
+    val quiet = onScreen && !payload.urgent && payload.kind != "test"
+    if (quiet && message.originalPriority != RemoteMessage.PRIORITY_HIGH) return
+    show(opened, message.data["t"], quiet)
   }
 
   // Checked: `areNotificationsEnabled` is false without the permission.
   @SuppressLint("MissingPermission")
-  private fun show(opened: OpenedPush, topic: String?) {
+  private fun show(opened: OpenedPush, topic: String?, silent: Boolean) {
     val manager = NotificationManagerCompat.from(this)
     if (!manager.areNotificationsEnabled()) return
     manager.createNotificationChannel(
@@ -65,6 +67,7 @@ class CodegMessagingService : FirebaseMessagingService() {
       .setStyle(NotificationCompat.BigTextStyle().bigText(text))
       .setAutoCancel(true)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setSilent(silent)
       .setCategory(
         if (payload.urgent) NotificationCompat.CATEGORY_REMINDER
         else NotificationCompat.CATEGORY_MESSAGE

@@ -34,7 +34,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// The headers that tell the push service how to treat a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushOptions {
-    /// `Urgency: high` (a person is being waited on).
+    /// `Urgency: high`: delivered at once (`PushKind::immediate`).
     pub urgent: bool,
     /// `TTL`, in seconds.
     pub ttl: u32,
@@ -53,12 +53,21 @@ impl PushOptions {
         }
     }
 
+    /// A push of `kind`, no topic: delivered at once if it is
+    /// `immediate`, kept an hour only if it is `urgent`.
+    pub fn of(kind: PushKind) -> Self {
+        Self {
+            urgent: kind.immediate(),
+            ..Self::plain(kind.urgent())
+        }
+    }
+
     /// An event's push: a phone that was offline gets one per kind and
     /// conversation, the latest.
     pub fn event(host_id: &str, kind: PushKind, conversation_id: i32) -> Self {
         Self {
             topic: Some(topic(host_id, kind, conversation_id)),
-            ..Self::plain(kind.urgent())
+            ..Self::of(kind)
         }
     }
 }
@@ -797,9 +806,17 @@ mod tests {
         let ask = PushOptions::event("h0st", PushKind::PermissionRequest, 7);
         assert!(ask.urgent);
         assert_eq!(ask.ttl, 3_600);
+        // A turn's end goes at once, but a phone offline for hours still
+        // gets it.
         let done = PushOptions::event("h0st", PushKind::TurnComplete, 7);
-        assert!(!done.urgent);
+        assert!(done.urgent);
         assert_eq!(done.ttl, TTL_SECS);
+        let error = PushOptions::event("h0st", PushKind::Error, 7);
+        assert!(!error.urgent);
+        assert_eq!(error.ttl, TTL_SECS);
+        // The test push too, which the person is looking out for.
+        let test = PushOptions::of(PushKind::Test);
+        assert_eq!((test.urgent, test.ttl, test.topic), (true, TTL_SECS, None));
 
         let topic = ask.topic.unwrap();
         assert_eq!(topic.len(), 32);

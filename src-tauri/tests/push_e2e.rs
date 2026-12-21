@@ -980,7 +980,7 @@ fn assert_apns(seen: &Seen, phone: &Phone, token: &PushToken, kind: PushKind, co
     assert_eq!(seen.version, Version::HTTP_2);
     assert_eq!(seen.header("apns-push-type"), Some("alert"));
     assert_eq!(seen.header("apns-topic"), Some(APNS_DEFAULT_TOPIC));
-    let priority = if kind.urgent() { "10" } else { "5" };
+    let priority = if kind.immediate() { "10" } else { "5" };
     assert_eq!(seen.header("apns-priority"), Some(priority));
     let topic = phone.topic(kind, conversation);
     assert_eq!(seen.header("apns-collapse-id"), Some(topic.as_str()));
@@ -1066,7 +1066,7 @@ fn assert_fcm(seen: &Seen, phone: &Phone, token: &PushToken, kind: PushKind, con
         message["android"].get("collapse_key").is_none(),
         "{message}"
     );
-    let priority = if kind.urgent() { "HIGH" } else { "NORMAL" };
+    let priority = if kind.immediate() { "HIGH" } else { "NORMAL" };
     assert_eq!(message["android"]["priority"], priority);
     let ttl = if kind.urgent() {
         URGENT_TTL_SECS

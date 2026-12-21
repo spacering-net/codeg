@@ -320,7 +320,7 @@ pub async fn push_test(
             let page_origin = runtime.page_origin();
             drop(runtime);
             let subject = push::subject(db, page_origin).await;
-            (Some(host_id), subject, PushOptions::plain(false))
+            (Some(host_id), subject, PushOptions::of(PushKind::Test))
         }
         Subscription::Native(row) => {
             let host_id = crate::relay::runtime().and_then(|runtime| runtime.host_id());
@@ -356,13 +356,14 @@ pub async fn push_test(
     Ok(Json(PushTestResult::from(&delivery)))
 }
 
-/// A native test push: routine urgency, and a topic of its own (the gateway
-/// takes one with every push), keyed like an event's by the subscription's
-/// secret, so a newer test replaces an older one still waiting.
+/// A native test push: delivered at once, and a topic of its own (the
+/// gateway takes one with every push), keyed like an event's by the
+/// subscription's secret, so a newer test replaces an older one still
+/// waiting.
 fn native_test_options(auth: &str) -> PushOptions {
     PushOptions {
         topic: Some(sender::topic(auth, PushKind::Test, 0)),
-        ..PushOptions::plain(false)
+        ..PushOptions::of(PushKind::Test)
     }
 }
 
