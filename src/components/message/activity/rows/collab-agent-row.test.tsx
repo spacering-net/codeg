@@ -6,6 +6,7 @@ import enMessages from "@/i18n/messages/en.json"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { COLLAB_OP_KEY } from "@/lib/collab-tool"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
+import { TurnAgentProvider } from "../../turn-agent-context"
 
 /**
  * codex's live collab sub-agent ops (spawn / wait / close / list) as timeline
@@ -203,6 +204,39 @@ describe("CollabAgentRow", () => {
         },
         "output-available"
       )
+    )
+    expect(screen.getByText("Open conversation")).toBeInTheDocument()
+  })
+
+  it("offers no conversation for a TRAE CLI child, whose thread codeg cannot read", () => {
+    // TRAE CLI is a codex fork and sends the same collab op, but its child
+    // threads are no codex rollouts: the link used to open a lookup that
+    // could only fail (#1521).
+    const part = collab(
+      {
+        op: "spawn",
+        prompt: "Survey the importer",
+        agents: {
+          "019a1cf0-5aaa-7bbb-8ccc-0123456789ab": {
+            status: "running",
+            message: null,
+          },
+        },
+      },
+      "output-available"
+    )
+    const { unmount } = render(
+      <TurnAgentProvider value={{ agentType: "trae", conversationId: 1 }}>
+        {ui(part)}
+      </TurnAgentProvider>
+    )
+    expect(screen.getByText("Starting sub-agent")).toBeInTheDocument()
+    expect(screen.queryByText("Open conversation")).toBeNull()
+    unmount()
+    render(
+      <TurnAgentProvider value={{ agentType: "codex", conversationId: 1 }}>
+        {ui(part)}
+      </TurnAgentProvider>
     )
     expect(screen.getByText("Open conversation")).toBeInTheDocument()
   })

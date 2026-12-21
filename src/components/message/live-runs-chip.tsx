@@ -37,12 +37,14 @@ import {
 import { StatusBadge } from "@/components/message/delegation-status-badge"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useAgentCallModel } from "@/components/message/use-agent-call-model"
+import { useCollabAgentCall } from "@/components/message/use-collab-agent-call"
 import { useOptionalConnectionStore } from "@/contexts/acp-connections-context"
 import type { DelegationBinding } from "@/contexts/delegation-context"
 import {
   useDelegationCardModel,
   type DelegationCardSource,
 } from "@/hooks/use-delegation-card-model"
+import { toolStepKind } from "@/lib/activity/describe-tool-call"
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
@@ -234,8 +236,14 @@ const SubAgentRunRow = memo(function SubAgentRunRow({
   run: LiveSubAgentRun
   onNavigate: () => void
 }) {
+  // A collab op (codex, TRAE CLI) is not an Agent card: read by that card's
+  // model it has no type or description, and every one read "starting…".
   return run.part ? (
-    <SubAgentCardRunRow run={run} part={run.part} onNavigate={onNavigate} />
+    toolStepKind(run.part) === "collab-agent" ? (
+      <CollabRunRow run={run} part={run.part} onNavigate={onNavigate} />
+    ) : (
+      <SubAgentCardRunRow run={run} part={run.part} onNavigate={onNavigate} />
+    )
   ) : (
     <SubAgentRunLine
       title={run.description}
@@ -276,6 +284,40 @@ function SubAgentCardRunRow({
       background={run.background}
       startedAt={run.startedAt}
       meta={model.grokProgressLine}
+      onOpen={onOpen}
+    />
+  )
+}
+
+/** A running collab op: what the timeline's collab row says, and its way into
+ *  the child's session where codeg can read one. */
+function CollabRunRow({
+  run,
+  part,
+  onNavigate,
+}: {
+  run: LiveSubAgentRun
+  part: AdaptedToolCallPart
+  onNavigate: () => void
+}) {
+  const { title, openChildSession, viewerHost } = useCollabAgentCall(part)
+  // Only through the transcript's viewer host, as for an Agent card.
+  const onOpen = useMemo(
+    () =>
+      openChildSession && viewerHost
+        ? () => {
+            onNavigate()
+            openChildSession()
+          }
+        : null,
+    [openChildSession, viewerHost, onNavigate]
+  )
+  return (
+    <SubAgentRunLine
+      title={title}
+      background={run.background}
+      startedAt={run.startedAt}
+      meta={null}
       onOpen={onOpen}
     />
   )

@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useMemo, useState } from "react"
+import { memo } from "react"
 import { useTranslations } from "next-intl"
 import { BotIcon } from "lucide-react"
 
@@ -9,17 +9,13 @@ import { ShimmerText } from "@/components/ui/shimmer-text"
 import { previewLine } from "@/lib/activity/format"
 import type { StepStatus } from "@/lib/activity/types"
 import {
-  classifyCollabOp,
   classifyCollabStatus,
-  isCodexThreadId,
   isErrorCollabStatusKind,
-  parseCollabToolInput,
-  shortAgentId,
 } from "@/lib/collab-tool"
 import { unwrapWholeFence } from "@/lib/fenced-text"
 import { cn } from "@/lib/utils"
 import { SubagentSessionDialog } from "../../subagent-session-dialog"
-import { useSessionViewerHost } from "../../session-viewer-host"
+import { useCollabAgentCall } from "../../use-collab-agent-call"
 import { ActivityRow } from "../activity-row"
 import { DetailBox } from "../detail-box"
 import { useDisclosure } from "../disclosure-store"
@@ -46,16 +42,27 @@ export const CollabAgentRow = memo(function CollabAgentRow({
 }: {
   step: ToolStep
 }) {
-  const t = useTranslations("Folder.chat.collabAgent")
   const tcp = useTranslations("Folder.chat.contentParts")
   const tActivity = useTranslations("Folder.chat.activity")
   const statusText = useStatusText()
   const { part } = step
 
-  const info = useMemo(() => parseCollabToolInput(part.input), [part.input])
-  const agents = useMemo(() => info?.agents ?? [], [info])
-  const op = classifyCollabOp(info?.op ?? null)
-  const prompt = info?.prompt?.trim() || null
+  const {
+    info,
+    agents,
+    op,
+    prompt,
+    promptLine,
+    isRunning,
+    label,
+    idBadge,
+    childId,
+    childAgent,
+    viewerHost,
+    sessionOpen,
+    setSessionOpen,
+    openChildSession,
+  } = useCollabAgentCall(part)
   // How the child runs belongs to its launch. The reconstructed `wait` on
   // reload carries neither, so a live one must not show them either.
   const model = op === "spawn" ? (info?.model ?? null) : null
@@ -70,8 +77,6 @@ export const CollabAgentRow = memo(function CollabAgentRow({
       isErrorCollabStatusKind(classifyCollabStatus(a.status))
     ) ||
     isErrorCollabStatusKind(classifyCollabStatus(info?.status ?? null))
-  const isRunning =
-    part.state === "input-streaming" || part.state === "input-available"
   const interrupted = agents.some(
     (a) => classifyCollabStatus(a.status) === "interrupted"
   )
@@ -83,56 +88,10 @@ export const CollabAgentRow = memo(function CollabAgentRow({
         ? "cancelled"
         : "succeeded"
 
-  const label = (() => {
-    switch (op) {
-      case "spawn":
-        return t("opSpawn")
-      case "wait":
-        return t("opWait")
-      case "close":
-        return t("opClose")
-      case "resume":
-        return t("opResume")
-      case "list":
-        return t("opList")
-      default:
-        return t("title")
-    }
-  })()
-  const idBadge =
-    agents.length === 0
-      ? null
-      : agents.length > 1
-        ? `${shortAgentId(agents[0]!.threadId)} +${agents.length - 1}`
-        : shortAgentId(agents[0]!.threadId)
   const messages = agents.filter((a) => a.message?.trim())
   const summary = isError
     ? null
     : previewLine(messages[0]?.message, RESULT_PREVIEW_CHARS)
-  const promptLine = prompt?.replace(/\s+/g, " ") ?? null
-
-  // One child only: with several, one link would pick one and drop the rest.
-  // `isCodexThreadId` leaves out `list_agents`' name-keyed roster.
-  const childId =
-    agents.length === 1 && isCodexThreadId(agents[0]!.threadId)
-      ? agents[0]!.threadId
-      : null
-  const viewerHost = useSessionViewerHost()
-  const [sessionOpen, setSessionOpen] = useState(false)
-  const openChildSession = childId
-    ? () =>
-        viewerHost
-          ? viewerHost.open({
-              kind: "agentSession",
-              sessionId: childId,
-              agentType: "codex",
-              subagentType: null,
-              description: null,
-              // Keep re-reading the child's transcript until the op settles.
-              live: isRunning,
-            })
-          : setSessionOpen(true)
-    : null
 
   const [open, setOpen] = useDisclosure(step.key, {
     defaultOpen: false,
@@ -247,12 +206,12 @@ export const CollabAgentRow = memo(function CollabAgentRow({
           ) : null}
         </span>
       </ActivityRow>
-      {childId && viewerHost == null && sessionOpen ? (
+      {childId && childAgent && viewerHost == null && sessionOpen ? (
         <SubagentSessionDialog
           open={sessionOpen}
           onOpenChange={setSessionOpen}
           sessionId={childId}
-          agentType="codex"
+          agentType={childAgent}
           subagentType={null}
           description={null}
           live={isRunning}

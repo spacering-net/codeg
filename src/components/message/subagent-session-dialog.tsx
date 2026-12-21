@@ -46,6 +46,7 @@ import {
   type AdaptedMessage,
 } from "@/lib/adapters/ai-elements-adapter"
 import { getConversation } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import {
   collectDelegationStatusTasks,
   createDelegationStatusIndexer,
@@ -175,7 +176,9 @@ export function SubagentSessionDialog({
         // A refresh failing after a good read (the child rewrote the file
         // mid-parse) keeps the last transcript rather than replacing it with an
         // error — the next tick will very likely succeed.
-        if (initial) setError(err instanceof Error ? err.message : String(err))
+        // The transport rejects with the backend's error object, not an
+        // `Error`: `String()` of it is "[object Object]".
+        if (initial) setError(toErrorMessage(err))
       } finally {
         // Only the newest read owns the gate: an older one finishing later must
         // not reopen it while its successor is still outstanding.
