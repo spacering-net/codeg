@@ -38,7 +38,6 @@ const VIEWPORT_TOP_PROBE_PX = 4
 /** Slack (px) under which the viewport counts as scrolled to the end. */
 const VIEWPORT_END_SLACK_PX = 2
 
-/** The loader row's place among the rows virtua draws (see `hasOlder`). */
 /**
  * Each row's column: `chat-row-w`, which sizes it against the transcript's
  * whole width (the query container `MessageListView` puts on the thread), not
@@ -52,6 +51,7 @@ const VIEWPORT_END_SLACK_PX = 2
  */
 const THREAD_ROW = "mx-auto chat-row-w px-4 @max-[40rem]/chat-thread:px-1"
 
+/** The loader row's place among the rows virtua draws (see `hasOlder`). */
 const LOAD_OLDER_ROW = Symbol("load-older-row")
 
 /** Room (rem, so it follows the app zoom) left above a part of a row that
