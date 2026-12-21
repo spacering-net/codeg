@@ -4599,9 +4599,7 @@
       "push": "Push",
       "merge": "Merge",
       "toasts": {
-        "folderChanged": "Switched to {name}",
         "openFolderFailed": "Failed to open folder",
-        "switchedToChatMode": "تم التبديل إلى وضع المحادثة",
         "openStashFailed": "Failed to open stash window",
         "openMergeFailed": "Failed to open merge window"
       }

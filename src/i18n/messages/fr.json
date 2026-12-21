@@ -4599,9 +4599,7 @@
       "push": "Pousser",
       "merge": "Fusionner",
       "toasts": {
-        "folderChanged": "Basculé vers {name}",
         "openFolderFailed": "Échec de l'ouverture du dossier",
-        "switchedToChatMode": "Basculé en mode discussion",
         "openStashFailed": "Échec de l'ouverture de la fenêtre de remisage",
         "openMergeFailed": "Échec de l'ouverture de la fenêtre de fusion"
       }

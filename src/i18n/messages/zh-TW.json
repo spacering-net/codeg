@@ -4599,9 +4599,7 @@
       "push": "推送",
       "merge": "合併",
       "toasts": {
-        "folderChanged": "已切換到 {name}",
         "openFolderFailed": "開啟資料夾失敗",
-        "switchedToChatMode": "已切換到聊天模式",
         "openStashFailed": "開啟貯藏視窗失敗",
         "openMergeFailed": "開啟合併視窗失敗"
       }
