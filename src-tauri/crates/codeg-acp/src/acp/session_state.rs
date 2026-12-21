@@ -423,6 +423,13 @@ pub struct SessionState {
     /// variant. Backend-internal — not serialized.
     pub trae_max_mode: bool,
 
+    /// TRAE CLI only: the session-model ids the establishing answer lists in
+    /// its legacy `models.availableModels` (`<model>/<effort>`,
+    /// `<model>/max/<effort>`) — the only ids its `session/set_model` acts on:
+    /// it answers any other with `{}` and changes nothing. Empty when the
+    /// answer listed none. Backend-internal — not serialized.
+    pub trae_session_model_ids: Vec<String>,
+
     /// pi only: the session prelude pi-acp reports as `_meta.piAcp.startupInfo`
     /// on `session/new`, held until the matching `agent_message_chunk` arrives
     /// so that chunk can be recognized and dropped instead of rendering as the
@@ -1107,6 +1114,7 @@ impl SessionState {
             grok_catalog_broadcast: None,
             kiro_reasoning: None,
             trae_max_mode: false,
+            trae_session_model_ids: Vec::new(),
             pi_startup_banner: None,
             asserted_config_values: BTreeMap::new(),
             agent_chosen_config_values: BTreeMap::new(),
