@@ -56,7 +56,6 @@ import {
 } from "@/lib/api"
 import { isLocalDesktop, openUrl } from "@/lib/platform"
 import type { AppLocale } from "@/lib/types"
-import { readLastCheck } from "@/lib/update-check-storage"
 import { describeAppUpdateError, usesTauriUpdater } from "@/lib/updater"
 import { useAppUpdate } from "@/components/providers/update-provider"
 import { APP_LOCALES } from "@/lib/i18n"
@@ -302,17 +301,13 @@ export function SystemNetworkSettings() {
       console.error("[Settings] load system settings failed:", err)
     })
     // The version, capability bits and "is there an update" answer all come
-    // from the provider: it seeds local status on mount, restores the last
-    // result from storage and runs the periodic manifest check. So opening
-    // this page no longer costs a second check — unless nothing has ever been
-    // checked (read from storage, not from provider state, which the provider
-    // seeds in its own effect and therefore may not have applied yet), or the
-    // last attempt failed, in which case opening this page is a natural retry.
-    if (!readLastCheck() || checkError) {
-      checkNow({ silent: true }).catch((err) => {
-        console.error("[Settings] auto check update failed:", err)
-      })
-    }
+    // from the provider, which also runs the periodic manifest check. Opening
+    // this page still asks once, whatever the cache says: it is where people
+    // come to see whether they're current. Silent, as nobody clicked — a
+    // failure shows in the banner rather than as a toast.
+    checkNow({ silent: true }).catch((err) => {
+      console.error("[Settings] auto check update failed:", err)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

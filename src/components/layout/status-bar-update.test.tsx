@@ -62,6 +62,7 @@ function makeCtx(overrides: Partial<UpdateContextValue>): UpdateContextValue {
     selfUpdateBlocker: null,
     canInstallInPlace: true,
     dismissedVersion: null,
+    announcement: null,
     checkNow: vi.fn(async () => {}),
     dismissAvailable,
     refreshLocalStatus: vi.fn(async () => {}),
@@ -72,13 +73,17 @@ function makeCtx(overrides: Partial<UpdateContextValue>): UpdateContextValue {
   }
 }
 
-function renderWith(overrides: Partial<UpdateContextValue>) {
-  ctx = makeCtx(overrides)
-  return render(
+function tree(autoOpen = false) {
+  return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <StatusBarUpdate />
+      <StatusBarUpdate autoOpen={autoOpen} />
     </NextIntlClientProvider>
   )
+}
+
+function renderWith(overrides: Partial<UpdateContextValue>, autoOpen = false) {
+  ctx = makeCtx(overrides)
+  return render(tree(autoOpen))
 }
 
 const RELEASE = { version: "0.21.9", body: "## Fixes", date: "2026-07-24" }
@@ -93,6 +98,7 @@ const UNWRITABLE_BIN = {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   tauriUpdater = false
   startUpdate.mockClear()
   restart.mockClear()
@@ -342,5 +348,81 @@ describe("StatusBarUpdate — popover", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: /25%/ }))
     expect(await screen.findByText("1.0 MB / 4.0 MB")).toBeVisible()
+  })
+})
+
+describe("StatusBarUpdate — background announcement", () => {
+  const announce = (version: string, seq: number) => ({ version, seq })
+
+  it("pops the popover open when a background check finds a release", async () => {
+    const { rerender } = renderWith({ available: RELEASE }, true)
+    expect(screen.queryByText("Update available")).toBeNull()
+
+    ctx = makeCtx({ available: RELEASE, announcement: announce("0.21.9", 1) })
+    rerender(tree(true))
+    expect(await screen.findByText("Update available")).toBeVisible()
+    expect(
+      screen.getByRole("button", { name: /Upgrade to v0\.21\.9/ })
+    ).toBeVisible()
+    // Shown, so no later poll, reload or sibling window pops it again.
+    expect(localStorage.getItem("codeg.updateCheck.announcedVersion")).toBe(
+      "0.21.9"
+    )
+  })
+
+  it("leaves focus where it was when it pops open", async () => {
+    ctx = makeCtx({ available: RELEASE })
+    const { rerender } = render(
+      <>
+        <input aria-label="composer" />
+        {tree(true)}
+      </>
+    )
+    const composer = screen.getByRole("textbox", { name: "composer" })
+    composer.focus()
+
+    ctx = makeCtx({ available: RELEASE, announcement: announce("0.21.9", 1) })
+    rerender(
+      <>
+        <input aria-label="composer" />
+        {tree(true)}
+      </>
+    )
+    expect(await screen.findByText("Update available")).toBeVisible()
+    expect(composer).toHaveFocus()
+  })
+
+  it("doesn't re-pop an announcement made before it mounted", () => {
+    // A status bar remounting (switching views) must not replay it.
+    renderWith(
+      { available: RELEASE, announcement: announce("0.21.9", 1) },
+      true
+    )
+    expect(screen.queryByText("Update available")).toBeNull()
+  })
+
+  it("stays closed without autoOpen (the mobile settings tab)", () => {
+    const { rerender } = renderWith({ available: RELEASE })
+    ctx = makeCtx({ available: RELEASE, announcement: announce("0.21.9", 1) })
+    rerender(tree(false))
+    expect(screen.queryByText("Update available")).toBeNull()
+    // Not shown, so a workspace status bar still gets to announce it.
+    expect(
+      localStorage.getItem("codeg.updateCheck.announcedVersion")
+    ).toBeNull()
+  })
+
+  it("stays closed for a release the user already dismissed", () => {
+    const { rerender } = renderWith(
+      { available: RELEASE, dismissedVersion: "0.21.9" },
+      true
+    )
+    ctx = makeCtx({
+      available: RELEASE,
+      dismissedVersion: "0.21.9",
+      announcement: announce("0.21.9", 1),
+    })
+    rerender(tree(true))
+    expect(screen.queryByText("Update available")).toBeNull()
   })
 })

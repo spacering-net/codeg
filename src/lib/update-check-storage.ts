@@ -27,6 +27,7 @@ import type { AppUpdateInfo } from "@/lib/updater"
 
 const LAST_CHECK_KEY = "codeg.updateCheck.last"
 const DISMISSED_VERSION_KEY = "codeg.updateCheck.dismissedVersion"
+const ANNOUNCED_VERSION_KEY = "codeg.updateCheck.announcedVersion"
 
 export interface CachedUpdateCheck {
   /** Epoch ms when the check completed. */
@@ -132,6 +133,27 @@ export function writeDismissedVersion(version: string | null): void {
     const key = scoped(DISMISSED_VERSION_KEY)
     if (version) localStorage.setItem(key, version)
     else localStorage.removeItem(key)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The release the status bar last popped its update popover open for, so a
+ * background check announces each release once — not again on every poll,
+ * reload or sibling window. */
+export function readAnnouncedVersion(): string | null {
+  if (typeof window === "undefined") return null
+  try {
+    return localStorage.getItem(scoped(ANNOUNCED_VERSION_KEY)) || null
+  } catch {
+    return null
+  }
+}
+
+export function writeAnnouncedVersion(version: string): void {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(scoped(ANNOUNCED_VERSION_KEY), version)
   } catch {
     /* ignore */
   }

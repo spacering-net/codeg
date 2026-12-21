@@ -245,6 +245,7 @@ describe("UpdateProvider", () => {
 
 const LAST_CHECK_KEY = "codeg.updateCheck.last"
 const DISMISSED_KEY = "codeg.updateCheck.dismissedVersion"
+const ANNOUNCED_KEY = "codeg.updateCheck.announcedVersion"
 
 let ctx: ReturnType<typeof useAppUpdate> = null
 let availableIdentities = 0
@@ -283,6 +284,11 @@ function AvailabilityProbe() {
       <div data-testid="dismissed">{u?.dismissedVersion ?? "none"}</div>
       <div data-testid="current">{u?.currentVersion || "none"}</div>
       <div data-testid="in-place">{String(u?.canInstallInPlace)}</div>
+      <div data-testid="announced">
+        {u?.announcement
+          ? `${u.announcement.version} #${u.announcement.seq}`
+          : "none"}
+      </div>
     </div>
   )
 }
@@ -587,7 +593,7 @@ describe("UpdateProvider — availability", () => {
     })
 
     expect(ctx!.checkError).toContain("error sending request")
-    // A failure must not look like "checked, nothing new" — otherwise the 6h
+    // A failure must not look like "checked, nothing new" — otherwise the 2h
     // throttle would suppress recovery attempts.
     expect(localStorage.getItem(LAST_CHECK_KEY)).toBeNull()
   })
@@ -698,11 +704,11 @@ describe("UpdateProvider — check scheduling", () => {
     expect(checkCalls()).toBe(0)
   })
 
-  it("re-checks once the cached answer has gone stale", async () => {
+  it("re-checks once a two-hour-old answer has gone stale", async () => {
     localStorage.setItem(
       LAST_CHECK_KEY,
       JSON.stringify({
-        at: Date.now() - 7 * 60 * 60 * 1000,
+        at: Date.now() - 2 * 60 * 60 * 1000 - 1000,
         currentVersion: "0.21.7",
         info: null,
       })
@@ -715,11 +721,116 @@ describe("UpdateProvider — check scheduling", () => {
   })
 })
 
+describe("UpdateProvider — background announcement", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    checkResult = () => ({
+      currentVersion: "0.21.7",
+      update: { version: "0.21.9", body: "", date: null },
+    })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("announces a release the scheduled check finds", async () => {
+    render(availabilityTree())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(screen.getByTestId("announced").textContent).toBe("0.21.9 #1")
+    // Not marked here: only a status bar that actually pops it open does.
+    expect(localStorage.getItem(ANNOUNCED_KEY)).toBeNull()
+  })
+
+  it("announces again on the next poll until a status bar has shown it", async () => {
+    render(availabilityTree())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(screen.getByTestId("announced").textContent).toBe("0.21.9 #1")
+
+    // Nothing showed it: once the answer goes stale, the next poll's find is
+    // announced again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000 + 10 * 60 * 1000)
+    })
+    expect(checkCalls()).toBe(2)
+    expect(screen.getByTestId("announced").textContent).toBe("0.21.9 #2")
+
+    // Shown this time: the poll after finds the same release, quietly.
+    localStorage.setItem(ANNOUNCED_KEY, "0.21.9")
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000 + 10 * 60 * 1000)
+    })
+    expect(checkCalls()).toBe(3)
+    expect(screen.getByTestId("announced").textContent).toBe("0.21.9 #2")
+  })
+
+  it("asks again within a poll of the answer going stale", async () => {
+    // The poll ticks much more often than the answer expires, so a window
+    // left open re-asks about two hours on, not every other period.
+    checkResult = () => ({ currentVersion: "0.21.7", update: null })
+    render(availabilityTree())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(checkCalls()).toBe(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000 + 10 * 60 * 1000)
+    })
+    expect(checkCalls()).toBe(2)
+  })
+
+  it("announces the next release after an earlier one", async () => {
+    localStorage.setItem(ANNOUNCED_KEY, "0.21.8")
+    render(availabilityTree())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(screen.getByTestId("announced").textContent).toBe("0.21.9 #1")
+  })
+
+  it("stays quiet for a release announced in an earlier run", async () => {
+    localStorage.setItem(ANNOUNCED_KEY, "0.21.9")
+    render(availabilityTree())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(checkCalls()).toBe(1)
+    expect(screen.getByTestId("announced").textContent).toBe("none")
+  })
+
+  it("stays quiet for a dismissed release", async () => {
+    localStorage.setItem(DISMISSED_KEY, "0.21.9")
+    render(availabilityTree())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(checkCalls()).toBe(1)
+    expect(screen.getByTestId("announced").textContent).toBe("none")
+  })
+
+  it("doesn't announce what a direct check finds", async () => {
+    // The settings page's check (on entry, or the button): the user is
+    // already looking at the answer.
+    vi.useRealTimers()
+    render(availabilityTree())
+    await waitFor(() => expect(ctx).not.toBeNull())
+    await act(async () => {
+      await ctx!.checkNow()
+    })
+    expect(screen.getByTestId("available").textContent).toBe("0.21.9")
+    expect(screen.getByTestId("announced").textContent).toBe("none")
+    expect(localStorage.getItem(ANNOUNCED_KEY)).toBeNull()
+  })
+})
+
 describe("UpdateProvider — stale cache after an upgrade", () => {
   it("drops a cached release once the app is running a different version", async () => {
     // The relaunch right after an update lands: the cache still advertises the
-    // release, but it is now the version we are running. Left alone, the 6h
-    // freshness guard would keep re-offering the just-installed update all day.
+    // release, but it is now the version we are running. Left alone, the 2h
+    // freshness guard would keep re-offering the just-installed update.
     localStorage.setItem(
       LAST_CHECK_KEY,
       JSON.stringify({
@@ -756,7 +867,7 @@ describe("UpdateProvider — stale cache after an upgrade", () => {
       expect(screen.getByTestId("available").textContent).toBe("none")
     )
     // Re-asked immediately rather than waiting out the interval, so the UI
-    // isn't left blank for 6h.
+    // isn't left blank for 2h.
     await waitFor(() => expect(checkCalls()).toBe(1))
   })
 
@@ -958,7 +1069,7 @@ describe("UpdateProvider — reconnect during an in-flight status refresh", () =
     // socket reconnects. Coalescing the reconnect into that request would pin
     // the version and capabilities to a process that no longer exists — and
     // nothing would ask again until the next reconnect, a manual check, or the
-    // six-hour poll.
+    // two-hour poll.
     let backendVersion = "0.21.7"
     const answer: Array<() => void> = []
     callImpl = async (endpoint: string) => {
@@ -1185,7 +1296,7 @@ describe("UpdateProvider — cross-window dismissal", () => {
   it("adopts a sibling's fresh result from the cache event alone", async () => {
     // Nothing was ever dismissed here, so the cache write is the ONLY event.
     // Watching just the dismissal key would leave this window badge-less until
-    // its next visibility change or the six-hour poll.
+    // its next visibility change or the two-hour poll.
     render(availabilityTree())
     await waitFor(() => expect(ctx).not.toBeNull())
     expect(screen.getByTestId("available").textContent).toBe("none")

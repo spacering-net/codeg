@@ -226,6 +226,32 @@ const FULL_DISK = {
   },
 }
 
+describe("SystemNetworkSettings — check on entry", () => {
+  it("asks the release source even when a fresh answer is cached", async () => {
+    // Fresh by the provider's two-hour rule, so its scheduler wouldn't ask.
+    localStorage.setItem(
+      "codeg.updateCheck.last",
+      JSON.stringify({ at: Date.now(), currentVersion: "0.16.0", info: null })
+    )
+    mockGetProxy.mockResolvedValue({ enabled: false, proxy_url: null })
+    call.mockImplementation(
+      liveServerCalls(
+        { seq: 1, status: "idle" },
+        { update: { version: "0.17.0", body: "", date: null } }
+      )
+    )
+
+    renderWithIntl()
+
+    expect(
+      await screen.findByRole("button", { name: "Upgrade to v0.17.0" })
+    ).toBeVisible()
+    expect(
+      call.mock.calls.filter(([e]) => e === "check_app_update")
+    ).toHaveLength(1)
+  })
+})
+
 describe("SystemNetworkSettings — install the server can't write", () => {
   it("offers the release page and says why before anyone clicks", async () => {
     mockGetProxy.mockResolvedValue({ enabled: false, proxy_url: null })

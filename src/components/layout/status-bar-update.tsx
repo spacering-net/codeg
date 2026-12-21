@@ -1,6 +1,6 @@
 "use client"
 
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import dynamic from "next/dynamic"
 import { ArrowUpCircle, Check, Sparkles } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
@@ -13,6 +13,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { openUrl } from "@/lib/platform"
+import { writeAnnouncedVersion } from "@/lib/update-check-storage"
 import { describeAppUpdateError, usesTauriUpdater } from "@/lib/updater"
 import { cn } from "@/lib/utils"
 
@@ -112,12 +113,33 @@ function StepRail({ current }: { current: Step }) {
  * Every state is a popover trigger: the compact pill says what is happening,
  * and clicking it reveals the release details plus the one action that makes
  * sense right now. Renders nothing when idle with no update on offer.
+ *
+ * With `autoOpen` (the workspace status bar), a release found by a background
+ * check also pops the popover open on its own, once per release.
  */
-export function StatusBarUpdate() {
+export function StatusBarUpdate({
+  autoOpen = false,
+}: { autoOpen?: boolean } = {}) {
   const t = useTranslations("SystemSettings")
   const locale = useLocale()
   const [open, setOpen] = useState(false)
+  // The release this popover popped open for on its own (null when opened by
+  // a click). It then leaves focus where it was, so a release landing
+  // mid-sentence doesn't swallow what the user is typing.
+  const [autoOpenedVersion, setAutoOpenedVersion] = useState<string | null>(
+    null
+  )
+  // Recorded only once it has really been shown, so no other surface — and no
+  // later poll or reload — pops it again.
+  useEffect(() => {
+    if (autoOpenedVersion) writeAnnouncedVersion(autoOpenedVersion)
+  }, [autoOpenedVersion])
   const update = useAppUpdate()
+  // The announcement already raised when this instance mounted, so a status
+  // bar that remounts (switching views) doesn't pop it open a second time.
+  const announcementSeq = update?.announcement?.seq ?? 0
+  const [seenAnnouncementSeq, setSeenAnnouncementSeq] =
+    useState(announcementSeq)
 
   if (!update) return null
 
@@ -154,6 +176,22 @@ export function StatusBarUpdate() {
   // only way back to a release the user waved away by mistake).
   const muted = offering && available!.version === dismissedVersion
   const showAvailable = offering && !muted
+  // A fresh announcement pops the popover — only while it is still offering
+  // that very release, so a stale one can't open onto something else later.
+  // Adjusted while rendering, so the open state lands in the same paint.
+  if (announcementSeq !== seenAnnouncementSeq) {
+    setSeenAnnouncementSeq(announcementSeq)
+    if (
+      autoOpen &&
+      !open &&
+      showAvailable &&
+      update.announcement?.version === available!.version
+    ) {
+      setOpen(true)
+      setAutoOpenedVersion(available!.version)
+    }
+  }
+
   // A failure with nothing on offer has no actionable follow-up here; the
   // settings page reports it in full.
   if (!restarting && !ready && !isUpdating && !offering) return null
@@ -245,8 +283,13 @@ export function StatusBarUpdate() {
     setOpen(false)
   }
 
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    setAutoOpenedVersion(null)
+  }
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           aria-label={triggerLabel ? undefined : triggerTitle}
@@ -264,7 +307,14 @@ export function StatusBarUpdate() {
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-80 gap-3 p-3">
+      <PopoverContent
+        side="top"
+        align="end"
+        className="w-80 gap-3 p-3"
+        onOpenAutoFocus={(event) => {
+          if (autoOpenedVersion) event.preventDefault()
+        }}
+      >
         <div className="space-y-1">
           <div className="text-xs font-medium">
             {/* A relaunch can also be a rollback, which has no release on

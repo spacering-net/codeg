@@ -36,6 +36,7 @@ import {
   clearLastCheck,
   dismissedVersionStorageKey,
   lastCheckStorageKey,
+  readAnnouncedVersion,
   readDismissedVersion,
   readLastCheck,
   writeDismissedVersion,
@@ -49,10 +50,15 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 const IDLE_STATE: AppUpdateState = { seq: 0, status: "idle" }
 
-/** How long a completed check stays fresh. Also the polling period for a
- * long-lived window — codeg workspaces are commonly left open for days, so a
- * check-on-boot alone would never surface a release. */
-const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+/** How long a completed check stays fresh. Past it, the next poll asks again
+ * — codeg workspaces are commonly left open for days, so a check-on-boot alone
+ * would never surface a release. */
+const CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000
+/** How often a long-lived window looks at the freshness above. Much shorter
+ * than it on purpose: a poll period equal to the freshness lands each tick a
+ * few seconds before the answer expires, so the window would really ask only
+ * every other period. A tick that finds a fresh answer is a storage read. */
+const POLL_INTERVAL_MS = 10 * 60 * 1000
 /** Delay before the first automatic check, so the manifest fetch doesn't
  * compete with workspace boot (folder scan, session load, agent connect). */
 const FIRST_CHECK_DELAY_MS = 8000
@@ -135,10 +141,18 @@ export interface UpdateContextValue {
   canInstallInPlace: boolean
   /** Version the user dismissed the badge for, if any. */
   dismissedVersion: string | null
+  /** Raised when a background check finds a release the status bar hasn't
+   * popped its popover open for yet (and the user hasn't dismissed). `seq`
+   * changes on every announcement; null until the first one in this window.
+   * The status bar records the release as announced once it actually opens,
+   * so a window without one (the settings window) doesn't use it up. */
+  announcement: { version: string; seq: number } | null
   /** Ask the release source now. De-duplicated: a second call while one is in
    * flight attaches to it. `silent` (the default) reports failures only through
-   * {@link checkError}; pass false for a user-initiated check that should toast. */
-  checkNow: (opts?: { silent?: boolean }) => Promise<void>
+   * {@link checkError}; pass false for a user-initiated check that should toast.
+   * `announce` marks a background check whose new release should raise
+   * {@link announcement}. */
+  checkNow: (opts?: { silent?: boolean; announce?: boolean }) => Promise<void>
   /** Stop surfacing the badge for the currently-available version. */
   dismissAvailable: () => void
   /** Re-read the LOCAL facts (version, capability, rollback availability)
@@ -206,6 +220,10 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const [selfUpdateBlocker, setSelfUpdateBlocker] =
     useState<AppCommandError | null>(null)
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null)
+  const [announcement, setAnnouncement] = useState<{
+    version: string
+    seq: number
+  } | null>(null)
 
   // Completion time of the answer currently applied to state, as a watermark so
   // a cached result is never adopted over a fresher one we already hold.
@@ -423,7 +441,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   )
 
   const runCheck = useCallback(
-    async (silent: boolean) => {
+    async (silent: boolean, announce: boolean) => {
       setChecking(true)
       try {
         // Read what would block installing an update before asking whether
@@ -462,6 +480,23 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
           writeDismissedVersion(null)
           return null
         })
+
+        // A background find pops the status-bar popover — once per release,
+        // and never for one the user already waved away. Storage, not state,
+        // decides both: the dismissal clear above runs in an updater, and the
+        // announced mark has to hold across reloads and sibling windows.
+        const found = result.update?.version
+        if (
+          announce &&
+          found &&
+          readDismissedVersion() !== found &&
+          readAnnouncedVersion() !== found
+        ) {
+          setAnnouncement((prev) => ({
+            version: found,
+            seq: (prev?.seq ?? 0) + 1,
+          }))
+        }
       } catch (err) {
         const { rawMessage } = normalizeAppUpdateError(err)
         if (mountedRef.current) setCheckError(rawMessage)
@@ -482,12 +517,14 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   )
 
   const checkNow = useCallback(
-    (opts?: { silent?: boolean }) => {
+    (opts?: { silent?: boolean; announce?: boolean }) => {
       const existing = inFlightCheckRef.current
       if (existing) return existing
-      const p = runCheck(opts?.silent ?? true).finally(() => {
-        inFlightCheckRef.current = null
-      })
+      const p = runCheck(opts?.silent ?? true, opts?.announce ?? false).finally(
+        () => {
+          inFlightCheckRef.current = null
+        }
+      )
       inFlightCheckRef.current = p
       return p
     },
@@ -507,7 +544,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
    * version than the one actually running now.
    *
    * The case that matters is an update landing: the answer says "0.21.9 is
-   * available" while the app is now *running* 0.21.9, and the 6h freshness
+   * available" while the app is now *running* 0.21.9, and the 2h freshness
    * guard would keep re-offering the release the user just installed. Two
    * shapes of it:
    *   * the window relaunched/reloaded and re-seeded from the shared cache;
@@ -532,8 +569,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     setAvailable(null)
     setLastCheckedAt(null)
     // Ask again now: waiting for the next scheduled tick could leave the UI
-    // blank for 6h if this landed after the startup timer had already run.
-    void checkNowRef.current({ silent: true })
+    // blank for 2h if this landed after the startup timer had already run.
+    void checkNowRef.current({ silent: true, announce: true })
   }, [])
 
   /**
@@ -601,7 +638,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
    * version, or an outright failure — says nothing about the new one. Folding
    * the reconnect into it would leave `currentVersion` and the rollback/self-
    * update capabilities pinned to the old process until the next reconnect, a
-   * manual check, or the six-hour poll.
+   * manual check, or the two-hour poll.
    */
   const refreshLocalStatus = useCallback((): Promise<void> => {
     if (!inFlightRefreshRef.current) return startRefresh()
@@ -669,7 +706,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   }, [selfUpdateBlocker, refreshLocalStatus])
 
   // Floor between automatic attempts, so a failing check (which deliberately
-  // does NOT record a completion time, so recovery isn't blocked for 6h) can't
+  // does NOT record a completion time, so recovery isn't blocked for 2h) can't
   // be re-fired on every tab focus.
   const lastAttemptRef = useRef(0)
 
@@ -699,11 +736,11 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       if (last && Date.now() - last.at < CHECK_INTERVAL_MS) return
       if (Date.now() - lastAttemptRef.current < AUTO_RETRY_FLOOR_MS) return
       lastAttemptRef.current = Date.now()
-      void checkNowRef.current({ silent: true })
+      void checkNowRef.current({ silent: true, announce: true })
     }
 
     const first = setTimeout(maybeCheck, FIRST_CHECK_DELAY_MS)
-    const interval = setInterval(maybeCheck, CHECK_INTERVAL_MS)
+    const interval = setInterval(maybeCheck, POLL_INTERVAL_MS)
     const onVisibility = () => maybeCheck()
     document.addEventListener("visibilitychange", onVisibility)
 
@@ -956,6 +993,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       selfUpdateBlocker,
       canInstallInPlace,
       dismissedVersion,
+      announcement,
       checkNow,
       dismissAvailable,
       refreshLocalStatus,
@@ -983,6 +1021,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       selfUpdateBlocker,
       canInstallInPlace,
       dismissedVersion,
+      announcement,
       checkNow,
       dismissAvailable,
       refreshLocalStatus,
