@@ -4573,7 +4573,7 @@ export function sessionHoldsActiveTurns(
  * detail carries no in-flight marker and a settled load would clear the reply.
  */
 export function sessionHoldsOnlyLiveReply(
-  session: ConversationRuntimeSession | undefined
+  session: ConversationRuntimeSession | null | undefined
 ): boolean {
   return (
     session != null &&
