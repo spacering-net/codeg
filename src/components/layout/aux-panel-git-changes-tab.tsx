@@ -58,6 +58,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useTabStore } from "@/contexts/tab-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
+import { useAuxTabShown } from "@/hooks/use-aux-tab-active"
 import { useWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
 import { useGitQuickActions } from "@/hooks/use-git-quick-actions"
 import { useImeGuard } from "@/hooks/use-ime-guard"
@@ -613,6 +614,16 @@ export function GitChangesTab() {
   )
   const error =
     workspaceState.health === "degraded" ? workspaceState.error : null
+
+  // Coming on screen runs the actions menu's refresh: the body stays mounted
+  // behind other tabs, and changes the watcher misses would otherwise wait for
+  // a manual refresh. Not while the store's stream is still starting — that
+  // start loads a fresh snapshot itself.
+  useAuxTabShown("changes", () => {
+    void workspaceState.requestResync("git_action:tab_shown", {
+      ifStarted: true,
+    })
+  })
 
   const trackedChanges = useMemo(
     () => changes.filter((change) => !isUntrackedStatus(change.status)),

@@ -53,8 +53,21 @@ export type WorkspaceEnvelopeListener = (envelope: {
   changed_paths: string[]
 }) => void
 
+export interface WorkspaceResyncOptions {
+  /**
+   * Skip the resync while the store's stream is not running yet. Its start
+   * already loads a fresh snapshot, and a resync racing it can come back
+   * not_found and leave the store degraded. For refreshes nobody asked for
+   * (a tab coming on screen), not for the user's own Refresh.
+   */
+  ifStarted?: boolean
+}
+
 export interface WorkspaceStateResult extends WorkspaceStateView {
-  requestResync: (reason?: string) => Promise<void>
+  requestResync: (
+    reason?: string,
+    options?: WorkspaceResyncOptions
+  ) => Promise<void>
   restart: () => Promise<void>
   subscribeEnvelopes: (listener: WorkspaceEnvelopeListener) => () => void
 }
@@ -333,8 +346,9 @@ class WorkspaceStateStore {
     })
   }
 
-  requestResync = async (reason?: string) => {
+  requestResync = async (reason?: string, options?: WorkspaceResyncOptions) => {
     void reason
+    if (options?.ifStarted && !this.started) return
     if (this.resyncInFlight) return this.resyncInFlight
 
     const run = async () => {
@@ -720,9 +734,9 @@ export function useWorkspaceStateStore(
   )
 
   const requestResync = useCallback(
-    async (reason?: string) => {
+    async (reason?: string, options?: WorkspaceResyncOptions) => {
       if (!store) return
-      await store.requestResync(reason)
+      await store.requestResync(reason, options)
     },
     [store]
   )

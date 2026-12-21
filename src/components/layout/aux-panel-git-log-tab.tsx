@@ -103,6 +103,7 @@ import { subscribe } from "@/lib/platform"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
+import { useAuxTabShown } from "@/hooks/use-aux-tab-active"
 import { useWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useImeGuard } from "@/hooks/use-ime-guard"
@@ -1768,6 +1769,14 @@ export function GitLogTab() {
     void fetchLog({ inline: true })
     void refreshCurrentUser()
   }, [fetchLog, refreshCurrentUser])
+
+  // Coming on screen runs the actions menu's refresh: the body stays mounted
+  // behind other tabs, and a commit made in a terminal emits no git event.
+  // Not while a load is already running — which also skips the mount, whose
+  // own fetch is the fresh read — nor outside a repository.
+  useAuxTabShown("git_log", () => {
+    if (isGitRepo && !loading && !refreshing) handleRefresh()
+  })
 
   // Append the next page (older commits) via the backend `skip` offset. Reads
   // live length/flags from refs; a generation mismatch means a page-0 reload

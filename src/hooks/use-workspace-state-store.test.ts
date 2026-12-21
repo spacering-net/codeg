@@ -235,3 +235,33 @@ describe("workspace state store full/paths token machine", () => {
     await vi.advanceTimersByTimeAsync(700)
   })
 })
+
+describe("workspace state store requestResync ifStarted", () => {
+  it("skips while the stream is starting, resyncs once started — even at seq 0", async () => {
+    let finishStart: (value: unknown) => void = () => {}
+    mockedApi.startWorkspaceStateStream.mockImplementationOnce(
+      () => new Promise((resolve) => (finishStart = resolve))
+    )
+    const store = getWorkspaceStateStore("/resync/if-started")
+    const token = store.acquire("full")
+    await drain()
+
+    // Start in flight: the resync is dropped; the start loads a snapshot.
+    await store.requestResync("tab_shown", { ifStarted: true })
+    expect(mockedApi.getWorkspaceSnapshot).not.toHaveBeenCalled()
+
+    finishStart(fullSnapshot("/resync/if-started"))
+    await drain()
+    const afterStart = mockedApi.getWorkspaceSnapshot.mock.calls.length
+    expect(store.getSnapshot().seq).toBe(0)
+
+    // Started, still at the stream's first seq: the resync goes through.
+    await store.requestResync("tab_shown", { ifStarted: true })
+    expect(mockedApi.getWorkspaceSnapshot.mock.calls.length).toBe(
+      afterStart + 1
+    )
+
+    store.release(token)
+    await vi.advanceTimersByTimeAsync(700)
+  })
+})
