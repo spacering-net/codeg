@@ -168,6 +168,26 @@ pub async fn read_clipboard_files(
     Ok(describe_clipboard_files(paths))
 }
 
+/// The text of the PRIMARY selection — what an X11 / Wayland desktop pastes on
+/// a middle click — or `None` when nothing is selected anywhere (and on every
+/// platform without one).
+///
+/// The page needs it because WebKitGTK hands a middle-click `paste` event the
+/// CLIPBOARD's contents in `clipboardData` (`Editor::paste` always builds the
+/// event's data from the copy-and-paste pasteboard), while only its own
+/// default insertion uses PRIMARY. The composer, the terminal and the code
+/// editor all insert `clipboardData` themselves, so the page reads PRIMARY
+/// here and pastes that instead (`src/lib/primary-selection-paste.ts`).
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn read_primary_selection(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, AppCommandError> {
+    platform::read_primary_text(&app).map_err(|detail| {
+        AppCommandError::io_error("failed to read the primary selection").with_detail(detail)
+    })
+}
+
 /// The per-OS clipboard writers and readers. Each writer takes ownership of
 /// the resolved paths because the work may have to hop onto another thread to
 /// reach the window toolkit.
@@ -344,6 +364,30 @@ mod platform {
             .filter_map(|uri| glib::filename_from_uri(uri).ok())
             .map(|(path, _host)| path)
             .collect())
+    }
+
+    /// Linux: the PRIMARY selection as text. Asked for asynchronously on the
+    /// main loop, like [`read_files`], so a selection codeg itself owns (text
+    /// selected in its own window) is served by that same loop rather than
+    /// deadlocking on it.
+    #[cfg(target_os = "linux")]
+    pub fn read_primary_text(app: &AppHandle) -> Result<Option<String>, String> {
+        use gtk::{gdk, Clipboard};
+
+        let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        run_on_main(app, move || {
+            Clipboard::get(&gdk::SELECTION_PRIMARY).request_text(move |_, text| {
+                let _ = tx.send(text.map(str::to_string));
+            });
+        })?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|e| format!("the primary selection did not answer: {e}"))
+    }
+
+    /// Only X11 / Wayland desktops have a PRIMARY selection.
+    #[cfg(not(target_os = "linux"))]
+    pub fn read_primary_text(_app: &tauri::AppHandle) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Windows: `CF_HDROP` — a `DROPFILES` header followed by a

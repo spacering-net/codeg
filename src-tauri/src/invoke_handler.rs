@@ -950,6 +950,7 @@ mod group_22 {
         crate::commands::file_io::save_pasted_attachment,
         crate::commands::clipboard::copy_files_to_clipboard,
         crate::commands::clipboard::read_clipboard_files,
+        crate::commands::clipboard::read_primary_selection,
         crate::commands::config_sync::config_sync_export_file,
         crate::commands::config_sync::config_sync_peek_file,
         crate::commands::config_sync::config_sync_import_file,
