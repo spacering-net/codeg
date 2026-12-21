@@ -242,13 +242,18 @@ export function TerminalView({
         !isActiveRef.current ||
         !isVisibleRef.current
       ) {
-        return
+        return false
       }
       // xterm normalizes line endings and applies bracketed paste, then
       // emits onData into the same queue as typed input.
       setMods({ ctrl: false, alt: false })
       term.paste(text)
+      return true
     }
+  }
+
+  const focusTerminal = () => {
+    termRef.current?.focus()
   }
 
   // 键栏收敛三个条件：移动端命中 + 父级未折叠（都由 keybarVisible 带下来）+
@@ -955,6 +960,7 @@ export function TerminalView({
               <TerminalClipboard
                 getCopyText={getCopyText}
                 preparePaste={preparePaste}
+                focusTerminal={focusTerminal}
               />
             )}
           </TermKeybar>

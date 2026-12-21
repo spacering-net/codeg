@@ -16,19 +16,26 @@ import { Textarea } from "@/components/ui/textarea"
 
 type ClipboardDialog =
   | { kind: "copy"; text: string }
-  | { kind: "paste"; text: string; send: (text: string) => void }
+  | { kind: "paste"; text: string; send: (text: string) => boolean }
 
 export function TerminalClipboard({
   getCopyText,
   preparePaste,
+  focusTerminal,
 }: {
   getCopyText: () => string
-  preparePaste: () => ((text: string) => void) | null
+  /** The sender resolves false when the PTY it was prepared for is gone. */
+  preparePaste: () => ((text: string) => boolean) | null
+  focusTerminal: () => void
 }) {
   const t = useTranslations("Folder.terminal.clipboard")
   const [dialog, setDialog] = useState<ClipboardDialog | null>(null)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  // Set when the dialog closes on a sent paste: focus goes back to the
+  // terminal, where the pasted line waits, not to the Paste button — on a
+  // hardware keyboard the Enter meant for the shell would reopen the dialog.
+  const pastedRef = useRef(false)
 
   const openPaste = async () => {
     const send = preparePaste()
@@ -91,6 +98,7 @@ export function TerminalClipboard({
           aria-haspopup="dialog"
           onClick={(event) => {
             triggerRef.current = event.currentTarget
+            pastedRef.current = false
             setDialog({ kind: "copy", text: getCopyText() })
           }}
         >
@@ -104,6 +112,7 @@ export function TerminalClipboard({
           aria-haspopup="dialog"
           onClick={(event) => {
             triggerRef.current = event.currentTarget
+            pastedRef.current = false
             void openPaste()
           }}
         >
@@ -118,7 +127,12 @@ export function TerminalClipboard({
           className="self-start gap-3 p-4"
           onCloseAutoFocus={(event) => {
             event.preventDefault()
-            triggerRef.current?.focus({ preventScroll: true })
+            if (pastedRef.current) {
+              pastedRef.current = false
+              focusTerminal()
+            } else {
+              triggerRef.current?.focus({ preventScroll: true })
+            }
           }}
         >
           <DialogHeader>
@@ -149,7 +163,7 @@ export function TerminalClipboard({
               onClick={() => {
                 if (dialog?.kind === "copy") void copyOutput()
                 else if (dialog?.kind === "paste") {
-                  dialog.send(dialog.text)
+                  pastedRef.current = dialog.send(dialog.text)
                   setDialog(null)
                 }
               }}
