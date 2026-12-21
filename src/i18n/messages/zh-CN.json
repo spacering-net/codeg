@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "下次运行的会话",
     "requeueSessionContinue": "继续原会话",
     "requeueSessionFresh": "新会话从头开始",
+    "moreActions": "更多操作",
     "actionArchive": "归档",
     "actionUnarchive": "取消归档",
     "actionDefer": "以后处理",

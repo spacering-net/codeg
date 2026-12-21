@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "Sesión de la próxima ejecución",
     "requeueSessionContinue": "Continuar la sesión cancelada",
     "requeueSessionFresh": "Empezar de cero en una sesión nueva",
+    "moreActions": "Más acciones",
     "actionArchive": "Archivar",
     "actionUnarchive": "Desarchivar",
     "actionDefer": "Atender más tarde",

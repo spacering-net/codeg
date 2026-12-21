@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "次回実行のセッション",
     "requeueSessionContinue": "元のセッションを続ける",
     "requeueSessionFresh": "新しいセッションでやり直す",
+    "moreActions": "その他の操作",
     "actionArchive": "アーカイブ",
     "actionUnarchive": "アーカイブ解除",
     "actionDefer": "後で対応",

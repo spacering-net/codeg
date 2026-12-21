@@ -1,8 +1,15 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { CircleAlert } from "lucide-react"
+import { CircleAlert, MoreHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   Tooltip,
   TooltipContent,
@@ -299,11 +306,10 @@ export function TaskRow({
 
 /**
  * The list's row on a phone, where there is no width for columns: the same
- * task, stacked. The title leads and may take two lines, with the status
- * where the board card keeps it, top right; the note under it; then where
- * the task lives, its diff and its age, with the actions at the end of that
- * line — every one of them shown, at a size a finger can hit, since there
- * is no hover to reveal them.
+ * task, stacked. The title leads and may take two lines, with "more" at its
+ * end; under it the status, where the task lives, its diff and its age; then
+ * the note. The actions are behind "more" — a menu that names each one
+ * beside its icon, since a touch screen has no hover to explain a bare glyph.
  */
 export function TaskRowStacked({
   task,
@@ -313,18 +319,15 @@ export function TaskRowStacked({
   onOpen,
   ...handlers
 }: TaskRowProps) {
-  const {
-    archived,
-    primary,
-    companion,
-    secondaries,
-    needsUser,
-    showError,
-    note,
-  } = useTaskRowModel(task, handlers)
+  const t = useTranslations("Tasks")
+  const { archived, primary, companion, secondaries, showError, note } =
+    useTaskRowModel(task, handlers)
   const when = taskWhen(task, now)
   const hasStat = task.files_changed != null && task.files_changed > 0
-  const hasActions = primary != null || secondaries.length > 0
+  const actions = [
+    ...(primary ? [primary] : []),
+    ...(companion ? [companion] : []),
+  ]
 
   return (
     <div
@@ -340,7 +343,7 @@ export function TaskRowStacked({
         }
       }}
       className={cn(
-        "relative flex cursor-pointer gap-2.5 py-3 ps-4 pe-3 text-left transition-colors",
+        "relative flex cursor-pointer gap-2.5 py-3 ps-4 pe-2 text-left transition-colors",
         "active:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         archived && "opacity-60"
       )}
@@ -355,17 +358,50 @@ export function TaskRowStacked({
       <TaskAgentMark task={task} className="mt-[0.1875rem] size-4" />
 
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex min-w-0 items-start gap-2">
+        <div className="flex min-w-0 items-start gap-1">
           <span className="line-clamp-2 min-w-0 flex-1 break-words text-[0.9375rem] font-medium leading-snug">
             {task.title}
           </span>
-          <StatusChip task={task} className="mt-[0.0625rem] max-w-[7rem]" />
+          {actions.length > 0 || secondaries.length > 0 ? (
+            <TaskRowMoreMenu
+              label={t("moreActions")}
+              actions={actions}
+              secondaries={secondaries}
+            />
+          ) : null}
+        </div>
+
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 pe-2 text-xs text-muted-foreground">
+          <StatusChip task={task} className="max-w-[8rem]" />
+          {folderName ? (
+            <span className="min-w-0 max-w-full truncate">{folderName}</span>
+          ) : null}
+          {folderName && task.work_branch ? (
+            <span className="text-muted-foreground/40">/</span>
+          ) : null}
+          {task.work_branch ? (
+            <span className="min-w-0 max-w-full truncate font-mono text-[0.6875rem]">
+              {task.work_branch}
+            </span>
+          ) : null}
+          {hasStat ? (
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] tabular-nums">
+              <span className="text-emerald-600 dark:text-emerald-400">
+                +{task.additions ?? 0}
+              </span>
+              <span className="text-destructive">-{task.deletions ?? 0}</span>
+            </span>
+          ) : null}
+          {when ? <span className="shrink-0 tabular-nums">{when}</span> : null}
+          <ScheduleChip task={task} />
+          <MergeQueuedChip task={task} rank={mergeQueueRank} />
+          <WorktreeRemovedChip task={task} />
         </div>
 
         {note ? (
           <span
             className={cn(
-              "flex min-w-0 items-start gap-1 text-[0.8125rem] leading-snug",
+              "flex min-w-0 items-start gap-1 pe-2 text-[0.8125rem] leading-snug",
               showError ? "text-destructive" : "text-muted-foreground",
               !showError && isLiveStatus(task) && "italic"
             )}
@@ -379,86 +415,72 @@ export function TaskRowStacked({
             <span className="line-clamp-2 min-w-0 break-words">{note}</span>
           </span>
         ) : null}
-
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-            {folderName ? (
-              <span className="min-w-0 max-w-full truncate">{folderName}</span>
-            ) : null}
-            {folderName && task.work_branch ? (
-              <span className="text-muted-foreground/40">/</span>
-            ) : null}
-            {task.work_branch ? (
-              <span className="min-w-0 max-w-full truncate font-mono text-[0.6875rem]">
-                {task.work_branch}
-              </span>
-            ) : null}
-            {hasStat ? (
-              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] tabular-nums">
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  +{task.additions ?? 0}
-                </span>
-                <span className="text-destructive">-{task.deletions ?? 0}</span>
-              </span>
-            ) : null}
-            {when ? (
-              <span className="shrink-0 tabular-nums">{when}</span>
-            ) : null}
-            <ScheduleChip task={task} />
-            <MergeQueuedChip task={task} rank={mergeQueueRank} />
-            <WorktreeRemovedChip task={task} />
-          </div>
-
-          {hasActions ? (
-            <div className="flex shrink-0 items-center gap-1.5 self-end">
-              {primary ? (
-                <StackedAction
-                  item={primary}
-                  variant={needsUser ? "default" : "outline"}
-                />
-              ) : null}
-              {companion ? (
-                <StackedAction item={companion} variant="outline" />
-              ) : null}
-              {secondaries.map((item) => (
-                <StackedAction key={item.label} item={item} variant="ghost" />
-              ))}
-            </div>
-          ) : null}
-        </div>
       </div>
     </div>
   )
 }
 
-/** One action of a stacked row: named for assistive tech, with no tooltip —
- *  there is no hover on a touch screen to show one. */
-function StackedAction({
-  item,
-  variant,
+/**
+ * A stacked row's "more": every action of the task in one menu, the leading
+ * ones (what the status asks for) above a rule and the rest below it.
+ *
+ * The menu is portalled, but React still bubbles its clicks through the
+ * component tree — up to the row, which would open the detail sheet over
+ * whatever the action just opened. The trigger and the menu both stop them.
+ */
+function TaskRowMoreMenu({
+  label,
+  actions,
+  secondaries,
 }: {
-  item: TaskActionItem
-  variant: "default" | "outline" | "ghost"
+  label: string
+  actions: TaskActionItem[]
+  secondaries: TaskActionItem[]
 }) {
-  return (
-    <Button
-      type="button"
-      size="icon-sm"
-      variant={variant}
-      className={cn(
-        "rounded-4xl [&_svg]:size-4",
-        variant === "ghost" && "bg-muted/60 text-muted-foreground"
-      )}
-      aria-label={item.label}
-      title={item.hint ?? item.label}
-      onClick={(e) => {
-        // The row itself opens the detail sheet — keep actions local.
-        e.stopPropagation()
-        item.onClick()
-      }}
+  const item = (action: TaskActionItem) => (
+    <DropdownMenuItem
+      key={action.label}
+      className="items-start py-2.5"
+      onSelect={() => action.onClick()}
     >
-      <item.icon aria-hidden="true" />
-    </Button>
+      <action.icon className="mt-0.5 text-muted-foreground" aria-hidden />
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span>{action.label}</span>
+        {action.hint ? (
+          <span className="text-xs leading-snug text-muted-foreground">
+            {action.hint}
+          </span>
+        ) : null}
+      </span>
+    </DropdownMenuItem>
+  )
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          className="-my-1 shrink-0 rounded-4xl text-muted-foreground data-[state=open]:bg-muted"
+          aria-label={label}
+          title={label}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <MoreHorizontal className="size-[1.125rem]" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-auto max-w-[17rem] min-w-44"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {actions.map(item)}
+        {actions.length > 0 && secondaries.length > 0 ? (
+          <DropdownMenuSeparator />
+        ) : null}
+        {secondaries.map(item)}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

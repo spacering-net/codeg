@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "다음 실행의 세션",
     "requeueSessionContinue": "원래 세션 이어서",
     "requeueSessionFresh": "새 세션에서 처음부터",
+    "moreActions": "추가 작업",
     "actionArchive": "보관",
     "actionUnarchive": "보관 해제",
     "actionDefer": "나중에 처리",

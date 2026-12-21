@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "جلسة التشغيل التالي",
     "requeueSessionContinue": "متابعة الجلسة الملغاة",
     "requeueSessionFresh": "البدء من جديد في جلسة جديدة",
+    "moreActions": "إجراءات إضافية",
     "actionArchive": "أرشفة",
     "actionUnarchive": "إلغاء الأرشفة",
     "actionDefer": "المعالجة لاحقًا",

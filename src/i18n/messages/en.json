@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "Session for the next run",
     "requeueSessionContinue": "Continue the canceled session",
     "requeueSessionFresh": "Start over in a new session",
+    "moreActions": "More actions",
     "actionArchive": "Archive",
     "actionUnarchive": "Unarchive",
     "actionDefer": "Handle later",

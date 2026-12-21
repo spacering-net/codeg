@@ -295,7 +295,7 @@ describe("TaskRow", () => {
 })
 
 describe("TaskRowStacked", () => {
-  it("stacks the title, its status, where it lives and its diff", () => {
+  it("puts the status, where it lives and its diff under the title", () => {
     renderRow(task({ result_summary: "Answered it" }), {}, TaskRowStacked)
     expect(screen.getByText("Answer the question")).toBeInTheDocument()
     expect(screen.getByText(enMessages.Tasks.statusReview)).toBeInTheDocument()
@@ -304,9 +304,12 @@ describe("TaskRowStacked", () => {
     expect(screen.getByText("task/7")).toBeInTheDocument()
     expect(screen.getByText("+10")).toBeInTheDocument()
     expect(screen.getByText("-2")).toBeInTheDocument()
+    // No action on the row itself: they are behind "more".
+    expect(screen.queryByRole("button", { name: "Merge" })).toBeNull()
   })
 
-  it("shows every action at once, and an action does not open the sheet", async () => {
+  it("lists every action under more, and neither opens the sheet", async () => {
+    const user = userEvent.setup()
     const onOpen = vi.fn()
     const onRetry = vi.fn()
     const onArchive = vi.fn()
@@ -316,16 +319,36 @@ describe("TaskRowStacked", () => {
       TaskRowStacked
     )
     expect(screen.getByText("boom: exit 1")).toBeInTheDocument()
-    const retry = screen.getByRole("button", { name: "Retry" })
-    // Waiting on the user: filled, as on the table's row.
-    expect(retry).toHaveAttribute("data-variant", "default")
-    await userEvent.click(retry)
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }))
+
+    const more = screen.getByRole("button", {
+      name: enMessages.Tasks.moreActions,
+    })
+    await user.click(more)
+    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeTruthy()
+    await user.click(screen.getByRole("menuitem", { name: "Retry" }))
     expect(onRetry).toHaveBeenCalledTimes(1)
+
+    await user.click(more)
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }))
     expect(onArchive).toHaveBeenCalledTimes(1)
     expect(onOpen).not.toHaveBeenCalled()
 
-    await userEvent.click(screen.getByText("Answer the question"))
+    await user.click(screen.getByText("Answer the question"))
     expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it("names an action whose label alone leaves one guessing", async () => {
+    const user = userEvent.setup()
+    renderRow(
+      task({ status: "awaiting_input", conversation_id: 42 }),
+      {},
+      TaskRowStacked
+    )
+    await user.click(
+      screen.getByRole("button", { name: enMessages.Tasks.moreActions })
+    )
+    expect(screen.getByRole("menuitem", { name: /Respond/ })).toHaveTextContent(
+      enMessages.Tasks.actionRespondHint
+    )
   })
 })

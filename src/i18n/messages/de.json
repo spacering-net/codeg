@@ -7036,6 +7036,7 @@
     "requeueSessionLabel": "Sitzung für den nächsten Lauf",
     "requeueSessionContinue": "Abgebrochene Sitzung fortsetzen",
     "requeueSessionFresh": "In einer neuen Sitzung neu beginnen",
+    "moreActions": "Weitere Aktionen",
     "actionArchive": "Archivieren",
     "actionUnarchive": "Dearchivieren",
     "actionDefer": "Später erledigen",
