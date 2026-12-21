@@ -3466,6 +3466,82 @@ fn tool_input_json(tool_name: &str, input: &serde_json::Value) -> String {
         .map_or_else(|| input.to_string(), |canonical| canonical.to_string())
 }
 
+/// Whether a `thinking` block is narration: the server's summary of the prose
+/// Claude wrote between tool calls, sent in place of a `text` block (measured
+/// on claude-opus-5-5, where every other thinking block has no text). Claude
+/// Code's terminal draws it as the reply, and claude-agent-acp ≥0.119.0 (#1885)
+/// sends it live as `agent_message_chunk`, so a reopened conversation shows it
+/// as reply text too.
+///
+/// Read as both do: the signature is a base64 protobuf message whose field 2
+/// holds a header in its field 1, and field 8 of the header names the block's
+/// kind (`narration`, or `thinking` for the model's reasoning). Anything that
+/// does not decode that way (another agent's signature, none) is thinking.
+fn is_narration(block: &serde_json::Value) -> bool {
+    use base64::engine::{general_purpose, DecodePaddingMode, GeneralPurpose};
+    use base64::{alphabet, Engine as _};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        general_purpose::PAD.with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    // Narration always carries text; the reasoning blocks it sits among are
+    // redacted to "", so most blocks never decode their signature.
+    if block
+        .get("thinking")
+        .and_then(|t| t.as_str())
+        .is_none_or(str::is_empty)
+    {
+        return false;
+    }
+    let Some(Ok(signature)) = block
+        .get("signature")
+        .and_then(|s| s.as_str())
+        .map(|s| LENIENT.decode(s))
+    else {
+        return false;
+    };
+    let kind = [2, 1, 8]
+        .into_iter()
+        .try_fold(signature.as_slice(), protobuf_bytes_field);
+    kind == Some(b"narration".as_slice())
+}
+
+/// The first length-delimited field `field` of the protobuf `message`.
+/// `None` when it has none, or at a wire type this reader cannot skip.
+fn protobuf_bytes_field(message: &[u8], field: u64) -> Option<&[u8]> {
+    fn varint(message: &[u8], pos: &mut usize) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = *message.get(*pos)?;
+            *pos += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let mut pos = 0;
+    while pos < message.len() {
+        let key = varint(message, &mut pos)?;
+        match key & 7 {
+            0 => {
+                varint(message, &mut pos)?;
+            }
+            2 => {
+                let len = usize::try_from(varint(message, &mut pos)?).ok()?;
+                let end = pos.checked_add(len).filter(|end| *end <= message.len())?;
+                if key >> 3 == field {
+                    return Some(&message[pos..end]);
+                }
+                pos = end;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// `pub(crate)`: shared with `parsers::qoder` (same `text`/`thinking`/
 /// `tool_use`/`server_tool_use` block shapes).
 pub fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
@@ -3492,8 +3568,11 @@ pub fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock>
                 }
                 "thinking" => {
                     if let Some(text) = item.get("thinking").and_then(|t| t.as_str()) {
-                        blocks.push(ContentBlock::Thinking {
-                            text: text.to_string(),
+                        let text = text.to_string();
+                        blocks.push(if is_narration(item) {
+                            ContentBlock::Text { text }
+                        } else {
+                            ContentBlock::Thinking { text }
                         });
                     }
                 }
@@ -3975,8 +4054,15 @@ pub fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
                                 .and_then(|v| v.as_str())
                                 .filter(|s| !s.is_empty())
                             {
+                                // Narration is the sub-agent's reply text, as
+                                // in the parent (see `is_narration`).
+                                let entry_type = if is_narration(item) {
+                                    "text"
+                                } else {
+                                    block_type
+                                };
                                 timeline.push(AgentTimelineEntry {
-                                    entry_type: block_type.to_string(),
+                                    entry_type: entry_type.to_string(),
                                     text: Some(truncate_str(text, TIMELINE_ENTRY_MAX_CHARS)),
                                     child_index: None,
                                 });
@@ -10466,6 +10552,155 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&adapter.turns).unwrap(),
             serde_json::to_value(&human.turns).unwrap()
+        );
+    }
+
+    /// A protobuf length-delimited field (single-byte key and length).
+    fn pb_bytes(field: u8, body: &[u8]) -> Vec<u8> {
+        assert!(body.len() < 0x80 && field < 16);
+        let mut out = vec![(field << 3) | 2, body.len() as u8];
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A thinking signature laid out as the API's: other fields around field
+    /// 2, whose field 1 is the header, whose field 8 names the block's kind.
+    fn signature_of_kind(kind: &str, padded: bool) -> String {
+        use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+        use base64::Engine as _;
+        let header = [
+            vec![0x08, 0x96, 0x01], // field 1, varint 150
+            pb_bytes(3, b"claude-opus-5-5"),
+            pb_bytes(8, kind.as_bytes()),
+        ]
+        .concat();
+        let inner = [pb_bytes(1, &header), pb_bytes(4, b"\x00\x01")].concat();
+        let message = [
+            pb_bytes(1, b"opaque"),
+            vec![0x10, 0x07],
+            pb_bytes(2, &inner),
+        ]
+        .concat();
+        if padded {
+            STANDARD.encode(message)
+        } else {
+            STANDARD_NO_PAD.encode(message)
+        }
+    }
+
+    #[test]
+    fn a_thinking_block_is_narration_only_when_its_signature_names_it() {
+        let block = |thinking: &str, signature: &str| {
+            json!({"type": "thinking", "thinking": thinking, "signature": signature})
+        };
+        for padded in [true, false] {
+            let narration = signature_of_kind("narration", padded);
+            assert!(is_narration(&block("Narrating.\n\n", &narration)));
+            // Redacted reasoning has no text to show either way.
+            assert!(!is_narration(&block("", &narration)));
+            assert!(!is_narration(&block(
+                "plan",
+                &signature_of_kind("thinking", padded)
+            )));
+        }
+        // Not a signature of this layout: another agent's, a placeholder,
+        // a cut-short or non-base64 one, or none at all.
+        let narration = signature_of_kind("narration", true);
+        for signature in ["s", "sig", "!!!", &narration[..narration.len() / 2]] {
+            assert!(!is_narration(&block("text", signature)), "{signature}");
+        }
+        let unsigned = json!({"type": "thinking", "thinking": "text"});
+        assert!(!is_narration(&unsigned));
+        assert!(!is_narration(&json!({"type": "text", "text": "text"})));
+    }
+
+    /// claude-agent-acp 0.119.0 (#1885) sends narration live as the reply; a
+    /// reopened conversation must show it there too, not as a thinking card.
+    /// The shape Claude Code writes (claude-opus-5-5): one block per line, the
+    /// redacted reasoning and the narration of one API message side by side.
+    #[test]
+    fn narration_between_tool_calls_reopens_as_reply_text() {
+        let narration = signature_of_kind("narration", true);
+        let reasoning = signature_of_kind("thinking", true);
+        let assistant = |uuid: &str, id: &str, block: serde_json::Value| {
+            json!({"type": "assistant", "timestamp": "2026-12-21T10:00:01.000Z", "uuid": uuid,
+                   "message": {"id": id, "role": "assistant", "model": "claude-opus-5-5",
+                               "content": [block]}})
+            .to_string()
+        };
+        let lines = vec![
+            json!({"type": "user", "timestamp": "2026-12-21T10:00:00.000Z", "uuid": "u1",
+                   "message": {"role": "user", "content": "read a"}})
+            .to_string(),
+            assistant(
+                "a1",
+                "m1",
+                json!({"type": "thinking", "thinking": "", "signature": reasoning}),
+            ),
+            assistant(
+                "a2",
+                "m1",
+                json!({"type": "thinking", "thinking": "Reading a first.\n\n",
+                       "signature": narration}),
+            ),
+            assistant(
+                "a3",
+                "m1",
+                json!({"type": "tool_use", "id": "tu1", "name": "Read",
+                       "input": {"file_path": "/a"}}),
+            ),
+            json!({"type": "user", "timestamp": "2026-12-21T10:00:02.000Z", "uuid": "u2",
+                   "message": {"role": "user", "content": [{
+                       "type": "tool_result", "tool_use_id": "tu1", "content": "1\tx"}]}})
+            .to_string(),
+            assistant("a4", "m2", json!({"type": "text", "text": "It holds x."})),
+        ];
+        let detail = parse_lines("narration", &lines);
+        let assistant_blocks: Vec<&ContentBlock> = detail
+            .turns
+            .iter()
+            .filter(|t| matches!(t.role, TurnRole::Assistant))
+            .flat_map(|t| t.blocks.iter())
+            .collect();
+        let texts: Vec<&str> = assistant_blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Reading a first.\n\n", "It holds x."]);
+        assert!(
+            !assistant_blocks.iter().any(|b| matches!(
+                b,
+                ContentBlock::Thinking { text } if !text.is_empty()
+            )),
+            "{assistant_blocks:?}"
+        );
+    }
+
+    #[test]
+    fn a_subagent_timeline_lists_narration_as_text() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        for block in [
+            json!({"type": "thinking", "thinking": "Reasoning.",
+                   "signature": signature_of_kind("thinking", true)}),
+            json!({"type": "thinking", "thinking": "Checking the file.",
+                   "signature": signature_of_kind("narration", true)}),
+        ] {
+            writeln!(file, "{}", subagent_record_undated(block)).unwrap();
+        }
+        let (_, timeline, _, _, _) = parse_subagent_tool_calls(&file.path().to_path_buf());
+        let kinds: Vec<(&str, Option<&str>)> = timeline
+            .iter()
+            .map(|e| (e.entry_type.as_str(), e.text.as_deref()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("thinking", Some("Reasoning.")),
+                ("text", Some("Checking the file.")),
+            ]
         );
     }
 
