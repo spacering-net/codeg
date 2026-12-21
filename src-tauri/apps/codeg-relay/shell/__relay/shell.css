@@ -428,6 +428,47 @@ input {
   }
 }
 
+/* ---- Startup computer chooser ------------------------------------------- */
+
+.chooser-list {
+  width: 100%;
+  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chooser-row {
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.chooser-pick {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chooser-remove {
+  flex: none;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.chooser-remove:hover {
+  color: var(--foreground);
+  border-color: var(--ring);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner,
   .banner-spinner {

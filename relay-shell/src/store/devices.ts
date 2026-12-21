@@ -38,6 +38,20 @@ export interface HostRecord {
 }
 
 const HOST_KEY = "current"
+const HOSTS_KEY = "list"
+
+function isHostRecordList(value: unknown): value is HostRecord[] {
+  return Array.isArray(value) && value.every(isHostRecord)
+}
+
+function upsertHostInList(list: HostRecord[], r: HostRecord): HostRecord[] {
+  const next = copyRecord(r)
+  const idx = list.findIndex((item) => item.hostId === next.hostId)
+  if (idx === -1) return [...list, next]
+  const out = list.map(copyRecord)
+  out[idx] = next
+  return out
+}
 
 function isRelayList(value: unknown): value is { id: string; url: string }[] {
   return (
@@ -84,8 +98,61 @@ export async function loadHost(): Promise<HostRecord | null> {
   return isHostRecord(value) ? copyRecord(value) : null
 }
 
+/**
+ * All computers stored at this origin. Falls back to the single legacy
+ * `current` record so an existing pairing upgrades without re-pairing.
+ */
+export async function loadHosts(): Promise<HostRecord[]> {
+  const kv = await kvBackend()
+  const [rawList, rawCurrent] = await Promise.all([
+    kv.get<unknown>("host", HOSTS_KEY),
+    kv.get<unknown>("host", HOST_KEY),
+  ])
+  const list = isHostRecordList(rawList) ? rawList.map(copyRecord) : []
+  if (isHostRecord(rawCurrent)) {
+    return upsertHostInList(list, rawCurrent)
+  }
+  return list
+}
+
 export async function saveHost(r: HostRecord): Promise<void> {
-  await (await kvBackend()).put("host", HOST_KEY, copyRecord(r))
+  const kv = await kvBackend()
+  const copy = copyRecord(r)
+  await kv.put("host", HOST_KEY, copy)
+  await kv.update("host", HOSTS_KEY, (value) => {
+    const list = isHostRecordList(value) ? value : []
+    return upsertHostInList(list, copy)
+  })
+}
+
+/**
+ * Stores `r` as the active computer while keeping any other paired
+ * computers (and their device keys) in the multi-host list.
+ */
+export async function saveHostKeepOthers(r: HostRecord): Promise<void> {
+  const kv = await kvBackend()
+  const copy = copyRecord(r)
+  const existingCurrent = await kv.get<unknown>("host", HOST_KEY)
+  await kv.update("host", HOSTS_KEY, (value) => {
+    let list = isHostRecordList(value) ? value.map(copyRecord) : []
+    if (isHostRecord(existingCurrent)) {
+      list = upsertHostInList(list, existingCurrent)
+    }
+    return upsertHostInList(list, copy)
+  })
+  await kv.put("host", HOST_KEY, copy)
+}
+
+/**
+ * Makes a previously paired computer from the multi-host list the active
+ * one. Returns null when `hostId` is not in the list.
+ */
+export async function selectHost(hostId: string): Promise<HostRecord | null> {
+  const list = await loadHosts()
+  const target = list.find((item) => item.hostId === hostId)
+  if (!target) return null
+  await (await kvBackend()).put("host", HOST_KEY, copyRecord(target))
+  return copyRecord(target)
 }
 
 /** A pairing as one tab saw it: the Host and the tag it gave this device. */
@@ -127,6 +194,9 @@ export async function saveHostReplacing(
     result = { stored, previous }
     return stored ? copyRecord(r) : undefined
   })
+  if (result.stored) {
+    await (await kvBackend()).put("host", HOSTS_KEY, [copyRecord(r)])
+  }
   return result
 }
 
@@ -142,14 +212,26 @@ export async function forgetHost(pairing?: PairingRef): Promise<boolean> {
   const kv = await kvBackend()
   if (!pairing) {
     await kv.delete("host", HOST_KEY)
+    await kv.delete("host", HOSTS_KEY)
     return true
   }
-  let dropped = false
-  await kv.update("host", HOST_KEY, (value) => {
-    dropped = isHostRecord(value) && isPairing(value, pairing)
-    return dropped ? null : undefined
+  let droppedFromList = false
+  let remaining: HostRecord[] = []
+  await kv.update("host", HOSTS_KEY, (value) => {
+    if (!isHostRecordList(value)) return undefined
+    const next = value.filter((item) => !isPairing(item, pairing))
+    droppedFromList = next.length !== value.length
+    remaining = next.map(copyRecord)
+    if (!droppedFromList) return undefined
+    return remaining.length > 0 ? remaining : null
   })
-  return dropped
+  let droppedCurrent = false
+  await kv.update("host", HOST_KEY, (value) => {
+    if (!isHostRecord(value) || !isPairing(value, pairing)) return undefined
+    droppedCurrent = true
+    return remaining.length > 0 ? copyRecord(remaining[0]) : null
+  })
+  return droppedCurrent || droppedFromList
 }
 
 /**
@@ -162,12 +244,22 @@ async function patchHost(
   tag: string | null,
   patch: Partial<Pick<HostRecord, "hostName" | "relays">>
 ): Promise<void> {
-  await (
-    await kvBackend()
-  ).update("host", HOST_KEY, (value) => {
+  const kv = await kvBackend()
+  await kv.update("host", HOST_KEY, (value) => {
     if (!isHostRecord(value) || value.hostId !== hostId) return undefined
     if (tag !== null && value.tag !== tag) return undefined
     return copyRecord({ ...value, ...patch })
+  })
+  await kv.update("host", HOSTS_KEY, (value) => {
+    if (!isHostRecordList(value)) return undefined
+    let changed = false
+    const next = value.map((item) => {
+      if (item.hostId !== hostId) return item
+      if (tag !== null && item.tag !== tag) return item
+      changed = true
+      return copyRecord({ ...item, ...patch })
+    })
+    return changed ? next : undefined
   })
 }
 

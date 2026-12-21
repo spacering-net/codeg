@@ -89,5 +89,16 @@
   "error.wrongHost.title": "هذا الرابط لكمبيوتر آخر",
   "error.wrongHost.body": "عنوان هذه الصفحة يخص كمبيوترًا غير الذي في رابط الإقران. امسح رمز QR أو افتح الرابط المعروض على الكمبيوتر مباشرةً.",
   "error.hostIdentity.title": "تعذّر التحقق من الكمبيوتر",
-  "error.hostIdentity.body": "لم يتمكن الكمبيوتر من إثبات أنه الكمبيوتر الوارد في رابط الإقران، لذا توقف الإقران ولم يُحفظ شيء. تأكّد من أن رمز QR صادر عن الكمبيوتر الخاص بك، ثم امسحه مرة أخرى."
+  "error.hostIdentity.body": "لم يتمكن الكمبيوتر من إثبات أنه الكمبيوتر الوارد في رابط الإقران، لذا توقف الإقران ولم يُحفظ شيء. تأكّد من أن رمز QR صادر عن الكمبيوتر الخاص بك، ثم امسحه مرة أخرى.",
+  "action.keepBoth": "Keep both",
+  "action.replaceHost": "Replace {host}",
+  "action.switchComputer": "Switch computer",
+  "action.addComputer": "Add computer",
+  "action.removeComputer": "Remove",
+  "action.close": "Close",
+  "replace.keepNote": "Keeping both lets you switch between your computers from one Home Screen app. Only add computers you own: they share this site's browser storage.",
+  "switcher.title": "Computers",
+  "switcher.current": "Connected",
+  "chooser.title": "Choose a computer",
+  "chooser.body": "Select which paired computer to connect to."
 }

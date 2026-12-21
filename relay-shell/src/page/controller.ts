@@ -29,8 +29,11 @@ import {
 import { PAIR_APPROVAL_TIMEOUT_MS } from "../proto/wire.ts"
 import { isStoragePersistent } from "../store/db.ts"
 import {
+  forgetDeviceKey,
   forgetHost,
   loadHost,
+  loadHosts,
+  selectHost,
   updateHostName,
   type HostRecord,
   type PairingRef,
@@ -193,6 +196,7 @@ export class ShellController {
 
   private phase: Phase = "boot"
   private record: HostRecord | null = null
+  private hosts: HostRecord[] = []
   private tunnel: Tunnel | null = null
   private gen: number | null = null
   private frame: HTMLIFrameElement | null = null
@@ -308,10 +312,17 @@ export class ShellController {
     // Said before pairing, while the user can still choose another browser.
     const persistent = await this.env.storagePersistent().catch(() => true)
     this.storageVolatile = !persistent
-    this.record = await loadHost().catch(() => null)
+    this.hosts = await loadHosts().catch(() => [])
+    this.record = (await loadHost().catch(() => null)) ?? this.hosts[0] ?? null
     applyHostName(this.record?.hostName ?? null)
     if (fragment !== null) {
       await this.beginPairing(fragment)
+    } else if (
+      this.selfHosted() &&
+      this.hosts.length > 1 &&
+      !location.hash.startsWith("#open=")
+    ) {
+      this.showChooser(forceTakeover)
     } else if (this.record) {
       await this.acquire(this.record.hostId, forceTakeover)
     } else {
@@ -388,26 +399,36 @@ export class ShellController {
     // stored here is the user's call. Read again: another tab may have
     // paired since this one looked.
     const stored = await loadHost().catch(() => this.record)
+    this.hosts = await loadHosts().catch(() => this.hosts)
     this.record = stored
     if (stored && stored.hostId !== payload.hostId) {
+      const alreadyListed = this.hosts.some((h) => h.hostId === payload.hostId)
+      if (alreadyListed && this.selfHosted()) {
+        await this.showPairForm(fragment, payload, null, true)
+        return
+      }
       this.phase = "pairing"
       const replaces = { hostId: stored.hostId, tag: stored.tag }
       this.view.show({
         kind: "replace",
         storedHostName: stored.hostName,
+        onKeepBoth: this.selfHosted()
+          ? () => void this.showPairForm(fragment, payload, null, true)
+          : undefined,
         onContinue: () => void this.showPairForm(fragment, payload, replaces),
         onCancel: () => this.showLanding(),
       })
       return
     }
-    await this.showPairForm(fragment, payload, null)
+    await this.showPairForm(fragment, payload, null, this.hosts.length > 1)
   }
 
   /** `replaces`: the other computer's pairing the user agreed to replace. */
   private async showPairForm(
     fragment: string,
     payload: PairingLinkPayload,
-    replaces: PairingRef | null
+    replaces: PairingRef | null,
+    keepExisting = false
   ): Promise<void> {
     const ua = currentUserAgent()
     const deviceName = await loadDeviceName().catch(() => defaultDeviceName(ua))
@@ -422,7 +443,8 @@ export class ShellController {
       deviceName,
       storageVolatile: this.storageVolatile,
       install: this.installOffer(link),
-      onSubmit: (name) => void this.runPairing(payload, name, replaces),
+      onSubmit: (name) =>
+        void this.runPairing(payload, name, replaces, keepExisting),
       onCancel: () => this.showLanding(),
     })
   }
@@ -448,7 +470,8 @@ export class ShellController {
   private async runPairing(
     payload: PairingLinkPayload,
     rawName: string,
-    replaces: PairingRef | null
+    replaces: PairingRef | null,
+    keepExisting = false
   ): Promise<void> {
     if (isPairingLinkExpired(payload, nowSeconds())) {
       this.showPairingError("expired")
@@ -483,6 +506,7 @@ export class ShellController {
             })
           },
           replaces,
+          keepExisting,
           confirmReplace: (stored) =>
             this.confirmReplace(stored, attempt, hostName),
           // This browser's push subscription was made for the replaced
@@ -508,6 +532,7 @@ export class ShellController {
     this.attempt = null
     // `pair()` stored the record already.
     this.record = result.record
+    this.hosts = await loadHosts().catch(() => [result.record])
     // The tunnel can close while a replacement is being confirmed (a
     // queued `ready` still lets `pair()` succeed): resume instead.
     if (!result.tunnel.isClosed) this.adoptTunnel(result.tunnel)
@@ -871,6 +896,9 @@ export class ShellController {
   private renameStoredHost(record: HostRecord): void {
     const hostName = this.hostName
     this.record = { ...record, hostName }
+    this.hosts = this.hosts.map((h) =>
+      h.hostId === record.hostId ? { ...h, hostName } : h
+    )
     // Best effort: only the name shown until the next connection.
     void updateHostName(record.hostId, record.tag, hostName).catch(
       () => undefined
@@ -1008,9 +1036,78 @@ export class ShellController {
       this.endPushSubscription()
     }
     this.record = await loadHost().catch(() => null)
+    this.hosts = await loadHosts().catch(() => [])
     this.hostName = ""
     this.lastFailure = null
-    this.showLanding()
+    if (this.selfHosted() && this.hosts.length > 1) {
+      this.showChooser(false)
+    } else {
+      this.showLanding()
+    }
+  }
+
+  /** Switches to another paired computer stored at this origin. */
+  private async switchHost(hostId: string, force = false): Promise<void> {
+    if (this.record?.hostId === hostId && this.phase === "app" && this.tunnel) {
+      return
+    }
+    const next = await selectHost(hostId).catch(() => null)
+    if (!next) {
+      this.hosts = await loadHosts().catch(() => [])
+      this.showLanding()
+      return
+    }
+    this.teardown()
+    this.record = next
+    this.hosts = await loadHosts().catch(() => [next])
+    this.hostName = next.hostName
+    this.retryCount = 0
+    this.lastFailure = null
+    applyHostName(next.hostName)
+    await this.acquire(next.hostId, force)
+  }
+
+  /** Removes a paired computer from the multi-host list. */
+  private async removeHostById(hostId: string): Promise<void> {
+    const target = this.hosts.find((h) => h.hostId === hostId)
+    if (!target) return
+    const removingCurrent = this.record?.hostId === hostId
+    if (removingCurrent) this.teardown()
+    const dropped = await forgetHost({
+      hostId: target.hostId,
+      tag: target.tag,
+    }).catch(() => false)
+    if (dropped) {
+      await forgetDeviceKey(target.hostId).catch(() => undefined)
+      if (removingCurrent) this.endPushSubscription()
+    }
+    this.hosts = await loadHosts().catch(() => [])
+    this.record = await loadHost().catch(() => null)
+    this.hostName = ""
+    this.lastFailure = null
+    if (this.selfHosted() && this.hosts.length > 1) {
+      this.showChooser(false)
+    } else if (this.record) {
+      await this.acquire(this.record.hostId, false)
+    } else {
+      this.showLanding()
+    }
+  }
+
+  private showChooser(forceTakeover: boolean): void {
+    this.phase = "landing"
+    applyHostName(null)
+    this.view.show({
+      kind: "chooser",
+      hosts: this.hosts.map((h) => ({
+        hostId: h.hostId,
+        hostName: h.hostName || this.t("common.computer"),
+      })),
+      lastHostId: this.record?.hostId ?? null,
+      onSelect: (id) => void this.switchHost(id, forceTakeover),
+      onAdd: () => this.showLanding(),
+      onRemove: (id) => void this.removeHostById(id),
+    })
   }
 
   /** Back to the stored computer from a landing or error screen. */
@@ -1055,14 +1152,23 @@ export class ShellController {
   private showLanding(): void {
     this.phase = "landing"
     applyHostName(this.record?.hostName ?? null)
+    const storedHosts =
+      this.selfHosted() && this.hosts.length > 0
+        ? this.hosts.map((h) => ({
+            hostId: h.hostId,
+            hostName: h.hostName || this.t("common.computer"),
+          }))
+        : undefined
     this.view.show({
       kind: "landing",
       storedHostName: this.record ? this.record.hostName : null,
+      storedHosts,
       storageVolatile: this.storageVolatile,
       // Safari in an iOS tab: its storage goes after 7 days unused, a Home
       // Screen app's stays.
       install: this.env.offersInstall(),
       onConnectStored: () => this.reconnectStored(),
+      onSelectHost: (id) => void this.switchHost(id),
       onPaste: (link) => this.onPaste(link),
     })
   }
@@ -1150,6 +1256,15 @@ export class ShellController {
     const hint = retrying && this.offlineHint
     const paste = retrying ? this.pasteAction() : null
     if (paste) actions.push(paste)
+    if (this.selfHosted() && this.hosts.length > 1) {
+      actions.push({
+        label: this.t("action.switchComputer"),
+        onClick: () => {
+          this.teardown()
+          this.showChooser(false)
+        },
+      })
+    }
     if (this.record) actions.push(forget)
     this.view.show({
       kind: "error",

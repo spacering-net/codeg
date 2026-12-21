@@ -22,12 +22,27 @@ export interface InstallOffer {
   onCopy: () => Promise<boolean>
 }
 
+export interface HostSummary {
+  hostId: string
+  hostName: string
+}
+
 export type Screen =
   | { kind: "starting" }
+  | {
+      kind: "chooser"
+      hosts: HostSummary[]
+      lastHostId: string | null
+      onSelect: (hostId: string) => void
+      onAdd: () => void
+      onRemove: (hostId: string) => void
+    }
   | {
       kind: "landing"
       /** The computer this device is still paired with, if any. */
       storedHostName: string | null
+      /** All computers paired at this origin, when multi-host is active. */
+      storedHosts?: HostSummary[]
       /** This browser cannot keep a pairing past a reload. */
       storageVolatile: boolean
       /**
@@ -36,6 +51,7 @@ export type Screen =
        */
       install: boolean
       onConnectStored: () => void
+      onSelectHost?: (hostId: string) => void
       /** A pasted pairing link; returns why it was refused, or null. */
       onPaste: (link: string) => string | null
     }
@@ -53,6 +69,8 @@ export type Screen =
       kind: "replace"
       /** The computer stored at this address now. */
       storedHostName: string
+      /** Keeps the existing computer(s) and adds the new one to the list. */
+      onKeepBoth?: () => void
       onContinue: () => void
       onCancel: () => void
     }
@@ -364,6 +382,41 @@ export class ShellView {
       case "starting":
         return this.card(null, t("starting.title"), null, spinner())
 
+      case "chooser": {
+        const rows = screen.hosts.map((host) => {
+          const isLast = host.hostId === screen.lastHostId
+          const pick = h("button", {
+            class: isLast
+              ? "btn btn-primary chooser-pick"
+              : "btn btn-secondary chooser-pick",
+            text: host.hostName,
+            attrs: { type: "button" },
+            onClick: () => screen.onSelect(host.hostId),
+          })
+          const remove = h("button", {
+            class: "chooser-remove",
+            text: t("action.removeComputer"),
+            attrs: { type: "button" },
+            onClick: () => screen.onRemove(host.hostId),
+          })
+          return h("div", { class: "chooser-row" }, pick, remove)
+        })
+        const list = h("div", { class: "chooser-list" }, ...rows)
+        return this.card(
+          "laptop",
+          t("chooser.title"),
+          t("chooser.body"),
+          list,
+          this.actions([
+            {
+              label: t("action.addComputer"),
+              onClick: screen.onAdd,
+              kind: "ghost",
+            },
+          ])
+        )
+      }
+
       case "landing": {
         const steps = h(
           "ol",
@@ -374,7 +427,19 @@ export class ShellView {
         )
         const stored = screen.storedHostName
         const connect: Action[] = []
-        if (stored !== null) {
+        if (
+          screen.storedHosts &&
+          screen.storedHosts.length > 0 &&
+          screen.onSelectHost
+        ) {
+          const onSelectHost = screen.onSelectHost
+          for (const host of screen.storedHosts) {
+            connect.push({
+              label: t("action.connectTo", { host: host.hostName }),
+              onClick: () => onSelectHost(host.hostId),
+            })
+          }
+        } else if (stored !== null) {
           connect.push({
             label: t("action.connectTo", { host: stored }),
             onClick: screen.onConnectStored,
@@ -417,16 +482,34 @@ export class ShellView {
           label: t("action.cancel"),
           onClick: screen.onCancel,
         }
-        const replace: Action = {
-          label: t("action.continue"),
-          onClick: screen.onContinue,
-          kind: "primary",
+        const actions: Action[] = []
+        if (screen.onKeepBoth) {
+          actions.push({
+            label: t("action.keepBoth"),
+            onClick: screen.onKeepBoth,
+            kind: "primary",
+          })
+          actions.push({
+            label: t("action.replaceHost", { host: screen.storedHostName }),
+            onClick: screen.onContinue,
+          })
+        } else {
+          actions.push({
+            label: t("action.continue"),
+            onClick: screen.onContinue,
+            kind: "primary",
+          })
         }
+        actions.push(cancel)
+        const note = screen.onKeepBoth
+          ? h("p", { class: "card-note", text: t("replace.keepNote") })
+          : null
         return this.card(
           "laptop",
           t("replace.title"),
           t("replace.body", { host: screen.storedHostName }),
-          this.actions([replace, cancel])
+          this.actions(actions),
+          note
         )
       }
 
