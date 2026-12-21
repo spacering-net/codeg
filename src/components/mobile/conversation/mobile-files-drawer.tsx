@@ -55,8 +55,9 @@ function saveTab(tab: DrawerTab): void {
  * panel itself (session details, files, changes, commits, the project's
  * tasks, automations, issues and pull requests, an extension's panels) in its
  * phone layout, a row of tabs over the selected one, with the conversation's
- * terminal as one more tab at the end; in a drawer from the side, titled with
- * the tab shown. The panel reads the active tab and folder, which the
+ * terminal as one more tab at the end; in a drawer (on the phone a sheet from
+ * the bottom, see `Drawer`), titled with the tab shown. The panel reads the
+ * active tab and folder, which the
  * conversation host has already made this conversation's.
  *
  * It opens on the tab picked last time it was open — in any conversation —
@@ -90,12 +91,13 @@ export function MobileFilesDrawer({
       swipeDirection="right"
       disablePointerDismissal={false}
     >
+      {/* On the phone the drawer is a sheet from the bottom, as tall as the
+          screen allows (see `Drawer`). The sheet takes the panel's colour
+          (`AuxPanel` paints `bg-sidebar` on the phone), so its grabber strip
+          and the safe area under the panel aren't bands of another one. */}
       <DrawerContent
         showCloseButton={false}
-        className={cn(
-          SIDE_PANEL_CONTENT_CLASS,
-          "pt-[var(--safe-top)] pb-[var(--safe-bottom)]"
-        )}
+        className={cn(SIDE_PANEL_CONTENT_CLASS, "bg-sidebar")}
       >
         {open ? (
           <MobileFilesPanel
