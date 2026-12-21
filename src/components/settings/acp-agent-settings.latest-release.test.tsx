@@ -247,7 +247,8 @@ describe("AcpAgentSettings — unreviewed latest release", () => {
     })
     expect(offer.nextElementSibling).toBe(customInstall)
     expect(offer.parentElement?.children).toHaveLength(2)
-    expect(offer.parentElement).toHaveClass("flex-nowrap", "justify-end")
+    // One line from `sm` up; a phone wraps it.
+    expect(offer.parentElement).toHaveClass("sm:flex-nowrap", "justify-end")
     // Its auto end margin keeps Custom install at the far end.
     expect(offer).toHaveClass("me-auto")
     // The Uninstall action keeps its place in the row above.
