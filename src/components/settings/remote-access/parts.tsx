@@ -313,25 +313,44 @@ export function SubRows({ children }: { children: ReactNode }) {
 }
 
 /** One setting of an expanded row: its name and a line on the left, its
- *  control (240px) on the right, flush with the switch above. */
+ *  control (240px) on the right, flush with the switch above.
+ *
+ *  Narrower than `sm` (a phone) a 240px control would leave the name a few
+ *  words a line, so the control goes under it, across the row — a field in
+ *  it marks itself `max-sm:flex-1` to fill that line. `inline` keeps a
+ *  control small enough for the name's line (a switch, one button) there. */
 export function SubRow({
   label,
   hint,
+  inline,
   children,
 }: {
   label: ReactNode
   hint?: ReactNode
+  inline?: boolean
   children: ReactNode
 }) {
   return (
-    <div className="flex min-h-[52px] items-center gap-4 border-t py-2 last:pb-0">
-      <div className="min-w-0 flex-1">
+    <div
+      className={cn(
+        "flex min-h-[52px] items-center gap-4 border-t py-2 last:pb-0",
+        !inline && "max-sm:flex-col max-sm:items-stretch max-sm:gap-2"
+      )}
+    >
+      <div className={cn("min-w-0 flex-1", !inline && "max-sm:flex-none")}>
         <div className="text-[13px] font-medium">{label}</div>
         {hint ? (
           <div className="mt-px text-xs text-muted-foreground">{hint}</div>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">{children}</div>
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-1.5",
+          !inline && "max-sm:empty:hidden"
+        )}
+      >
+        {children}
+      </div>
     </div>
   )
 }

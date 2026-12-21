@@ -3,6 +3,7 @@
 import type { LucideIcon } from "lucide-react"
 
 import { Label } from "@/components/ui/label"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { cn } from "@/lib/utils"
 
 /**
@@ -99,6 +100,7 @@ export function SettingRow({
   children,
   className,
 }: SettingRowProps) {
+  const phone = useMobileUi()
   return (
     <div className={cn("flex flex-col gap-2 p-3", className)}>
       {/* With an explanation under the title the control aligns to the title
@@ -107,10 +109,16 @@ export function SettingRow({
       <div
         className={cn(
           "flex justify-between gap-3",
+          phone && SETTING_CONTROL_STACK_ROW,
           description ? "items-start" : "items-center"
         )}
       >
-        <div className="flex min-w-0 flex-col gap-1">
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-1",
+            phone && SETTING_CONTROL_STACK_TEXT
+          )}
+        >
           <Label htmlFor={htmlFor} className="gap-1.5 text-sm">
             {Icon ? (
               <Icon
@@ -126,9 +134,37 @@ export function SettingRow({
             </span>
           ) : null}
         </div>
-        {control ? <div className="shrink-0">{control}</div> : null}
+        {control ? (
+          <div
+            className={cn("shrink-0", phone && SETTING_CONTROL_STACK_CONTROL)}
+          >
+            {control}
+          </div>
+        ) : null}
       </div>
       {children}
     </div>
   )
 }
+
+/**
+ * How a row's control sits in the phone UI (`useMobileUi()`), shared by
+ * {@link SettingRow} and `SettingsSection`. A phone is too narrow for a title
+ * beside a `w-52` select — the title would be squeezed to a few words a line —
+ * so a field (a select, an input, a text area) goes under the text and fills
+ * the row's width. Anything else (a switch, a button, a status badge) stays
+ * on the title's line, at its end, where a phone's settings put it; one too
+ * wide to leave the title `10rem` wraps under it, still at the end.
+ *
+ * All three are only added under the phone UI; the desktop's row is untouched.
+ */
+export const SETTING_CONTROL_STACK_ROW = "flex-wrap gap-y-2"
+export const SETTING_CONTROL_STACK_TEXT = "flex-[1_1_10rem]"
+export const SETTING_CONTROL_STACK_CONTROL = [
+  "ms-auto max-w-full",
+  "has-[>[role=combobox]]:basis-full [&>[role=combobox]]:w-full",
+  // Not a hidden one: a switch inside a form keeps an aria-hidden input
+  // beside it for the form's sake, and is still a switch.
+  "has-[>input:not([aria-hidden])]:basis-full [&>input:not([aria-hidden])]:w-full",
+  "has-[>textarea]:basis-full [&>textarea]:w-full",
+].join(" ")

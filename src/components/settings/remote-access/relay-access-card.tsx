@@ -303,7 +303,7 @@ function SrnRelayRowBody({
     expandable && open ? (
       <SubRows>
         <SrnRegionSubRow status={status} refresh={refresh} />
-        <SubRow label={t("account")} hint={accountText}>
+        <SubRow label={t("account")} hint={accountText} inline>
           <Button
             size="sm"
             variant="outline"

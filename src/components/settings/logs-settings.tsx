@@ -206,7 +206,10 @@ const LogRow = memo(function LogRow({
 
   return (
     <div className="border-b border-border/40 hover:bg-muted/40">
-      <div className="flex gap-2 px-2 py-1">
+      {/* Narrower than `sm` (a phone) the time, level and target are one
+          line over the message, which keeps the full width under them;
+          beside them it would be a column a few characters wide. */}
+      <div className="flex gap-2 px-2 py-1 max-sm:flex-wrap max-sm:gap-y-0">
         {hasDetail ? (
           <button
             type="button"
@@ -235,13 +238,13 @@ const LogRow = memo(function LogRow({
           {record.level}
         </span>
         <span
-          className="shrink-0 truncate text-muted-foreground/80"
+          className="shrink-0 truncate text-muted-foreground/80 max-sm:min-w-0 max-sm:flex-1"
           style={{ maxWidth: "12rem" }}
           title={record.target}
         >
           {record.target}
         </span>
-        <span className="whitespace-pre-wrap break-all text-foreground/90">
+        <span className="whitespace-pre-wrap break-all text-foreground/90 max-sm:basis-full max-sm:pl-5">
           {record.message}
         </span>
       </div>
@@ -727,7 +730,10 @@ export function LogsSettings() {
                   const trimmed = row.target.trim()
                   const invalid = trimmed !== "" && !TARGET_RE.test(trimmed)
                   return (
-                    <div key={i} className="flex items-center gap-2">
+                    <div
+                      key={i}
+                      className="flex items-center gap-2 max-sm:flex-wrap"
+                    >
                       <Input
                         value={row.target}
                         onChange={(e) =>
@@ -737,7 +743,7 @@ export function LogsSettings() {
                         placeholder="codeg_lib::acp"
                         list="codeg-log-targets"
                         disabled={envLocked}
-                        className={`h-8 flex-1 text-xs ${
+                        className={`h-8 flex-1 text-xs max-sm:basis-full ${
                           invalid ? "border-red-500/60" : ""
                         }`}
                       />
@@ -748,7 +754,7 @@ export function LogsSettings() {
                         }
                         disabled={envLocked}
                       >
-                        <SelectTrigger className="h-8 w-28 text-xs">
+                        <SelectTrigger className="h-8 w-28 text-xs max-sm:flex-1">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -872,7 +878,9 @@ export function LogsSettings() {
             </span>
           </div>
 
-          <div className="h-[30rem] rounded-md border bg-background/50 font-mono text-2xs leading-5">
+          {/* A phone has no 30rem to spare under the filters: most of its
+              screen, still leaving the page around it reachable. */}
+          <div className="h-[30rem] rounded-md border bg-background/50 font-mono text-2xs leading-5 max-sm:h-[60dvh]">
             {visible.length === 0 ? (
               <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                 {t("empty")}

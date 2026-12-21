@@ -25,6 +25,7 @@ import { DataSyncSettings } from "@/components/settings/data-sync-settings"
 import { ReleaseNotes } from "@/components/settings/release-notes"
 import { SrnAccountCard } from "@/components/settings/srn-account-card"
 import { SettingsSection } from "@/components/shared/settings-section"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -112,6 +113,7 @@ export function SystemNetworkSettings() {
   const locale = useLocale()
   const { languageSettings, languageSettingsLoaded, setLanguageSettings } =
     useAppI18n()
+  const mobileUi = useMobileUi()
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -472,7 +474,9 @@ export function SystemNetworkSettings() {
           </p>
         </section>
 
-        <SrnAccountCard />
+        {/* The phone's Settings tab heads with this computer's account
+            already, one screen up: a second card here would only repeat it. */}
+        {mobileUi ? null : <SrnAccountCard />}
 
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">

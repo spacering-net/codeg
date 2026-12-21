@@ -69,6 +69,7 @@ export function SrnAccountApprovalSubRow() {
       <SubRow
         label={t("accountAutoApprove")}
         hint={t("accountAutoApproveHint")}
+        inline
       >
         <Switch
           data-testid="srn-account-auto-approve"

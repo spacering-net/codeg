@@ -455,7 +455,9 @@ export function AppearanceSettings() {
         {mobileUi ? null : <IslandGapSection />}
 
         {/* ===== Workspace background ===== */}
-        <WorkspaceBackgroundSection />
+        {/* Not on the phone either: the picture sits behind the desktop
+            workspace's islands, which the phone's screens do not have. */}
+        {mobileUi ? null : <WorkspaceBackgroundSection />}
 
         {/* ===== Chat animations ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
@@ -484,61 +486,66 @@ export function AppearanceSettings() {
         <ChatHtmlSettingsSection />
 
         {/* ===== Chat content width ===== */}
-        <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <MoveHorizontal className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">
-              {t("chatWidth.sectionTitle")}
-            </h2>
-          </div>
-
-          <p className="text-xs text-muted-foreground leading-5">
-            {t("chatWidth.sectionDescription")}
-          </p>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">
-                {t("chatWidth.label")}
-              </span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {chatContentWidth === null
-                  ? t("chatWidth.default", { width: CHAT_CONTENT_DEFAULT })
-                  : `${chatContentWidth}px`}
-              </span>
+        {/* Not on the phone, whose conversation runs to the screen's edges
+            whatever the width is set to. */}
+        {mobileUi ? null : (
+          <section className="rounded-xl border bg-card p-4 space-y-4">
+            <div className="flex items-center gap-2">
+              <MoveHorizontal className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold">
+                {t("chatWidth.sectionTitle")}
+              </h2>
             </div>
-            <Slider
-              value={[
-                Math.min(
-                  chatContentWidth ?? CHAT_CONTENT_DEFAULT,
-                  chatWidthMax
-                ),
-              ]}
-              min={CHAT_CONTENT_MIN}
-              max={chatWidthMax}
-              step={8}
-              onValueChange={([v]) => setChatContentWidth(v)}
-              aria-label={t("chatWidth.label")}
-            />
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-2xs text-muted-foreground leading-4">
-                {t("chatWidth.hint")}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={chatContentWidth === null}
-                onClick={() => setChatContentWidth(null)}
-              >
-                {t("chatWidth.reset")}
-              </Button>
+
+            <p className="text-xs text-muted-foreground leading-5">
+              {t("chatWidth.sectionDescription")}
+            </p>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {t("chatWidth.label")}
+                </span>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {chatContentWidth === null
+                    ? t("chatWidth.default", { width: CHAT_CONTENT_DEFAULT })
+                    : `${chatContentWidth}px`}
+                </span>
+              </div>
+              <Slider
+                value={[
+                  Math.min(
+                    chatContentWidth ?? CHAT_CONTENT_DEFAULT,
+                    chatWidthMax
+                  ),
+                ]}
+                min={CHAT_CONTENT_MIN}
+                max={chatWidthMax}
+                step={8}
+                onValueChange={([v]) => setChatContentWidth(v)}
+                aria-label={t("chatWidth.label")}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-2xs text-muted-foreground leading-4">
+                  {t("chatWidth.hint")}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={chatContentWidth === null}
+                  onClick={() => setChatContentWidth(null)}
+                >
+                  {t("chatWidth.reset")}
+                </Button>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* ===== Desktop Pet ===== */}
-        <PetManagerSection />
+        {/* A pet lives on the desktop, over the computer's other windows. */}
+        {mobileUi ? null : <PetManagerSection />}
       </div>
     </ScrollArea>
   )
