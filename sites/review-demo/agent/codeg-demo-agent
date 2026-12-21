@@ -1,0 +1,459 @@
+#!/usr/bin/env node
+// Codeg demo agent: a scripted Agent Client Protocol (ACP) agent for the
+// App Review demo computer. It calls no AI model and needs no network.
+//
+// Each prompt replays what a coding agent does on the sample project
+// (todo-app): a plan, a thought, file reads, a test run (for real, with
+// `node --test`), and, when the prompt asks for a fix, an edit that waits
+// for the user's permission before it is written. Replies are in Chinese
+// when the prompt is, English otherwise.
+//
+// Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (ACP v1).
+
+import { execFile } from "node:child_process"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { createInterface } from "node:readline"
+
+const VERSION = "1.1.0"
+if (process.argv.includes("--version")) {
+  // Codeg checks that an agent is installed with `<command> --version`.
+  process.stdout.write(`${VERSION}\n`)
+  process.exit(0)
+}
+
+const sessions = new Map() // sessionId -> { cwd, turn }
+const pendingClient = new Map() // our request id -> resolve
+let nextClientId = 1
+let nextSession = 1
+let nextTool = 1
+
+function send(message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
+}
+
+function request(method, params) {
+  const id = nextClientId++
+  send({ id, method, params })
+  return new Promise((resolve) => pendingClient.set(id, resolve))
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function promptText(prompt) {
+  return (prompt ?? [])
+    .map((block) => (block?.type === "text" ? block.text : ""))
+    .join(" ")
+    .trim()
+}
+
+const BUG = "const id = this.items.length + 1"
+const FIX = "const id = Math.max(0, ...this.items.map((todo) => todo.id)) + 1"
+
+const TEXT = {
+  en: {
+    planRead: "Read the project",
+    planCause: "Find why ids repeat",
+    planFix: "Fix TodoList.add",
+    planTest: "Run the tests",
+    planAnswer: "Sum up",
+    thinkExplain:
+      "The user wants an overview. README.md and src/todo.js should be enough.",
+    thinkFix:
+      "Ids come from the list's length. After a removal the length drops, so the next id can repeat one still in use. Taking the largest id + 1 fixes it.",
+    thinkTest: "I'll run the test suite and report what fails.",
+    read: (p) => `Read ${p}`,
+    edit: (p) => `Edit ${p}`,
+    run: "Run the tests",
+    allow: "Allow",
+    reject: "Reject",
+    explain: [
+      "**todo-app** is a small command-line todo list in Node.js.",
+      "",
+      "- `src/todo.js` – the `TodoList` class: `add`, `remove`, `complete` and `pending`.",
+      "- `src/index.js` – the CLI: `add`, `done`, `remove` and `list`, saved to `todos.json`.",
+      "- `test/todo.test.js` – tests with Node's built-in test runner.",
+      "",
+      "One thing to watch: `add` numbers a todo by the list's length, so after a removal a new todo can get the id of one that still exists. Ask me to fix it if you like.",
+    ],
+    fixed: (r) => [
+      "Fixed. `TodoList.add` now numbers a todo one past the largest id in the list, so a removal no longer makes the next id repeat an existing one.",
+      "",
+      "```js",
+      FIX,
+      "```",
+      "",
+      r,
+    ],
+    rejected: [
+      "Understood, I left `src/todo.js` as it is. The ids can still repeat after a removal.",
+    ],
+    writeFailed: [
+      "I couldn't write `src/todo.js`, so it is unchanged and the ids can still repeat after a removal.",
+    ],
+    already: (r) => [
+      "`TodoList.add` already numbers todos past the largest id, so there is nothing left to fix.",
+      "",
+      r,
+    ],
+    tests: (pass, fail) =>
+      fail === 0
+        ? `Tests: **${pass} passed**, none failed.`
+        : `Tests: ${pass} passed, **${fail} failed**.`,
+    testsFailing:
+      "The failing test is `ids stay unique after a todo is removed`: `add` reuses an id after `remove`. Ask me to fix it.",
+    footer: "_Codeg demo agent · scripted replies, no AI model_",
+  },
+  zh: {
+    planRead: "阅读项目",
+    planCause: "找出 id 重复的原因",
+    planFix: "修复 TodoList.add",
+    planTest: "运行测试",
+    planAnswer: "总结",
+    thinkExplain: "用户想了解项目概况，看 README.md 和 src/todo.js 就够了。",
+    thinkFix:
+      "id 取自列表长度。删除一项后长度变小，下一个 id 就可能和还在的待办重复。改成最大 id + 1 即可。",
+    thinkTest: "先跑一遍测试，再说明哪些没通过。",
+    read: (p) => `读取 ${p}`,
+    edit: (p) => `编辑 ${p}`,
+    run: "运行测试",
+    allow: "允许",
+    reject: "拒绝",
+    explain: [
+      "**todo-app** 是一个用 Node.js 写的命令行待办清单。",
+      "",
+      "- `src/todo.js`：`TodoList` 类，提供 `add`、`remove`、`complete`、`pending`。",
+      "- `src/index.js`：命令行入口，支持 `add`、`done`、`remove`、`list`，数据存在 `todos.json`。",
+      "- `test/todo.test.js`：用 Node 自带的测试运行器写的测试。",
+      "",
+      "有一处要注意：`add` 按列表长度编号，删除一项后，新待办可能拿到一个还在用的 id。需要的话我可以修复。",
+    ],
+    fixed: (r) => [
+      "已修复。`TodoList.add` 现在取列表中最大的 id 加一，删除后新的 id 不会再和已有的重复。",
+      "",
+      "```js",
+      FIX,
+      "```",
+      "",
+      r,
+    ],
+    rejected: ["好的，`src/todo.js` 保持不变。删除后 id 仍可能重复。"],
+    writeFailed: ["写入 `src/todo.js` 失败，文件没有改动，删除后 id 仍可能重复。"],
+    already: (r) => [
+      "`TodoList.add` 已经按最大 id 编号，没有需要修复的地方了。",
+      "",
+      r,
+    ],
+    tests: (pass, fail) =>
+      fail === 0
+        ? `测试：**${pass} 个通过**，没有失败。`
+        : `测试：${pass} 个通过，**${fail} 个失败**。`,
+    testsFailing:
+      "失败的是 `ids stay unique after a todo is removed`：`remove` 之后 `add` 会复用 id。需要的话让我修复它。",
+    footer: "_Codeg 演示智能体 · 脚本回复，不调用 AI 模型_",
+  },
+}
+
+const WANTS_FIX = /\b(fix|repair|change|edit|update|patch)\b|修|改/i
+const WANTS_TEST = /\b(test|tests|run)\b|测试|跑/i
+
+function update(sessionId, update) {
+  send({ method: "session/update", params: { sessionId, update } })
+}
+
+async function stream(sessionId, text, turn) {
+  // A few words at a time, so the phone shows the answer arriving.
+  const pieces = text.match(/\S+\s*|\s+/g) ?? []
+  for (let i = 0; i < pieces.length; i += 2) {
+    if (turn.cancelled) return
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: pieces.slice(i, i + 2).join("") },
+    })
+    await sleep(35)
+  }
+}
+
+async function think(sessionId, text, turn) {
+  for (const piece of text.match(/.{1,24}/gsu) ?? []) {
+    if (turn.cancelled) return
+    update(sessionId, {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: piece },
+    })
+    await sleep(30)
+  }
+}
+
+function readFile(cwd, path) {
+  try {
+    return readFileSync(join(cwd, path), "utf8")
+  } catch {
+    return null
+  }
+}
+
+async function readTool(sessionId, cwd, path, t, turn) {
+  const toolCallId = `read-${nextTool++}`
+  const abs = join(cwd, path)
+  update(sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId,
+    title: t.read(path),
+    kind: "read",
+    status: "in_progress",
+    locations: [{ path: abs }],
+    rawInput: { path: abs },
+  })
+  await sleep(450)
+  if (turn.cancelled) return null
+  const content = readFile(cwd, path)
+  update(sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    status: content === null ? "failed" : "completed",
+    content: [
+      {
+        type: "content",
+        content: { type: "text", text: content ?? "(file not found)" },
+      },
+    ],
+  })
+  return content
+}
+
+function runTests(cwd) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      ["--test"],
+      { cwd, timeout: 15000, env: { PATH: process.env.PATH, NO_COLOR: "1" } },
+      (_err, stdout, stderr) => {
+        const output = `${stdout}${stderr}`
+        const num = (name) =>
+          Number(output.match(new RegExp(`ℹ ${name} (\\d+)`))?.[1] ?? 0)
+        resolve({ output, pass: num("pass"), fail: num("fail") })
+      }
+    )
+  })
+}
+
+async function testTool(sessionId, cwd, t, turn) {
+  const toolCallId = `run-${nextTool++}`
+  update(sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId,
+    title: t.run,
+    kind: "execute",
+    status: "in_progress",
+    rawInput: { command: "node --test", cwd },
+  })
+  const started = Date.now()
+  const result = await runTests(cwd)
+  await sleep(Math.max(0, 700 - (Date.now() - started)))
+  if (turn.cancelled) return null
+  // The runner's report without stack frames, so the card stays short.
+  const lines = result.output
+    .trimEnd()
+    .split("\n")
+    .filter((line) => !/^\s+at /.test(line) && !/^\s*(generatedMessage|code|operator|diff):/.test(line))
+  update(sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    status: "completed",
+    content: [
+      {
+        type: "content",
+        content: { type: "text", text: lines.slice(-24).join("\n") },
+      },
+    ],
+  })
+  return result
+}
+
+function planner(sessionId, entries) {
+  return (current) =>
+    update(sessionId, {
+      sessionUpdate: "plan",
+      entries: entries.map((content, i) => ({
+        content,
+        priority: i < 2 ? "high" : "medium",
+        status:
+          i < current ? "completed" : i === current ? "in_progress" : "pending",
+      })),
+    })
+}
+
+async function runTurn(sessionId, session, prompt, turn) {
+  const text = promptText(prompt)
+  const t = /[㐀-鿿]/.test(text) ? TEXT.zh : TEXT.en
+  const cwd = session.cwd
+  const isProject = existsSync(join(cwd, "src/todo.js"))
+  const done = async (lines) => {
+    await stream(sessionId, [...lines, "", t.footer].join("\n"), turn)
+  }
+
+  if (!isProject) {
+    await think(sessionId, t.thinkExplain, turn)
+    await done([t.explain[0]])
+    return
+  }
+
+  if (WANTS_FIX.test(text)) {
+    const plan = planner(sessionId, [t.planCause, t.planFix, t.planTest, t.planAnswer])
+    plan(0)
+    await think(sessionId, t.thinkFix, turn)
+    const source = await readTool(sessionId, cwd, "src/todo.js", t, turn)
+    if (turn.cancelled || source === null) return
+    if (!source.includes(BUG)) {
+      plan(2)
+      const result = await testTool(sessionId, cwd, t, turn)
+      if (!result) return
+      plan(4)
+      await done(t.already(t.tests(result.pass, result.fail)))
+      return
+    }
+    plan(1)
+    const abs = join(cwd, "src/todo.js")
+    const toolCallId = `edit-${nextTool++}`
+    const edit = {
+      toolCallId,
+      title: t.edit("src/todo.js"),
+      kind: "edit",
+      status: "pending",
+      locations: [{ path: abs }],
+      rawInput: { path: abs, old_string: BUG, new_string: FIX },
+      content: [{ type: "diff", path: abs, oldText: source, newText: source.replace(BUG, FIX) }],
+    }
+    update(sessionId, { sessionUpdate: "tool_call", ...edit })
+    const answer = await request("session/request_permission", {
+      sessionId,
+      toolCall: edit,
+      options: [
+        { optionId: "allow", name: t.allow, kind: "allow_once" },
+        { optionId: "reject", name: t.reject, kind: "reject_once" },
+      ],
+    })
+    if (turn.cancelled) return
+    const allowed =
+      answer?.outcome?.outcome === "selected" &&
+      answer.outcome.optionId === "allow"
+    if (!allowed) {
+      update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" })
+      plan(4)
+      await done(t.rejected)
+      return
+    }
+    try {
+      writeFileSync(abs, source.replace(BUG, FIX))
+      update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "completed" })
+    } catch {
+      update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" })
+      plan(4)
+      await done(t.writeFailed)
+      return
+    }
+    plan(2)
+    const result = await testTool(sessionId, cwd, t, turn)
+    if (!result) return
+    plan(4)
+    await done(t.fixed(t.tests(result.pass, result.fail)))
+    return
+  }
+
+  if (WANTS_TEST.test(text)) {
+    const plan = planner(sessionId, [t.planTest, t.planAnswer])
+    plan(0)
+    await think(sessionId, t.thinkTest, turn)
+    const result = await testTool(sessionId, cwd, t, turn)
+    if (!result) return
+    plan(2)
+    const lines = [t.tests(result.pass, result.fail)]
+    if (result.fail > 0) lines.push("", t.testsFailing)
+    await done(lines)
+    return
+  }
+
+  const plan = planner(sessionId, [t.planRead, t.planAnswer])
+  plan(0)
+  await think(sessionId, t.thinkExplain, turn)
+  await readTool(sessionId, cwd, "README.md", t, turn)
+  await readTool(sessionId, cwd, "src/todo.js", t, turn)
+  if (turn.cancelled) return
+  plan(2)
+  await done(t.explain)
+}
+
+async function handle(message) {
+  const { id, method, params } = message
+  if (method === undefined) {
+    // A response to one of our requests.
+    const resolve = pendingClient.get(id)
+    if (resolve) {
+      pendingClient.delete(id)
+      resolve(message.result ?? null)
+    }
+    return
+  }
+  const reply = (result) => send({ id, result })
+  const fail = (code, msg) => send({ id, error: { code, message: msg } })
+
+  switch (method) {
+    case "initialize":
+      return reply({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: false,
+          promptCapabilities: { image: false, audio: false, embeddedContext: false },
+        },
+        agentInfo: { name: "codeg-demo-agent", version: VERSION },
+        authMethods: [],
+      })
+    case "session/new": {
+      const sessionId = `demo-${Date.now().toString(36)}-${nextSession++}`
+      sessions.set(sessionId, { cwd: params?.cwd ?? process.cwd(), turn: null })
+      return reply({ sessionId })
+    }
+    case "session/prompt": {
+      const session = sessions.get(params?.sessionId)
+      if (!session) return fail(-32602, "unknown session")
+      const turn = { cancelled: false }
+      session.turn = turn
+      try {
+        await runTurn(params.sessionId, session, params.prompt, turn)
+      } finally {
+        if (session.turn === turn) session.turn = null
+      }
+      return reply({ stopReason: turn.cancelled ? "cancelled" : "end_turn" })
+    }
+    case "session/cancel": {
+      const session = sessions.get(params?.sessionId)
+      if (session?.turn) session.turn.cancelled = true
+      // Unblock a permission request still waiting.
+      for (const [rid, resolve] of pendingClient) {
+        pendingClient.delete(rid)
+        resolve({ outcome: { outcome: "cancelled" } })
+      }
+      return
+    }
+    default:
+      if (id !== undefined) fail(-32601, `method not found: ${method}`)
+  }
+}
+
+const rl = createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  if (!line.trim()) return
+  let message
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return
+  }
+  handle(message).catch((err) => {
+    if (message.id !== undefined && message.method !== undefined) {
+      send({ id: message.id, error: { code: -32603, message: String(err) } })
+    }
+  })
+})
+rl.on("close", () => process.exit(0))

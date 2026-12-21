@@ -1,0 +1,14 @@
+# Installed by README.md's steps as /etc/systemd/system/codeg-demo-firewall.service.
+# Runs before Docker, so the demo container never starts without the rules
+# (Docker keeps an existing DOCKER-USER chain as it is).
+[Unit]
+Description=Codeg review demo egress firewall
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/root/codeg-demo/firewall.sh
+
+[Install]
+WantedBy=docker.service multi-user.target
