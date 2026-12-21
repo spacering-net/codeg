@@ -617,6 +617,9 @@ describe("ConversationDetailPanel session-load failure surface", () => {
       "setDbConversationId(effectiveConversationId, dbConversationId)"
     )
     expect(reload).toContain("refetchDetail(effectiveConversationId, {")
+    expect(reload).toContain(
+      "sessionHoldsOnlyLiveReply(getRuntimeSession(effectiveConversationId))"
+    )
     expect(reload).not.toContain("refetchDetail(dbConversationId")
     expect(reload).toContain("reloadRuntimeDetail()")
     const retry = source.slice(source.indexOf("const handleReloadDetail ="))

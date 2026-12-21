@@ -22,6 +22,7 @@ import type {
 import { extendPrefixFingerprint, FNV_SEED_HEX } from "@/lib/turn-window"
 import {
   resetConversationRuntimeStore,
+  sessionHoldsOnlyLiveReply,
   useConversationRuntimeStore,
   TAIL_TURNS_DEFAULT,
   OLDER_TURNS_PAGE_SIZE,
@@ -231,7 +232,7 @@ describe("windowed fetch/refetch", () => {
       )
       mockGet.mockResolvedValueOnce(detail)
       const load = actions().refetchDetail(draft, {
-        preserveLive: () => getDraft()?.liveMessage != null,
+        preserveLive: () => sessionHoldsOnlyLiveReply(getDraft()),
       })
       expect(getDraft()?.detailLoading).toBe(true)
       expect(mockGet).toHaveBeenCalledWith(CID, {
@@ -245,6 +246,28 @@ describe("windowed fetch/refetch", () => {
       expect(getDraft()?.liveMessage?.id).toBe(finished ? undefined : "m")
     }
   )
+
+  it("keeps only a reply with nothing sent from the view", () => {
+    const draft = -CID
+    const getDraft = () =>
+      useConversationRuntimeStore.getState().byConversationId.get(draft)
+    expect(sessionHoldsOnlyLiveReply(getDraft())).toBe(false)
+    actions().setLiveMessage(
+      draft,
+      {
+        id: "m",
+        role: "assistant",
+        content: [{ type: "text", text: "turn-5" }],
+        startedAt: Date.parse(ts(5)),
+      },
+      true
+    )
+    expect(sessionHoldsOnlyLiveReply(getDraft())).toBe(true)
+    // A turn sent from this view: the settled load owns its replacement.
+    actions().completeTurn(draft)
+    expect(getDraft()?.localTurns.length).toBeGreaterThan(0)
+    expect(sessionHoldsOnlyLiveReply(getDraft())).toBe(false)
+  })
 
   it("cold fetch requests the default tail window", async () => {
     seed({})

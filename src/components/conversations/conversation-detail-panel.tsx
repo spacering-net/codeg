@@ -145,6 +145,7 @@ import {
   getTimelineTurns,
   promptExtensionMarkOf,
   releaseRuntimeSession,
+  sessionHoldsOnlyLiveReply,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
   userTurnExtensionFieldsOf,
@@ -1365,28 +1366,21 @@ const ConversationTabView = memo(function ConversationTabView({
     setExternalId(effectiveConversationId, connSessionId)
   }, [connSessionId, effectiveConversationId, setExternalId])
 
+  // Manual reload (menu, error banner) of the session this view watches —
+  // the runtime key, which for a draft-started tab is still the virtual id.
   const reloadRuntimeDetail = useCallback(() => {
     if (dbConversationId == null) return
     // Rebind a draft session if it was recreated after the binding effect ran.
     if (dbConversationId !== effectiveConversationId) {
       setDbConversationId(effectiveConversationId, dbConversationId)
-      void refetchDetail(effectiveConversationId, {
-        // A live reply can arrive before its prompt is persisted. Check at
-        // response time so a turn completed during the read is not kept twice.
-        preserveLive: () => {
-          const session = getRuntimeSession(effectiveConversationId)
-          return (
-            connStatusRef.current === "prompting" &&
-            session?.liveMessage != null &&
-            session.syncState === "idle" &&
-            session.localTurns.length === 0 &&
-            session.optimisticTurns.length === 0
-          )
-        },
-      })
-      return
     }
-    void refetchDetail(effectiveConversationId)
+    void refetchDetail(effectiveConversationId, {
+      // A live reply can arrive before its prompt is persisted. Check at
+      // response time so a turn completed during the read is not kept twice.
+      preserveLive: () =>
+        connStatusRef.current === "prompting" &&
+        sessionHoldsOnlyLiveReply(getRuntimeSession(effectiveConversationId)),
+    })
   }, [
     dbConversationId,
     effectiveConversationId,

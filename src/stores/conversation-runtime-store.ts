@@ -4565,6 +4565,26 @@ export function sessionHoldsActiveTurns(
 }
 
 /**
+ * The session holds nothing but a streaming reply: no turn sent from this view
+ * (`localTurns` / `optimisticTurns`) and no send awaiting persistence. That is
+ * the shape a session takes when it is dropped and recreated by the next live
+ * batch while a turn runs. A reload of it must keep the reply unless the turn
+ * has since finished: the prompt may not be on disk yet, in which case the
+ * detail carries no in-flight marker and a settled load would clear the reply.
+ */
+export function sessionHoldsOnlyLiveReply(
+  session: ConversationRuntimeSession | undefined
+): boolean {
+  return (
+    session != null &&
+    session.liveMessage !== null &&
+    session.syncState === "idle" &&
+    session.localTurns.length === 0 &&
+    session.optimisticTurns.length === 0
+  )
+}
+
+/**
  * Build the render timeline for a conversation from its runtime session,
  * memoized per session object via `timelineCache`. Verbatim port of the former
  * `getTimelineTurns` context callback; reads `state` explicitly so it can be
