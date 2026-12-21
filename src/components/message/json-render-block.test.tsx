@@ -242,3 +242,76 @@ describe("json-render fallback", () => {
     expect(screen.getByText("the code block")).toBeInTheDocument()
   })
 })
+
+describe("json-render's other spec shapes", () => {
+  it("draws a nested tree written as one JSON document", () => {
+    const nested = {
+      type: "Card",
+      props: { title: "Release" },
+      children: [
+        { type: "Text", props: { text: "Shipped on Friday" } },
+        {
+          type: "Table",
+          props: { columns: ["Name", "Status"], rows: [["api", "done"]] },
+        },
+      ],
+    }
+    render(
+      <JsonRenderBlock
+        source={JSON.stringify(nested, null, 2)}
+        fallback={<pre>the code block</pre>}
+      />
+    )
+    expect(screen.queryByText("the code block")).not.toBeInTheDocument()
+    expect(screen.getByText("Release")).toBeInTheDocument()
+    expect(screen.getByText("Shipped on Friday")).toBeInTheDocument()
+    expect(screen.getByText("done")).toBeInTheDocument()
+  })
+
+  it("draws a whole flat spec written as one JSON document", () => {
+    const flat = {
+      root: "main",
+      elements: {
+        main: { type: "Card", props: { title: "Flat" }, children: ["t"] },
+        t: { type: "Text", props: { text: { $state: "/greeting" } } },
+      },
+      state: { greeting: "hello" },
+    }
+    render(
+      <JsonRenderBlock
+        source={JSON.stringify(flat, null, 2)}
+        fallback={<pre>the code block</pre>}
+      />
+    )
+    expect(screen.queryByText("the code block")).not.toBeInTheDocument()
+    expect(screen.getByText("Flat")).toBeInTheDocument()
+    expect(screen.getByText("hello")).toBeInTheDocument()
+  })
+})
+
+describe("other JSON in a spec fence", () => {
+  it.each([
+    ["a JSON Schema", { type: "object", properties: {} }],
+    [
+      "a flat spec whose root is no component",
+      {
+        root: "main",
+        elements: { main: { type: "Nope", props: {} } },
+      },
+    ],
+    ["a document cut off mid-stream", '{"type":"Card","props":{"title":"Re'],
+    ["an array", [{ type: "Card" }]],
+  ])("leaves %s as code", (_, document) => {
+    render(
+      <JsonRenderBlock
+        source={
+          typeof document === "string"
+            ? document
+            : JSON.stringify(document, null, 2)
+        }
+        fallback={<pre>the code block</pre>}
+      />
+    )
+    expect(screen.getByText("the code block")).toBeInTheDocument()
+  })
+})

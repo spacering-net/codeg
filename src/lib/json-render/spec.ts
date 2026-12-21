@@ -1,5 +1,6 @@
 import {
   compileSpecStream,
+  nestedToFlat,
   parseSpecStreamLine,
   type Spec,
   type UIElement,
@@ -49,6 +50,41 @@ export function compileSpec(source: string): Spec {
 
 const hasOwn = (object: object, key: string) =>
   Object.prototype.hasOwnProperty.call(object, key)
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+/**
+ * A fence that holds one whole spec as a single JSON document, in either of
+ * the two shapes json-render takes besides the patch stream (its
+ * `useJsonRenderMessage` reads all three): the flat `{root, elements}` spec,
+ * or the nested tree `{type, props, children: [...]}` it turns flat with its
+ * own `nestedToFlat`. `null` for anything else — a document cut off while
+ * the reply streams included, which shows as code until it is complete.
+ *
+ * A `__proto__` key is dropped while parsing: the nested shape is copied
+ * key by key, and such a key would set an element's prototype.
+ */
+export function compileWholeSpec(source: string): Spec | null {
+  let document: unknown
+  try {
+    document = JSON.parse(source, (key, value) =>
+      key === "__proto__" ? undefined : value
+    )
+  } catch {
+    return null
+  }
+  if (!isPlainObject(document)) return null
+  if (typeof document.root === "string" && isPlainObject(document.elements)) {
+    return {
+      root: document.root,
+      elements: document.elements as Spec["elements"],
+      ...(isPlainObject(document.state) ? { state: document.state } : {}),
+    }
+  }
+  if (typeof document.type === "string") return nestedToFlat(document)
+  return null
+}
 
 function childKeys(element: UIElement | null | undefined): unknown[] {
   if (!element || typeof element !== "object") return []

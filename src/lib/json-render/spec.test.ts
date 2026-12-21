@@ -1,4 +1,9 @@
-import { compileSpec, hasChildCycle, isSpecStream } from "./spec"
+import {
+  compileSpec,
+  compileWholeSpec,
+  hasChildCycle,
+  isSpecStream,
+} from "./spec"
 
 const line = (patch: object) => JSON.stringify(patch)
 
@@ -156,5 +161,52 @@ describe("hasChildCycle", () => {
       elements[`e${i}`] = { type: "Stack", props: {}, children: [`e${i + 1}`] }
     }
     expect(hasChildCycle(spec(elements, "e0"))).toBe(false)
+  })
+})
+
+describe("compileWholeSpec", () => {
+  it("turns a nested tree flat, state included", () => {
+    const spec = compileWholeSpec(
+      JSON.stringify({
+        type: "Card",
+        props: { title: "T" },
+        children: [{ type: "Text", props: { text: "hi" } }],
+        state: { n: 1 },
+      })
+    )
+    expect(spec?.elements[spec.root]).toMatchObject({
+      type: "Card",
+      props: { title: "T" },
+    })
+    const [child] = spec!.elements[spec!.root].children!
+    expect(spec!.elements[child]).toMatchObject({ type: "Text" })
+    expect(spec!.state).toEqual({ n: 1 })
+  })
+
+  it("takes a flat spec as it is", () => {
+    const flat = {
+      root: "a",
+      elements: { a: { type: "Text", props: {}, children: [] } },
+    }
+    expect(compileWholeSpec(JSON.stringify(flat))).toEqual(flat)
+  })
+
+  it("drops __proto__ keys", () => {
+    const spec = compileWholeSpec(
+      '{"type":"Card","props":{},"__proto__":{"polluted":1}}'
+    )
+    const root = spec!.elements[spec!.root] as unknown as Record<
+      string,
+      unknown
+    >
+    expect(root.polluted).toBeUndefined()
+    expect(Object.getPrototypeOf(root)).toBe(Object.prototype)
+  })
+
+  it("is null for anything else", () => {
+    expect(compileWholeSpec('{"type":"Card"')).toBeNull()
+    expect(compileWholeSpec("[]")).toBeNull()
+    expect(compileWholeSpec('{"title":"x"}')).toBeNull()
+    expect(compileWholeSpec("Name: hello")).toBeNull()
   })
 })
