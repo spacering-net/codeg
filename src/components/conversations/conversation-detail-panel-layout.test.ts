@@ -66,8 +66,12 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(welcomeBranch).toContain('className="flex min-h-full flex-col"')
     expect(welcomeBranch).not.toContain("overflow-y-auto")
     expect(welcomeBranch).not.toContain("WelcomeBackdrop")
-    // The welcome input is flushed: the welcome column already supplies px-4, so
-    // the input must not double-pad (would make it narrower than the cards).
+    // The welcome input is flushed: the welcome column already supplies the
+    // docked composer's padding (`CHAT_DOCK_PX`, on the input's column and the
+    // tip's), so the input must not double-pad — it is as wide here as in a
+    // conversation with history, at every width.
+    expect(welcomeBranch.match(/^\s*CHAT_DOCK_PX$/gm)).toHaveLength(2)
+    expect(welcomeBranch).not.toContain("px-4")
     expect(welcomeBranch).toContain("flush")
     // The welcome composer has no floor of its own any more: one line, as
     // every composer, until its text needs a second.
@@ -284,7 +288,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
     // (`CHAT_DOCK_PX`, shared with the sibling cards in conversation-shell, so
     // they stay aligned) AND a tight bottom gap (pb-1) matching the attached
     // folder/branch row's `pt-1` top gap; only the welcome input drops the
-    // padding via `flush` (the welcome column already provides px-4) and uses
+    // padding via `flush` (the welcome column already provides it) and uses
     // the same pb-1.
     expect(chatInputSource).toMatch(
       /flush \? "pb-1" : cn\("pb-1", CHAT_DOCK_PX\)/

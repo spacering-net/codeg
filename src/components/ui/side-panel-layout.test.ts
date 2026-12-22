@@ -69,6 +69,11 @@ describe("transcript inside a side panel", () => {
     // The layer that owns the gutter, and the reason the wrapper must not.
     expect(virtualized).toMatch(/const THREAD_ROW = "mx-auto chat-row-w px-4\b/)
     expect(virtualized.match(/className=\{cn\(THREAD_ROW\b/g)).toHaveLength(2)
+    // Trimmed only inside a shell that keeps the window-edge gutter, never by
+    // the transcript's own width: a drawer or a phone has no gutter.
+    expect(virtualized).toMatch(
+      /const THREAD_ROW = "[^"]* @max-\[40rem\]\/chat-shell:px-1"/
+    )
     expect(virtualized).toContain("padding = 16")
 
     const listIdx = liveTranscript.indexOf("<MessageListView")

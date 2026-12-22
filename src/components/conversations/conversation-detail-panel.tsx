@@ -82,6 +82,7 @@ import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
@@ -3342,7 +3343,14 @@ export const ConversationTabView = memo(function ConversationTabView({
         >
           <div className="flex min-h-full flex-col">
             <div className="flex-1" />
-            <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 px-4 py-4">
+            <div
+              // The docked composer's own side padding, so the box keeps its
+              // width when the first message turns this into a conversation.
+              className={cn(
+                "mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 py-4",
+                CHAT_DOCK_PX
+              )}
+            >
               <WelcomeHero />
               <ChatInput
                 // composerConnStatus (not connStatus): a chat draft mid-reconnect
@@ -3382,7 +3390,12 @@ export const ConversationTabView = memo(function ConversationTabView({
               />
             </div>
             <div className="flex-1" />
-            <div className="mx-auto w-full chat-content-w shrink-0 px-4 pb-6">
+            <div
+              className={cn(
+                "mx-auto w-full chat-content-w shrink-0 pb-6",
+                CHAT_DOCK_PX
+              )}
+            >
               <WelcomeTip />
             </div>
           </div>

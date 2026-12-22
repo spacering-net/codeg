@@ -94,6 +94,9 @@ describe("ConversationShell chat-width handles", () => {
     renderShell()
     expect(screen.queryByTestId("width-handles")).toBeNull()
     expect(shellRoot().style.getPropertyValue("--chat-gutter")).toBe("")
+    // Nor the container that trims the column's own padding when narrow: with
+    // no gutter behind it, a phone's text and composer would touch the edge.
+    expect(shellRoot()).not.toHaveClass("@container/chat-shell")
   })
 
   it("adds the handles and the window-edge gutter when resizable", () => {
@@ -104,6 +107,7 @@ describe("ConversationShell chat-width handles", () => {
     expect(host).toContainElement(screen.getByTestId("width-handles"))
     expect(host).toHaveClass("relative")
     expect(shellRoot().style.getPropertyValue("--chat-gutter")).toBe("12px")
+    expect(shellRoot()).toHaveClass("@container/chat-shell")
   })
 })
 

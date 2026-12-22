@@ -2789,10 +2789,9 @@ export function MessageListView({
         className="chat-motion-scope relative flex h-full min-h-0 flex-col"
       >
         {/* A query container: the rows' `chat-row-w` sizes the column
-            against this, the transcript's full width, and a narrow one
-            tightens the rows (`chat-thread`). */}
+            against this, the transcript's full width. */}
         <MessageThread
-          className="@container/chat-thread flex-1 min-h-0"
+          className="@container flex-1 min-h-0"
           resize={
             !chatAnimations || snapOnReveal
               ? "instant"

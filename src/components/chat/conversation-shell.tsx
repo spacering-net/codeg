@@ -247,9 +247,15 @@ export function ConversationShell({
 }: ConversationShellProps) {
   return (
     // The gutter keeps the chat column (transcript and composer alike) off
-    // the window edge, so its width handles stay grabbable at any width.
+    // the window edge, so its width handles stay grabbable at any width. It
+    // comes with the `chat-shell` container: a narrow one drops the column's
+    // own padding for the gutter (`CHAT_DOCK_PX`, `THREAD_ROW`), which without
+    // a gutter (the phone UI, a canvas card) would leave no margin at all.
     <div
-      className="@container/chat-shell relative flex h-full min-h-0 flex-col"
+      className={cn(
+        "relative flex h-full min-h-0 flex-col",
+        resizableWidth && "@container/chat-shell"
+      )}
       style={resizableWidth ? chatGutterStyle : undefined}
     >
       {topBanner}

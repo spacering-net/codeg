@@ -110,7 +110,7 @@ interface ChatInputProps {
   /** Pass-through: see `MessageInput.conversationId`. */
   conversationId?: number | null
   /** Drop the input's own horizontal padding when an ancestor already supplies
-   *  the gutter (the welcome column wraps this in its own `px-4`). */
+   *  the gutter (the welcome column has the same `CHAT_DOCK_PX`). */
   flush?: boolean
 }
 
@@ -186,8 +186,8 @@ export const ChatInput = memo(function ChatInput({
   // composer's bottom edge, so the docked composer keeps only a tight bottom gap
   // (pb-1) — matching the row's own `pt-1` top gap, so the selectors read as
   // evenly spaced above and below rather than floating over a wide margin. The
-  // welcome/draft composer (`flush`) uses the same pb-1 but supplies its own
-  // px-4 gutter.
+  // welcome/draft composer (`flush`) uses the same pb-1; its column brings the
+  // side padding.
   return (
     <div
       className={cn("pt-0", flush ? "pb-1" : cn("pb-1", CHAT_DOCK_PX))}
