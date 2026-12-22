@@ -310,14 +310,17 @@ async fn a_host_s_last_words_reach_a_device_that_was_still_sending() {
     send_binary(&mut device, vec![2u8; 10_000]).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // The Host says its last words and drops the socket with the Device's
-    // first frame unread, which resets the connection: writing the second
-    // one fails while the last words are still on their way.
+    // The Host says its last words and, once the relay has read them, drops
+    // the socket with the Device's first frame unread, which resets the
+    // connection: writing the second one fails while the last words are
+    // still on their way. Without the wait the reset can come before the
+    // relay reads, and Windows then throws away what had arrived.
     let last_words = vec![3u8; 5_000];
     data.feed(Message::binary(last_words.clone()))
         .await
         .expect("feed");
     close_client(&mut data, 1000).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     drop(data);
 
     assert_eq!(recv_binary(&mut device).await, last_words);
