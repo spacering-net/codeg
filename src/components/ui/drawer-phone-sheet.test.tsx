@@ -32,7 +32,10 @@ describe("drawer on the phone", () => {
 
     const el = popup()!
     expect(el.getAttribute("data-swipe-axis")).toBe("y")
-    expect(el.className).toContain("w-full")
+    // As wide as the page: beside a status bar at the side, not under it.
+    expect(el.classList).toContain("w-auto")
+    expect(el.className).toContain("left-[var(--safe-left,0px)]")
+    expect(el.className).toContain("right-[var(--safe-right,0px)]")
     expect(el.className).not.toContain("w-[calc(100%-1rem)]")
     expect(el.className).toContain("rounded-t-2xl")
     expect(el.className).toContain(

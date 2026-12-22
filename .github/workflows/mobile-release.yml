@@ -282,7 +282,10 @@ jobs:
   ios:
     name: iOS (TestFlight)
     needs: meta
-    runs-on: macos-latest
+    # iOS lays an app out by the SDK it was built with: an iPhone Duo gives
+    # one built before iOS 27.1's a phone-sized box in the middle of its inner
+    # display. `macos-latest` still has only Xcode 26.
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -304,13 +307,17 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
+          # Xcode 27 hides the plugins' Swift entry points in release builds;
+          # swift-rs makes them visible to the linker again with llvm-objcopy.
+          components: llvm-tools
           targets: aarch64-apple-ios
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
-          shared-key: mobile-release-ios
+          # The Swift libraries in it are built by one Xcode.
+          shared-key: mobile-release-ios-xcode27
 
       - name: Restore the App Store Connect API key
         shell: bash

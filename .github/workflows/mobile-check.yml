@@ -129,7 +129,8 @@ jobs:
   ios:
     name: iOS build, app tests
     if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
-    runs-on: macos-latest
+    # The Xcode the app is released with (`mobile-release.yml`).
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -158,7 +159,8 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
-          shared-key: mobile-check-ios
+          # The Swift libraries in it are built by one Xcode.
+          shared-key: mobile-check-ios-xcode27
 
       - name: Push decryption tests (Swift)
         # The notification service extension's package, on the Mac.

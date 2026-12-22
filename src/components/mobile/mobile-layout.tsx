@@ -17,7 +17,9 @@ import type { MobileLocation, MobileTab, MobileView } from "./mobile-location"
  *
  * The first break is where the desktop pieces the screens hold switch
  * between their phone and desktop shapes (`useIsMobile`), so the frame and
- * what is in it agree; the second is Tailwind's `lg`.
+ * what is in it agree; the second is Tailwind's `lg`. Where the tabs go is
+ * the one thing a status bar down the side changes, in any of the three
+ * (`useSideStrip`).
  */
 export type MobileLayout = "compact" | "split" | "wide"
 

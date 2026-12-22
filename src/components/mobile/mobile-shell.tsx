@@ -57,6 +57,7 @@ import { MobileTabRail } from "./mobile-tab-rail"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { MobileSettingsSectionScreen } from "./settings/mobile-settings-section-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
+import { useSideStrip } from "./use-side-strip"
 import { MobileAssistantChatScreen } from "./workbench/mobile-assistant-chat-screen"
 import { MobileAssistantScreen } from "./workbench/mobile-assistant-screen"
 import { MobileTaskSettingsScreen } from "./workbench/mobile-task-settings-screen"
@@ -73,6 +74,10 @@ import { MobileWorkbenchScreen } from "./workbench/mobile-workbench-screen"
  * assistant, the page — with the bar at the list's foot, or the tabs on a
  * rail along the start edge. The tasks have no list: their page takes the
  * width, its settings over it.
+ *
+ * On a phone whose status bar runs down one side (`useSideStrip`), the tabs
+ * stand in that strip instead, in every layout and over a pushed screen too:
+ * nothing else can go there.
  *
  * A tab root is mounted the first time it is shown and then kept, hidden —
  * its list's scroll position and anything it loaded survive a trip to
@@ -153,6 +158,7 @@ function saveListHidden(hidden: boolean): void {
 
 function MobileShellLayout() {
   useKeyboardInset()
+  const strip = useSideStrip()
   const layout = useMobileLayout()
   const compact = layout === "compact"
   const nav = useMobileNavigator()
@@ -263,11 +269,13 @@ function MobileShellLayout() {
     ? view !== null
     : shownTab !== "tasks" || view !== null
   const tasksWide = !compact && shownTab === "tasks"
+  // The tabs over the list's foot; otherwise they are on a rail.
+  const tabsOverList = layout !== "wide" && strip === null
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-background pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] text-foreground">
       <div className="relative flex min-h-0 flex-1">
-        {layout === "wide" ? (
+        {layout === "wide" && strip === null ? (
           <MobileTabRail
             active={shownTab}
             onSelect={nav.switchTab}
@@ -288,11 +296,13 @@ function MobileShellLayout() {
             !compact && !rootsShown && "hidden"
           )}
           style={
-            layout === "wide"
-              ? undefined
-              : ({
-                  "--mobile-tabbar-inset": MOBILE_TAB_BAR_INSET,
+            tabsOverList || strip
+              ? ({
+                  "--mobile-tabbar-inset": strip
+                    ? "max(var(--safe-bottom), 1rem)"
+                    : MOBILE_TAB_BAR_INSET,
                 } as CSSProperties)
+              : undefined
           }
         >
           {MOBILE_TABS.filter((root) => visited.has(root)).map((root) => (
@@ -300,7 +310,7 @@ function MobileShellLayout() {
               <MobileTabRoot tab={root} />
             </Layer>
           ))}
-          {layout !== "wide" && rootsShown ? (
+          {tabsOverList && rootsShown ? (
             <MobileTabBar
               active={shownTab}
               onSelect={nav.switchTab}
@@ -349,6 +359,15 @@ function MobileShellLayout() {
           <MobileFileViewer open={viewerOpen} />
         </div>
       </div>
+      {strip ? (
+        <MobileTabRail
+          active={shownTab}
+          onSelect={nav.switchTab}
+          onNew={newConversation}
+          badges={badges}
+          strip={strip}
+        />
+      ) : null}
     </div>
   )
 }

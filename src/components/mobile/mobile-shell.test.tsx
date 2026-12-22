@@ -366,3 +366,39 @@ describe("MobileShell, side by side", () => {
     expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
   })
 })
+
+describe("MobileShell, with the status bar down one side", () => {
+  const tabs = () => screen.getAllByRole("navigation", { name: M.tabBar })
+
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.dataset.safeSide === "right" ? 84 : 0
+      }
+    )
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([390, 820, 1180])("stands the tabs in the strip at %ipx", (width) => {
+    viewport.set(width)
+    renderShell()
+    expect(tabs()).toHaveLength(1)
+    expect(tabs()[0]).toHaveClass("right-0", "w-[var(--safe-right)]")
+  })
+
+  it("keeps them there over a conversation, one tap from any tab", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=conversations&v=conv&id=42"
+    )
+    renderShell()
+    expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
+    expect(tabs()).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: M.tabs.settings }))
+    expect(address()).toBe("/mobile?tab=settings")
+    expect(
+      screen.getByRole("heading", { name: "settings-screen" })
+    ).toBeVisible()
+  })
+})

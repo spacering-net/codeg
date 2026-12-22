@@ -11,35 +11,59 @@ import {
   MOBILE_TAB_ICON_SIZE,
   MobileTabBadge,
 } from "./mobile-tab-bar"
+import type { SideStrip } from "./use-side-strip"
 
 /**
  * The tabs on a wide screen: a rail along the start edge — "new
  * conversation" on top, then the four tab roots, each its icon over its
  * name with the bar's badges. The same tabs, names and marks as the bar
  * along a phone's bottom (`MobileTabBar`).
+ *
+ * With `strip`, the rail stands in the strip a phone keeps for its status bar
+ * down that side of the screen (`useSideStrip`) — in every layout, in place
+ * of the bar. It rises from the bottom and stops below what the system draws
+ * at the strip's top; where it does not fit (a large interface size), it
+ * scrolls. Its foot needs no more than the screen's corner does: the home
+ * indicator is in the middle of the screen, not under the strip. The outer
+ * padding lines it up with the clock, which sits off the strip's middle.
  */
 export function MobileTabRail({
   active,
   onSelect,
   onNew,
   badges,
+  strip = null,
 }: {
   active: MobileTab
   onSelect: (tab: MobileTab) => void
   onNew: () => void
   badges?: Partial<Record<MobileTab, number | boolean>>
+  strip?: SideStrip | null
 }) {
   const t = useTranslations("Mobile")
   return (
     <nav
       aria-label={t("tabBar")}
-      className="flex w-20 shrink-0 flex-col items-center gap-3 border-e border-border/60 bg-muted/30 pt-3 pb-[max(var(--safe-bottom),0.75rem)]"
+      className={cn(
+        "flex flex-col items-center",
+        strip
+          ? cn(
+              "absolute bottom-0 max-h-[calc(100%-160px)] gap-2 pb-5 overflow-y-auto overscroll-contain [scrollbar-width:none]",
+              strip === "right"
+                ? "right-0 w-[var(--safe-right)] pr-3"
+                : "left-0 w-[var(--safe-left)] pl-3"
+            )
+          : "w-20 shrink-0 gap-3 border-e border-border/60 bg-muted/30 pt-3 pb-[max(var(--safe-bottom),0.75rem)]"
+      )}
     >
       <button
         type="button"
         onClick={onNew}
         aria-label={t("newConversation")}
-        className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm transition-transform hover:bg-primary/90 active:scale-[0.96]"
+        className={cn(
+          "flex shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm transition-transform hover:bg-primary/90 active:scale-[0.96]",
+          strip ? "size-11" : "size-12"
+        )}
       >
         <SquarePen className="size-[1.375rem]" aria-hidden />
       </button>
@@ -54,7 +78,8 @@ export function MobileTabRail({
                 onClick={() => onSelect(tab)}
                 aria-current={selected ? "page" : undefined}
                 className={cn(
-                  "flex w-full flex-col items-center gap-1 rounded-2xl py-2 text-[0.65625rem] transition-transform active:scale-[0.96]",
+                  "flex w-full flex-col items-center rounded-2xl text-[0.65625rem] transition-transform active:scale-[0.96]",
+                  strip ? "gap-0.5 py-1.5 leading-4" : "gap-1 py-2",
                   selected
                     ? "bg-foreground/[0.08] font-semibold text-foreground"
                     : "font-medium text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"

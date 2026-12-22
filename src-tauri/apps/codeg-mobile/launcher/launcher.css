@@ -53,6 +53,13 @@ body {
   text-align: center;
 }
 
+/* The app reaches under the system's bars at the sides too: a phone held
+   sideways, and an iPhone Duo, whose status bar is always at one side. */
+.screen {
+  padding-right: max(20px, env(safe-area-inset-right, 0px));
+  padding-left: max(20px, env(safe-area-inset-left, 0px));
+}
+
 /* ---- Computer list ------------------------------------------------------ */
 
 .list-screen {

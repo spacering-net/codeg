@@ -386,10 +386,11 @@ function PhoneSheetGrabber() {
  * A phone sheet's shape, after the caller's classes so it wins over the side
  * panels' widths and insets: the full width (centred, capped, on a tablet),
  * on the bottom edge — the safe area kept clear inside it — rounded on top
- * only, never taller than the screen below the status bar.
+ * only, never taller than the screen below the status bar. Beside a status
+ * bar at the side (an iPhone Duo's), as wide as the page is.
  */
 const PHONE_SHEET_CLASS =
-  "inset-x-0 mx-auto w-full max-w-2xl rounded-t-2xl rounded-b-none pb-[var(--safe-bottom,0px)] ring-0 data-[swipe-axis=y]:[--drawer-content-max-height:calc(100dvh-var(--safe-top,0px)-0.5rem)] [--drawer-inset:0px]"
+  "data-[swipe-axis=y]:right-[var(--safe-right,0px)] data-[swipe-axis=y]:left-[var(--safe-left,0px)] mx-auto w-auto max-w-2xl rounded-t-2xl rounded-b-none pb-[var(--safe-bottom,0px)] ring-0 data-[swipe-axis=y]:[--drawer-content-max-height:calc(100dvh-var(--safe-top,0px)-0.5rem)] [--drawer-inset:0px]"
 
 /** A tall sheet (one standing in for a side drawer) fills that height. */
 const TALL_SHEET_CLASS = "h-[calc(100dvh-var(--safe-top,0px)-0.5rem)]"
