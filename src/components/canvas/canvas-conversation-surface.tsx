@@ -480,6 +480,7 @@ export function CanvasConversationSurface({
   // never gets past the old connection.
   const {
     notInstalled: selectedAgentNotInstalled,
+    noneEnabled: noAgentEnabled,
     blockedMessage: agentBlockedMessage,
   } = useAgentAvailability(agentType)
   // What the composer shows. Only ever differs from `connStatus` while the
@@ -1081,13 +1082,20 @@ export function CanvasConversationSurface({
       onSelect: (next) => onAgentTypeChange?.(next),
       locked: !canSwitchAgent,
       error: agentPickerError,
+      noneEnabled: noAgentEnabled,
       onOpenAgentsSettings: () => {
         openSettingsWindow("agents", { agentType }).catch((err) => {
           console.error("[CanvasCard] failed to open settings window:", err)
         })
       },
     }),
-    [agentPickerError, agentType, canSwitchAgent, onAgentTypeChange]
+    [
+      agentPickerError,
+      noAgentEnabled,
+      agentType,
+      canSwitchAgent,
+      onAgentTypeChange,
+    ]
   )
 
   return (

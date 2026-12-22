@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react"
 import {
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -254,6 +255,13 @@ export function SessionSettingsPicker({
     )
   }
 
+  // No agent enabled: the one a draft is set to is only a placeholder, so
+  // neither it nor its settings are shown. A conversation keeps its own.
+  if (agentPicker?.noneEnabled && agentPicker.error && !agentPicker.locked) {
+    agentType = null
+    settings = []
+  }
+
   // The accessible name carries every setting, including the ones the visible
   // label leaves out (a `default` value, a switch that is off).
   const onLabel = t("toggleOn")
@@ -338,6 +346,7 @@ function SettingsChip({
   slotStyle?: CSSProperties
 }) {
   const t = useTranslations("Folder.chat.messageInput")
+  const tSelector = useTranslations("Folder.chat.agentSelector")
   const slotRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const summaryRef = useRef<HTMLSpanElement | null>(null)
@@ -405,6 +414,10 @@ function SettingsChip({
   }
   // An error takes the place of the loading: nothing more is on its way.
   const error = agentPicker?.error ?? null
+  const noneEnabled = agentPicker?.noneEnabled ?? false
+  // Nothing to pick from and nothing to set: the way to enable one instead.
+  const empty = noneEnabled && error !== null
+  const noAgent = empty && !agentType
   const loading = settings.length === 0 && !error ? loadingLabel : null
 
   const chip = (
@@ -430,8 +443,12 @@ function SettingsChip({
           )}
         >
           <span className="relative flex shrink-0">
-            <TriggerIcon agentType={agentType} />
-            {error ? (
+            {noAgent ? (
+              <Bot className="size-4 text-muted-foreground" />
+            ) : (
+              <TriggerIcon agentType={agentType} />
+            )}
+            {error && !noAgent ? (
               <span
                 aria-hidden
                 data-slot="settings-error-mark"
@@ -455,6 +472,10 @@ function SettingsChip({
             ) : agentType ? (
               <span className="min-w-0 truncate">
                 {getAgentLabel(agentType)}
+              </span>
+            ) : noAgent ? (
+              <span className="min-w-0 truncate text-muted-foreground">
+                {tSelector("noAgent")}
               </span>
             ) : null}
             {shownParts.map((setting, index) => (
@@ -525,10 +546,11 @@ function SettingsChip({
         className={cn(
           "relative max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-1rem)] p-0",
           agentPicker &&
+            !noneEnabled &&
             "min-h-[min(20rem,var(--radix-popover-content-available-height))]"
         )}
         style={
-          heldHeight
+          heldHeight && !noneEnabled
             ? {
                 minHeight: `min(${heldHeight}px, var(--radix-popover-content-available-height))`,
               }
@@ -550,7 +572,7 @@ function SettingsChip({
             setExpandedKey(null)
           }}
         >
-          {agentPicker ? (
+          {agentPicker && !noneEnabled ? (
             <SettingsAgentRail
               agentType={agentType}
               locked={agentPicker.locked}
@@ -574,12 +596,18 @@ function SettingsChip({
                 ref={panelRef}
                 className="flex flex-col gap-0.5 p-1.5"
               >
-                {agentPicker && agentType ? (
+                {agentPicker && agentType && !empty ? (
                   <div className="truncate px-2 pt-1 pb-1.5 text-sm font-medium">
                     {getAgentLabel(agentType)}
                   </div>
                 ) : null}
-                {agentPicker && error ? (
+                {agentPicker && empty ? (
+                  <NoAgents
+                    message={error}
+                    onOpenAgentsSettings={agentPicker.onOpenAgentsSettings}
+                    onLeave={() => handleOpenChange(false)}
+                  />
+                ) : agentPicker && error ? (
                   <AgentError
                     message={error}
                     onOpenAgentsSettings={agentPicker.onOpenAgentsSettings}
@@ -593,7 +621,7 @@ function SettingsChip({
                     {t("noAgentSettings")}
                   </p>
                 ) : null}
-                {settings.map((setting, index) => {
+                {(empty ? [] : settings).map((setting, index) => {
                   const previous = settings[index - 1]
                   // A rule around the model list (it scrolls on its own) and
                   // above the switches, which read as a group of their own.
@@ -628,7 +656,7 @@ function SettingsChip({
             </ScrollArea>
           </div>
         </div>
-        {expandedSetting ? (
+        {expandedSetting && !empty ? (
           <OptionsFlyout
             // Fresh per setting: its focus and roving state are its own.
             key={expandedSetting.key}
@@ -756,6 +784,47 @@ function SettingsLoading({ label }: { label: string }) {
           className={cn("h-3.5 rounded-sm bg-foreground/10", width)}
         />
       ))}
+    </div>
+  )
+}
+
+/** No agent is enabled: not a failure, only a step left to take. */
+function NoAgents({
+  message,
+  onOpenAgentsSettings,
+  onLeave,
+}: {
+  message: string
+  onOpenAgentsSettings?: () => void
+  /** The way out leads to another surface: the popover closes first. */
+  onLeave: () => void
+}) {
+  const t = useTranslations("Folder.chat.agentSelector")
+  return (
+    <div
+      role="status"
+      data-slot="settings-no-agents"
+      className="flex flex-col items-center px-4 py-6 text-center text-balance"
+    >
+      <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+        <Bot className="size-5" />
+      </div>
+      <p className="text-sm font-medium">{message}</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t("noEnabledAgentsHint")}
+      </p>
+      {onOpenAgentsSettings ? (
+        <Button
+          size="sm"
+          className="mt-4"
+          onClick={() => {
+            onLeave()
+            onOpenAgentsSettings()
+          }}
+        >
+          {t("openAgentsSettings")}
+        </Button>
+      ) : null}
     </div>
   )
 }

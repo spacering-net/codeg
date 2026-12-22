@@ -3888,8 +3888,10 @@
         }
       },
       "agentSelector": {
-        "noEnabledAgents": "暫無已啟用的 Agent",
-        "openAgentsSettings": "開啟 Agents 設定",
+        "noEnabledAgents": "暫無已啟用的智能體",
+        "noEnabledAgentsHint": "啟用一個智能體後即可開始會話",
+        "noAgent": "未啟用智能體",
+        "openAgentsSettings": "開啟智能體設定",
         "notInstalled": "未安裝",
         "moreAgents": "更多 Agent（{count}）"
       },

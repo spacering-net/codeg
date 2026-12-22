@@ -845,6 +845,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const {
     usable: selectedAgentUsable,
     notInstalled: selectedAgentNotInstalled,
+    noneEnabled: noAgentEnabled,
     blockedMessage: agentBlockedMessage,
   } = useAgentAvailability(selectedAgent)
   const canAutoConnect =
@@ -2544,6 +2545,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       onSelect: handleAgentSelect,
       locked: !isWelcomeMode,
       error: agentPickerError,
+      noneEnabled: noAgentEnabled,
       onOpenAgentsSettings: handleOpenAgentsSettings,
       onDiagnose: selectedAgentNotInstalled ? openDiagnostics : undefined,
     }),
@@ -2551,6 +2553,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       handleAgentSelect,
       isWelcomeMode,
       agentPickerError,
+      noAgentEnabled,
       handleOpenAgentsSettings,
       selectedAgentNotInstalled,
       openDiagnostics,

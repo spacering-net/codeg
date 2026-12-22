@@ -21,6 +21,8 @@ export interface ComposerAgentPicker {
   locked: boolean
   /** Why the agent shown cannot be used: not installed, failed to connect. */
   error: string | null
+  /** No agent is enabled: no list to show, and a draft has no agent. */
+  noneEnabled: boolean
   onOpenAgentsSettings?: () => void
   /** Offered beside the error when there is something to diagnose. */
   onDiagnose?: () => void

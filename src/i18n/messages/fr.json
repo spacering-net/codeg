@@ -3889,6 +3889,8 @@
       },
       "agentSelector": {
         "noEnabledAgents": "Aucun agent activé",
+        "noEnabledAgentsHint": "Activez un agent pour démarrer une conversation.",
+        "noAgent": "Aucun agent",
         "openAgentsSettings": "Ouvrir les paramètres des agents",
         "notInstalled": "Non installé",
         "moreAgents": "Plus d'agents ({count})"

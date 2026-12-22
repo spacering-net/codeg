@@ -18,6 +18,8 @@ export interface AgentAvailability {
    * surface that skips the doomed connect shows `blockedMessage` instead.
    */
   notInstalled: boolean
+  /** No agent at all is enabled: nothing to switch to either. */
+  noneEnabled: boolean
   /** Why the agent cannot be used, known from the registry alone — before,
    *  and whatever becomes of, any connect. `null` when nothing is wrong. */
   blockedMessage: string | null
@@ -32,6 +34,7 @@ export function useAgentAvailability(agentType: AgentType): AgentAvailability {
     const info = agents.find((agent) => agent.agent_type === agentType)
     const usable = info != null && isUsable(info)
     const notInstalled = usable && !info.installed_version
+    const noneEnabled = fresh && !agents.some((agent) => agent.enabled)
     let blockedMessage: string | null = null
     if (notInstalled) {
       // Claude Code / Codex install a separate ACP adapter package rather than
@@ -41,10 +44,10 @@ export function useAgentAvailability(agentType: AgentType): AgentAvailability {
         info.is_acp_adapter ? "agentAdapterNotInstalled" : "agentNotInstalled",
         { agent: getAgentLabel(agentType) }
       )
-    } else if (fresh && !agents.some((agent) => agent.enabled)) {
+    } else if (noneEnabled) {
       blockedMessage = tSelector("noEnabledAgents")
     }
-    return { usable, notInstalled, blockedMessage }
+    return { usable, notInstalled, noneEnabled, blockedMessage }
   }, [agents, fresh, agentType, t, tSelector])
 }
 

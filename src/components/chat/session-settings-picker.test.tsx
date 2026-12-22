@@ -869,6 +869,7 @@ describe("SessionSettingsPicker — the agents", () => {
             onSelect,
             locked: false,
             error: null,
+            noneEnabled: false,
             ...agentPicker,
           }}
           {...props}
@@ -966,6 +967,57 @@ describe("SessionSettingsPicker — the agents", () => {
     )
     expect(onOpenAgentsSettings).toHaveBeenCalledOnce()
     expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("with no agent enabled, names none and leads to enabling one", async () => {
+    const user = userEvent.setup()
+    const { noEnabledAgents, noAgent, openAgentsSettings } =
+      enMessages.Folder.chat.agentSelector
+    const onOpenAgentsSettings = vi.fn()
+    renderWithAgents(
+      {},
+      { noneEnabled: true, error: noEnabledAgents, onOpenAgentsSettings }
+    )
+    // The draft's agent is only a placeholder, and nothing has failed.
+    expect(trigger()).toHaveTextContent(noAgent)
+    expect(trigger()).toHaveAccessibleName(
+      `${MSGS.agentSettings}: ${noEnabledAgents}`
+    )
+    expect(
+      trigger().querySelector('[data-slot="settings-error-mark"]')
+    ).toBeNull()
+
+    const popover = await openPopover(user)
+    expect(popover).toHaveTextContent(noEnabledAgents)
+    expect(popover).not.toHaveTextContent("Claude Code")
+    expect(within(popover).queryByRole("alert")).toBeNull()
+    expect(within(popover).queryByRole("group")).toBeNull()
+
+    await user.click(
+      within(popover).getByRole("button", { name: openAgentsSettings })
+    )
+    expect(onOpenAgentsSettings).toHaveBeenCalledOnce()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("with no agent enabled, a conversation still shows its own", async () => {
+    const user = userEvent.setup()
+    const { noEnabledAgents, noAgent } = enMessages.Folder.chat.agentSelector
+    const { update } = renderWithAgents(
+      { settings: [] },
+      { noneEnabled: true, locked: true, error: noEnabledAgents }
+    )
+    expect(trigger()).toHaveTextContent("Claude Code")
+    expect(trigger()).not.toHaveTextContent(noAgent)
+    const popover = await openPopover(user)
+    expect(popover).toHaveTextContent(noEnabledAgents)
+
+    // Its agent is answering all the same: its settings, and no empty list.
+    update({}, { noneEnabled: true, locked: true })
+    expect(row(popover, "Effort")).toBeInTheDocument()
+    expect(
+      within(popover).queryByRole("group", { name: MSGS.agentList })
+    ).toBeNull()
   })
 
   it("is there with no settings at all, to switch away from", async () => {

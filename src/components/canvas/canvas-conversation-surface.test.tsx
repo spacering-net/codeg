@@ -246,6 +246,14 @@ describe("a draft card whose connection still belongs to the previous agent", ()
     expect(agentPicker()?.error).toBe("agentNotInstalled")
   })
 
+  it("tells the picker when no agent is enabled at all", () => {
+    registry.agents = [{ ...agent("codex", "2.0.0"), enabled: false }]
+    lifecycle.conn = connection("codex", "disconnected")
+    renderDraftCard()
+    expect(agentPicker()?.noneEnabled).toBe(true)
+    expect(agentPicker()?.error).toBe("noEnabledAgents")
+  })
+
   it("moves a draft off an agent this device does not offer", () => {
     registry.agents = [agent("claude_code", "1.0.0")]
     lifecycle.conn = connection("codex", "disconnected")
