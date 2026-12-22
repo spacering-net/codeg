@@ -9,11 +9,12 @@
  * offer the old agent's session as the picked one's (its status, its mode and
  * config chips, its commands), a send must not reach it, and a mode change must
  * not file the old agent's mode list under the new agent's saved preference.
- * The heavy children (shell, transcript, picker) are stubbed; the card's own
+ * The heavy children (shell, transcript) are stubbed; the card's own
  * wiring is real.
  */
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import type { AcpAgentInfo, PromptDraft } from "@/lib/types"
 
 vi.mock("next-intl", () => ({
@@ -27,16 +28,6 @@ vi.mock("@/components/chat/conversation-shell", () => ({
   ConversationShell: (props: Record<string, unknown>) => {
     shell.props = props
     return <>{props.children as React.ReactNode}</>
-  },
-}))
-
-const picker = vi.hoisted(() => ({
-  props: null as Record<string, unknown> | null,
-}))
-vi.mock("@/components/chat/agent-selector", () => ({
-  AgentSelector: (props: Record<string, unknown>) => {
-    picker.props = props
-    return null
   },
 }))
 
@@ -193,13 +184,18 @@ function connection(agentType: string, status: string) {
   }
 }
 
-function renderDraftCard() {
+/** What the card hands its composer to switch agents with. */
+function agentPicker() {
+  return shell.props?.agentPicker as ComposerAgentPicker | undefined
+}
+
+function renderDraftCard(onAgentTypeChange = vi.fn()) {
   return render(
     <CanvasConversationSurface
       contextKey="canvas-draft-1"
       conversationId={null}
       agentType="codex"
-      onAgentTypeChange={vi.fn()}
+      onAgentTypeChange={onAgentTypeChange}
       draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
       isActive
     />
@@ -214,7 +210,6 @@ const draft: PromptDraft = {
 describe("a draft card whose connection still belongs to the previous agent", () => {
   beforeEach(() => {
     shell.props = null
-    picker.props = null
     cachedSelectors.clear()
     registry.agents = [agent("claude_code", "1.0.0"), agent("codex", "2.0.0")]
     lifecycle.handleSend.mockReset()
@@ -227,8 +222,36 @@ describe("a draft card whose connection still belongs to the previous agent", ()
   it("keeps the picker usable while the draft is still connecting", () => {
     lifecycle.conn = connection("codex", "connecting")
     renderDraftCard()
-    expect(picker.props).not.toBeNull()
-    expect(picker.props?.disabled).toBeFalsy()
+    expect(agentPicker()?.locked).toBe(false)
+  })
+
+  it("only shows the agent of a card that already has a conversation", () => {
+    lifecycle.conn = connection("codex", "connected")
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-1"
+        conversationId={12}
+        agentType="codex"
+        onAgentTypeChange={vi.fn()}
+        isActive
+      />
+    )
+    expect(agentPicker()?.locked).toBe(true)
+  })
+
+  it("says in the agent settings that the picked agent is not installed", () => {
+    registry.agents = [agent("claude_code", "1.0.0"), agent("codex", null)]
+    lifecycle.conn = connection("claude_code", "connected")
+    renderDraftCard()
+    expect(agentPicker()?.error).toBe("agentNotInstalled")
+  })
+
+  it("moves a draft off an agent this device does not offer", () => {
+    registry.agents = [agent("claude_code", "1.0.0")]
+    lifecycle.conn = connection("codex", "disconnected")
+    const onAgentTypeChange = vi.fn()
+    renderDraftCard(onAgentTypeChange)
+    expect(onAgentTypeChange).toHaveBeenCalledWith("claude_code")
   })
 
   it("shows the picked agent's own session once it is the one connected", () => {

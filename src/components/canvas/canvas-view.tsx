@@ -1921,7 +1921,7 @@ function CanvasFlow({
       // the first message. Both entry points (the "+" menu and Cmd/Ctrl+N) come
       // through this function, so they can't drift apart.
       const target = resolveNewConversationTarget(activeFolderId, allFolders)
-      // A best guess only: the card's AgentSelector corrects it through
+      // A best guess only: the card's agent fallback corrects it through
       // `onFallback` once the fresh agent list says this one isn't usable —
       // the same self-correction draft TABS rely on.
       const folderDefault =

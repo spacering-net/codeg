@@ -9,7 +9,7 @@ import {
   useState,
 } from "react"
 import { useTranslations } from "next-intl"
-import { AgentSelector } from "@/components/chat/agent-selector"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
@@ -21,7 +21,10 @@ import {
   getCachedSelectors,
   useAcpActions,
 } from "@/contexts/acp-connections-context"
-import { useAcpAgents } from "@/hooks/use-acp-agents"
+import {
+  useAgentAvailability,
+  useAgentFallback,
+} from "@/hooks/use-agent-availability"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import {
@@ -29,6 +32,7 @@ import {
   createChatConversation,
   createConversation,
   createChatDir,
+  openSettingsWindow,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import {
@@ -431,6 +435,7 @@ export function CanvasConversationSurface({
     modeLoading,
     configOptionsLoading,
     selectorsLoading,
+    autoConnectError,
     handleFocus,
     handleSend: lifecycleSend,
     handleSetConfigOption,
@@ -473,13 +478,10 @@ export function CanvasConversationSurface({
   // Enabled and platform-available, yet nothing installed: the preflight
   // refuses such an agent before it tears anything down, so a switch to one
   // never gets past the old connection.
-  const { agents: acpAgents } = useAcpAgents()
-  const selectedAgentNotInstalled = useMemo(() => {
-    const info = acpAgents.find((a) => a.agent_type === agentType)
-    return (
-      info != null && info.enabled && info.available && !info.installed_version
-    )
-  }, [acpAgents, agentType])
+  const {
+    notInstalled: selectedAgentNotInstalled,
+    blockedMessage: agentBlockedMessage,
+  } = useAgentAvailability(agentType)
   // What the composer shows. Only ever differs from `connStatus` while the
   // connection belongs to another agent: still `connecting` while the switch
   // can complete, `disconnected` when the selected agent can't connect at all.
@@ -1063,6 +1065,30 @@ export function CanvasConversationSurface({
   )
 
   const isDraft = dbConversationId == null
+  // Draft cards can change agents, during connection startup too; a card with
+  // a conversation (or whose host fixes the agent) only shows which it has.
+  const canSwitchAgent = isDraft && onAgentTypeChange != null
+  useAgentFallback(agentType, onAgentTypeChange, canSwitchAgent)
+  // An agent that is answering here can run, whatever the registry says.
+  const agentAnswering =
+    !connIsForOtherAgent &&
+    (connStatus === "connected" || connStatus === "prompting")
+  const agentPickerError = agentAnswering
+    ? null
+    : (agentBlockedMessage ?? autoConnectError)
+  const agentPicker = useMemo<ComposerAgentPicker>(
+    () => ({
+      onSelect: (next) => onAgentTypeChange?.(next),
+      locked: !canSwitchAgent,
+      error: agentPickerError,
+      onOpenAgentsSettings: () => {
+        openSettingsWindow("agents", { agentType }).catch((err) => {
+          console.error("[CanvasCard] failed to open settings window:", err)
+        })
+      },
+    }),
+    [agentPickerError, agentType, canSwitchAgent, onAgentTypeChange]
+  )
 
   return (
     <div className={cn("flex h-full min-h-0 w-full flex-col", className)}>
@@ -1107,6 +1133,7 @@ export function CanvasConversationSurface({
           onModeChange={handleModeChange}
           onConfigOptionChange={handleConfigOptionChange}
           agentType={agentType}
+          agentPicker={agentPicker}
           availableCommands={connectionCommands ?? []}
           promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
           draftStorageKey={`canvas-draft:${contextKey}`}
@@ -1120,17 +1147,6 @@ export function CanvasConversationSurface({
           folderPickerOverride={folderPickerOverride}
           isActive={isActive}
         >
-          {isDraft && onAgentTypeChange && (
-            <div className="flex shrink-0 justify-center border-b border-border/60 px-3 py-2">
-              <AgentSelector
-                align="center"
-                defaultAgentType={agentType}
-                onSelect={onAgentTypeChange}
-                onFallback={onAgentTypeChange}
-                // Draft cards can change agents during connection startup.
-              />
-            </div>
-          )}
           <MessageListView
             conversationId={effectiveConversationId}
             // The card's own cwd, which it already knows before any

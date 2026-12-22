@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "接続中...",
         "agentResponding": "{agent} が応答中...",
-        "sendMessage": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
+        "sendMessage": "/ でコマンド、@ でエージェントやファイルなどをメンション",
         "askAnything": "何でも聞いてください"
       },
       "messageInput": {
-        "askAnything": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
+        "askAnything": "/ でコマンド、@ でエージェントやファイルなどをメンション",
         "removeAttachmentAria": "{name} を削除",
         "attachFiles": "ファイルを添付",
         "addActions": "追加",
@@ -3756,11 +3756,13 @@
         "toggleOn": "オン",
         "toggleOff": "オフ",
         "agentSettings": "エージェント設定",
+        "agentList": "エージェント一覧",
+        "agentLocked": "既存の会話ではエージェントを切り替えられません",
+        "noAgentSettings": "変更できる設定はありません",
         "searchModel": "モデルを検索...",
         "searchModelAria": "モデルを検索",
         "modelListLabel": "モデル",
         "recommendedBadge": "推奨",
-        "recommendedValue": "推奨: {value}",
         "effortRange": "推論レベル: {range}",
         "searchOptions": "オプションを検索...",
         "searchOptionsAria": "オプションを検索",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "{agent} の ACP アダプターが未インストールです（お使いの CLI とは別物）· クリックして Agents 設定でインストール"
       },
       "welcomePanel": {
-        "greeting": "今日は<highlight>何を</highlight>しましょうか？",
+        "greeting": "<highlight>何を</highlight>しましょうか？",
         "tips": {
           "tileTabs": "会話タブを右クリックして「タイル表示」を選ぶと、複数のセッションを並べて比較できます",
           "pinTab": "会話タブをダブルクリックすると固定でき、新しい会話に自動で置き換えられなくなります",

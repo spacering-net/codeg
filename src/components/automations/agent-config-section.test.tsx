@@ -283,6 +283,14 @@ async function openChip(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog", { name: MSGS.agentSettings })
 }
 
+// A pick-one setting's row other than the model's (its title, then its value):
+// opens its options beside the panel.
+function settingRow(popover: HTMLElement, title: string) {
+  return within(popover).getByRole("button", {
+    name: new RegExp(`^${title}, `),
+  })
+}
+
 // The automation and task editors' bottom bar is the chat composer's settings
 // chip: every value in one chip, each one adjusted in its popover.
 describe("AgentConfigSection inline chip", () => {
@@ -329,10 +337,14 @@ describe("AgentConfigSection inline chip", () => {
     const { onConfigChange } = renderChip()
     const popover = await openChip(user)
 
+    await user.click(settingRow(popover, "Effort"))
     const effort = within(popover).getByRole("group", { name: "Effort" })
     await user.click(within(effort).getByRole("button", { name: "Low" }))
     expect(onConfigChange).toHaveBeenLastCalledWith("effort", "low")
     expect(chipSummary()).toBe("Opus/Low/Fast")
+    // The options close on the pick; the row reads the new value.
+    expect(settingRow(popover, "Effort")).toHaveAccessibleName("Effort, Low")
+    expect(within(popover).queryByRole("group", { name: "Effort" })).toBeNull()
 
     await user.click(within(popover).getByRole("switch", { name: "Fast" }))
     expect(onConfigChange).toHaveBeenLastCalledWith("fast", "false")
@@ -361,8 +373,9 @@ describe("AgentConfigSection inline chip", () => {
     // A `default` value is left out of the label — unless it is all there is.
     expect(chipSummary()).toBe("Default")
     const popover = await openChip(user)
+    await user.click(settingRow(popover, "Mode"))
     const mode = within(popover).getByRole("group", { name: "Mode" })
-    await user.click(within(mode).getByRole("button", { name: "Plan" }))
+    await user.click(within(mode).getByRole("button", { name: /^Plan/ }))
     expect(onModeChange).toHaveBeenLastCalledWith("plan")
     expect(chipSummary()).toBe("Plan")
   })

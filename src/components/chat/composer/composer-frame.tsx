@@ -36,12 +36,15 @@ import { cn } from "@/lib/utils"
 
 const HEIGHT_MS = 180
 
-/** The "+": a wash of the text colour — apart from the box's own surface
- *  and from the theme colour the send button carries, translucent so it
- *  reads the same over a workspace background image — a shade deeper on
- *  hover and while its menu is open. */
-export const COMPOSER_PLUS_FILL =
-  "bg-foreground/[0.07] hover:bg-foreground/[0.12] aria-expanded:bg-foreground/[0.12] dark:bg-foreground/10 dark:hover:bg-foreground/15 dark:aria-expanded:bg-foreground/15"
+/** The composer's bare controls — the "+" and the agent settings chip: no
+ *  fill at rest, a pill of the theme colour chosen in Appearance settings
+ *  (`--primary`) on hover and while their menu is open (translucent, so it
+ *  also sits over a workspace background image), the ink brightening with
+ *  it. `border-0`: the button's
+ *  transparent border would clip the pill a pixel short of the send
+ *  button's on each side. */
+export const COMPOSER_HOVER_PILL =
+  "rounded-4xl border-0 bg-transparent text-muted-foreground hover:bg-primary/10 hover:text-foreground aria-expanded:bg-primary/10 aria-expanded:text-foreground dark:hover:bg-primary/15 dark:aria-expanded:bg-primary/15"
 
 /**
  * The two boxes' shared measure — the conversation's and the assistant's, on

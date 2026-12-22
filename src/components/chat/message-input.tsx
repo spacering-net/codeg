@@ -92,6 +92,7 @@ import {
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import {
   buildSessionSettings,
   type SessionSettingTarget,
@@ -133,7 +134,7 @@ import {
   COMPOSER_CELL_GAP,
   COMPOSER_FRAME_PAD,
   COMPOSER_PILL_ROUND,
-  COMPOSER_PLUS_FILL,
+  COMPOSER_HOVER_PILL,
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
   ComposerFrame,
@@ -230,6 +231,10 @@ interface MessageInputProps {
   onModeChange?: (modeId: string) => void
   onConfigOptionChange?: (configId: string, valueId: string) => void
   agentType?: AgentType | null
+  /** The agents to switch between, in the settings chip's popover (see
+   *  `SessionSettingsPicker`). Keep it stable between renders. Without it the
+   *  chip only edits the settings of the agent there is. */
+  agentPicker?: ComposerAgentPicker | null
   availableCommands?: AvailableCommandInfo[] | null
   /**
    * The prompt the agent predicts the user will send next (claude-agent-acp
@@ -487,6 +492,7 @@ export function MessageInput({
   onModeChange,
   onConfigOptionChange,
   agentType,
+  agentPicker = null,
   availableCommands,
   promptSuggestion,
   commandsLoading = false,
@@ -2704,10 +2710,14 @@ export function MessageInput({
                   <ComposerAddMenu
                     disabled={disabled}
                     attachments={attach}
-                    // The assistant's "+": round, on a wash of the text colour.
+                    // The assistant's "+", its glyph matched to the send
+                    // button's paper plane: Lucide draws the plane across 20
+                    // of its 24 units and the "+" across 14, so at the same
+                    // 16px the "+" read smaller. At 20px the two read level;
+                    // the stroke is thinned back to the plane's 1.33px.
                     triggerClassName={cn(
-                      "rounded-4xl border-0 text-foreground hover:text-foreground",
-                      COMPOSER_PLUS_FILL
+                      COMPOSER_HOVER_PILL,
+                      "[&_svg]:size-5 [&_svg]:[stroke-width:1.6]"
                     )}
                     shortcuts={menuShortcuts}
                     slashCommands={slashCommands}
@@ -2743,7 +2753,7 @@ export function MessageInput({
                     collapsed={!open}
                   />
                 </div>
-                {hasAnySelector && (
+                {(hasAnySelector || agentPicker) && (
                   // Beside send, fitted to its room: values drop by
                   // priority (model, then mode, then effort) rather than all
                   // squeezing. On one line its column is capped at 45% of the
@@ -2758,8 +2768,12 @@ export function MessageInput({
                         ? showConfigLoading
                           ? t("loadingSettings")
                           : t("loadingMode")
-                        : null
+                        : // Still connecting, so not yet known to have none.
+                          agentPicker && commandsLoading
+                          ? t("loadingSettings")
+                          : null
                     }
+                    agentPicker={agentPicker}
                     onChange={handleSessionSettingChange}
                     fit
                     brief={!open}

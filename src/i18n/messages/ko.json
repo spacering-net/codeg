@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "연결 중...",
         "agentResponding": "{agent} 응답 중...",
-        "sendMessage": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
+        "sendMessage": "/ 로 명령어 호출, @ 로 에이전트, 파일 등 멘션",
         "askAnything": "무엇이든 물어보세요"
       },
       "messageInput": {
-        "askAnything": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
+        "askAnything": "/ 로 명령어 호출, @ 로 에이전트, 파일 등 멘션",
         "removeAttachmentAria": "{name} 제거",
         "attachFiles": "파일 첨부",
         "addActions": "추가",
@@ -3756,11 +3756,13 @@
         "toggleOn": "켬",
         "toggleOff": "끔",
         "agentSettings": "에이전트 설정",
+        "agentList": "에이전트 목록",
+        "agentLocked": "기존 대화에서는 에이전트를 전환할 수 없습니다",
+        "noAgentSettings": "조정할 설정이 없습니다",
         "searchModel": "모델 검색...",
         "searchModelAria": "모델 검색",
         "modelListLabel": "모델",
         "recommendedBadge": "권장",
-        "recommendedValue": "권장: {value}",
         "effortRange": "추론 강도: {range}",
         "searchOptions": "옵션 검색...",
         "searchOptionsAria": "옵션 검색",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "{agent}의 ACP 어댑터가 설치되지 않았습니다(사용 중인 CLI와는 별개) · 클릭하여 Agents 설정에서 설치하세요"
       },
       "welcomePanel": {
-        "greeting": "오늘은 <highlight>무엇을</highlight> 해볼까요?",
+        "greeting": "<highlight>무엇을</highlight> 해볼까요?",
         "tips": {
           "tileTabs": "대화 탭을 우클릭하고 '바둑판 표시'를 선택하면 여러 세션을 나란히 비교할 수 있습니다",
           "pinTab": "대화 탭을 더블클릭하면 고정되어 새로 열린 세션이 자동으로 대체하지 않습니다",

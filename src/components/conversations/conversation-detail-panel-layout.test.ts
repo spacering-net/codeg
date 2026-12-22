@@ -49,7 +49,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
 
     const welcomeBranchStart = source.indexOf("{isWelcomeMode ? (")
     const nextBranchStart = source.indexOf(
-      ") : showDraftHeader ?",
+      ") : (\n        messageListNode",
       welcomeBranchStart
     )
 
@@ -472,8 +472,8 @@ describe("ConversationDetailPanel chat-mode send path", () => {
   it("surfaces a non-silent error when the eager scratch-dir prepare fails", () => {
     // Without offline compose, a failed mkdir would silently disable the
     // composer forever; the eager effect must surface it instead.
-    expect(source).toContain(
-      'setAgentConnectError(tWelcome("prepareSessionFailed"))'
+    expect(source).toMatch(
+      /notify\(\{\s+level: "error",\s+key: [^\n]+\s+title: tWelcome\("prepareSessionFailed"\)/
     )
   })
 })
@@ -598,9 +598,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(catchBlock).toContain("removeOptimisticTurn(")
     expect(catchBlock).toContain("setHasSentMessage(false)")
     expect(catchBlock).toContain("saveMessageInputDraft(")
-    expect(catchBlock).toContain(
-      'setAgentConnectError(tWelcome("createConversationFailed"))'
-    )
+    expect(catchBlock).toContain('title: tWelcome("createConversationFailed")')
   })
 })
 

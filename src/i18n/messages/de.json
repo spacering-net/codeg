@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "Verbinden...",
         "agentResponding": "{agent} antwortet...",
-        "sendMessage": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
+        "sendMessage": "/ für Befehle, @ zum Erwähnen von Agenten, Dateien u. a.",
         "askAnything": "Frag einfach"
       },
       "messageInput": {
-        "askAnything": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
+        "askAnything": "/ für Befehle, @ zum Erwähnen von Agenten, Dateien u. a.",
         "removeAttachmentAria": "{name} entfernen",
         "attachFiles": "Dateien anhängen",
         "addActions": "Hinzufügen",
@@ -3756,11 +3756,13 @@
         "toggleOn": "Ein",
         "toggleOff": "Aus",
         "agentSettings": "Agent-Einstellungen",
+        "agentList": "Agenten",
+        "agentLocked": "In einer bestehenden Unterhaltung kann der Agent nicht gewechselt werden",
+        "noAgentSettings": "Keine Einstellungen verfügbar",
         "searchModel": "Modelle suchen...",
         "searchModelAria": "Modelle suchen",
         "modelListLabel": "Modelle",
         "recommendedBadge": "Empfohlen",
-        "recommendedValue": "Empfohlen: {value}",
         "effortRange": "Denkaufwand: {range}",
         "searchOptions": "Optionen suchen...",
         "searchOptionsAria": "Optionen suchen",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "Der ACP-Adapter von {agent} ist nicht installiert (unabhängig von deiner eigenen CLI) · in den Agents-Einstellungen installieren"
       },
       "welcomePanel": {
-        "greeting": "Was möchtest du heute <highlight>machen</highlight>?",
+        "greeting": "Was möchtest du <highlight>machen</highlight>?",
         "tips": {
           "tileTabs": "Klicke mit der rechten Maustaste auf einen Konversations-Tab und wähle Kachelansicht, um mehrere Sitzungen nebeneinander zu sehen.",
           "pinTab": "Doppelklicke auf einen Konversations-Tab, um ihn anzuheften – so wird er nicht von einer neuen Sitzung automatisch ersetzt.",

@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "Conectando...",
         "agentResponding": "{agent} está respondiendo...",
-        "sendMessage": "Escribe / para comandos y habilidades · @ para mencionar archivos, agentes y más",
+        "sendMessage": "/ para comandos, @ para mencionar agentes, archivos y más",
         "askAnything": "Pregunta lo que quieras"
       },
       "messageInput": {
-        "askAnything": "Escribe / para comandos y habilidades · @ para mencionar archivos, agentes y más",
+        "askAnything": "/ para comandos, @ para mencionar agentes, archivos y más",
         "removeAttachmentAria": "Quitar {name}",
         "attachFiles": "Adjuntar archivos",
         "addActions": "Añadir",
@@ -3756,11 +3756,13 @@
         "toggleOn": "Activado",
         "toggleOff": "Desactivado",
         "agentSettings": "Ajustes del agente",
+        "agentList": "Agentes",
+        "agentLocked": "No se puede cambiar de agente en una conversación existente",
+        "noAgentSettings": "No hay ajustes disponibles",
         "searchModel": "Buscar modelos...",
         "searchModelAria": "Buscar modelos",
         "modelListLabel": "Modelos",
         "recommendedBadge": "Recomendado",
-        "recommendedValue": "Recomendado: {value}",
         "effortRange": "Esfuerzo de razonamiento: {range}",
         "searchOptions": "Buscar opciones...",
         "searchOptionsAria": "Buscar opciones",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "El adaptador ACP de {agent} no está instalado (es aparte de tu propia CLI) · abre la configuración de Agents para instalarlo"
       },
       "welcomePanel": {
-        "greeting": "¿Qué te gustaría <highlight>hacer hoy</highlight>?",
+        "greeting": "¿Qué te gustaría <highlight>hacer</highlight>?",
         "tips": {
           "tileTabs": "Haz clic derecho en una pestaña de conversación y elige Vista en mosaico para comparar varias sesiones lado a lado.",
           "pinTab": "Haz doble clic en una pestaña de conversación para fijarla y que una sesión nueva no la reemplace automáticamente.",

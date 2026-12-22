@@ -1375,6 +1375,19 @@ async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog", { name: MSGS.agentSettings })
 }
 
+// A pick-one setting other than the model is a row (its title, then its value)
+// whose options open beside the panel.
+async function openSettingOptions(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string
+) {
+  const popover = await openSettings(user)
+  await user.click(
+    within(popover).getByRole("button", { name: new RegExp(`^${title}, `) })
+  )
+  return popover
+}
+
 describe("MessageInput boolean config options", () => {
   afterEach(() => cleanup())
 
@@ -1579,8 +1592,8 @@ describe("MessageInput settings popover", () => {
     expect(screen.getByRole("button", { name: SETTINGS })).toHaveTextContent(
       "Plan"
     )
-    const popover = await openSettings(user)
-    await user.click(within(popover).getByRole("button", { name: "Act" }))
+    const popover = await openSettingOptions(user, MSGS.modeLabel)
+    await user.click(within(popover).getByRole("button", { name: /^Act/ }))
     expect(onModeChange).toHaveBeenCalledWith("act")
   })
 })

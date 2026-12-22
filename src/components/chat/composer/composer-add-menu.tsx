@@ -157,7 +157,9 @@ export function ComposerAddMenu({
           title={t("addActions")}
           aria-label={t("addActions")}
         >
-          <Plus className="size-4" />
+          {/* Turned an eighth while the menu is open: the "+" reads as the
+              "×" that closes it (the trigger's `data-state`). */}
+          <Plus className="size-4 transition-transform duration-200 ease-out group-data-[state=open]/button:rotate-45 motion-reduce:transition-none" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="min-w-56 w-auto">

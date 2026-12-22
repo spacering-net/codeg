@@ -304,7 +304,7 @@ function parseDraft(value: unknown): CanvasDraftCard | null {
   const obj = value as Record<string, unknown>
   if (typeof obj.id !== "string" || obj.id.length === 0) return null
   // Any non-empty string: custom agents mint their own ids, and an agent that
-  // has since been uninstalled is corrected by the card's own AgentSelector
+  // has since been uninstalled is corrected by the card's own agent fallback
   // fallback rather than by throwing the draft away here.
   if (typeof obj.agentType !== "string" || obj.agentType.trim() === "") {
     return null

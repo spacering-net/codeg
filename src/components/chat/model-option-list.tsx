@@ -24,7 +24,7 @@ interface ModelOptionListProps {
   /** Localized chip text for that row (like the search/empty labels below, the
    *  translation is the caller's). */
   recommendedLabel?: string
-  /** A short fact per option, by value, set at the end of its row (a model's
+  /** A short fact per option, by value, ahead of its description (a model's
    *  reasoning-effort range); `asideTitle` turns one into its tooltip. */
   asides?: ReadonlyMap<string, string> | null
   asideTitle?: (aside: string) => string
@@ -233,7 +233,7 @@ export function ModelOptionList({
     <div className="flex min-h-0 min-w-0 flex-col">
       {/* `shrink-0`: when the popover is capped to the room it has, the rows
           below give way — the search box never does. */}
-      <div className="flex shrink-0 items-center gap-2 border-b px-2.5 py-2">
+      <div className="flex shrink-0 items-center gap-2 border-b px-2 py-2">
         <Search className="size-4 shrink-0 text-muted-foreground" />
         <input
           type="text"
@@ -286,7 +286,7 @@ export function ModelOptionList({
               role="listbox"
               id={listId}
               aria-label={listAriaLabel}
-              className="p-1"
+              className="py-1"
             >
               {viewportEl ? (
                 <Virtualizer
@@ -323,14 +323,11 @@ export function ModelOptionList({
                         onMouseMove={() => setActiveKey(row.key)}
                         onClick={() => onSelect(row.option.value)}
                         className={cn(
-                          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-start text-sm transition-colors",
                           active && "bg-accent text-accent-foreground",
                           selected && !active && "bg-accent/60"
                         )}
                       >
-                        <span className="flex size-4 shrink-0 items-center justify-center pt-0.5">
-                          {selected ? <Check className="size-4" /> : null}
-                        </span>
                         <DropdownRadioItemContent
                           label={row.option.name}
                           description={row.option.description}
@@ -344,6 +341,11 @@ export function ModelOptionList({
                             aside && asideTitle ? asideTitle(aside) : null
                           }
                         />
+                        {/* After the option, in a column kept for it: the
+                            names start where the list's title does. */}
+                        <span className="flex size-4 shrink-0 items-center justify-center pt-0.5">
+                          {selected ? <Check className="size-4" /> : null}
+                        </span>
                       </button>
                     )
                   })}

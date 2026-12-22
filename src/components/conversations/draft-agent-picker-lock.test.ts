@@ -1,6 +1,6 @@
 /**
- * The tab view's agent pickers lock once the tab is bound to a conversation
- * row — a saved conversation keeps the agent it was created with — and never
+ * The tab view's agent picker (in the composer's agent settings) locks once the
+ * tab has a conversation — it keeps the agent it was started with — and never
  * because the agent is still connecting: a draft can be switched while its
  * first agent spawns, and `connect()` replaces the abandoned attempt with the
  * agent picked last.
@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 
-describe("ConversationTabView agent pickers", () => {
+describe("ConversationTabView agent picker", () => {
   const panel = readFileSync(
     resolve(
       process.cwd(),
@@ -22,16 +22,16 @@ describe("ConversationTabView agent pickers", () => {
     ),
     "utf8"
   )
-  const pickers = panel.match(/<AgentSelector\b[\s\S]*?\/>/g) ?? []
 
-  it("locks both pickers on the conversation row alone", () => {
-    // The welcome-mode picker and the docked composer's.
-    expect(pickers).toHaveLength(2)
-    for (const picker of pickers) {
-      expect(picker.match(/\bdisabled=\{([^}]*)\}/)?.[1]).toBe(
-        "dbConversationId != null"
-      )
-    }
+  it("locks the picker on the conversation alone", () => {
+    expect(panel).toMatch(
+      /const isWelcomeMode = !hasPersistedConversation && !hasSentMessage\n/
+    )
+    expect(panel.match(/\blocked: ([^,\n]*),/g)).toEqual([
+      "locked: !isWelcomeMode,",
+    ])
+    // The welcome composer's and the docked one's.
+    expect(panel.match(/\bagentPicker=\{agentPicker\}/g)).toHaveLength(2)
   })
 
   it("ignores a pick once the tab is bound, whatever the picker shows", () => {

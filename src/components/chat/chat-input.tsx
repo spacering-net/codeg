@@ -19,6 +19,7 @@ import {
   MessageInput,
   type ComposerInjectContent,
 } from "@/components/chat/message-input"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { MessageQueueDisplay } from "@/components/chat/message-queue-display"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
@@ -43,6 +44,8 @@ interface ChatInputProps {
   onModeChange?: (modeId: string) => void
   onConfigOptionChange?: (configId: string, valueId: string) => void
   agentType?: AgentType | null
+  /** Pass-through: see `MessageInput.agentPicker`. */
+  agentPicker?: ComposerAgentPicker | null
   availableCommands?: AvailableCommandInfo[] | null
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
@@ -129,6 +132,7 @@ export const ChatInput = memo(function ChatInput({
   onModeChange,
   onConfigOptionChange,
   agentType,
+  agentPicker,
   availableCommands,
   promptSuggestion,
   attachmentTabId,
@@ -235,6 +239,7 @@ export const ChatInput = memo(function ChatInput({
         onModeChange={onModeChange}
         onConfigOptionChange={onConfigOptionChange}
         agentType={agentType}
+        agentPicker={agentPicker}
         availableCommands={availableCommands}
         promptSuggestion={promptSuggestion}
         commandsLoading={commandsLoading}

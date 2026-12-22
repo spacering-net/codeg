@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "Connexion...",
         "agentResponding": "{agent} répond...",
-        "sendMessage": "Tapez / pour les commandes et compétences · @ pour mentionner fichiers, agents, etc.",
+        "sendMessage": "/ pour les commandes, @ pour mentionner agents, fichiers, etc.",
         "askAnything": "Posez votre question"
       },
       "messageInput": {
-        "askAnything": "Tapez / pour les commandes et compétences · @ pour mentionner fichiers, agents, etc.",
+        "askAnything": "/ pour les commandes, @ pour mentionner agents, fichiers, etc.",
         "removeAttachmentAria": "Retirer {name}",
         "attachFiles": "Joindre des fichiers",
         "addActions": "Ajouter",
@@ -3756,11 +3756,13 @@
         "toggleOn": "Activé",
         "toggleOff": "Désactivé",
         "agentSettings": "Paramètres de l'agent",
+        "agentList": "Agents",
+        "agentLocked": "Impossible de changer d'agent dans une conversation existante",
+        "noAgentSettings": "Aucun paramètre à régler",
         "searchModel": "Rechercher des modèles...",
         "searchModelAria": "Rechercher des modèles",
         "modelListLabel": "Modèles",
         "recommendedBadge": "Recommandé",
-        "recommendedValue": "Recommandé : {value}",
         "effortRange": "Effort de raisonnement : {range}",
         "searchOptions": "Rechercher des options...",
         "searchOptionsAria": "Rechercher des options",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "L'adaptateur ACP de {agent} n'est pas installé (distinct de votre propre CLI) · ouvrez les paramètres Agents pour l'installer"
       },
       "welcomePanel": {
-        "greeting": "Que souhaites-tu <highlight>faire aujourd'hui</highlight> ?",
+        "greeting": "Que souhaites-tu <highlight>faire</highlight> ?",
         "tips": {
           "tileTabs": "Faites un clic droit sur un onglet de conversation et choisissez Affichage en mosaïque pour comparer plusieurs sessions côte à côte.",
           "pinTab": "Double-cliquez sur un onglet de conversation pour l'épingler : une nouvelle session ne le remplacera plus automatiquement.",

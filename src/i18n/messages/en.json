@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "Connecting...",
         "agentResponding": "{agent} is responding...",
-        "sendMessage": "Type / for commands and skills · @ to mention files, agents and more",
+        "sendMessage": "/ for commands, @ to mention agents, files and more",
         "askAnything": "Ask anything"
       },
       "messageInput": {
-        "askAnything": "Type / for commands and skills · @ to mention files, agents and more",
+        "askAnything": "/ for commands, @ to mention agents, files and more",
         "removeAttachmentAria": "Remove {name}",
         "attachFiles": "Attach files",
         "attachLocalUpload": "Upload local file",
@@ -3758,11 +3758,13 @@
         "toggleOn": "On",
         "toggleOff": "Off",
         "agentSettings": "Agent settings",
+        "agentList": "Agents",
+        "agentLocked": "An existing conversation can't switch agents",
+        "noAgentSettings": "No settings to adjust",
         "searchModel": "Search models...",
         "searchModelAria": "Search models",
         "modelListLabel": "Models",
         "recommendedBadge": "Recommended",
-        "recommendedValue": "Recommended: {value}",
         "effortRange": "Reasoning effort: {range}",
         "searchOptions": "Search options...",
         "searchOptionsAria": "Search options",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "{agent}'s ACP adapter is not installed (separate from your own CLI) · open Agents settings to install it"
       },
       "welcomePanel": {
-        "greeting": "What would you like to <highlight>do today</highlight>?",
+        "greeting": "What would you like to <highlight>do</highlight>?",
         "tips": {
           "tileTabs": "Right-click any conversation tab and choose Tile Display to see multiple sessions side by side.",
           "pinTab": "Double-click a conversation tab to pin it, so a newly opened session won't auto-replace it.",

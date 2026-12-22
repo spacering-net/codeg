@@ -45,7 +45,7 @@ import {
   COMPOSER_CELL_GAP,
   COMPOSER_FRAME_PAD,
   COMPOSER_PILL_ROUND,
-  COMPOSER_PLUS_FILL,
+  COMPOSER_HOVER_PILL,
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
   ComposerFrame,
@@ -619,11 +619,11 @@ export function PersonalAgentComposer({
                 attachOnly
                 disabled={readOnly || busy}
                 attachments={attach}
-                // `border-0`: the button's transparent border would clip
-                // the fill a pixel short of the send button's on each side.
+                // The glyph at the send button's arrow's size: the two are
+                // drawn on the same 16px, 14px-wide grid.
                 triggerClassName={cn(
-                  "size-8 rounded-4xl border-0 text-foreground hover:text-foreground [&_svg]:size-4",
-                  COMPOSER_PLUS_FILL
+                  "size-8 [&_svg]:size-4",
+                  COMPOSER_HOVER_PILL
                 )}
               />
             </div>

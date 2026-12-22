@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "Conectando...",
         "agentResponding": "{agent} está respondendo...",
-        "sendMessage": "Digite / para comandos e habilidades · @ para mencionar arquivos, agentes e mais",
+        "sendMessage": "/ para comandos, @ para mencionar agentes, arquivos e mais",
         "askAnything": "Pergunte qualquer coisa"
       },
       "messageInput": {
-        "askAnything": "Digite / para comandos e habilidades · @ para mencionar arquivos, agentes e mais",
+        "askAnything": "/ para comandos, @ para mencionar agentes, arquivos e mais",
         "removeAttachmentAria": "Remover {name}",
         "attachFiles": "Anexar arquivos",
         "addActions": "Adicionar",
@@ -3756,11 +3756,13 @@
         "toggleOn": "Ligado",
         "toggleOff": "Desligado",
         "agentSettings": "Configurações do agente",
+        "agentList": "Agentes",
+        "agentLocked": "Não é possível trocar de agente em uma conversa existente",
+        "noAgentSettings": "Nenhuma configuração disponível",
         "searchModel": "Buscar modelos...",
         "searchModelAria": "Buscar modelos",
         "modelListLabel": "Modelos",
         "recommendedBadge": "Recomendado",
-        "recommendedValue": "Recomendado: {value}",
         "effortRange": "Esforço de raciocínio: {range}",
         "searchOptions": "Buscar opções...",
         "searchOptionsAria": "Buscar opções",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "O adaptador ACP de {agent} não está instalado (separado da sua própria CLI) · abra as configurações de Agents para instalá-lo"
       },
       "welcomePanel": {
-        "greeting": "O que você gostaria de <highlight>fazer hoje</highlight>?",
+        "greeting": "O que você gostaria de <highlight>fazer</highlight>?",
         "tips": {
           "tileTabs": "Clique com o botão direito em uma aba de conversa e escolha Exibir em mosaico para ver várias sessões lado a lado.",
           "pinTab": "Clique duas vezes em uma aba de conversa para fixá-la, evitando que uma nova sessão a substitua automaticamente.",

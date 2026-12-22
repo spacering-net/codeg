@@ -3726,11 +3726,11 @@
       "chatInput": {
         "connecting": "连接中...",
         "agentResponding": "{agent} 正在响应...",
-        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
+        "sendMessage": "/ 调用命令，@ 提及智能体、文件等",
         "askAnything": "有问题，尽管问"
       },
       "messageInput": {
-        "askAnything": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
+        "askAnything": "/ 调用命令，@ 提及智能体、文件等",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加文件",
         "attachLocalUpload": "附加本地文件",
@@ -3758,11 +3758,13 @@
         "toggleOn": "开",
         "toggleOff": "关",
         "agentSettings": "智能体设置",
+        "agentList": "智能体列表",
+        "agentLocked": "已有会话不能切换智能体",
+        "noAgentSettings": "暂无可调整的设置",
         "searchModel": "搜索模型...",
         "searchModelAria": "搜索模型",
         "modelListLabel": "模型",
         "recommendedBadge": "推荐",
-        "recommendedValue": "推荐：{value}",
         "effortRange": "推理级别：{range}",
         "searchOptions": "搜索选项...",
         "searchOptionsAria": "搜索选项",
@@ -3824,7 +3826,7 @@
         "agentAdapterNotInstalled": "{agent} 的 ACP 适配器尚未安装（与你本地的 CLI 无关）· 点击前往 Agents 设置安装"
       },
       "welcomePanel": {
-        "greeting": "今天准备<highlight>做些什么</highlight>呢？",
+        "greeting": "准备<highlight>做些什么</highlight>呢？",
         "tips": {
           "tileTabs": "右键点击会话标签选择「平铺显示」，可同屏对比多个会话",
           "pinTab": "双击会话标签可将其固定，避免被新打开的会话自动替换",

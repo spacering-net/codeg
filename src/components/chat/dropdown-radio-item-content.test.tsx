@@ -18,6 +18,25 @@ describe("DropdownRadioItemContent", () => {
     expect((container.firstChild as HTMLElement).title).toBe("/mcp [reconnect]")
   })
 
+  it("keeps the label's line to the label and its badge", () => {
+    render(
+      <DropdownRadioItemContent
+        label="GPT-6.3 Astra"
+        recommendedLabel="Recommended"
+        aside="Low–Persistent"
+        asideTitle="Reasoning effort: Low–Persistent"
+        description="Our most capable model."
+      />
+    )
+    const line = screen.getByText("GPT-6.3 Astra").parentElement
+    expect(line).toHaveTextContent(/^GPT-6\.3 AstraRecommended$/)
+    // A badge without room goes under the name rather than cutting it.
+    expect(line).toHaveClass("flex-wrap")
+    expect(screen.getByText("Low–Persistent").parentElement).toHaveTextContent(
+      "Low–Persistent · Our most capable model."
+    )
+  })
+
   it("renders the label alone when the hint is blank", () => {
     const { container } = render(
       <DropdownRadioItemContent label="/compact" hint="  " />

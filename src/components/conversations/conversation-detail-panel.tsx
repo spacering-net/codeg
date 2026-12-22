@@ -37,7 +37,10 @@ import {
 } from "@/components/message/selection-ask-composer"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
-import { useAcpAgents } from "@/hooks/use-acp-agents"
+import {
+  useAgentAvailability,
+  useAgentFallback,
+} from "@/hooks/use-agent-availability"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { FolderTabsEmptyState } from "@/components/conversations/folder-tabs-empty-state"
@@ -75,7 +78,7 @@ import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
-import { AgentSelector } from "@/components/chat/agent-selector"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
@@ -430,7 +433,6 @@ export const ConversationTabView = memo(function ConversationTabView({
   // (same keys the composer's own mid-turn send reports).
   const tCmp = useTranslations("Folder.chat.messageInput")
   const tWelcome = useTranslations("Folder.chat.welcomeInputPanel")
-  const tDiag = useTranslations("DiagnosticsSettings")
   const sharedT = useTranslations("Folder.chat.shared")
   const tMessageList = useTranslations("Folder.chat.messageList")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
@@ -546,12 +548,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     conversationId != null ? null : getSavedModeId(agentType)
   )
   const [sendSignal, setSendSignal] = useState(0)
-  const [agentsLoaded, setAgentsLoaded] = useState(false)
-  const [usableAgentCount, setUsableAgentCount] = useState(0)
   const [composerDiagnosticsOpen, setComposerDiagnosticsOpen] = useState(false)
-  const [agentConnectError, setAgentConnectError] = useState<string | null>(
-    null
-  )
   const [hasSentMessage, setHasSentMessage] = useState(false)
   // One inbox for everything pushed into this tab's composer from outside it:
   // quoted transcript selections (append) and handed-back sends. Exactly one
@@ -702,11 +699,14 @@ export const ConversationTabView = memo(function ConversationTabView({
         // The composer is gated on a live connection (no offline compose), and
         // the connection needs this scratch dir. If the mkdir fails the draft
         // would otherwise sit with a permanently disabled composer and no
-        // explanation — surface it on the welcome screen's error banner so the
-        // user can re-enter chat mode to retry.
+        // explanation — notify, so the user can re-enter chat mode to retry.
         console.error("[ConversationTabView] prepare chat dir:", e)
         if (mountedRef.current) {
-          setAgentConnectError(tWelcome("prepareSessionFailed"))
+          notify({
+            level: "error",
+            key: `prepare-session:${tabId}`,
+            title: tWelcome("prepareSessionFailed"),
+          })
         }
       } finally {
         prepareChatDirPendingRef.current = false
@@ -733,7 +733,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (agentType === selectedAgentRef.current) return
     setDraftAgentType(agentType)
     setModeId(getSavedModeId(agentType))
-    setAgentConnectError(null)
   }, [agentType, conversationId])
 
   // Gate the auto-fetch on VISIBILITY, not on mount. Every open tab stays
@@ -842,27 +841,18 @@ export const ConversationTabView = memo(function ConversationTabView({
   // connect. Rather than firing a doomed (and racy) auto-connect whose only
   // outcome is a transient "not installed" toast, we skip the connect and
   // surface a persistent install prompt instead (see composerBlockedMessage).
-  const { agents: acpAgents } = useAcpAgents()
-  const selectedAgentNotInstalled = useMemo(() => {
-    const info = acpAgents.find((a) => a.agent_type === selectedAgent)
-    return (
-      info != null && info.enabled && info.available && !info.installed_version
-    )
-  }, [acpAgents, selectedAgent])
-  // Claude Code / Codex install a separate ACP adapter package rather than the
-  // vendor CLI, so the generic "not installed" banner reads as wrong to anyone
-  // who has `claude`/`codex` in their terminal. Name the adapter instead.
-  const selectedAgentIsAcpAdapter = useMemo(
-    () =>
-      acpAgents.find((a) => a.agent_type === selectedAgent)?.is_acp_adapter ===
-      true,
-    [acpAgents, selectedAgent]
-  )
+  const {
+    usable: selectedAgentUsable,
+    notInstalled: selectedAgentNotInstalled,
+    blockedMessage: agentBlockedMessage,
+  } = useAgentAvailability(selectedAgent)
   const canAutoConnect =
-    (hasPersistedConversation || (agentsLoaded && usableAgentCount > 0)) &&
+    // A draft waits for the registry, and for an agent it can run
+    // (`useAgentFallback` moves it off one it can't).
+    (hasPersistedConversation || selectedAgentUsable) &&
     !awaitingHistoricalSessionId &&
     // Skip the doomed auto-connect for a not-installed agent ONLY in the draft
-    // surfaces, where the persistent install banner explains it instead. A
+    // surfaces, where the agent settings explain it instead. A
     // persisted conversation keeps its existing connect-and-surface-the-error
     // behavior (its agent can't be swapped from the picker anyway).
     !(selectedAgentNotInstalled && !hasPersistedConversation) &&
@@ -1003,7 +993,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // disables its send affordance instead of inviting a submit handleSend rejects.
   // While the live connection still belongs to a different agent, present the
   // selected agent's real state: "disconnected" when it isn't installed (the
-  // install banner explains why), otherwise "connecting" (the switch is in
+  // agent settings say why), otherwise "connecting" (the switch is in
   // flight). Only ever differs from connStatus during those transient windows.
   const composerConnStatus = connIsForOtherAgent
     ? selectedAgentNotInstalled
@@ -1081,19 +1071,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     selectedModeIdRef.current = selectedModeId
   }, [selectedModeId])
 
-  // The single blocking message shown in the composer's inline banner (clicking
-  // it opens Agent Settings). The not-installed prompt takes priority: it's the
+  // Why the selected agent can't run, shown in the composer's agent settings
+  // (and marked on their chip). The not-installed prompt takes priority: it's the
   // actionable one and, unlike the connect-time toast, it's deterministic — it
   // appears the moment a not-installed agent is selected, independent of whether
   // a (deduped/superseded) connect attempt ever reached the preflight.
-  const composerBlockedMessage = selectedAgentNotInstalled
-    ? tWelcome(
-        selectedAgentIsAcpAdapter
-          ? "agentAdapterNotInstalled"
-          : "agentNotInstalled",
-        { agent: getAgentLabel(selectedAgent) }
-      )
-    : (autoConnectError ?? agentConnectError)
+  const composerBlockedMessage = agentBlockedMessage ?? autoConnectError
 
   useEffect(() => {
     if (connSessionId) {
@@ -1528,7 +1511,11 @@ export const ConversationTabView = memo(function ConversationTabView({
       const sendOwnTab = ownTab
 
       if (!hasPersistedConversation && !canAutoConnect) {
-        setAgentConnectError(tWelcome("enableAgentFirstPlaceholder"))
+        notify({
+          level: "warning",
+          key: `enable-agent-first:${tabId}`,
+          title: tWelcome("enableAgentFirstPlaceholder"),
+        })
         return
       }
       // Connected AND the connection's cwd matches this tab's working dir. Bare
@@ -1861,7 +1848,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           //      welcome screen never returns and the list is empty),
           //   4. re-seed the draft text — message-input clears it synchronously on
           //      send, so without this the user's prompt is lost on failure,
-          //   5. surface the error on the welcome banner so it isn't silent.
+          //   5. notify, so the failure isn't silent.
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
@@ -1873,7 +1860,11 @@ export const ConversationTabView = memo(function ConversationTabView({
             )
           }
           if (mountedRef.current) {
-            setAgentConnectError(tWelcome("createConversationFailed"))
+            notify({
+              level: "error",
+              key: `create-conversation:${tabId}`,
+              title: tWelcome("createConversationFailed"),
+            })
           }
         } finally {
           createConversationPendingRef.current = false
@@ -2283,7 +2274,6 @@ export const ConversationTabView = memo(function ConversationTabView({
 
       setDraftAgentType(nextAgentType)
       setModeId(getSavedModeId(nextAgentType))
-      setAgentConnectError(null)
       // Real user click — clear the provisional flag so TabProvider's
       // correction effect leaves this tab alone.
       confirmDraftAgent(tabId, nextAgentType)
@@ -2291,8 +2281,8 @@ export const ConversationTabView = memo(function ConversationTabView({
     [confirmDraftAgent, tabId]
   )
 
-  // AgentSelector auto-fallback: the requested default agent was missing
-  // or unavailable, so it picked a substitute on its own. Sync local UI
+  // The automatic fallback: the requested default agent was missing or
+  // unavailable, so a substitute was picked (`useAgentFallback`). Sync local UI
   // state (so the connection points at the right agent immediately) but
   // mark the tab as still provisional — TabProvider's correction effect
   // will re-resolve against the folder's saved default once all three
@@ -2304,7 +2294,6 @@ export const ConversationTabView = memo(function ConversationTabView({
 
       setDraftAgentType(nextAgentType)
       setModeId(getSavedModeId(nextAgentType))
-      setAgentConnectError(null)
       setDraftAgentFromFallback(tabId, nextAgentType)
     },
     [setDraftAgentFromFallback, tabId]
@@ -2533,8 +2522,39 @@ export const ConversationTabView = memo(function ConversationTabView({
     [mqEditingItemId, mqUpdateItem]
   )
 
-  const showDraftHeader = !hasPersistedConversation && !hasSentMessage
-  const isWelcomeMode = showDraftHeader
+  const isWelcomeMode = !hasPersistedConversation && !hasSentMessage
+  useAgentFallback(selectedAgent, handleAgentFallback, isWelcomeMode)
+  // The composer's agent list. A draft stays switchable while it connects; from
+  // its first send on, a conversation keeps the agent it was started with.
+  const openDiagnostics = useCallback(
+    () => setComposerDiagnosticsOpen(true),
+    []
+  )
+  //
+  // No error for a conversation its agent is answering in, whatever the
+  // registry says about that agent since.
+  const agentAnswering =
+    !isWelcomeMode &&
+    !connIsForOtherAgent &&
+    (connStatus === "connected" || connStatus === "prompting")
+  const agentPickerError = agentAnswering ? null : composerBlockedMessage
+  const agentPicker = useMemo<ComposerAgentPicker>(
+    () => ({
+      onSelect: handleAgentSelect,
+      locked: !isWelcomeMode,
+      error: agentPickerError,
+      onOpenAgentsSettings: handleOpenAgentsSettings,
+      onDiagnose: selectedAgentNotInstalled ? openDiagnostics : undefined,
+    }),
+    [
+      handleAgentSelect,
+      isWelcomeMode,
+      agentPickerError,
+      handleOpenAgentsSettings,
+      selectedAgentNotInstalled,
+      openDiagnostics,
+    ]
+  )
 
   const handleComposerInjectConsumed = useCallback(() => {
     handBackRef.current = []
@@ -3248,6 +3268,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       onModeChange={handleModeChange}
       onConfigOptionChange={handleConfigOptionChange}
       agentType={selectedAgent}
+      agentPicker={agentPicker}
       availableCommands={connectionCommands}
       // The previous agent's prediction is no use to the one just picked.
       promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
@@ -3323,49 +3344,6 @@ export const ConversationTabView = memo(function ConversationTabView({
             <div className="flex-1" />
             <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-6 px-4 py-4">
               <WelcomeHero />
-              <div className="flex justify-center">
-                <AgentSelector
-                  // The selector spans the row it is given (it has to measure
-                  // how much room it has), so the centring lives inside it now
-                  // — the `justify-center` above only centres a full-width box.
-                  align="center"
-                  defaultAgentType={selectedAgent}
-                  onSelect={handleAgentSelect}
-                  onFallback={handleAgentFallback}
-                  onAgentsLoaded={(agents) => {
-                    setAgentsLoaded(true)
-                    setUsableAgentCount(
-                      agents.filter((agent) => agent.enabled && agent.available)
-                        .length
-                    )
-                  }}
-                  onOpenAgentsSettings={handleOpenAgentsSettings}
-                  // Drafts remain switchable while connecting; saved
-                  // conversations retain the agent they were created with.
-                  disabled={dbConversationId != null}
-                />
-              </div>
-              {composerBlockedMessage ? (
-                <div className="flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                  <button
-                    type="button"
-                    onClick={handleOpenAgentsSettings}
-                    title={composerBlockedMessage}
-                    className="min-w-0 flex-1 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap text-left transition-colors hover:text-destructive/80"
-                  >
-                    {composerBlockedMessage}
-                  </button>
-                  {selectedAgentNotInstalled ? (
-                    <button
-                      type="button"
-                      onClick={() => setComposerDiagnosticsOpen(true)}
-                      className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 font-medium transition-colors hover:bg-destructive/10"
-                    >
-                      {tDiag("button")}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
               <ChatInput
                 // composerConnStatus (not connStatus): a chat draft mid-reconnect
                 // reads "connecting" until the connection's cwd matches, so the
@@ -3387,6 +3365,7 @@ export const ConversationTabView = memo(function ConversationTabView({
                 onModeChange={handleModeChange}
                 onConfigOptionChange={handleConfigOptionChange}
                 agentType={selectedAgent}
+                agentPicker={agentPicker}
                 availableCommands={connectionCommands}
                 attachmentTabId={tabId}
                 draftStorageKey={draftStorageKey}
@@ -3408,48 +3387,6 @@ export const ConversationTabView = memo(function ConversationTabView({
             </div>
           </div>
         </ScrollArea>
-      ) : showDraftHeader ? (
-        <div className="flex h-full min-h-0 flex-col">
-          <div className="px-4 pt-3 pb-2">
-            <AgentSelector
-              defaultAgentType={selectedAgent}
-              onSelect={handleAgentSelect}
-              onFallback={handleAgentFallback}
-              onAgentsLoaded={(agents) => {
-                setAgentsLoaded(true)
-                setUsableAgentCount(
-                  agents.filter((agent) => agent.enabled && agent.available)
-                    .length
-                )
-              }}
-              onOpenAgentsSettings={handleOpenAgentsSettings}
-              // Same draft/saved rule as the welcome-mode picker above.
-              disabled={dbConversationId != null}
-            />
-            {composerBlockedMessage ? (
-              <div className="mt-2 flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                <button
-                  type="button"
-                  onClick={handleOpenAgentsSettings}
-                  title={composerBlockedMessage}
-                  className="min-w-0 flex-1 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap text-left transition-colors hover:text-destructive/80"
-                >
-                  {composerBlockedMessage}
-                </button>
-                {selectedAgentNotInstalled ? (
-                  <button
-                    type="button"
-                    onClick={() => setComposerDiagnosticsOpen(true)}
-                    className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 font-medium transition-colors hover:bg-destructive/10"
-                  >
-                    {tDiag("button")}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-          <div className="min-h-0 flex-1">{messageListNode}</div>
-        </div>
       ) : (
         messageListNode
       )}
