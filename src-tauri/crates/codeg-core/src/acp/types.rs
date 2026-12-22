@@ -126,14 +126,26 @@ pub struct SessionFailureRecord {
     /// Emitted `false` from the parser; flipped by the two stores.
     #[serde(default)]
     pub resolved: bool,
-    /// codeg's own (never on an adapter's wire): this terminal record's
-    /// `title` also streamed as one whole reply chunk of the turn it ended —
-    /// Antigravity tells a dead executor that way (see
-    /// `connection::antigravity_turn_failure`). Those words are no reply, so
-    /// the failure line takes their place in the live message, here
-    /// (`SessionState::apply_event`) and in the frontend reducer alike.
+    /// codeg's own (never on an adapter's wire): this terminal record was also
+    /// told as one whole reply chunk of the turn it ended — Antigravity tells
+    /// a dead executor that way (see `connection::antigravity_turn_failure`).
+    /// Those words are no reply, so the failure line takes their place in the
+    /// live message, here (`SessionState::apply_event`) and in the frontend
+    /// reducer alike.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub echoed_in_reply: bool,
+    /// With `echoed_in_reply`: the words that streamed, when they are not
+    /// `title`'s (`agy acp` streams the raw executor error).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echoed_text: Option<String>,
+}
+
+impl SessionFailureRecord {
+    /// The reply text this record takes the place of, if any.
+    pub fn echo(&self) -> Option<&str> {
+        self.echoed_in_reply
+            .then(|| self.echoed_text.as_deref().unwrap_or(&self.title))
+    }
 }
 
 /// Cumulative cost of one async task, as the adapter last reported it
@@ -656,6 +668,10 @@ pub enum AcpEvent {
     /// as ordinary prose, which spliced the sentence into the reply, so it is
     /// classified out of the transcript and routed here instead (see
     /// `pi_message_chunk_route`).
+    ///
+    /// Antigravity uses it twice: for the model calls agy makes again itself,
+    /// which only its trajectory tells (`parsers::antigravity::background`),
+    /// and for the failures codeg asks it to continue past.
     TurnRetrying {
         /// Human-readable transient error (`_meta.codex.error.message`).
         ///
@@ -691,6 +707,10 @@ pub enum AcpEvent {
         /// are unchanged.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         echoed_in_reply: bool,
+        /// With `echoed_in_reply`: the words that streamed, when they are not
+        /// `message`'s (as `SessionFailureRecord::echoed_text`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        echoed_text: Option<String>,
     },
     /// A JetBrains AIR typed session failure upsert (see
     /// [`SessionFailureRecord`]). Emitted verbatim for every VALID record the

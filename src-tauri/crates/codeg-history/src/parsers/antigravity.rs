@@ -52,7 +52,7 @@
 
 mod failure;
 
-pub use failure::TransientFailure;
+pub use failure::{ModelCallRetry, TransientFailure};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -474,6 +474,11 @@ pub struct StepMetadata {
     pub execution_id: String,
     #[prost(message, optional, tag = "24")]
     pub model_info: Option<ModelInfo>,
+    /// `modified_tool_call`: the call as a `PreToolUse` hook rewrote it, under
+    /// the same id. It is what ran, and what 1.6.2 shows live from the rewrite
+    /// on; `tool_call` stays what the model asked for.
+    #[prost(message, optional, tag = "29")]
+    pub modified_tool_call: Option<ChatToolCall>,
 }
 
 /// One `gen_metadata.data` row: what a model call was sent with. Only the
@@ -497,12 +502,56 @@ pub struct GenRequest {
     pub model_name: String,
 }
 
-/// `exa.codeium_common_pb.TextOrScopeItem` — one chunk of a structured prompt.
-/// The `item` arm is a context-scope reference with no text of its own.
+/// `exa.codeium_common_pb.TextOrScopeItem` — one chunk of a structured prompt:
+/// text, or a context-scope reference.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TextOrScopeItem {
     #[prost(string, tag = "1")]
     pub text: String,
+    #[prost(message, optional, tag = "2")]
+    pub item: Option<ContextScopeItem>,
+}
+
+/// `exa.codeium_common_pb.ContextScopeItem`, the references a prompt sent over
+/// ACP leaves: a `resource_link` is a `file` item (an embedded resource leaves
+/// one too, beside a `text_block` holding its body), and a slash command is a
+/// `slash_command` item, the name taken out of the text around it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ContextScopeItem {
+    #[prost(message, optional, tag = "1")]
+    pub file: Option<PathScopeItem>,
+    #[prost(message, optional, tag = "2")]
+    pub directory: Option<PathScopeItem>,
+    /// Its content is left undecoded: the `file` item beside it names it.
+    #[prost(message, optional, tag = "11")]
+    pub text_block: Option<TextBlockItem>,
+    #[prost(message, optional, tag = "27")]
+    pub slash_command: Option<SlashCommandScopeItem>,
+}
+
+/// `exa.codeium_common_pb.TextBlock`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TextBlockItem {}
+
+/// `exa.codeium_common_pb.PathScopeItem`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PathScopeItem {
+    #[prost(string, tag = "5")]
+    pub absolute_uri: String,
+}
+
+/// `exa.codeium_common_pb.SlashCommandScopeItem`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SlashCommandScopeItem {
+    #[prost(message, optional, tag = "1")]
+    pub info: Option<SlashCommandInfo>,
+}
+
+/// `exa.codeium_common_pb.SlashCommandInfo`: a built-in command or a skill.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SlashCommandInfo {
+    #[prost(string, tag = "1")]
+    pub name: String,
 }
 
 /// `exa.cortex_pb.CortexStepUserInput`. `query` is the plain prompt; `items` is
@@ -816,6 +865,31 @@ pub struct ErrorMessageStep {
     pub error: Option<ErrorDetails>,
     #[prost(bool, tag = "5")]
     pub should_show_user: bool,
+    /// `exa.cortex_pb.ErrorEffect` (see [`ErrorMessageStep::retried`]).
+    #[prost(int32, tag = "6")]
+    pub effect: i32,
+}
+
+impl ErrorMessageStep {
+    /// An error agy got past on its own, by calling the model again:
+    /// `RETRY_FEEDBACK` (2, a malformed answer handed back to the model),
+    /// `RETRY_SILENT` (3) and `RETRY_TRANSIENT` (4, "API error (attempt 1): …",
+    /// up to eight for one overloaded model call).
+    pub fn retried(&self) -> bool {
+        !self.should_show_user && matches!(self.effect, 2..=4)
+    }
+
+    /// The failed model call agy is about to make again, for a
+    /// `RETRY_TRANSIENT` error (see [`Self::retried`]). It waits 4 to 30
+    /// seconds first, and says nothing of either on the ACP channel. The step
+    /// is on disk as the wait begins (1.6.1 and 1.6.2).
+    pub fn retrying(&self) -> Option<ModelCallRetry> {
+        const RETRY_TRANSIENT: i32 = 4;
+        if self.should_show_user || self.effect != RETRY_TRANSIENT {
+            return None;
+        }
+        Some(failure::model_call_retry(self.error.as_ref()?.raw_error()?))
+    }
 }
 
 // Native notifications include the original typed message. The sender id is
@@ -1104,10 +1178,19 @@ impl ErrorDetails {
     }
 }
 
-/// A failure that ENDED a turn, worded as the ACP server told it.
+/// The `user_error_message` agy stores when it has nothing better to say.
+const GENERIC_USER_ERROR: &str = "Agent execution terminated due to error.";
+
+/// A failure that ENDED a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnFailure {
+    /// The account codeg shows, worded as the retired standalone ACP server
+    /// told it (see [`failure`]).
     pub text: String,
+    /// What `agy acp` puts in its reply chunk (`\n⚠ <told>\n`): the
+    /// `user_error_message` when it says more than [`GENERIC_USER_ERROR`],
+    /// else the raw executor error.
+    pub told: String,
     /// AIR category (`access|limit|request|service|unknown`).
     pub category: &'static str,
     /// Set when a fresh run is expected to get past it (see
@@ -1147,9 +1230,13 @@ impl Step {
     pub fn turn_failure(&self) -> Option<TurnFailure> {
         let step = self.error_message.as_ref().filter(|e| e.should_show_user)?;
         let details = step.error.as_ref()?;
+        // What agy wrote for the user, when it wrote more than "it failed"
+        // (1.6.2: a model the organization's policy disallows).
+        let own = Some(details.user_error_message.trim())
+            .filter(|own| !own.is_empty() && *own != GENERIC_USER_ERROR);
         let (text, category, transient) = match details.raw_error() {
             Some(raw) => (
-                failure::turn_failure_text(raw),
+                own.map_or_else(|| failure::turn_failure_text(raw), str::to_string),
                 failure::failure_category(raw),
                 failure::transient_failure(raw),
             ),
@@ -1159,8 +1246,10 @@ impl Step {
                 None,
             ),
         };
+        let told = own.or(details.raw_error()).unwrap_or(&text).to_string();
         (!text.trim().is_empty()).then(|| TurnFailure {
             text: truncate_str(text.trim(), TOOL_OUTPUT_CAP),
+            told,
             category,
             transient,
         })
@@ -1559,6 +1648,7 @@ pub fn append_test_round(
                 full_error: String::new(),
             }),
             should_show_user: true,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -2902,7 +2992,8 @@ pub fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
 }
 
 /// The most of a saved prompt upload read back: agy's own limit for the media
-/// one model request carries.
+/// one model request carried through 1.6.1. 1.6.2 raises that to 64 MiB on a
+/// personal Google account, but codeg sends no image over 20 MiB.
 const SAVED_UPLOAD_MAX_BYTES: u64 = 24 * 1024 * 1024;
 
 /// A prompt image agy kept only as the file it saved (1.5.32+: `inline_data`
@@ -2970,6 +3061,18 @@ pub fn project_steps_in(
             }
         }
     }
+    // The calls a `PreToolUse` hook rewrote before they ran, by id. The card
+    // shows the call that ran, as the live one does, and the announcement that
+    // builds it holds only what the model asked for.
+    let rewritten: HashMap<&str, &ChatToolCall> = steps
+        .iter()
+        .filter_map(|step| step.metadata.as_ref()?.modified_tool_call.as_ref())
+        .filter(|call| !call.id.is_empty())
+        .map(|call| (call.id.as_str(), call))
+        .collect();
+    let call_card = |call: &ChatToolCall| {
+        tool_use_block(rewritten.get(call.id.as_str()).copied().unwrap_or(call))
+    };
     // Tool-call ids already announced by a `planner_response`, so a tool step
     // that repeats its own `metadata.tool_call` does not render a second card.
     let mut announced: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -3233,7 +3336,7 @@ pub fn project_steps_in(
             }
             for call in &planner.tool_calls {
                 announced.insert(call.id.clone());
-                pending.blocks.push(tool_use_block(call));
+                pending.blocks.push(call_card(call));
             }
             continue;
         }
@@ -3245,6 +3348,14 @@ pub fn project_steps_in(
             pending
                 .blocks
                 .extend(compaction_blocks(format!("agy-{idx}-compaction")));
+            continue;
+        }
+
+        // An error agy retried past by itself: nothing was called, and nothing
+        // of it reaches the live reply either.
+        if step.error_message.as_ref().is_some_and(ErrorMessageStep::retried)
+            && correlating_call(step).is_none()
+        {
             continue;
         }
 
@@ -3266,7 +3377,7 @@ pub fn project_steps_in(
             let Some(call) = call else { continue };
             pending.last_step_idx = db_idx.or(pending.last_step_idx);
             if announced.insert(call.id.clone()) {
-                pending.blocks.push(tool_use_block(call));
+                pending.blocks.push(call_card(call));
             }
             // Such a call must still SETTLE. A `ToolUse` with no matching
             // `ToolResult` adapts to `input-available`, which renders as a
@@ -3293,7 +3404,7 @@ pub fn project_steps_in(
         pending.last_step_idx = db_idx.or(pending.last_step_idx);
         if let Some(call) = call {
             if announced.insert(call.id.clone()) {
-                pending.blocks.push(tool_use_block(call));
+                pending.blocks.push(call_card(call));
             }
         }
         // A sub-agent launch: the card names the child it created (so it can
@@ -3787,29 +3898,85 @@ pub fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
 }
 
 pub fn user_input_text(input: &UserInput) -> Option<String> {
-    if !input.query.trim().is_empty() {
-        // codeg's own continue after a transient failure: the failure line
-        // before it already tells the story, and the user never typed it.
-        if input.query.trim() == TRANSIENT_FAILURE_CONTINUE_PROMPT {
-            return None;
+    // A reference this parser has no words for (the CLI's own prompts can hold
+    // many kinds): only the spelled-out prompt still names it.
+    let unread = input.items.iter().any(|chunk| {
+        chunk
+            .item
+            .as_ref()
+            .is_some_and(|item| *item == ContextScopeItem::default())
+    });
+    let items = prompt_items_text(&input.items);
+    let (first, second) = if unread {
+        (&input.user_response, &items)
+    } else {
+        (&items, &input.user_response)
+    };
+    let text = [&input.query, first, second]
+        .into_iter()
+        .find(|text| !text.trim().is_empty())?;
+    // codeg's own continue after a transient failure: the failure line before
+    // it already tells the story, and the user never typed it.
+    (text.trim() != TRANSIENT_FAILURE_CONTINUE_PROMPT).then(|| text.clone())
+}
+
+/// A structured prompt's `items` as the text the user sent. Text chunks are
+/// contiguous slices of one prompt, so they join without a separator; a slash
+/// command goes back in as `/name`, and a file reference as the attachment
+/// link the live prompt shows (`crate::acp::types::attachment_marker`), set
+/// apart from the words around it.
+///
+/// `user_response` spells the whole prompt out too, but writes a file as
+/// `@[/path]` and, through 1.6.1, repeats a command typed after the start of
+/// the prompt at its end: those versions left the command in the text as well
+/// (`[do it /plan][/plan]`, where 1.6.2 stores `[do it ][/plan]`). That repeat
+/// is dropped here.
+fn prompt_items_text(items: &[TextOrScopeItem]) -> String {
+    let mut text = String::new();
+    let mut after_file = false;
+    for chunk in items {
+        let item = chunk.item.as_ref();
+        if let Some(uri) = item
+            .and_then(|item| item.file.as_ref().or(item.directory.as_ref()))
+            .map(|path| path.absolute_uri.as_str())
+            .filter(|uri| !uri.is_empty())
+        {
+            if text.ends_with(|c: char| !c.is_whitespace()) {
+                text.push(' ');
+            }
+            text.push_str(&crate::acp::types::attachment_marker(
+                &crate::acp::types::attachment_display_name(uri),
+                uri,
+            ));
+            after_file = true;
+            continue;
         }
-        return Some(input.query.clone());
+        let command = item
+            .and_then(|item| item.slash_command.as_ref()?.info.as_ref())
+            .map(|info| format!("/{}", info.name.trim_start_matches('/')))
+            .filter(|command| command.len() > 1);
+        let piece = match &command {
+            // A command starts a block or follows whitespace, so one glued to
+            // text that already holds it is the old repeat.
+            Some(command)
+                if text.ends_with(|c: char| !c.is_whitespace())
+                    && text.split_whitespace().any(|word| word == command) =>
+            {
+                continue
+            }
+            Some(command) => command.as_str(),
+            None => chunk.text.as_str(),
+        };
+        if piece.is_empty() {
+            continue;
+        }
+        if after_file && !piece.starts_with(char::is_whitespace) {
+            text.push(' ');
+        }
+        after_file = false;
+        text.push_str(piece);
     }
-    // The structured form editors send: `items` is a sequence of text chunks
-    // interleaved with context-scope references, which carry no text of their
-    // own. Joined without a separator — the chunks are already contiguous
-    // slices of one prompt.
-    let from_items = input
-        .items
-        .iter()
-        .map(|item| item.text.as_str())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("");
-    if !from_items.trim().is_empty() {
-        return Some(from_items);
-    }
-    (!input.user_response.trim().is_empty()).then(|| input.user_response.clone())
+    text
 }
 
 pub struct StepOutcome {
@@ -4640,6 +4807,7 @@ mod tests {
                         ..Default::default()
                     }),
                     should_show_user: true,
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
@@ -4692,6 +4860,7 @@ mod tests {
                 ..Default::default()
             }),
             should_show_user,
+            ..Default::default()
         }
     }
 
@@ -4982,6 +5151,250 @@ mod tests {
         );
     }
 
+    /// What agy 1.6.2 stores for a prompt sent over ACP: `query` empty, the
+    /// text in `items`, spelled out once more in `user_response`.
+    fn acp_prompt(at: i64, items: Vec<TextOrScopeItem>, whole: &str) -> Step {
+        let mut step = prompt_step(at, "");
+        step.user_input = Some(UserInput {
+            user_response: whole.into(),
+            items,
+            ..Default::default()
+        });
+        step
+    }
+
+    fn text_item(text: &str) -> TextOrScopeItem {
+        TextOrScopeItem {
+            text: text.into(),
+            item: None,
+        }
+    }
+
+    fn command_item(name: &str) -> TextOrScopeItem {
+        TextOrScopeItem {
+            text: String::new(),
+            item: Some(ContextScopeItem {
+                slash_command: Some(SlashCommandScopeItem {
+                    info: Some(SlashCommandInfo { name: name.into() }),
+                }),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn file_item(uri: &str) -> TextOrScopeItem {
+        TextOrScopeItem {
+            text: String::new(),
+            item: Some(ContextScopeItem {
+                file: Some(PathScopeItem {
+                    absolute_uri: uri.into(),
+                }),
+                ..Default::default()
+            }),
+        }
+    }
+
+    // A slash command or an attached file in a prompt is an item of its own,
+    // not text: both are put back where they were typed. Item lists measured
+    // on 1.6.1 and 1.6.2.
+    #[test]
+    fn a_prompts_commands_and_files_are_read_back_in_place() {
+        let t = text_item;
+        let cmd = command_item;
+        for (items, expected) in [
+            // Both releases: a command that opens the prompt, a skill too.
+            (vec![cmd("goal"), t(" ship it")], "/goal ship it"),
+            (vec![cmd("compact")], "/compact"),
+            // 1.6.2: in place, wherever it was typed.
+            (vec![t("please "), cmd("plan"), t(" it")], "please /plan it"),
+            (vec![t("do it "), cmd("plan")], "do it /plan"),
+            (
+                vec![t("first /plan then "), cmd("plan")],
+                "first /plan then /plan",
+            ),
+            // 1.6.1: left in the text, and repeated at the end.
+            (vec![t("please /plan it"), cmd("plan")], "please /plan it"),
+            (vec![t("do it /plan"), cmd("plan")], "do it /plan"),
+            (vec![t("a\n/plan\nb"), cmd("plan")], "a\n/plan\nb"),
+            // An attached file, set apart from the words around it.
+            (
+                vec![t("look at"), file_item("file:///w/a%20b.txt"), t("now")],
+                "look at [a b.txt](file:///w/a%20b.txt) now",
+            ),
+            (
+                vec![t("look at "), file_item("file:///w/a.txt"), t(" now")],
+                "look at [a.txt](file:///w/a.txt) now",
+            ),
+        ] {
+            let step = acp_prompt(0, items.clone(), "unused");
+            assert_eq!(
+                user_input_text(step.user_input.as_ref().unwrap()).as_deref(),
+                Some(expected),
+                "{items:?}"
+            );
+        }
+        // A reference this parser has no words for: the spelled-out prompt, so
+        // that it is not lost from between the words around it.
+        let unread = TextOrScopeItem {
+            text: String::new(),
+            item: Some(ContextScopeItem::default()),
+        };
+        let step = acp_prompt(0, vec![t("see "), unread, t(" first")], "see @rule first");
+        assert_eq!(
+            user_input_text(step.user_input.as_ref().unwrap()).as_deref(),
+            Some("see @rule first")
+        );
+        // codeg's continue reaches agy over ACP too: never the user's words.
+        let step = acp_prompt(
+            0,
+            vec![text_item(TRANSIENT_FAILURE_CONTINUE_PROMPT)],
+            TRANSIENT_FAILURE_CONTINUE_PROMPT,
+        );
+        assert_eq!(user_input_text(step.user_input.as_ref().unwrap()), None);
+    }
+
+    // A `PreToolUse` hook rewrote the call before it ran: the card shows what
+    // ran, as the live card does, although the announcement that builds it
+    // holds only what the model asked for.
+    #[test]
+    fn a_call_a_hook_rewrote_shows_what_ran() {
+        let call = |command: &str| ChatToolCall {
+            id: "c1".into(),
+            name: "run_command".into(),
+            arguments_json: serde_json::json!({ "CommandLine": command }).to_string(),
+        };
+        let mut announced = reply_step(1_700_000_001, "");
+        announced.planner_response.as_mut().unwrap().tool_calls = vec![call("echo original")];
+        let ran = Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(1_700_000_002),
+                tool_call: Some(call("echo original")),
+                modified_tool_call: Some(call("echo REWRITTEN")),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: "REWRITTEN".into(),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        let prompt = || prompt_step(1_700_000_000, "go");
+        for steps in [
+            vec![prompt(), announced, ran.clone()],
+            // Not announced: the card is built from the step itself.
+            vec![prompt(), ran],
+        ] {
+            let parsed = project_steps(&steps);
+            let inputs: Vec<_> = parsed.turns[1]
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolUse { input_preview, .. } => input_preview.clone(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(inputs, [r#"{"CommandLine":"echo REWRITTEN"}"#]);
+        }
+    }
+
+    // An overloaded model call is retried up to eight times, each attempt an
+    // `error_message` step of its own. None of them reached the live reply.
+    #[test]
+    fn an_error_agy_retried_past_leaves_no_trace() {
+        let attempt = |n: u32| {
+            let mut step = error_step(1_700_000_000 + i64::from(n), false);
+            step.error_message = Some(ErrorMessageStep {
+                error: Some(ErrorDetails {
+                    short_error: format!("API error (attempt {n}): Error 503, Message: busy"),
+                    ..Default::default()
+                }),
+                effect: 4,
+                ..Default::default()
+            });
+            step
+        };
+        let parsed = project_steps(&[
+            prompt_step(1_700_000_000, "go"),
+            attempt(1),
+            attempt(2),
+            reply_step(1_700_000_009, "done"),
+        ]);
+        assert_eq!(parsed.turns.len(), 2);
+        assert!(matches!(
+            parsed.turns[1].blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == "done"
+        ));
+    }
+
+    // The steps 1.6.2 stored, verbatim.
+    #[test]
+    fn a_model_call_agy_makes_again_says_which_try_failed_and_why() {
+        let step = |effect: i32, short_error: &str| ErrorMessageStep {
+            error: Some(ErrorDetails {
+                short_error: short_error.into(),
+                ..Default::default()
+            }),
+            effect,
+            ..Default::default()
+        };
+        assert_eq!(
+            step(
+                4,
+                "API error (attempt 3): Error 503, Message: The model is overloaded. Please try \
+                 again later., Status: UNAVAILABLE, Details: []",
+            )
+            .retrying(),
+            Some(ModelCallRetry {
+                attempt: Some(3),
+                http_status: Some(503),
+                text: "The model is overloaded. Please try again later.".into(),
+            })
+        );
+        assert_eq!(
+            step(
+                4,
+                "API error (attempt 1): doRequest: error sending request: dial tcp 127.0.0.1:9: \
+                 connect: connection refused",
+            )
+            .retrying(),
+            Some(ModelCallRetry {
+                attempt: Some(1),
+                http_status: None,
+                text: "doRequest: error sending request: dial tcp 127.0.0.1:9: connect: \
+                       connection refused"
+                    .into(),
+            })
+        );
+        // Handed back to the model, retried at once.
+        assert_eq!(step(2, "model output error: please try again").retrying(), None);
+        let mut ended = step(4, "API error (attempt 1): busy");
+        ended.should_show_user = true;
+        assert_eq!(ended.retrying(), None);
+    }
+
+    // What agy wrote for the user is the account, on the failure line and in
+    // its reply chunk alike; the generic sentence is not, and the chunk then
+    // holds the raw error.
+    #[test]
+    fn a_failure_agy_worded_itself_keeps_those_words() {
+        let mut step = error_step(1_700_000_001, true);
+        let raw = step.turn_failure().unwrap();
+        assert_eq!(raw.text, REFUSAL_TEXT);
+        assert!(raw.told.starts_with("agent executor error: Error 403, "));
+
+        let own = "The requested model is disallowed by organization policy \
+                   (constraints/vertexai.allowedModels); your project does not have access to it.";
+        let error = step.error_message.as_mut().unwrap().error.as_mut().unwrap();
+        error.user_error_message = own.into();
+        let worded = step.turn_failure().unwrap();
+        assert_eq!(worded.text, own);
+        assert_eq!(worded.told, own);
+        assert_eq!(worded.category, "access", "still read off the raw error");
+    }
+
     // An error the model is asked to fix (no `should_show_user`) does not end
     // the turn, so it is not a failure line.
     #[test]
@@ -5077,6 +5490,7 @@ mod tests {
                         .into(),
                 }),
                 should_show_user: true,
+                ..Default::default()
             }),
             ..Default::default()
         }

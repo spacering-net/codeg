@@ -2184,9 +2184,9 @@ impl SessionState {
                     // snapshot taken before `TurnComplete` must not hand it to
                     // an attaching client as one (the frontend reducer drops it
                     // the same way for the clients already watching).
-                    if record.echoed_in_reply && record.severity == "error" {
+                    if let Some(echo) = record.echo().filter(|_| record.severity == "error") {
                         if let Some(live) = self.live_message.as_mut() {
-                            drop_echoed_failure_text(&mut live.content, &record.title, false);
+                            drop_echoed_failure_text(&mut live.content, echo, false);
                         }
                     }
                     // A terminal record told during the turn closes it: the
@@ -2249,6 +2249,7 @@ impl SessionState {
             AcpEvent::TurnRetrying {
                 message,
                 echoed_in_reply: true,
+                echoed_text,
                 ..
             } => {
                 // The banner itself stays out of the snapshot (below), but the
@@ -2256,7 +2257,8 @@ impl SessionState {
                 // way as a terminal record's echo, and as the frontend reducer
                 // does for the clients already watching.
                 if let Some(live) = self.live_message.as_mut() {
-                    drop_echoed_failure_text(&mut live.content, message, true);
+                    let echo = echoed_text.as_deref().unwrap_or(message);
+                    drop_echoed_failure_text(&mut live.content, echo, true);
                 }
             }
             AcpEvent::ClaudeSdkMessage { .. }
@@ -3070,7 +3072,7 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
         && !owner_window_label.starts_with("chat_channel:")
 }
 
-/// `content` without the failure account `title` a reply chunk told (see
+/// `content` without the failure account `echo` a reply chunk told (see
 /// `SessionFailureRecord::echoed_in_reply`): its LAST occurrence in the last
 /// main-thread text block is cut out — anything the agent appended after it
 /// (Antigravity's citation notice) stays — and the block goes once nothing is
@@ -3084,11 +3086,11 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
 /// The frontend's `dropEchoedFailureText` is the same rule; keep them in step.
 fn drop_echoed_failure_text(
     content: &mut Vec<LiveContentBlock>,
-    title: &str,
+    echo: &str,
     continued: bool,
 ) -> bool {
-    let title = title.trim();
-    if title.is_empty() {
+    let echo = echo.trim();
+    if echo.is_empty() {
         return false;
     }
     let Some(index) = content.iter().rposition(|block| {
@@ -3105,11 +3107,11 @@ fn drop_echoed_failure_text(
     let LiveContentBlock::Text { text, .. } = &mut content[index] else {
         return false;
     };
-    let Some(at) = text.rfind(title) else {
+    let Some(at) = text.rfind(echo) else {
         return false;
     };
     let before = text[..at].trim_end();
-    let after = text[at + title.len()..].trim_start();
+    let after = text[at + echo.len()..].trim_start();
     let rest = match (before.is_empty(), after.is_empty()) {
         (true, _) => after.to_string(),
         (false, true) => before.to_string(),
@@ -3597,6 +3599,7 @@ mod tests {
                     actions: vec!["retry".into()],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             }
         }
@@ -4023,6 +4026,7 @@ mod tests {
                 actions: Vec::new(),
                 resolved: false,
                 echoed_in_reply: echoed,
+                echoed_text: None,
             },
         };
         let texts = |s: &SessionState| -> Vec<String> {
@@ -4077,6 +4081,22 @@ mod tests {
         s.apply_event(&text("Let me look.Not eligible.\n\nSources: x"));
         s.apply_event(&failure("a:3", true));
         assert_eq!(texts(&s), vec!["Let me look.\n\nSources: x".to_string()]);
+
+        // Streamed in words that are not the title: those go.
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.turn_in_flight = true;
+        s.apply_event(&text("Let me look."));
+        s.apply_event(&text("\n⚠ Error 403, Message: Not eligible.\n"));
+        let mut told_raw = failure("a:4", true);
+        if let AcpEvent::SessionFailure { record } = &mut told_raw {
+            record.echoed_text = Some("⚠ Error 403, Message: Not eligible.".into());
+        }
+        s.apply_event(&told_raw);
+        assert_eq!(texts(&s), vec!["Let me look.".to_string()]);
+        assert_eq!(lines(&s), vec!["Not eligible.".to_string()]);
     }
 
     /// The failure a terminal record told during the turn outlives its
@@ -4096,6 +4116,7 @@ mod tests {
                 actions: vec!["retry".into()],
                 resolved: false,
                 echoed_in_reply: false,
+                echoed_text: None,
             },
         };
         let turn_complete = || AcpEvent::TurnComplete {
@@ -4142,6 +4163,7 @@ mod tests {
             max_retries: Some(3),
             retry_delay_ms: Some(2_000),
             echoed_in_reply: echoed,
+            echoed_text: None,
         };
         let texts = |s: &SessionState| -> Vec<String> {
             s.live_message
@@ -4198,6 +4220,7 @@ mod tests {
                     actions: vec!["new_session".into()],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             }
         }
@@ -4260,6 +4283,7 @@ mod tests {
                     actions: vec![],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             }
         }

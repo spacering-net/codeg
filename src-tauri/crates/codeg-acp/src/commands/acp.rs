@@ -10243,7 +10243,8 @@ fn agent_local_config_path(agent_type: AgentType) -> Option<PathBuf> {
         // Antigravity CLI (`agy acp`) 的自身配置文件位于
         // `<GEMINI_HOME>/antigravity-cli/settings.json`（与 Gemini CLI 的
         // `~/.gemini/settings.json` 及旧版 `antigravity-acp/settings.json` 不同）。
-        // 暴露路径供设置页展示与打开，codeg 本身不再向其写入 `auth.type`。
+        // 暴露路径供设置页展示与打开；codeg 不写入 `auth.type`，只写面板里的
+        // `useG1Credits`（见 `persist_antigravity_settings`）。
         AgentType::Antigravity => Some(
             crate::parsers::antigravity::resolve_antigravity_cli_dir().join("settings.json"),
         ),
@@ -10659,6 +10660,42 @@ fn persist_agent_local_config_json(
         .map_err(|e| AcpError::protocol(format!("write local config failed: {e}")))?;
 
     Ok(())
+}
+
+/// Merge `patch` into agy's own `settings.json`, which the user's terminal
+/// `agy` reads and writes too: a file that does not parse is left alone and
+/// the save refused, never started over.
+fn persist_antigravity_settings(path: &Path, patch: &str) -> Result<(), AcpError> {
+    let patch = serde_json::from_str::<serde_json::Value>(patch)
+        .map_err(|e| AcpError::protocol(format!("invalid config_json: {e}")))?;
+    let mut settings = match fs::read_to_string(path) {
+        Ok(raw) if raw.trim().is_empty() => serde_json::json!({}),
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| {
+                AcpError::protocol(format!(
+                    "{} is not a valid JSON object; fix it first",
+                    path.display()
+                ))
+            })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => {
+            return Err(AcpError::protocol(format!(
+                "read {} failed: {e}",
+                path.display()
+            )))
+        }
+    };
+    merge_json_values(&mut settings, &patch);
+    let serialized = serde_json::to_string_pretty(&settings)
+        .map_err(|e| AcpError::protocol(format!("serialize config_json failed: {e}")))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| AcpError::protocol(format!("create config directory failed: {e}")))?;
+    }
+    fs::write(path, format!("{serialized}\n"))
+        .map_err(|e| AcpError::protocol(format!("write {} failed: {e}", path.display())))
 }
 
 pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
@@ -15159,6 +15196,16 @@ pub async fn acp_update_agent_config_core(
     if agent_type == AgentType::Cline {
         if let Some(raw) = config_json.as_deref() {
             persist_cline_local_config(Some(raw))?;
+        }
+        emit_acp_agents_updated(emitter, "config_updated", Some(agent_type));
+        return Ok(());
+    }
+
+    if agent_type == AgentType::Antigravity {
+        if let (Some(raw), Some(path)) =
+            (config_json.as_deref(), agent_local_config_path(agent_type))
+        {
+            persist_antigravity_settings(&path, raw)?;
         }
         emit_acp_agents_updated(emitter, "config_updated", Some(agent_type));
         return Ok(());
@@ -20973,6 +21020,40 @@ wire_api = "chat"
         let mut base = serde_json::json!({});
         merge_json_values(&mut base, &serde_json::json!({ "xs": [1, null, 2] }));
         assert_eq!(base.get("xs"), Some(&serde_json::json!([1, null, 2])));
+    }
+
+    #[test]
+    fn antigravity_settings_keep_every_other_key_and_an_unreadable_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("antigravity-cli").join("settings.json");
+        let on = r#"{"useG1Credits":true}"#;
+        persist_antigravity_settings(&path, on).expect("creates the file");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"useG1Credits\": true\n}\n"
+        );
+
+        fs::write(
+            &path,
+            r#"{"auth":{"type":"oauth-personal"},"useG1Credits":true,"permissions":{"allow":["command(ls)"]}}"#,
+        )
+        .unwrap();
+        persist_antigravity_settings(&path, r#"{"useG1Credits":false}"#).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            settings,
+            serde_json::json!({
+                "auth": { "type": "oauth-personal" },
+                "useG1Credits": false,
+                "permissions": { "allow": ["command(ls)"] },
+            })
+        );
+
+        let broken = r#"{"permissions": {"allow": ["command(ls)"]"#;
+        fs::write(&path, broken).unwrap();
+        persist_antigravity_settings(&path, on).expect_err("refused");
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
     }
 
     #[test]

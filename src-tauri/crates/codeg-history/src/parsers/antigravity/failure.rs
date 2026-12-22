@@ -112,6 +112,38 @@ pub fn transient_failure(raw: &str) -> Option<TransientFailure> {
     }
 }
 
+/// A model call that failed and that agy makes again on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCallRetry {
+    /// Which try failed, counted from 1.
+    pub attempt: Option<u32>,
+    /// The HTTP status the model API answered, when it answered one.
+    pub http_status: Option<u16>,
+    pub text: String,
+}
+
+/// Read `API error (attempt 2): Error 503, Message: …, Status: …, Details: […]`.
+/// A call that got no answer has the transport's error there instead.
+pub(super) fn model_call_retry(raw: &str) -> ModelCallRetry {
+    static ATTEMPT: OnceLock<Regex> = OnceLock::new();
+    let attempt = ATTEMPT
+        .get_or_init(|| Regex::new(r"^API error \(attempt (\d+)\):\s*").unwrap())
+        .captures(raw);
+    let error = attempt.as_ref().map_or(raw, |caps| &raw[caps[0].len()..]);
+    let api_error = api_error_re().captures(error);
+    ModelCallRetry {
+        attempt: attempt.as_ref().and_then(|caps| caps[1].parse().ok()),
+        http_status: api_error.as_ref().and_then(|caps| caps["code"].parse().ok()),
+        text: super::truncate_str(
+            api_error
+                .as_ref()
+                .map_or(error, |caps| &caps["message"])
+                .trim(),
+            super::TOOL_OUTPUT_CAP,
+        ),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // browser_subagent.execution_error_message
 // ---------------------------------------------------------------------------

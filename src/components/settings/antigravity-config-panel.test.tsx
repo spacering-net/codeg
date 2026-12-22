@@ -8,6 +8,7 @@ vi.mock("@/lib/api", () => ({
   acpAntigravityLoginFinish: vi.fn(),
   acpAntigravityLoginCancel: vi.fn(),
   acpAntigravitySignOut: vi.fn(),
+  acpUpdateAgentConfig: vi.fn(),
 }))
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
@@ -20,6 +21,7 @@ import {
   acpAntigravityLoginFinish,
   acpAntigravityLoginStart,
   acpAntigravitySignOut,
+  acpUpdateAgentConfig,
 } from "@/lib/api"
 import {
   ANTIGRAVITY_ENV_KEYS,
@@ -32,6 +34,10 @@ import {
   type AntigravityAuthMethod,
   type AntigravityFormValues,
 } from "./antigravity-config-panel"
+import {
+  antigravityRowFor,
+  antigravitySplitVerified,
+} from "./antigravity-model-levels"
 import type { AcpAgentInfo, ModelProviderInfo } from "@/lib/types"
 import enMessages from "@/i18n/messages/en.json"
 
@@ -313,6 +319,8 @@ describe("AntigravityConfigPanel", () => {
 
   type PanelOverrides = {
     env?: Record<string, string>
+    /** agy's own settings.json, as the backend read it. */
+    settings?: Record<string, unknown>
     modelProviderId?: number | null
     modelProviderModel?: string | null
     providers?: ModelProviderInfo[]
@@ -325,7 +333,9 @@ describe("AntigravityConfigPanel", () => {
       agent_type: "antigravity",
       enabled: true,
       env: overrides?.env ?? {},
-      config_json: null,
+      config_json: overrides?.settings
+        ? JSON.stringify(overrides.settings)
+        : null,
       config_file_path: "/home/u/.gemini/antigravity-cli/settings.json",
       model_provider_id: overrides?.modelProviderId ?? null,
       model_provider_model: overrides?.modelProviderModel ?? null,
@@ -377,8 +387,8 @@ describe("AntigravityConfigPanel", () => {
     vi.clearAllMocks()
   })
 
-  /** Storing the row is the whole save: `agy acp` reads no codeg-managed
-   *  settings file, so there is no second step that could disagree. */
+  /** With the AI credits switch untouched, storing the row is the whole
+   *  save. */
   it("reports a plain success once the row is stored", async () => {
     const onSaved = vi.fn()
     renderPanel({ env: { AGY_AUTH_METHOD: "oauth-personal" }, onSaved })
@@ -504,6 +514,67 @@ describe("AntigravityConfigPanel", () => {
       true,
       null
     )
+  })
+
+  it("writes the AI credits switch to agy's own settings, and only that key", async () => {
+    vi.mocked(acpUpdateAgentConfig).mockResolvedValue(0)
+    const { onSaveEnv, rerender } = renderPanel({
+      settings: { model: "Gemini 4 Neon", useG1Credits: true },
+    })
+    const credits = screen.getByRole("switch", { name: m.aiCreditsLabel })
+    expect(credits).toHaveAttribute("data-state", "checked")
+    const save = screen.getByRole("button", { name: m.save })
+
+    fireEvent.click(credits)
+    fireEvent.click(save)
+    await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+    expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(1)
+    expect(acpUpdateAgentConfig).toHaveBeenCalledWith("antigravity", {
+      config_json: '{"useG1Credits":false}',
+    })
+
+    // Turned back on before the page has read the file again.
+    await waitFor(() => expect(save).toBeEnabled())
+    fireEvent.click(credits)
+    fireEvent.click(save)
+    await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(2))
+    expect(acpUpdateAgentConfig).toHaveBeenLastCalledWith("antigravity", {
+      config_json: '{"useG1Credits":true}',
+    })
+
+    // Changed elsewhere (the terminal's `agy`): shown, and no write of ours.
+    await waitFor(() => expect(save).toBeEnabled())
+    rerender({ settings: { useG1Credits: false } })
+    await waitFor(() =>
+      expect(credits).toHaveAttribute("data-state", "unchecked")
+    )
+    fireEvent.click(save)
+    await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(3))
+    expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it("saves nothing when agy's settings file refuses the AI credits switch", async () => {
+    vi.mocked(acpUpdateAgentConfig).mockRejectedValue({
+      code: "acp_error",
+      message: "settings.json is not a valid JSON object; fix it first",
+    })
+    const { onSaveEnv, onSaved } = renderPanel()
+    fireEvent.click(screen.getByRole("switch", { name: m.aiCreditsLabel }))
+    fireEvent.click(screen.getByRole("button", { name: m.save }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining("fix it first")
+      )
+    )
+    expect(onSaveEnv).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it("offers AI credits only for a Google sign-in", () => {
+    renderPanel({ env: { AGY_AUTH_METHOD: "gemini-api-key" } })
+    expect(
+      screen.queryByRole("switch", { name: m.aiCreditsLabel })
+    ).not.toBeInTheDocument()
   })
 
   it("keeps an in-progress edit when the persisted row changes underneath", () => {
@@ -754,6 +825,25 @@ describe("AntigravityConfigPanel", () => {
           ],
         }
       )
+    })
+
+    // Levels are filled in only where agy is known to send them right.
+    it("knows levels only for models agy splits", () => {
+      for (const [id, levels] of [
+        ["gemini-4-neon", ["low", "medium", "high", "xhigh"]],
+        ["gemini-4-carbon", ["low", "medium", "high"]],
+        ["gemini-3.6-flash", ["low", "medium", "high"]],
+      ] as const) {
+        expect(antigravityRowFor(id)).toEqual({
+          id,
+          levels,
+          defaultLevel: "high",
+        })
+        expect(antigravitySplitVerified(id)).toBe(true)
+      }
+      expect(antigravityRowFor("gemini-3.1-pro")).toEqual({
+        id: "gemini-3.1-pro",
+      })
     })
 
     it("keeps a default the new provider's list holds, even as a level variant", async () => {

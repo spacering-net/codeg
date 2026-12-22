@@ -34,6 +34,7 @@ import {
   acpAntigravityLoginFinish,
   acpAntigravityLoginStart,
   acpAntigravitySignOut,
+  acpUpdateAgentConfig,
   type AntigravityLoginOutcome,
   type AntigravityLoginStart,
   type ProviderBindingArgs,
@@ -209,6 +210,26 @@ export function antigravityPermissionModeFromEnv(
 function knobOn(env: Record<string, string>, key: string): boolean {
   const value = (env[key] ?? "").trim().toLowerCase()
   return value === "1" || value === "true"
+}
+
+/** Whether agy pays for calls past the plan's quota with the account's AI
+ * credits. A key of the CLI's own `settings.json`, which the user's terminal
+ * `agy` shares: no flag or environment variable carries it. `agy acp` reads it
+ * since 1.6.2. */
+const AGY_USE_CREDITS_SETTING = "useG1Credits"
+
+function usesAiCredits(settingsJson: string | null | undefined): boolean {
+  if (!settingsJson) return false
+  try {
+    const settings: unknown = JSON.parse(settingsJson)
+    return (
+      typeof settings === "object" &&
+      settings !== null &&
+      (settings as Record<string, unknown>)[AGY_USE_CREDITS_SETTING] === true
+    )
+  } catch {
+    return false
+  }
 }
 
 /** A bound model provider's endpoint and key. */
@@ -828,6 +849,9 @@ export function AntigravityConfigPanel({
   const [disableTelemetry, setDisableTelemetry] = useState(() =>
     knobOn(agent.env, AGY_DISABLE_TELEMETRY_ENV)
   )
+  const [aiCredits, setAiCredits] = useState(() =>
+    usesAiCredits(agent.config_json)
+  )
   const [geminiApiKey, setGeminiApiKey] = useState(
     () => agent.env[GEMINI_API_KEY_ENV] ?? ""
   )
@@ -864,6 +888,7 @@ export function AntigravityConfigPanel({
       permissionMode: antigravityPermissionModeFromEnv(agent.env),
       sandbox: knobOn(agent.env, AGY_SANDBOX_ENV),
       disableTelemetry: knobOn(agent.env, AGY_DISABLE_TELEMETRY_ENV),
+      aiCredits: usesAiCredits(agent.config_json),
       geminiApiKey: agent.env[GEMINI_API_KEY_ENV] ?? "",
       googleApiKey: agent.env[GOOGLE_API_KEY_ENV] ?? "",
       gcpProject: agent.env[GOOGLE_CLOUD_PROJECT_ENV] ?? "",
@@ -874,12 +899,16 @@ export function AntigravityConfigPanel({
     }),
     [
       agent.env,
+      agent.config_json,
       agent.model_provider_id,
       agent.model_provider_protocol,
       agent.model_provider_model,
     ]
   )
   const seeded = useRef(persisted)
+  // What agy's settings file holds, as last read or written: right after a
+  // save, `persisted` is still the reading before it.
+  const storedAiCredits = useRef(persisted.aiCredits)
   const dirty = useRef(false)
   useEffect(() => {
     const previous = seeded.current
@@ -888,6 +917,7 @@ export function AntigravityConfigPanel({
       previous.permissionMode !== persisted.permissionMode ||
       previous.sandbox !== persisted.sandbox ||
       previous.disableTelemetry !== persisted.disableTelemetry ||
+      previous.aiCredits !== persisted.aiCredits ||
       previous.geminiApiKey !== persisted.geminiApiKey ||
       previous.googleApiKey !== persisted.googleApiKey ||
       previous.gcpProject !== persisted.gcpProject ||
@@ -897,11 +927,15 @@ export function AntigravityConfigPanel({
       previous.bindingModel !== persisted.bindingModel
     if (!changed) return
     seeded.current = persisted
+    if (previous.aiCredits !== persisted.aiCredits) {
+      storedAiCredits.current = persisted.aiCredits
+    }
     if (dirty.current) return
     setMethod(persisted.method)
     setPermissionMode(persisted.permissionMode)
     setSandbox(persisted.sandbox)
     setDisableTelemetry(persisted.disableTelemetry)
+    setAiCredits(persisted.aiCredits)
     setGeminiApiKey(persisted.geminiApiKey)
     setGoogleApiKey(persisted.googleApiKey)
     setGcpProject(persisted.gcpProject)
@@ -912,20 +946,41 @@ export function AntigravityConfigPanel({
     setLevelEdits({ providerId: undefined, rows: [], owned: false })
   }, [persisted])
 
-  const values: AntigravityFormValues = {
-    method,
-    permissionMode,
-    sandbox,
-    disableTelemetry,
-    geminiApiKey,
-    googleApiKey,
-    gcpProject,
-    gcpLocation,
-  }
+  // One object per set of values: `save` tells by its identity whether the
+  // form was edited while the request was out.
+  const values = useMemo<AntigravityFormValues>(
+    () => ({
+      method,
+      permissionMode,
+      sandbox,
+      disableTelemetry,
+      geminiApiKey,
+      googleApiKey,
+      gcpProject,
+      gcpLocation,
+    }),
+    [
+      method,
+      permissionMode,
+      sandbox,
+      disableTelemetry,
+      geminiApiKey,
+      googleApiKey,
+      gcpProject,
+      gcpLocation,
+    ]
+  )
   const valuesRef = useRef(values)
   useEffect(() => {
     valuesRef.current = values
   })
+
+  const aiCreditsRef = useRef(aiCredits)
+  useEffect(() => {
+    aiCreditsRef.current = aiCredits
+  })
+  // Only a Google sign-in has AI credits.
+  const offersAiCredits = !bound && method === "oauth-personal"
 
   const incomplete = antigravityIncompleteReason(values)
   // 登录启动时后端使用的是已持久化的数据库配置，而非当前表单草稿；
@@ -939,7 +994,18 @@ export function AntigravityConfigPanel({
     if (bound && (!provider || !protocol)) return
     setSavingForm(true)
     const submitted = valuesRef.current
+    const submittedCredits = aiCreditsRef.current
     try {
+      // First: the backend refuses a settings file it cannot parse, and
+      // nothing else should have been saved by then.
+      if (offersAiCredits && submittedCredits !== storedAiCredits.current) {
+        await acpUpdateAgentConfig(agent.agent_type, {
+          config_json: JSON.stringify({
+            [AGY_USE_CREDITS_SETTING]: submittedCredits,
+          }),
+        })
+        storedAiCredits.current = submittedCredits
+      }
       if (bound && provider && protocol) {
         const env = buildAntigravityEnv(agent.env, submitted, {
           url: providerUrl,
@@ -983,10 +1049,13 @@ export function AntigravityConfigPanel({
       // Only the exact values that just landed stop counting as an unsaved
       // edit: the form stays editable while the request is in flight, so
       // anything changed since is NEWER than what was stored.
-      if (valuesRef.current === submitted) dirty.current = false
+      if (
+        valuesRef.current === submitted &&
+        aiCreditsRef.current === submittedCredits
+      ) {
+        dirty.current = false
+      }
 
-      // Storing the row is the whole save: `agy acp` owns its credential and
-      // reads no codeg-managed settings file.
       toast.success(t("toasts.antigravitySaved"))
       onSaved()
     } catch (e) {
@@ -997,12 +1066,14 @@ export function AntigravityConfigPanel({
       if (mountedRef.current) setSavingForm(false)
     }
   }, [
+    agent.agent_type,
     agent.enabled,
     agent.env,
     agent.model_provider_id,
     bound,
     levelRows,
     levelsOwned,
+    offersAiCredits,
     onSaveEnv,
     onSaved,
     protocol,
@@ -1324,6 +1395,28 @@ export function AntigravityConfigPanel({
                 method={method}
                 needsSave={persistedIncomplete !== null && incomplete === null}
               />
+            ) : null}
+
+            {offersAiCredits ? (
+              <label className="flex cursor-pointer items-start justify-between gap-2 border-t pt-3">
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium">
+                    {t("antigravity.aiCreditsLabel")}
+                  </span>
+                  <span className="mt-0.5 block text-2xs text-muted-foreground">
+                    {t("antigravity.aiCreditsHint")}
+                  </span>
+                </span>
+                <Switch
+                  aria-label={t("antigravity.aiCreditsLabel")}
+                  checked={aiCredits}
+                  disabled={busy}
+                  onCheckedChange={(checked) => {
+                    markDirty()
+                    setAiCredits(checked)
+                  }}
+                />
+              </label>
             ) : null}
 
             {/* Not gated on `persistedIncomplete`, unlike the sign-in beside it:

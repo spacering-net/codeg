@@ -18184,10 +18184,23 @@ impl TurnOutputProbe {
         }
     }
 
-    /// Whether one of the turn's last reply chunks said exactly `account`.
-    fn streamed_whole(&self, account: &str) -> bool {
-        let account = account.trim();
-        !account.is_empty() && self.antigravity_chunks.iter().any(|chunk| chunk == account)
+    /// The one of the turn's last reply chunks that told `failure`, whole.
+    ///
+    /// The retired standalone server worded its account as `failure.text`.
+    /// `agy acp` sends `\n⚠ <words>\n`, the words being what it stored
+    /// (`failure.told`): usually the raw executor error.
+    fn told(&self, failure: &crate::parsers::antigravity::TurnFailure) -> Option<&str> {
+        let says = |words: &str, chunk: &str| !words.trim().is_empty() && chunk == words.trim();
+        self.antigravity_chunks
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .find(|chunk| {
+                says(&failure.text, chunk)
+                    || chunk
+                        .strip_prefix('⚠')
+                        .is_some_and(|words| says(&failure.told, words.trim_start()))
+            })
     }
 
     fn note_dropped(&mut self, error: &impl std::fmt::Display) {
@@ -19780,7 +19793,7 @@ async fn run_conversation_loop(
                                              ({attempt}/{max})",
                                             round.failure.transient
                                         );
-                                        let retrying = |echoed_in_reply| AcpEvent::TurnRetrying {
+                                        let retrying = |echo: Option<&str>| AcpEvent::TurnRetrying {
                                             message: round.failure.text.clone(),
                                             error_status: round
                                                 .failure
@@ -19790,7 +19803,10 @@ async fn run_conversation_loop(
                                             attempt: u32::try_from(attempt).ok(),
                                             max_retries: u32::try_from(max).ok(),
                                             retry_delay_ms: Some(delay_ms),
-                                            echoed_in_reply,
+                                            echoed_in_reply: echo.is_some(),
+                                            echoed_text: echo
+                                                .filter(|echo| *echo != round.failure.text)
+                                                .map(str::to_string),
                                         };
                                         // The chunk that told it is no reply
                                         // once the continue goes out: the
@@ -19800,9 +19816,9 @@ async fn run_conversation_loop(
                                         // the turn on a failure whose record
                                         // cuts it (just once).
                                         let cut = probe
-                                            .streamed_whole(&round.failure.text)
-                                            .then(|| retrying(true));
-                                        emit_with_state(state, emitter, retrying(false)).await;
+                                            .told(&round.failure)
+                                            .map(|echo| retrying(Some(echo)));
+                                        emit_with_state(state, emitter, retrying(None)).await;
                                         prompt_response = agy_retry.wait(
                                             rounds,
                                             round,
@@ -22291,6 +22307,7 @@ fn opencode_retry_event(
         max_retries: None,
         retry_delay_ms,
         echoed_in_reply: false,
+        echoed_text: None,
     })
 }
 
@@ -22368,6 +22385,7 @@ fn kimi_retry_event(agent_type: AgentType, notice: &SessionNotice) -> Option<Acp
         max_retries: None,
         retry_delay_ms,
         echoed_in_reply: false,
+        echoed_text: None,
     })
 }
 
@@ -24444,6 +24462,7 @@ fn parse_session_failure_record(value: &serde_json::Value) -> Option<SessionFail
         resolved: false,
         // codeg's own mark: an adapter's record never carries it.
         echoed_in_reply: false,
+        echoed_text: None,
     };
     reclassify_codex_spend_limit(&mut record);
     Some(record)
@@ -24503,8 +24522,8 @@ fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
 /// ends the turn `end_turn`, so live it read as the model's reply — a reply
 /// with no model and no usage, which a reload then drew as a failure. The
 /// trajectory holds the typed account (`parsers::antigravity::
-/// newest_round_failure`, on disk before the response is sent), worded as the
-/// chunk was. As a terminal record it closes the turn with the failure line
+/// newest_round_failure`, on disk before the response is sent), worded for the
+/// user. As a terminal record it closes the turn with the failure line
 /// (taking the place of the chunk that told it — `echoed_in_reply`), and is
 /// told once as the turn's failure. A transient one is first ridden out
 /// ([`AntigravityRetry`]).
@@ -24516,6 +24535,7 @@ fn antigravity_turn_failure(
     let crate::parsers::antigravity::RoundFailure {
         position, failure, ..
     } = round;
+    let echo = probe.told(&failure);
     SessionFailureRecord {
         // Unique per step of the session: records are kept per connection as
         // revision watermarks, and a fork moves the connection to another
@@ -24524,7 +24544,10 @@ fn antigravity_turn_failure(
         revision: 1,
         category: failure.category.to_string(),
         severity: "error".to_string(),
-        echoed_in_reply: probe.streamed_whole(&failure.text),
+        echoed_in_reply: echo.is_some(),
+        echoed_text: echo
+            .filter(|echo| *echo != failure.text)
+            .map(str::to_string),
         title: failure.text,
         details: None,
         actions: Vec::new(),
@@ -28019,7 +28042,7 @@ mod kiro_ext_tests {
         // …and it is really in there: the managed copy never updates itself.
         assert!(
             env.iter()
-                .any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "1"),
+                .any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"),
             "the managed copy must not self-update, got {env:?}"
         );
     }
@@ -31604,6 +31627,7 @@ async fn emit_conversation_update(
                                 max_retries: max,
                                 retry_delay_ms: delay_ms,
                                 echoed_in_reply: false,
+                                echoed_text: None,
                             },
                         )
                         .await;
@@ -33146,6 +33170,7 @@ async fn emit_conversation_update(
                         max_retries: None,
                         retry_delay_ms: None,
                         echoed_in_reply: false,
+                        echoed_text: None,
                     },
                 )
                 .await;
@@ -44923,21 +44948,45 @@ mod tests {
         use agent_client_protocol::schema::v1::ContentChunk;
         let chunk = |text: &str| SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()));
 
+        let failure = |text: &str, told: &str| crate::parsers::antigravity::TurnFailure {
+            text: text.into(),
+            told: told.into(),
+            category: "access",
+            transient: None,
+        };
+        let refused = failure("Not eligible.", "Error 403, Message: Not eligible.");
+
         let mut probe = TurnOutputProbe::new(0);
         probe.note_update(AgentType::ClaudeCode, &chunk("Not eligible."));
-        assert!(!probe.streamed_whole("Not eligible."));
+        assert_eq!(probe.told(&refused), None);
 
         probe.note_update(AgentType::Antigravity, &chunk("Let me look. Not eligible."));
-        assert!(!probe.streamed_whole("Not eligible."));
+        assert_eq!(probe.told(&refused), None);
         probe.note_update(AgentType::Antigravity, &chunk("Not eligible."));
         probe.note_update(AgentType::Antigravity, &chunk("\n\nSources: x"));
-        assert!(probe.streamed_whole(" Not eligible. "));
-        assert!(!probe.streamed_whole(""));
+        assert_eq!(probe.told(&refused), Some("Not eligible."));
+        assert_eq!(probe.told(&failure("", "")), None);
 
         for _ in 0..ANTIGRAVITY_CHUNKS_KEPT {
             probe.note_update(AgentType::Antigravity, &chunk("more"));
         }
-        assert!(!probe.streamed_whole("Not eligible."), "only the tail is kept");
+        assert_eq!(probe.told(&refused), None, "only the tail is kept");
+
+        // `agy acp`: the stored words behind a mark. The same words without
+        // it are the model's.
+        probe.note_update(
+            AgentType::Antigravity,
+            &chunk("Error 403, Message: Not eligible."),
+        );
+        assert_eq!(probe.told(&refused), None);
+        probe.note_update(
+            AgentType::Antigravity,
+            &chunk("\n⚠ Error 403, Message: Not eligible.\n"),
+        );
+        assert_eq!(
+            probe.told(&refused),
+            Some("⚠ Error 403, Message: Not eligible.")
+        );
     }
 
     /// The classifier's whole purpose is to separate "we went blind" from
@@ -61341,12 +61390,19 @@ mod tests {
 
     /// A session id as `agy acp` names one: the trajectory's file name.
     const AGY_RETRY_SESSION: &str = "5d0c1e2a-7b4f-4c55-9e3a-a9f1c0de7e57";
-    /// What agy 1.5.25 told the user for the 404 of 2026-12-07.
+    /// The failure line for the 404 of 2026-12-07, and what `agy acp` tells in
+    /// its reply chunk: the stored error, raw, behind a mark.
     const AGY_NOT_FOUND_TEXT: &str =
         "Agent execution error: NOT_FOUND (code 404): Requested entity was not found.";
+    const AGY_NOT_FOUND_CHUNK: &str =
+        "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
     const AGY_REFUSED_TEXT: &str = "Your current account is not eligible for Gemini Code Assist \
                                     for individuals because it is not currently available in \
                                     your location.";
+    const AGY_REFUSED_CHUNK: &str = "\n⚠ agent executor error: Error 403, Message: Your current \
+                                     account is not eligible for Gemini Code Assist for \
+                                     individuals because it is not currently available in your \
+                                     location., Status: PERMISSION_DENIED\n";
 
     /// How the scripted `agy acp` answers one prompt.
     #[derive(Debug, Clone, Copy)]
@@ -61434,8 +61490,8 @@ mod tests {
                                 .unwrap_or(AgyAnswer::Reply("ok"));
                             let (end, told) = match answer {
                                 AgyAnswer::Reply(text) => (TestRoundEnd::Reply(text), text),
-                                AgyAnswer::NotFound => (TestRoundEnd::NotFound, AGY_NOT_FOUND_TEXT),
-                                AgyAnswer::Refused => (TestRoundEnd::Refused, AGY_REFUSED_TEXT),
+                                AgyAnswer::NotFound => (TestRoundEnd::NotFound, AGY_NOT_FOUND_CHUNK),
+                                AgyAnswer::Refused => (TestRoundEnd::Refused, AGY_REFUSED_CHUNK),
                             };
                             append_test_round(
                                 &trajectories,
@@ -61752,7 +61808,7 @@ mod tests {
             !answer
                 .as_deref()
                 .unwrap_or_default()
-                .contains(AGY_NOT_FOUND_TEXT),
+                .contains("NOT_FOUND"),
             "{answer:?}"
         );
         let prompts = agy.prompts();
@@ -61774,6 +61830,12 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert_eq!(failures[0].category, "access");
         assert_eq!(failures[0].title, AGY_REFUSED_TEXT);
+        assert!(failures[0].echoed_in_reply);
+        assert_eq!(
+            failures[0].echoed_text.as_deref(),
+            Some(AGY_REFUSED_CHUNK.trim())
+        );
+        assert_eq!(agy.state.read().await.last_assistant_text, None);
         assert_eq!(
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]
@@ -61891,6 +61953,7 @@ mod tests {
             position: 3,
             failure: TurnFailure {
                 text: AGY_NOT_FOUND_TEXT.into(),
+                told: String::new(),
                 category: "unknown",
                 transient,
             },

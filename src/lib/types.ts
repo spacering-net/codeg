@@ -6275,6 +6275,9 @@ export type AcpEvent =
       // only the counters below — and the banner renders its own localized line
       // in that case. All three counters are absent for codex, which reports
       // none of them.
+      //
+      // Antigravity sends the attempt but no limit or delay for a model call
+      // agy makes again itself, which the backend reads off its trajectory.
       type: "turn_retrying"
       message: string
       error_status?: number
@@ -6285,6 +6288,8 @@ export type AcpEvent =
       // the live message (Antigravity, before codeg asks it to continue past
       // a transient failure — same rule as `SessionFailureRecord.echoed_in_reply`).
       echoed_in_reply?: boolean
+      /** The words that streamed, when they are not `message`'s. */
+      echoed_text?: string
     }
   | {
       // JetBrains AIR typed session failure upsert
@@ -6936,11 +6941,14 @@ export interface SessionFailureRecord {
    *  silenced, not fixed — saying otherwise would be a lie whenever the
    *  connection is still down. */
   dismissed?: boolean
-  /** codeg's own, never an adapter's: this terminal record's `title` also
-   *  streamed as one whole reply chunk of the turn it ended (Antigravity tells
-   *  a dead executor that way), so the failure line takes those words' place
+  /** codeg's own, never an adapter's: this terminal record was also told as
+   *  one whole reply chunk of the turn it ended (Antigravity tells a dead
+   *  executor that way), so the failure line takes those words' place
    *  (`dropEchoedFailureText`). */
   echoed_in_reply?: boolean
+  /** With `echoed_in_reply`: the words that streamed, when they are not
+   *  `title`'s (`agy acp` streams the raw executor error). */
+  echoed_text?: string
 }
 
 /**

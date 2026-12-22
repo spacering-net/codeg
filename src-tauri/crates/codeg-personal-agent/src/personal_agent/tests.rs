@@ -7664,6 +7664,7 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
             actions: Vec::new(),
             resolved: false,
             echoed_in_reply: echoed,
+            echoed_text: None,
         },
     };
     let event = |conn: &str, seq: u64, payload: AcpEvent| crate::acp::types::EventEnvelope {
@@ -7748,6 +7749,7 @@ async fn a_told_failure_is_handed_over_with_its_round() {
                 actions: Vec::new(),
                 resolved: false,
                 echoed_in_reply: true,
+                echoed_text: None,
             },
         },
     })
