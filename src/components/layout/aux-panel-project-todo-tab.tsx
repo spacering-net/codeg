@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import {
   ListTodo,
   Lock,
@@ -43,39 +43,50 @@ function ProjectTodoPanel({ folderId }: { folderId: number }) {
   const [query, setQuery] = useState("")
   const [draft, setDraft] = useState("")
   const [error, setError] = useState(false)
+  const [busy, setBusy] = useState(true)
+  const blockerHintId = useId()
   const keyword = query.trim().toLowerCase()
 
-  async function mutate(request: Record<string, unknown>) {
+  async function mutate(
+    request: Record<string, unknown>,
+    onSaved?: () => void
+  ) {
+    if (busy) return
+    setBusy(true)
     setError(false)
     try {
-      await todo<Record<string, unknown>>(folderId, request)
-      await reload()
+      await todo(folderId, request)
+      onSaved?.()
+      const page = await todo<ListPage>(folderId, { action: "list" })
+      setItems(page.entries)
     } catch {
       setError(true)
+    } finally {
+      setBusy(false)
     }
-  }
-
-  async function reload() {
-    const page = await todo<ListPage>(folderId, { action: "list" })
-    setItems(page.entries)
   }
 
   useEffect(() => {
     let cancelled = false
-    void reload().catch(() => {
-      if (!cancelled) setError(true)
-    })
+    void todo<ListPage>(folderId, { action: "list" })
+      .then((page) => {
+        if (!cancelled) setItems(page.entries)
+      })
+      .catch(() => {
+        if (!cancelled) setError(true)
+      })
+      .finally(() => {
+        if (!cancelled) setBusy(false)
+      })
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folderId])
 
   function addItem() {
     const text = draft.trim()
     if (!text) return
-    setDraft("")
-    void mutate({ action: "add", text })
+    void mutate({ action: "add", text }, () => setDraft(""))
   }
 
   const visible = items.filter(
@@ -94,8 +105,12 @@ function ProjectTodoPanel({ folderId }: { folderId: number }) {
         <div className="flex shrink-0 items-center gap-1">
           <Input
             value={draft}
+            disabled={busy}
             onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => event.key === "Enter" && addItem()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                addItem()
+            }}
             placeholder={t("addPlaceholder")}
             className="h-7 w-36 text-xs"
             aria-label={t("addPlaceholder")}
@@ -107,14 +122,14 @@ function ProjectTodoPanel({ folderId }: { folderId: number }) {
             className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
             title={t("add")}
             aria-label={t("add")}
-            disabled={!draft.trim()}
+            disabled={busy || !draft.trim()}
             onClick={addItem}
           >
             <Plus className="size-3.5" aria-hidden />
           </Button>
         </div>
       </AuxPanelSearchToolbar>
-      <div className="min-h-0 flex-1 overflow-auto px-2 py-1">
+      <div aria-busy={busy} className="min-h-0 flex-1 overflow-auto px-2 py-1">
         {visible.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
             <ListTodo className="size-5" />
@@ -131,6 +146,12 @@ function ProjectTodoPanel({ folderId }: { folderId: number }) {
                   <input
                     type="checkbox"
                     checked={item.done}
+                    disabled={busy}
+                    aria-describedby={
+                      item.blocked && !item.done
+                        ? blockerHintId + item.id
+                        : undefined
+                    }
                     aria-label={item.text}
                     className="size-3.5 shrink-0 accent-primary"
                     onChange={() =>
@@ -158,6 +179,9 @@ function ProjectTodoPanel({ folderId }: { folderId: number }) {
                       })}
                     >
                       <Lock className="size-3" aria-hidden />
+                      <span id={blockerHintId + item.id} className="sr-only">
+                        {t("blockedHint", { ids: item.blockedBy.join(", ") })}
+                      </span>
                     </span>
                   )}
                   <Button
@@ -177,6 +201,7 @@ function ProjectTodoPanel({ folderId }: { folderId: number }) {
                     size="icon"
                     className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
                     title={t("delete")}
+                    disabled={busy}
                     aria-label={t("delete") + " · " + item.text}
                     onClick={() =>
                       void mutate({ action: "delete", id: item.id })

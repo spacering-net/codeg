@@ -23,7 +23,7 @@
     "deletePrompt": "Excluir “{title}”?",
     "storageError": "Não foi possível salvar as alterações neste navegador.",
     "repoMode": "No repositório",
-    "repoModeHint": "Ligado: este tipo passa a viver no repositório do projeto (.codeg/knowledge/) e viaja com o git. Desligado: as entradas são copiadas de volta para esta máquina e cópias no repositório aguardam commit. A chave é por máquina.",
+    "repoModeHint": "Ligado: este tipo passa a viver no repositório do projeto (.codeg/knowledge/) e viaja com o git. Desligado: as entradas são copiadas de volta para esta máquina e cópias no repositório aguardam commit.",
     "inRepoBadge": "repositório"
   },
   "HtmlCodePreview": {

@@ -23,7 +23,7 @@
     "deletePrompt": "¿Eliminar «{title}»?",
     "storageError": "No se pudieron guardar los cambios en este navegador.",
     "repoMode": "En el repositorio",
-    "repoModeHint": "Activado: este tipo vive en el repositorio del proyecto (.codeg/knowledge/) y viaja con git. Desactivado: las entradas vuelven a esta máquina y las copias del repositorio esperan su confirmación. El interruptor es por máquina.",
+    "repoModeHint": "Activado: este tipo vive en el repositorio del proyecto (.codeg/knowledge/) y viaja con git. Desactivado: las entradas vuelven a esta máquina y las copias del repositorio esperan su confirmación.",
     "inRepoBadge": "repo"
   },
   "HtmlCodePreview": {

@@ -198,7 +198,7 @@
   },
   {
     "name": "project_todo",
-    "description": "The project checklist: small items to track and dispatch, not the work-task board. list returns every item with done and blocked (blocked_by names other items that must be done first); add creates one (optionally linked to a knowledge plan by its id); update patches text / done / blocked_by; delete removes (a deleted blocker stops holding anything); reorder sets the list order by a list of ids.",
+    "description": "The project checklist: small items to track and dispatch, not the work-task board. list returns every item with done and blocked (blocked_by names other items that must be done first); add creates one (optionally linked to a knowledge plan by its id); update patches text / done / blocked_by; delete removes (a deleted blocker stops holding anything); reorder puts the given ids first, keeping the other items in order.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -214,7 +214,7 @@
         },
         "id": {
           "type": "integer",
-          "description": "Item id for update / delete."
+          "description": "Item id for update or delete, or to filter list."
         },
         "text": {
           "type": "string",
@@ -251,7 +251,7 @@
   },
   {
     "name": "project_knowledge",
-    "description": "Shared notes and Markdown plans across this project's sessions. Record confirmed decisions and findings (supersede in place); search before creating. Big work: keep one '## Steps' plan, check steps off, record board task IDs on steps, summarize the outcome when done. list finds, read gets the body, save with an id updates; delete and edit need the previous body as expected. list also reports repoMode: when true the entries live in the project repository (.codeg/knowledge/) and travel with git; set_repo_mode moves them in or copies them back (the switch is per machine, so it may differ from another user's).",
+    "description": "Shared notes and Markdown plans across this project's sessions. Record confirmed decisions and findings (supersede in place); search before creating. Big work: keep one '## Steps' plan, check steps off, record board task IDs on steps, summarize the outcome when done. list finds, read gets the body, save with an id updates; delete and edit need the previous body as expected. list also reports repoMode: when true the entries live in the project repository (.codeg/knowledge/) and travel with git; set_repo_mode moves them in or copies them back (the repository marker follows Git).",
     "inputSchema": {
       "type": "object",
       "properties": {

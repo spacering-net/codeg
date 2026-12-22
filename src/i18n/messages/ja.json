@@ -23,7 +23,7 @@
     "deletePrompt": "「{title}」を削除しますか？",
     "storageError": "このブラウザーに変更を保存できませんでした。",
     "repoMode": "リポジトリに保存",
-    "repoModeHint": "オンにするとこの種類はプロジェクトリポジトリ（.codeg/knowledge/）に移動し、git で共有されます。オフにするとこのマシンへコピー戻しされ、リポジトリの写しはコミット待ちで残ります。切替はマシン単位です。",
+    "repoModeHint": "オンにするとこの種類はプロジェクトリポジトリ（.codeg/knowledge/）に移動し、git で共有されます。オフにするとこのマシンへコピー戻しされ、リポジトリの写しはコミット待ちで残ります。",
     "inRepoBadge": "リポジトリ側"
   },
   "HtmlCodePreview": {

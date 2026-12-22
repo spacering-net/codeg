@@ -23,7 +23,7 @@
     "deletePrompt": "删除「{title}」？",
     "storageError": "此浏览器无法保存更改。",
     "repoMode": "存入仓库",
-    "repoModeHint": "开启后这一类内容移到项目仓库的 .codeg/knowledge/，随 git 共享；关闭会复制回本机，仓库里的副本留着等你提交。开关按机器生效。",
+    "repoModeHint": "开启后这一类内容移到项目仓库的 .codeg/knowledge/，随 git 共享；关闭会复制回本机，仓库里的副本留着等你提交。",
     "inRepoBadge": "仓库中"
   },
   "HtmlCodePreview": {

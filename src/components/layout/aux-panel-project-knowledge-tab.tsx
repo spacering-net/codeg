@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import {
   ArrowLeft,
   FileText,
@@ -93,14 +93,18 @@ function ProjectKnowledgePanel({
   const [query, setQuery] = useState("")
   const keyword = query.trim()
   const [entries, setEntries] = useState<Summary[]>([])
-  const [repoMode, setRepoMode] = useState(false)
+  const [repoMode, setRepoMode] = useState<boolean>()
+  const [switchingRepoMode, setSwitchingRepoMode] = useState(false)
+  const [repoModeError, setRepoModeError] = useState(false)
+  const repoModeHintId = useId()
   const [revision, setRevision] = useState(0)
   const [current, setCurrent] = useState<ProjectKnowledgeEntry>()
   const [draft, setDraft] = useState<string>()
   const [editorTab, setEditorTab] = useState("markdown")
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [saveError, setSaveError] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [mutating, setMutating] = useState(false)
+  const busy = mutating || switchingRepoMode
   const title = (entry: Summary) => entry.title || t("untitled")
   const updatedAt = (entry: Summary) =>
     format.dateTime(new Date(entry.updatedAt), {
@@ -110,7 +114,7 @@ function ProjectKnowledgePanel({
   const EntryIcon = kind === "notes" ? NotebookPen : FileText
 
   useEffect(() => {
-    if (current || draft !== undefined) return
+    if (current || draft !== undefined || switchingRepoMode) return
     let cancelled = false
     async function list() {
       const items: Summary[] = []
@@ -124,7 +128,7 @@ function ProjectKnowledgePanel({
         })
         if (cancelled) return
         items.push(...page.entries)
-        mode = page.repoMode
+        mode = page.repoMode ?? false
         offset = page.nextOffset
       } while (offset !== null)
       setEntries(items)
@@ -137,7 +141,7 @@ function ProjectKnowledgePanel({
     return () => {
       cancelled = true
     }
-  }, [folderId, kind, keyword, revision, current, draft])
+  }, [folderId, kind, keyword, revision, current, draft, switchingRepoMode])
 
   function closeEntry() {
     setCurrent(undefined)
@@ -149,14 +153,28 @@ function ProjectKnowledgePanel({
     request: Record<string, unknown>,
     apply: (value: ProjectKnowledgeEntry) => void
   ) {
-    setBusy(true)
+    setMutating(true)
     setSaveError(false)
     try {
       apply(await knowledge<ProjectKnowledgeEntry>(folderId, kind, request))
     } catch {
       setSaveError(true)
     } finally {
-      setBusy(false)
+      setMutating(false)
+    }
+  }
+
+  async function changeRepoMode(enabled: boolean) {
+    setSwitchingRepoMode(true)
+    setRepoModeError(false)
+    try {
+      await knowledge(folderId, kind, { action: "set_repo_mode", enabled })
+      setRepoMode(enabled)
+      setEntries([])
+    } catch {
+      setRepoModeError(true)
+    } finally {
+      setSwitchingRepoMode(false)
     }
   }
 
@@ -354,7 +372,15 @@ function ProjectKnowledgePanel({
         <Tabs
           value={kind}
           onValueChange={(value) => {
-            if (value === "notes" || value === "plans") setKind(value)
+            if (
+              busy ||
+              (value !== "notes" && value !== "plans") ||
+              value === kind
+            )
+              return
+            setKind(value)
+            setRepoMode(undefined)
+            setRepoModeError(false)
             setEntries([])
             setQuery("")
           }}
@@ -390,26 +416,17 @@ function ProjectKnowledgePanel({
               title={t("repoModeHint")}
             >
               <Switch
-                checked={repoMode}
-                disabled={busy}
-                onCheckedChange={(checked) => {
-                  setBusy(true)
-                  void knowledge<Record<string, unknown>>(folderId, kind, {
-                    action: "set_repo_mode",
-                    enabled: checked,
-                  })
-                    .then(() => {
-                      setRepoMode(checked)
-                      setEntries([])
-                      setRevision((value) => value + 1)
-                    })
-                    .catch(() => setSaveError(true))
-                    .finally(() => setBusy(false))
-                }}
+                checked={repoMode ?? false}
+                disabled={busy || repoMode === undefined}
+                onCheckedChange={(checked) => void changeRepoMode(checked)}
+                aria-describedby={repoModeHintId}
                 className="h-4 w-7"
                 aria-label={t("repoMode")}
               />
               {t("repoMode")}
+              <span id={repoModeHintId} className="sr-only">
+                {t("repoModeHint")}
+              </span>
             </label>
             <Button
               type="button"
@@ -506,7 +523,7 @@ function ProjectKnowledgePanel({
           </TabsContent>
         </Tabs>
       )}
-      {saveError && (
+      {(saveError || repoModeError) && (
         <p role="alert" className="px-3 pb-2 text-xs text-destructive">
           {t("storageError")}
         </p>

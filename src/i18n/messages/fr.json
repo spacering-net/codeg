@@ -23,7 +23,7 @@
     "deletePrompt": "Supprimer « {title} » ?",
     "storageError": "Impossible d’enregistrer les modifications dans ce navigateur.",
     "repoMode": "Dans le dépôt",
-    "repoModeHint": "Activé : ce type vit dans le dépôt du projet (.codeg/knowledge/) et voyage avec git. Désactivé : les entrées sont recopiées sur cette machine et les copies du dépôt attendent votre validation. Le commutateur est par machine.",
+    "repoModeHint": "Activé : ce type vit dans le dépôt du projet (.codeg/knowledge/) et voyage avec git. Désactivé : les entrées sont recopiées sur cette machine et les copies du dépôt attendent votre validation.",
     "inRepoBadge": "dépôt"
   },
   "HtmlCodePreview": {

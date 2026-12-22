@@ -527,8 +527,7 @@ pub enum KnowledgeRequest {
     /// Opt one kind into living inside the project repository
     /// (`.codeg/knowledge/`): on moves the entries in, off copies them back
     /// and leaves the repository copies where git has them. The switch is
-    /// per-project and per-machine — the marker file is committed, and a
-    /// machine that never switched it on still reads and writes its own copy.
+    /// per kind, and follows the repository marker when shared through Git.
     SetRepoMode {
         kind: KnowledgeKind,
         enabled: bool,
@@ -542,8 +541,7 @@ pub enum KnowledgeRequest {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TodoRequest {
     List {
-        /// When set, only this item's readiness, and only in `ready` /
-        /// `blocked` / `done` terms — what a session asks before dispatching.
+        /// When set, return only this item, including its blocked and done flags.
         id: Option<i32>,
     },
     Add {
@@ -561,7 +559,7 @@ pub enum TodoRequest {
     Delete {
         id: i32,
     },
-    /// Append the ids in the given order, after everything already there.
+    /// Put these ids first in the given order, keeping the others in order.
     Reorder {
         ids: Vec<i32>,
     },

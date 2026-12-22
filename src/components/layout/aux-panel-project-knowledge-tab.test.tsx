@@ -6,7 +6,8 @@ import en from "@/i18n/messages/en.json"
 import { ATTACH_REFERENCE_TO_SESSION_EVENT } from "@/lib/session-attachment-events"
 import { ProjectKnowledgeTab } from "./aux-panel-project-knowledge-tab"
 
-const { entries } = vi.hoisted(() => ({
+const { entries, setMode } = vi.hoisted(() => ({
+  setMode: vi.fn<() => Promise<void>>(),
   entries: new Map<
     string,
     { id: string; title: string; body: string; updatedAt: string }[]
@@ -40,6 +41,7 @@ vi.mock("@/lib/transport", () => ({
           ),
           nextOffset: null,
         }
+      if (request.action === "set_repo_mode") return setMode()
       if (request.action === "read")
         return items.find((item) => item.id === request.id)
       if (request.action === "delete") {
@@ -73,7 +75,23 @@ function panel(projectKey = "1", sessionTabId?: string) {
   )
 }
 
-beforeEach(() => entries.clear())
+beforeEach(() => {
+  entries.clear()
+  setMode.mockReset()
+})
+
+it("keeps the repository mode error after refreshing the list", async () => {
+  const user = userEvent.setup()
+  setMode.mockRejectedValueOnce(new Error("write failed"))
+  render(panel())
+  const toggle = screen.getByRole("switch", { name: "In repository" })
+  await vi.waitFor(() => expect(toggle).toBeEnabled())
+  await user.click(toggle)
+  expect(await screen.findByRole("alert")).toBeInTheDocument()
+  expect(toggle).not.toBeChecked()
+  expect(toggle).toBeEnabled()
+  expect(setMode).toHaveBeenCalledTimes(1)
+})
 
 it("adds a saved note to the selected session draft", async () => {
   const user = userEvent.setup()
