@@ -3468,10 +3468,10 @@ fn tool_input_json(tool_name: &str, input: &serde_json::Value) -> String {
 
 /// Whether a `thinking` block is narration: the server's summary of the prose
 /// Claude wrote between tool calls, sent in place of a `text` block (measured
-/// on claude-opus-5-5, where every other thinking block has no text). Claude
-/// Code's terminal draws it as the reply, and claude-agent-acp ≥0.119.0 (#1885)
-/// sends it live as `agent_message_chunk`, so a reopened conversation shows it
-/// as reply text too.
+/// on claude-opus-5-5 and claude-opus-5-6, where every other thinking block has
+/// no text). Claude Code's terminal draws it as the reply, and claude-agent-acp
+/// ≥0.119.0 (#1885) sends it live as `agent_message_chunk`, so a reopened
+/// conversation shows it as reply text too.
 ///
 /// Read as both do: the signature is a base64 protobuf message whose field 2
 /// holds a header in its field 1, and field 8 of the header names the block's

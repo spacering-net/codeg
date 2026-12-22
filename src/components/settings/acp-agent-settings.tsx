@@ -11866,7 +11866,7 @@ base_url = "https://api.openai.com/v1"`}
                           handleClineFieldChange("clineModel", value)
                         }}
                         state={clineProviderModels}
-                        placeholder="claude-sonnet-5-5"
+                        placeholder="claude-sonnet-5-6"
                       />
                     </div>
 
@@ -11921,7 +11921,7 @@ base_url = "https://api.openai.com/v1"`}
                         placeholder={`{
   "apiProvider": "anthropic",
   "apiKey": "sk-...",
-  "model": "claude-sonnet-5-5"
+  "model": "claude-sonnet-5-6"
 }`}
                       />
                       {selectedConfigError && (
@@ -13622,7 +13622,7 @@ base_url = "https://api.openai.com/v1"`}
                                   )
                                 }}
                                 state={claudeProviderModels}
-                                placeholder="claude-sonnet-5-5"
+                                placeholder="claude-sonnet-5-6"
                               />
                             </div>
                             <div className="space-y-1.5">
@@ -13638,7 +13638,7 @@ base_url = "https://api.openai.com/v1"`}
                                   )
                                 }}
                                 state={claudeProviderModels}
-                                placeholder="claude-opus-5-5"
+                                placeholder="claude-opus-5-6"
                               />
                             </div>
                             <div className="space-y-1.5">
@@ -13670,7 +13670,7 @@ base_url = "https://api.openai.com/v1"`}
                                   )
                                 }}
                                 state={claudeProviderModels}
-                                placeholder="claude-sonnet-5-5"
+                                placeholder="claude-sonnet-5-6"
                               />
                             </div>
                             <div className="space-y-1.5">
@@ -13686,7 +13686,7 @@ base_url = "https://api.openai.com/v1"`}
                                   )
                                 }}
                                 state={claudeProviderModels}
-                                placeholder="claude-opus-5-5"
+                                placeholder="claude-opus-5-6"
                               />
                             </div>
                             <div className="space-y-1.5">
@@ -13724,7 +13724,7 @@ base_url = "https://api.openai.com/v1"`}
                                     )
                                   }}
                                   state={claudeProviderModels}
-                                  placeholder="my-gateway/claude-opus-5-5"
+                                  placeholder="my-gateway/claude-opus-5-6"
                                 />
                               </div>
                               <div className="space-y-1.5">
@@ -13872,7 +13872,7 @@ base_url = "https://api.openai.com/v1"`}
                                   event.target.value
                                 )
                               }}
-                              placeholder="gpt-6.3-astra / claude-sonnet-5-5 / gemini-3.1-pro-preview"
+                              placeholder="gpt-6.3-astra / claude-sonnet-5-6 / gemini-3.1-pro-preview"
                             />
                           </div>
                         </AgentPanelCard>

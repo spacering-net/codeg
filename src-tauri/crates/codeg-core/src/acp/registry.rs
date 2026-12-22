@@ -4375,9 +4375,35 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //   * Claude Code 2.1.348–2.1.353 writes the same transcript record
             //     shapes in the narrate run. A `find` with `-prune` and `-delete`
             //     is now refused, which shows as any failed call.
+            //
+            // 0.119.1 (2026-12-22) moves the SDK 0.3.353 → 0.3.355 (Claude Code
+            // 2.1.355); `engines.node` stays ">=22". Measured against 0.119.0
+            // over stdio with a fake Anthropic API (models, narrate, smoke,
+            // rewind, fork_new, and a 0.119.0 session reopened on 0.119.1):
+            //   * Claude Code 2.1.354 adds Opus 5.6 and Sonnet 5.6
+            //     (`claude-opus-5-6`, `claude-sonnet-5-6`, both 1M by default)
+            //     and makes them the `opus` and `sonnet` models. A gateway's
+            //     selector keeps its four rows and lists no 5.5 one, so a saved
+            //     `claude-opus-5-5` moves on to `opus`
+            //     (`connection::heal_superseded_model_pick`), as Claude Code
+            //     moves its own saved 5.5 picks. A session that ran 5.5 lists
+            //     `claude-opus-5-5` as a fifth row when it is resumed and runs
+            //     it until a pick is applied; a saved `opus` moves it to 5.6.
+            //   * Opus 5.6 has no `fast` option there, where Opus 5.5 had one.
+            //     A saved `fast: on` is answered with -32602 "Unknown config
+            //     option", which the replay logs and passes over, as for any
+            //     model without Fast mode.
+            //   * claude-opus-5-6 signs its narration as claude-opus-5-5 does
+            //     (read from real transcripts), so `is_narration` covers it.
+            //     The transcript record shapes are the same.
+            //   * #1897 names the version in the `default` row's description
+            //     ("Opus 5.6"); codeg's `recommendedValue` capability replaces
+            //     that row wherever another row runs the same model.
+            //   * #1876 (path-like session ids), #1874 (`__proto__` as one) and
+            //     #1878 (ACP v2 resumes) change nothing codeg sends.
             distribution: AgentDistribution::Npx {
-                version: "0.119.0",
-                package: "@agentclientprotocol/claude-agent-acp@0.119.0",
+                version: "0.119.1",
+                package: "@agentclientprotocol/claude-agent-acp@0.119.1",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -14274,8 +14300,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.119.0",
-            "@agentclientprotocol/claude-agent-acp@0.119.0",
+            "0.119.1",
+            "@agentclientprotocol/claude-agent-acp@0.119.1",
             Some("22.0.0"),
         );
         assert_npx_version(

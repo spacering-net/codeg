@@ -1338,7 +1338,7 @@ export function PiConfigPanel({
               value={model}
               onChange={setModel}
               state={providerModels}
-              placeholder="claude-sonnet-5-5"
+              placeholder="claude-sonnet-5-6"
               disabled={savingCreds || loadingCreds}
             />
           </div>

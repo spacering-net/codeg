@@ -307,6 +307,38 @@ mod tests {
     }
 
     #[test]
+    fn bundled_snapshot_prices_claude_opus_and_sonnet_5_6() {
+        // Claude Code 2.1.354 (claude-agent-acp 0.119.1) makes these the `opus`
+        // and `sonnet` models; prices as models.dev lists them.
+        let catalog = bundled_catalog();
+        let anthropic = catalog
+            .iter()
+            .find(|p| p.id == "anthropic")
+            .expect("snapshot must include the anthropic provider");
+        for (id, prices) in [
+            ("claude-opus-5-6", [4.0, 20.0, 0.2, 5.0]),
+            ("claude-sonnet-5-6", [2.0, 10.0, 0.1, 2.5]),
+        ] {
+            let model = anthropic
+                .models
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap_or_else(|| panic!("snapshot must list {id} under anthropic"));
+            assert_eq!(
+                [
+                    model.cost_in,
+                    model.cost_out,
+                    model.cost_cache_read,
+                    model.cost_cache_write
+                ],
+                prices.map(Some),
+                "{id}"
+            );
+            assert_eq!(model.context, Some(1_000_000), "{id}");
+        }
+    }
+
+    #[test]
     fn write_cache_replaces_the_legacy_cache() {
         let dir = tempfile::tempdir().expect("tempdir");
         let legacy = legacy_cache_path(dir.path());

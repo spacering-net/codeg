@@ -3125,16 +3125,18 @@ mod tests {
         // Natively 1M models need no marker: Claude Code's baked catalog
         // (CLI 2.1.293) flags Opus from 4.7, Sonnet from 5, Haiku from 5.5 and
         // every Fable and Mythos as `native_1m` (CLI 2.1.321 adds Fable 5.2 and
-        // Mythos 5.2, both `native_1m`).
+        // Mythos 5.2, CLI 2.1.354 Opus 5.6 and Sonnet 5.6).
         for model in [
             "claude-haiku-5-5",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-20260101",
             "claude-opus-4-7",
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-fable-5",
             "claude-fable-5-1",
             "claude-fable-5-2",

@@ -47977,6 +47977,59 @@ mod tests {
         );
     }
 
+    /// The model selector claude-agent-acp 0.119.1 (Claude Code 2.1.355)
+    /// answers with through an `ANTHROPIC_BASE_URL` gateway, verbatim (measured
+    /// live). Opus 5.6 and Sonnet 5.6 are the `opus` and `sonnet` models. A
+    /// session that ran Opus 5.5 lists it as one more row when it is resumed.
+    #[test]
+    fn a_gateway_on_claude_code_2_1_355_moves_saved_5_5_picks_to_5_6() {
+        let mut rows = vec![
+            serde_json::json!({"value": "opus", "name": "Opus 5.6", "description": "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok"}),
+            serde_json::json!({"value": "fable", "name": "Fable 5.2", "description": "Fable 5.2 · For your toughest challenges · $8/$40 per Mtok"}),
+            serde_json::json!({"value": "sonnet", "name": "Sonnet 5.6", "description": "Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok"}),
+            serde_json::json!({"value": "haiku", "name": "Haiku 5.5", "description": "Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)"}),
+        ];
+        let selector = |rows: &[serde_json::Value], current: &str| -> SessionConfigOption {
+            serde_json::from_value(serde_json::json!({
+                "id": "model",
+                "name": "Model",
+                "description": "AI model to use",
+                "category": "model",
+                "type": "select",
+                "currentValue": current,
+                "options": rows,
+            }))
+            .expect("parses")
+        };
+        let new_session = selector(&rows, "opus");
+        for (saved, row) in [
+            ("claude-opus-5-5", "opus"),
+            ("claude-opus-5-5[1m]", "opus"),
+            ("claude-sonnet-5-5", "sonnet"),
+            ("claude-opus-5-6", "opus"),
+            ("claude-sonnet-5-6", "sonnet"),
+            ("claude-haiku-5-5", "haiku"),
+        ] {
+            assert_eq!(
+                heal_retired_model_pick(&new_session, saved).as_deref(),
+                Some(row),
+                "{saved}"
+            );
+        }
+
+        // The resumed session still offers Opus 5.5, so a pick of it stays; the
+        // row's "select Opus for Opus 5.6" does not draw a 5.6 pick onto it.
+        rows.push(serde_json::json!({"value": "claude-opus-5-5", "name": "Opus 5.5", "description": "Newer version available · select Opus for Opus 5.6"}));
+        let resumed = selector(&rows, "claude-opus-5-5");
+        for listed in ["claude-opus-5-5", "opus"] {
+            assert_eq!(heal_retired_model_pick(&resumed, listed), None, "{listed}");
+        }
+        assert_eq!(
+            heal_retired_model_pick(&resumed, "claude-opus-5-6").as_deref(),
+            Some("opus")
+        );
+    }
+
     #[test]
     fn a_superseded_pick_moves_only_forward_onto_its_own_family_alias() {
         let selector = |rows: serde_json::Value| -> SessionConfigOption {
