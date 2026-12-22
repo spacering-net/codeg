@@ -13,6 +13,7 @@
 //! - [`secrets`]: where their credentials are kept.
 //! - [`direct`]: reaching a computer's web service directly (LAN, or its own
 //!   HTTPS address) and pairing with it.
+//! - [`local_network`]: Android's permission to reach computers on the LAN.
 //! - [`relay`]: reaching a computer through a relay (end-to-end encrypted
 //!   tunnel, `codeg-relay-client`).
 //! - [`routes`]: asking a computer for the route the phone lacks, so one
@@ -32,6 +33,7 @@ pub mod device;
 pub mod direct;
 pub mod hosts;
 pub mod legacy;
+pub mod local_network;
 pub mod ops;
 pub mod pair_link;
 pub mod proxy;

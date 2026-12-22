@@ -29,9 +29,10 @@ pub enum DirectError {
     PlaintextNotAccepted,
     #[error("the computer could not be reached: {0}")]
     Unreachable(String),
-    /// iOS refused a connection to the local network: the user did not
-    /// allow Codeg to reach devices there (Settings, Codeg, Local Network).
-    #[error("iOS keeps Codeg off the local network: {0}")]
+    /// The phone kept Codeg off the local network: the user did not allow
+    /// it to reach devices there (iOS: Settings, Codeg, Local Network;
+    /// Android 17 and later: the app's "Nearby devices" permission).
+    #[error("the phone keeps Codeg off the local network: {0}")]
     LocalNetworkDenied(String),
     #[error("the computer's certificate is not trusted: {0}")]
     Certificate(String),
@@ -184,13 +185,16 @@ pub(crate) fn endpoint(base: &Url, path: &str) -> Result<Url, DirectError> {
 /// `EHOSTUNREACH` on Apple's systems.
 const EHOSTUNREACH_APPLE: i32 = 65;
 
-/// Whether a failed connection is iOS's local network privacy at work. A
-/// socket connect to the local network fails with `EHOSTUNREACH` while the
-/// user has not allowed the app there, the first time too (the system's
-/// question shows meanwhile; Apple TN3179). The same errno can mean a real
-/// routing failure, so only addresses on the local network count.
+/// Whether a failed connection is the phone's local network privacy at work.
+///
+/// On iOS a socket connect to the local network fails with `EHOSTUNREACH`
+/// while the user has not allowed the app there, the first time too (the
+/// system's question shows meanwhile; Apple TN3179). The same errno can mean
+/// a real routing failure, so only addresses on the local network count.
+/// Android's looks like a computer that is off
+/// ([`crate::local_network::is_refused`]).
 pub fn is_local_network_denied(err: &reqwest::Error) -> bool {
-    cfg!(target_os = "ios") && local_network_refusal(err)
+    (cfg!(target_os = "ios") && local_network_refusal(err)) || crate::local_network::is_refused(err)
 }
 
 fn local_network_refusal(err: &reqwest::Error) -> bool {
@@ -211,7 +215,7 @@ fn local_network_refusal(err: &reqwest::Error) -> bool {
 
 /// A private, link-local or `.local` address: what iOS counts as the local
 /// network.
-fn is_local_host(host: &url::Host<&str>) -> bool {
+pub(crate) fn is_local_host(host: &url::Host<&str>) -> bool {
     match host {
         url::Host::Ipv4(ip) => ip.is_private() || ip.is_link_local(),
         // Unique local (fc00::/7) and link-local (fe80::/10).

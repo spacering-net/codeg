@@ -94,6 +94,7 @@
   "error.someComputer": "이 컴퓨터",
   "error.localNetwork.title": "Codeg가 로컬 네트워크에 접근할 수 없습니다",
   "error.localNetwork.body": "설정 › Codeg › 로컬 네트워크에서 허용한 뒤 다시 시도하세요. 방금 iOS의 요청에 허용했다면 바로 다시 시도하면 됩니다.",
+  "error.localNetwork.bodyAndroid": "설정의 Codeg 앱 권한에서 '근처 기기'를 허용한 뒤 다시 시도하세요.",
   "error.noToken.title": "이전 앱에 {name}의 액세스 토큰이 저장되어 있지 않습니다",
   "error.noToken.body": "주소와 액세스 토큰으로 컴퓨터를 다시 추가하세요.",
   "error.alreadyAdded.title": "이미 추가되었습니다",

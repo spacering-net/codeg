@@ -94,6 +94,7 @@
   "error.someComputer": "o computador",
   "error.localNetwork.title": "O Codeg não consegue acessar sua rede local",
   "error.localNetwork.body": "Permita em Ajustes › Codeg › Rede Local e tente de novo. Se o iOS acabou de perguntar e você permitiu, basta tentar de novo.",
+  "error.localNetwork.bodyAndroid": "Permita \"Dispositivos por perto\" nas permissões do Codeg nas Configurações e tente de novo.",
   "error.noToken.title": "O app anterior não guardou nenhum token de acesso para {name}",
   "error.noToken.body": "Adicione o computador de novo com o endereço e o token de acesso.",
   "error.alreadyAdded.title": "Já foi adicionado",

@@ -94,6 +94,7 @@
   "error.someComputer": "这台电脑",
   "error.localNetwork.title": "Codeg 无法访问本地网络",
   "error.localNetwork.body": "请在“设置 › Codeg › 本地网络”中允许，然后重试。如果刚才 iOS 询问时你已允许，直接重试即可。",
+  "error.localNetwork.bodyAndroid": "请在系统设置中 Codeg 的应用权限里允许“附近的设备”，然后重试。",
   "error.noToken.title": "旧版应用没有保存 {name} 的访问令牌",
   "error.noToken.body": "请用地址和访问令牌重新添加这台电脑。",
   "error.alreadyAdded.title": "已经添加了",

@@ -94,6 +94,7 @@
   "error.someComputer": "الحاسوب",
   "error.localNetwork.title": "لا يستطيع Codeg الوصول إلى شبكتك المحلية",
   "error.localNetwork.body": "اسمح بذلك من الإعدادات › Codeg › الشبكة المحلية، ثم حاول مرة أخرى. إذا سألك iOS للتو وسمحت، فحاول مرة أخرى فقط.",
+  "error.localNetwork.bodyAndroid": "اسمح بإذن \"الأجهزة المجاورة\" لتطبيق Codeg ضمن أذونات التطبيق في الإعدادات، ثم حاول مرة أخرى.",
   "error.noToken.title": "لم يحتفظ التطبيق السابق برمز وصول لـ {name}",
   "error.noToken.body": "أضف الكمبيوتر مرة أخرى باستخدام عنوانه ورمز الوصول.",
   "error.alreadyAdded.title": "تمت إضافته بالفعل",

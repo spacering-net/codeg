@@ -31,6 +31,8 @@
 //!   are decrypted and shown by the native side alone (iOS's notification
 //!   service extension, Android's messaging service), from the keys the app
 //!   keeps in the secure store.
+//! - Android's local network permission ([`CodegNative::local_network`]; iOS
+//!   asks by itself).
 //!
 //! The build script declares those links to the system: the app's
 //! associated domains (iOS) and its activity's intent filters (Android);
@@ -316,6 +318,32 @@ impl<R: Runtime> CodegNative<R> {
             .run_mobile_plugin_async("setOpenHost", OpenHostArgs { host })
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+struct LocalNetworkArgs {
+    ask: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+struct LocalNetwork {
+    allowed: bool,
+}
+
+#[cfg(target_os = "android")]
+impl<R: Runtime> CodegNative<R> {
+    /// Whether the app may reach devices on the local network, which Android
+    /// 17 and later leave to the user; `ask` asks them first when it may not
+    /// (the system stops showing the question after two refusals).
+    pub async fn local_network(&self, ask: bool) -> Result<bool, PluginInvokeError> {
+        let state: LocalNetwork = self
+            .0
+            .run_mobile_plugin_async("localNetwork", LocalNetworkArgs { ask })
+            .await?;
+        Ok(state.allowed)
     }
 }
 

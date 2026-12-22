@@ -22,6 +22,7 @@ use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_
 use serde::Serialize;
 use tauri::State;
 
+use crate::local_network;
 use crate::routes;
 use crate::state::{navigate, MobileState, PendingScan};
 
@@ -354,6 +355,13 @@ pub async fn host_add_direct(
     // nobody holds).
     let paired = state
         .run(async {
+            // Not before plain http is agreed to: nothing is contacted then.
+            match direct::normalize_base_url(&address) {
+                Ok(base) if accept_plaintext || base.scheme() == "https" => {
+                    local_network::prepare(state.app(), &[base.into()], true).await;
+                }
+                _ => {}
+            }
             direct::pair(
                 state.api(),
                 &address,
@@ -402,6 +410,7 @@ pub async fn host_scan(state: State<'_, MobileState>, text: String) -> Result<Sc
     let work = async {
         match pair_link::parse(&text, codeg_mobile_core::now_ms() / 1000)? {
             Scanned::Relay { link } => {
+                local_network::prepare_link(state.app(), &link).await;
                 let pairing =
                     codeg_relay_client::begin_pairing(&link, state.pair_options(None)).await?;
                 let view = ScanView::Relay {
@@ -414,6 +423,7 @@ pub async fn host_scan(state: State<'_, MobileState>, text: String) -> Result<Sc
                 Ok(view)
             }
             Scanned::Direct(invite) => {
+                local_network::prepare(state.app(), &invite.urls, true).await;
                 let base = direct::reachable_address(state.api(), &invite.urls).await?;
                 let address = direct::base_string(&base);
                 let view = ScanView::Direct {

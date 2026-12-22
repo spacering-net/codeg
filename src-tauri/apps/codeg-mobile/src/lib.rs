@@ -17,6 +17,7 @@ mod app_link;
 mod commands;
 mod device;
 mod legacy;
+mod local_network;
 mod native;
 #[cfg(mobile)]
 mod native_store;

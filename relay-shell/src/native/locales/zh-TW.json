@@ -94,6 +94,7 @@
   "error.someComputer": "這台電腦",
   "error.localNetwork.title": "Codeg 無法存取區域網路",
   "error.localNetwork.body": "請在「設定 › Codeg › 區域網路」中允許，然後再試一次。如果剛才 iOS 詢問時你已允許，直接再試一次即可。",
+  "error.localNetwork.bodyAndroid": "請在系統設定中 Codeg 的應用程式權限裡允許「鄰近裝置」，然後再試一次。",
   "error.noToken.title": "舊版 App 沒有儲存 {name} 的存取權杖",
   "error.noToken.body": "請用位址和存取權杖重新新增這台電腦。",
   "error.alreadyAdded.title": "已經新增了",

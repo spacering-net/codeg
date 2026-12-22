@@ -2,8 +2,9 @@
 // the share sheet, the save dialog, the system bars' style and insets, the
 // back key, signing in to SpaceRing in a Custom Tab, the links that open
 // the app, and push notifications (the permission, Firebase's installation
-// ID, the notifications tapped; `CodegMessagingService` shows them). Called
-// from the app's Rust only, but for the launcher's `back` listener.
+// ID, the notifications tapped; `CodegMessagingService` shows them), and the
+// local network permission. Called from the app's Rust only, but for the
+// launcher's `back` listener.
 
 package app.codeg.nativeshell
 
@@ -12,6 +13,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.verify.domain.DomainVerificationManager
 import android.content.pm.verify.domain.DomainVerificationUserState
 import android.net.Uri
@@ -74,8 +76,14 @@ class OpenHostArgs {
   var host: String? = null
 }
 
-/** The notification permission's alias (`@TauriPlugin`). */
+@InvokeArg
+class LocalNetworkArgs {
+  var ask: Boolean = false
+}
+
+/** The permissions' aliases (`@TauriPlugin`). */
 private const val NOTIFICATIONS = "notifications"
+private const val LOCAL_NETWORK = "localNetwork"
 
 /**
  * The Firebase project of builds without the real `google-services.json`
@@ -115,6 +123,7 @@ private const val CALLBACK_GRACE_MS = 800L
 @TauriPlugin(
   permissions = [
     Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = NOTIFICATIONS),
+    Permission(strings = [Manifest.permission.ACCESS_LOCAL_NETWORK], alias = LOCAL_NETWORK),
   ]
 )
 class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
@@ -226,6 +235,36 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   fun notificationsAnswered(invoke: Invoke) {
     registerForPush()
     invoke.resolve(pushStateObject())
+  }
+
+  // ---- The local network ------------------------------------------------
+
+  /** Android 17 and later keep an app off the local network until allowed. */
+  private fun localNetworkAllowed(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+      activity.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+      PackageManager.PERMISSION_GRANTED
+
+  private fun localNetworkObject() = JSObject().put("allowed", localNetworkAllowed())
+
+  /**
+   * `{allowed}`: whether the app may reach the local network. `ask`: after
+   * the system's question, when it is not allowed (refused twice, the system
+   * answers for the person).
+   */
+  @Command
+  fun localNetwork(invoke: Invoke) {
+    val args = invoke.parseArgs(LocalNetworkArgs::class.java)
+    if (args.ask && !localNetworkAllowed()) {
+      requestPermissionForAlias(LOCAL_NETWORK, invoke, "localNetworkAnswered")
+    } else {
+      invoke.resolve(localNetworkObject())
+    }
+  }
+
+  @PermissionCallback
+  fun localNetworkAnswered(invoke: Invoke) {
+    invoke.resolve(localNetworkObject())
   }
 
   /** The app's Rust hears when the installation ID changes. */

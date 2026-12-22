@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "app.codeg.nativeshell"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         // The app's own (`tauri.conf.json`): the push decryption uses

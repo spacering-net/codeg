@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Showing the computers' notifications (asked for on Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Reaching the computers on the phone's own network (Android 17+,
+         asked for before the first one is contacted). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application>
         <!-- The computers' pushes (Firebase Cloud Messaging, data only). -->

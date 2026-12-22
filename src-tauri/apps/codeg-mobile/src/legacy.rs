@@ -19,6 +19,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::{default_name, keep_direct, CommandError};
+use crate::local_network;
 use crate::state::MobileState;
 
 pub struct LegacyImports {
@@ -157,6 +158,16 @@ async fn import_all(
     imports: &LegacyImports,
     only: Option<&str>,
 ) -> ImportView {
+    let addresses: Vec<String> = imports
+        .queue
+        .imports()
+        .to_try()
+        .into_iter()
+        .filter(|server| only.is_none_or(|id| server.id == id))
+        .filter_map(|server| direct::normalize_base_url(&server.address).ok())
+        .map(String::from)
+        .collect();
+    local_network::prepare(state.app(), &addresses, true).await;
     let imported = imports
         .queue
         .import(state.secrets(), only, move |server, token| {

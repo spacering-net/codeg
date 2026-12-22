@@ -94,6 +94,7 @@
   "error.someComputer": "コンピューター",
   "error.localNetwork.title": "Codeg がローカルネットワークにアクセスできません",
   "error.localNetwork.body": "「設定 › Codeg › ローカルネットワーク」で許可してから、もう一度お試しください。iOS の確認で今許可した場合は、そのままもう一度お試しください。",
+  "error.localNetwork.bodyAndroid": "設定の Codeg のアプリの権限で「付近のデバイス」を許可してから、もう一度お試しください。",
   "error.noToken.title": "以前のアプリには {name} のアクセストークンが保存されていません",
   "error.noToken.body": "アドレスとアクセストークンでコンピューターをもう一度追加してください。",
   "error.alreadyAdded.title": "すでに追加されています",

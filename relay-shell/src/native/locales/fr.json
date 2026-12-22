@@ -94,6 +94,7 @@
   "error.someComputer": "l'ordinateur",
   "error.localNetwork.title": "Codeg n'a pas accès à votre réseau local",
   "error.localNetwork.body": "Autorisez-le dans Réglages › Codeg › Réseau local, puis réessayez. Si iOS vient de vous le demander et que vous avez accepté, réessayez simplement.",
+  "error.localNetwork.bodyAndroid": "Autorisez « Appareils à proximité » dans les autorisations de Codeg dans les Paramètres, puis réessayez.",
   "error.noToken.title": "L'ancienne app n'a gardé aucun jeton d'accès pour {name}",
   "error.noToken.body": "Ajoutez à nouveau l'ordinateur avec son adresse et son jeton d'accès.",
   "error.alreadyAdded.title": "Déjà ajouté",

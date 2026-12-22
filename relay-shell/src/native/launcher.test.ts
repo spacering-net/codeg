@@ -794,6 +794,22 @@ describe("Launcher and the local network", () => {
     expect(native.open).toHaveBeenCalledTimes(2)
   })
 
+  it("names the permission Android has for it", async () => {
+    const native = fakeNative({
+      ...state([host("a")], "a"),
+      platform: "android",
+    })
+    vi.mocked(native.open).mockRejectedValueOnce(rejection("local_network"))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    await flush()
+    const error = root.querySelector(".host-error")!
+    expect(error.textContent).toContain(t("error.localNetwork.bodyAndroid"))
+    expect(error.textContent).not.toContain(t("error.localNetwork.body"))
+    button(root, t("error.openSettings")).click()
+    expect(native.openSettings).toHaveBeenCalled()
+  })
+
   it("offers the settings when adding a computer on the LAN fails so", async () => {
     const native = fakeNative(state([]))
     vi.mocked(native.scanCode).mockResolvedValue("https://codeg.app/add#d=x")

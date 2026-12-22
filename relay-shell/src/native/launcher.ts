@@ -305,6 +305,14 @@ export function errorCopy(code: string): ErrorCopy {
   return ERROR_COPY[code] ?? GENERIC_COPY
 }
 
+/** {@link errorCopy} in the words of the phone's own settings. */
+function errorCopyOn(platform: string | undefined, code: string): ErrorCopy {
+  const copy = errorCopy(code)
+  return code === "local_network" && platform === "android"
+    ? { ...copy, body: "error.localNetwork.bodyAndroid" }
+    : copy
+}
+
 /** Errors the system settings fix (a permission the app was refused). */
 function needsSettings(code: string): boolean {
   return code === "camera_denied" || code === "local_network"
@@ -1446,7 +1454,7 @@ export class Launcher {
 
   private renderRowError(host: HostView, error: CommandError): HTMLElement {
     const t = this.t
-    const copy = errorCopy(error.code)
+    const copy = errorCopyOn(this.state?.platform, error.code)
     const vars = { name: host.name }
     // Through a relay, what to check is not the computer's address.
     let body = copy.body
@@ -1543,7 +1551,7 @@ export class Launcher {
     })
     let warning: HTMLElement | null = null
     if (error) {
-      const copy = errorCopy(error.code)
+      const copy = errorCopyOn(this.state?.platform, error.code)
       const vars = { name: values.address.trim() }
       warning = h(
         "div",
@@ -1715,7 +1723,7 @@ export class Launcher {
   /** A failure outside the list: loading it, or adding a computer. */
   private renderError(error: CommandError, retryScan: boolean): HTMLElement {
     const t = this.t
-    const copy = errorCopy(error.code)
+    const copy = errorCopyOn(this.state?.platform, error.code)
     // Which computer is not known yet when adding one failed.
     const vars = { name: t("error.someComputer") }
     const buttons: HTMLButtonElement[] = []

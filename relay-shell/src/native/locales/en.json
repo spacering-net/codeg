@@ -94,6 +94,7 @@
   "error.someComputer": "the computer",
   "error.localNetwork.title": "Codeg can't reach your local network",
   "error.localNetwork.body": "Allow it in Settings › Codeg › Local Network, then try again. If iOS just asked and you allowed it, simply try again.",
+  "error.localNetwork.bodyAndroid": "Allow \"Nearby devices\" for Codeg in the app's permissions in Settings, then try again.",
   "error.noToken.title": "The previous app kept no access token for {name}",
   "error.noToken.body": "Add the computer again with its address and access token.",
   "error.alreadyAdded.title": "Already added",
