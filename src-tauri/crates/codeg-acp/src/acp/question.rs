@@ -41,6 +41,14 @@ use tokio::sync::{oneshot, RwLock};
 
 pub use codeg_protocol::acp::question::*;
 
+/// Upper bounds on any set the card shows ([`validate_specs`]). Above the
+/// [`MAX_QUESTIONS`] / [`MAX_OPTIONS`] the `ask_user_question` tool advertises,
+/// because `agy acp` advertises no limit to its model: cutting its form at four
+/// would hide choices from the user and report an unseen question to the model
+/// as "User Skipped".
+pub const MAX_FORM_QUESTIONS: usize = 10;
+pub const MAX_FORM_OPTIONS: usize = 20;
+
 /// The pending (awaiting-answer) question set stored on
 /// `SessionState.pending_question` and carried on `to_snapshot()` so a client
 /// attaching mid-turn (cold attach, reconnect, another window) re-renders the
@@ -158,18 +166,19 @@ pub trait SessionQuestionAccess: Send + Sync {
     async fn cancel_questions_by_parent(&self, parent_connection_id: &str);
 }
 
-/// Re-assert the [`parse_questions`] count + size bounds on already-typed specs.
+/// Bound the count + size of already-typed specs, as [`parse_questions`] does a
+/// tool call's (with the wider [`MAX_FORM_QUESTIONS`] / [`MAX_FORM_OPTIONS`]).
 /// The companion validates before sending, but the broker socket is only
 /// token-gated, so a hand-rolled client could bypass that path and ride
 /// oversized or malformed specs straight into the broadcast `QuestionRequest`
 /// event and the `pending_question` snapshot. The listener registers through
 /// this, declining the ask on `Err` rather than trusting unbounded input — the
 /// authoritative answer-side bounds already live in [`build_outcome`], so this
-/// closes the matching gap on the request side. Bounds mirror `parse_questions`.
+/// closes the matching gap on the request side.
 pub fn validate_specs(specs: &[QuestionSpec]) -> Result<(), String> {
-    if specs.is_empty() || specs.len() > MAX_QUESTIONS {
+    if specs.is_empty() || specs.len() > MAX_FORM_QUESTIONS {
         return Err(format!(
-            "expected 1..={MAX_QUESTIONS} questions, got {}",
+            "expected 1..={MAX_FORM_QUESTIONS} questions, got {}",
             specs.len()
         ));
     }
@@ -201,13 +210,13 @@ pub fn validate_specs(specs: &[QuestionSpec]) -> Result<(), String> {
             ));
         }
         // Unlike `parse_questions` (the codeg-mcp tool contract, which keeps
-        // its [`MIN_OPTIONS`] floor), typed specs allow 0..=[`MAX_OPTIONS`]:
+        // its [`MIN_OPTIONS`] floor), typed specs allow 0..=[`MAX_FORM_OPTIONS`]:
         // a question with no options is a legal free-text ask — the card
         // renders its always-present "Other" input alone (codex elicitation
         // and MCP-server forms ask open questions this way).
-        if q.options.len() > MAX_OPTIONS {
+        if q.options.len() > MAX_FORM_OPTIONS {
             return Err(format!(
-                "questions[{qi}] must have at most {MAX_OPTIONS} options"
+                "questions[{qi}] must have at most {MAX_FORM_OPTIONS} options"
             ));
         }
         let mut seen_labels = std::collections::HashSet::new();
@@ -244,7 +253,7 @@ pub fn validate_specs(specs: &[QuestionSpec]) -> Result<(), String> {
 /// UI enforces these rules, but `acp_answer_question` is a plain API a stale or
 /// hand-rolled client can hit directly, so the authoritative checks live here.
 ///
-/// Iterates the TRUSTED `questions` (≤ [`MAX_QUESTIONS`]), not the client's
+/// Iterates the TRUSTED `questions` (≤ [`MAX_FORM_QUESTIONS`]), not the client's
 /// `answers`, so a flood of unknown / duplicate answer items can neither grow an
 /// intermediate set nor bloat the output — extra items are simply never looked
 /// up. For each spec question it takes the first matching answer (dedup) and:
@@ -1616,8 +1625,15 @@ fn parse_form_questions(
     } else {
         BTreeMap::new()
     };
+    // `agy acp` tells its model of no limit, so what it asks past the tool's
+    // own caps is shown rather than cut.
+    let (max_questions, max_options) = if peer == ElicitationPeer::Antigravity {
+        (MAX_FORM_QUESTIONS, MAX_FORM_OPTIONS)
+    } else {
+        (MAX_QUESTIONS, MAX_OPTIONS)
+    };
     // `properties` is a BTreeMap (lexicographical: q1, q10, q2, ...). Sort
-    // numerically for Antigravity so q1..q4 stay ahead of q5..q10.
+    // numerically for Antigravity so q10 is asked last.
     let ordered_properties: Vec<(&String, &ElicitationPropertySchema)> =
         if peer == ElicitationPeer::Antigravity {
             let mut entries: Vec<(&String, &ElicitationPropertySchema)> =
@@ -1642,7 +1658,7 @@ fn parse_form_questions(
         // deliberately un-namespaced so every bridge is recognized alike).
         // The card always offers its own "Other" input, so a companion would
         // render as a duplicate question.
-        // Checked before the `MAX_QUESTIONS` cap so a 4th question's companion
+        // Checked before the question cap so the last question's companion
         // does not trigger a false truncation warning.
         if (peer != ElicitationPeer::MiniMax && is_other_companion(id))
             || minimax_companions.values().any(|companion| companion == id)
@@ -1656,9 +1672,9 @@ fn parse_form_questions(
         {
             continue;
         }
-        if specs.len() == MAX_QUESTIONS {
+        if specs.len() == max_questions {
             tracing::warn!(target: "codeg_lib::acp::question",
-                "[codex elicitation] dropping question(s) past the max of {MAX_QUESTIONS}"
+                "[codex elicitation] dropping question(s) past the max of {max_questions}"
             );
             break;
         }
@@ -1759,7 +1775,7 @@ fn parse_form_questions(
         // Dedup + clamp option labels exactly like the grok bridge, keeping
         // the label→value map for the response rebuild.
         let drop_synthetic_other = is_codex_112_form && is_codex_other_question(raw, id);
-        let mut options = Vec::with_capacity(choices.len().min(MAX_OPTIONS));
+        let mut options = Vec::with_capacity(choices.len().min(max_options));
         let mut value_by_label = std::collections::HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for c in &choices {
@@ -1772,9 +1788,9 @@ fn parse_form_questions(
             if drop_synthetic_other && is_codex_synthetic_other_choice(raw, id, label, &c.value) {
                 continue;
             }
-            if options.len() == MAX_OPTIONS {
+            if options.len() == max_options {
                 tracing::warn!(target: "codeg_lib::acp::question",
-                    "[elicitation] dropping option(s) past the max of {MAX_OPTIONS} for field {id}"
+                    "[elicitation] dropping option(s) past the max of {max_options} for field {id}"
                 );
                 break;
             }
@@ -2752,9 +2768,10 @@ mod tests {
 
     #[test]
     fn antigravity_numeric_ordering_companion_cap_and_edge_cases() {
-        // q1..q10 must sort numerically so q1..q4 are kept (not q1, q10, q2, q3).
+        // Every question up to the form cap is asked, in numeric order (not q1,
+        // q10, q11, q2, ...); only what lies past the cap is dropped.
         let mut props = serde_json::Map::new();
-        for i in [1, 2, 3, 4, 5, 10] {
+        for i in 1..=MAX_FORM_QUESTIONS + 1 {
             props.insert(
                 format!("q{i}"),
                 json!({
@@ -2768,24 +2785,27 @@ mod tests {
                 json!({"type": "string", "title": "Other"}),
             );
         }
-        let raw_10 = json!({
+        let raw_many = json!({
             "mode": "form",
             "sessionId": "s",
             "message": "Many",
             "requestedSchema": {"type": "object", "properties": props}
         });
         let (res, warns) = capture_tracing_warnings(|| {
-            classify_elicitation(&raw_10, ElicitationPeer::Antigravity).unwrap()
+            classify_elicitation(&raw_many, ElicitationPeer::Antigravity).unwrap()
         });
         let q = expect_questions(res);
         let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["q1", "q2", "q3", "q4"]);
+        let expected: Vec<String> = (1..=MAX_FORM_QUESTIONS).map(|i| format!("q{i}")).collect();
+        assert_eq!(ids, expected);
+        assert!(validate_specs(&q.specs).is_ok(), "the ask must register");
         assert!(warns.iter().any(|w| w.contains("dropping question(s)")));
 
-        // Exactly 4 questions + q4_other must keep all 4 with NO false truncation warning.
-        let mut props_4 = serde_json::Map::new();
-        for i in 1..=4 {
-            props_4.insert(
+        // Exactly the cap plus the last question's companion: NO false
+        // truncation warning.
+        let mut props_max = serde_json::Map::new();
+        for i in 1..=MAX_FORM_QUESTIONS {
+            props_max.insert(
                 format!("q{i}"),
                 json!({
                     "type": "string",
@@ -2793,29 +2813,33 @@ mod tests {
                     "oneOf": [{"const": "1", "title": "A"}]
                 }),
             );
-            props_4.insert(
+            props_max.insert(
                 format!("q{i}_other"),
                 json!({"type": "string", "title": "Other"}),
             );
         }
-        let raw_4 = json!({
+        let raw_max = json!({
             "mode": "form",
             "sessionId": "s",
-            "message": "Four",
-            "requestedSchema": {"type": "object", "properties": props_4}
+            "message": "Max",
+            "requestedSchema": {"type": "object", "properties": props_max}
         });
-        let (res_4, warns_4) = capture_tracing_warnings(|| {
-            classify_elicitation(&raw_4, ElicitationPeer::Antigravity).unwrap()
+        let (res_max, warns_max) = capture_tracing_warnings(|| {
+            classify_elicitation(&raw_max, ElicitationPeer::Antigravity).unwrap()
         });
-        let q4 = expect_questions(res_4);
-        assert_eq!(q4.specs.len(), 4);
-        assert_eq!(q4.fields[3].other_field_id.as_deref(), Some("q4_other"));
+        let q_max = expect_questions(res_max);
+        assert_eq!(q_max.specs.len(), MAX_FORM_QUESTIONS);
+        assert_eq!(
+            q_max.fields.last().unwrap().other_field_id,
+            Some(format!("q{MAX_FORM_QUESTIONS}_other"))
+        );
         assert!(
-            warns_4.is_empty(),
-            "unexpected warnings on 4 questions + companions: {warns_4:?}"
+            warns_max.is_empty(),
+            "unexpected warnings on a full set + companions: {warns_max:?}"
         );
 
-        // >4 options clamped to 4 with warning; duplicate/whitespace labels deduped first.
+        // Options past the tool's four are all offered and answerable;
+        // duplicate/whitespace labels are deduped.
         let raw_opts = json!({
             "mode": "form",
             "sessionId": "s",
@@ -2845,10 +2869,57 @@ mod tests {
         });
         let qo = expect_questions(res_opts);
         let labels: Vec<&str> = qo.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, vec!["One", "Two", "Three", "Four"]);
+        assert_eq!(labels, vec!["One", "Two", "Three", "Four", "Five"]);
+        assert!(warns_opts.is_empty(), "{warns_opts:?}");
+        assert!(validate_specs(&qo.specs).is_ok(), "the ask must register");
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(
+                &qo,
+                &QuestionOutcome {
+                    declined: false,
+                    answers: vec![QuestionAnsweredItem {
+                        question: qo.specs[0].question.clone(),
+                        header: qo.specs[0].header.clone(),
+                        multi_select: false,
+                        selected: vec!["Five".into()],
+                    }],
+                }
+            ))
+            .unwrap(),
+            json!({"action": "accept", "content": {"q1": "5"}})
+        );
+        // Another peer's form keeps the tool's cap.
+        let (res_capped, warns_capped) = capture_tracing_warnings(|| {
+            classify_elicitation(&raw_opts, ElicitationPeer::Other).unwrap()
+        });
+        assert_eq!(expect_questions(res_capped).specs[0].options.len(), MAX_OPTIONS);
         assert!(
-            warns_opts.iter().any(|w| w.contains("dropping option(s)")),
-            "{warns_opts:?}"
+            warns_capped.iter().any(|w| w.contains("dropping option(s)")),
+            "{warns_capped:?}"
+        );
+
+        // A pathological list is still bounded.
+        let long: Vec<_> = (1..=MAX_FORM_OPTIONS + 1)
+            .map(|i| json!({"const": i.to_string(), "title": format!("Option {i}")}))
+            .collect();
+        let raw_long = json!({
+            "mode": "form",
+            "sessionId": "s",
+            "message": "Long",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"q1": {"type": "string", "title": "Long?", "oneOf": long}}
+            }
+        });
+        let (res_long, warns_long) = capture_tracing_warnings(|| {
+            classify_elicitation(&raw_long, ElicitationPeer::Antigravity).unwrap()
+        });
+        let ql = expect_questions(res_long);
+        assert_eq!(ql.specs[0].options.len(), MAX_FORM_OPTIONS);
+        assert!(validate_specs(&ql.specs).is_ok());
+        assert!(
+            warns_long.iter().any(|w| w.contains("dropping option(s)")),
+            "{warns_long:?}"
         );
 
         // 0-option plain string q1 keeps other_field_id: None and does not swallow q1_other.
@@ -4308,7 +4379,7 @@ mod tests {
             "0 options is a legal free-text ask (elicitation / MCP forms)"
         );
         assert!(
-            validate_specs(&[spec("ok", MAX_OPTIONS + 1, 0)]).is_err(),
+            validate_specs(&[spec("ok", MAX_FORM_OPTIONS + 1, 0)]).is_err(),
             "too many options"
         );
         assert!(
