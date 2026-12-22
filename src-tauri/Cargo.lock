@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-mobile"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "codeg-mobile-core",
@@ -8759,7 +8759,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-codeg-native"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "plist",
  "serde",
@@ -8770,7 +8770,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-codeg-secrets"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
