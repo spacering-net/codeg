@@ -1752,10 +1752,10 @@ impl AntigravityParser {
     /// fold every verified descendant trajectory's spend (`invoke_subagent` and
     /// `swarm add`, across any depth) into `parsed.spend_elsewhere`.
     ///
-    /// A single BFS verifies ownership against the current ancestor chain
-    /// *before* marking a child `seen`, so a borrowed or forged edge cannot
-    /// shadow the real parent's edge. Each child DB is opened at most once per
-    /// cache miss and skips `gen_metadata` / upload decoding.
+    /// Only spend needs ownership. A single BFS verifies it against the current
+    /// ancestor chain *before* marking a child `seen`, so a borrowed or forged
+    /// edge cannot shadow the real parent's edge. Each child DB is opened at
+    /// most once per cache miss and skips `gen_metadata` / upload decoding.
     pub fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
         let mut card_launches: HashMap<String, Vec<SubagentLaunch>> = HashMap::new();
         let mut pending: VecDeque<(String, Vec<String>)> = VecDeque::new();
@@ -1786,16 +1786,9 @@ impl AntigravityParser {
             let Some(child) = self.child_trajectory(&child_id, &db_path, need_card) else {
                 continue;
             };
-            // Verify ownership BEFORE inserting into `seen` so an invalid edge
-            // cannot shadow the true parent's edge later in the queue.
-            let Some(declared_parent) = child.parent.as_deref().filter(|p| *p != child_id) else {
-                continue;
-            };
-            if !ancestors.iter().any(|a| a == declared_parent) {
-                continue;
-            }
-            seen.insert(child_id.clone());
-
+            // The card shows the child its launch names, whoever owns it: a
+            // forked conversation holds its source's launches, and the
+            // children they created declare the source as their parent.
             if need_card {
                 if let (Some(launches), Some(Some(base))) =
                     (card_launches.remove(&child_id), child.card_stats.as_ref())
@@ -1819,6 +1812,16 @@ impl AntigravityParser {
                     }
                 }
             }
+
+            // Verify ownership BEFORE inserting into `seen` so an invalid edge
+            // cannot shadow the true parent's edge later in the queue.
+            let Some(declared_parent) = child.parent.as_deref().filter(|p| *p != child_id) else {
+                continue;
+            };
+            if !ancestors.iter().any(|a| a == declared_parent) {
+                continue;
+            }
+            seen.insert(child_id.clone());
 
             for (at, rid, usage) in &child.rounds {
                 if let Some(rid) = rid {
@@ -1944,7 +1947,7 @@ fn read_child_trajectory(
 
     let card_stats = need_card.then(|| {
         let child_parsed = project_steps_in(own_steps, Some(own_idx), parent.as_deref());
-        subagent_stats_with_type(&child_parsed.turns, None)
+        subagent_stats(&child_parsed.turns)
     });
 
     Some(AntigravityChild {
@@ -1958,17 +1961,8 @@ fn read_child_trajectory(
 /// The Agent card's `agent_stats` for one sub-agent, from the child's projected
 /// turns: every tool call it made (with its result) and its thinking / text /
 /// tool activity in arrival order. `None` when the child did nothing yet.
-pub fn subagent_stats(
-    child_turns: &[MessageTurn],
-    launch: &SubagentLaunch,
-) -> Option<AgentExecutionStats> {
-    subagent_stats_with_type(child_turns, launch.type_name.clone())
-}
-
-fn subagent_stats_with_type(
-    child_turns: &[MessageTurn],
-    agent_type: Option<String>,
-) -> Option<AgentExecutionStats> {
+/// The launch names the agent type, so the caller fills it in.
+fn subagent_stats(child_turns: &[MessageTurn]) -> Option<AgentExecutionStats> {
     // Bounds the card, not the child: a long-running sub-agent can make
     // hundreds of calls, and the full transcript is one click away.
     const MAX_CHILD_TEXT: usize = 4_000;
@@ -2040,7 +2034,6 @@ fn subagent_stats_with_type(
         return None;
     }
     Some(AgentExecutionStats {
-        agent_type,
         total_tool_use_count: u32::try_from(tool_calls.len()).ok().filter(|n| *n > 0),
         tool_calls,
         timeline,
@@ -2527,9 +2520,16 @@ pub struct TrajectoryWorkspaces {
     pub primary_uri: String,
 }
 
-/// Row payload in `parent_references(idx, data)` for a forked trajectory.
-/// `cutoff_step_idx` is the inclusive last inherited step index (`0..=cutoff`
-/// matches the source trajectory; `cutoff + 1..` are this child's own steps).
+/// `CortexTrajectoryReference.reference_type`: a conversation the user forked.
+const TRAJECTORY_REFERENCE_FORK: i32 = 2;
+/// `CortexTrajectoryReference.reference_type`: a `swarm add` worker launched
+/// with `fork`.
+const TRAJECTORY_REFERENCE_SUBAGENT_FORK: i32 = 6;
+
+/// `exa.cortex_pb.CortexTrajectoryReference`, the row payload in
+/// `parent_references(idx, data)`. For a fork, `cutoff_step_idx` is the
+/// inclusive last inherited step index (`0..=cutoff` matches the source
+/// trajectory; `cutoff + 1..` are this child's own steps).
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ParentReference {
     /// Internal trajectory UUID of the source (the source `.db` filename sits in tag 6).
@@ -2537,6 +2537,10 @@ pub struct ParentReference {
     pub trajectory_id: String,
     #[prost(int64, tag = "2")]
     pub cutoff_step_idx: i64,
+    /// What the reference is for. The same message also describes pruning and
+    /// thought rewriting, which say nothing about whose steps these are.
+    #[prost(int32, tag = "5")]
+    pub reference_type: i32,
 }
 
 /// A CLI session's own record of itself, from its open trajectory connection.
@@ -2557,16 +2561,20 @@ pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
     read_trajectory_metadata_from_conn(&conn)
 }
 
-/// Highest inclusive inherited step index across `parent_references` rows
-/// (handles fork-of-fork chains). Returns `None` when the table is missing or
-/// holds no valid reference.
+/// Highest inclusive inherited step index across the fork rows of
+/// `parent_references` (handles fork-of-fork chains). Returns `None` when the
+/// table is missing or holds no valid fork reference.
 fn read_fork_cutoff(conn: &Connection) -> Option<i64> {
     let mut stmt = conn.prepare("SELECT data FROM parent_references").ok()?;
     let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)).ok()?;
     rows.flatten()
         .filter_map(|data| ParentReference::decode(data.as_slice()).ok())
         .filter(|pr| {
-            pr.cutoff_step_idx >= 0 && (!pr.trajectory_id.is_empty() || pr.cutoff_step_idx > 0)
+            matches!(
+                pr.reference_type,
+                TRAJECTORY_REFERENCE_FORK | TRAJECTORY_REFERENCE_SUBAGENT_FORK
+            ) && pr.cutoff_step_idx >= 0
+                && (!pr.trajectory_id.is_empty() || pr.cutoff_step_idx > 0)
         })
         .map(|pr| pr.cutoff_step_idx)
         .max()
@@ -6956,6 +6964,7 @@ mod tests {
             let pr = ParentReference {
                 trajectory_id: (*traj_id).into(),
                 cutoff_step_idx: *cutoff,
+                reference_type: TRAJECTORY_REFERENCE_SUBAGENT_FORK,
             };
             conn.execute(
                 "INSERT INTO parent_references (idx, data) VALUES (?1, ?2)",
@@ -7069,6 +7078,45 @@ mod tests {
             .expect("agent_stats populated");
         assert_eq!(stats.agent_type.as_deref(), Some("research"));
         assert_eq!(stats.tool_calls.len(), 1);
+    }
+
+    /// A forked conversation repeats its source's steps, launches included; the
+    /// children stay the source's. Their cards still fill, their spend is not
+    /// the fork's.
+    #[test]
+    fn a_forked_conversation_keeps_the_cards_of_inherited_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_launch_call("call_inherited");
+        let steps = [
+            user_step(1_700_000_000, "investigate"),
+            billed_planner(1_700_000_001, "Launching.", (100, 20, 0, 0), "p-1", vec![call.clone()]),
+            invoke_launch_step(1_700_000_002, STEP_STATUS_DONE, &call, CHILD, "Created"),
+        ];
+        write_steps(dir.path(), PARENT, &steps);
+        write_steps(dir.path(), "fork-of-parent", &steps);
+        write_steps(
+            dir.path(),
+            CHILD,
+            &[billed_planner(1_700_000_004, "Done.", (400, 80, 0, 0), "c-1", vec![])],
+        );
+        write_parent_reference(dir.path(), CHILD, PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        for (id, expected) in [(PARENT, (500, 100)), ("fork-of-parent", (100, 20))] {
+            let detail = parser.get_conversation(id).unwrap();
+            assert_eq!(total_input_output(&detail), expected, "{id}");
+            let stats = detail
+                .turns
+                .iter()
+                .flat_map(|t| &t.blocks)
+                .find_map(|b| match b {
+                    ContentBlock::ToolResult { agent_stats, .. } => agent_stats.clone(),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id}: the launch card reads its child"));
+            assert_eq!(stats.agent_type.as_deref(), Some("research"));
+            assert_eq!(stats.timeline.len(), 1);
+        }
     }
 
     #[test]
@@ -7475,6 +7523,7 @@ mod tests {
                 [ParentReference {
                     trajectory_id: "src".into(),
                     cutoff_step_idx: 0,
+                    reference_type: TRAJECTORY_REFERENCE_FORK,
                 }
                 .encode_to_vec()],
             )
@@ -7495,6 +7544,21 @@ mod tests {
                 [ParentReference {
                     trajectory_id: "src".into(),
                     cutoff_step_idx: -1,
+                    reference_type: TRAJECTORY_REFERENCE_FORK,
+                }
+                .encode_to_vec()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), None);
+        // A reference that is not a fork (1 = prune) inherits nothing.
+        econn.execute("DELETE FROM parent_references", []).unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [ParentReference {
+                    trajectory_id: "src".into(),
+                    cutoff_step_idx: 4,
+                    reference_type: 1,
                 }
                 .encode_to_vec()],
             )

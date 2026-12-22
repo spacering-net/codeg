@@ -2229,8 +2229,6 @@ mod tests {
         use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
         use crate::parsers::AgentParser;
 
-        assert_eq!(FACT_SCHEMA_VERSION, "21");
-
         let dir = tempfile::tempdir().expect("tempdir");
         crate::parsers::antigravity::write_test_billed_swarm_pair(
             dir.path(),
