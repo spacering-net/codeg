@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -15,7 +15,11 @@ const h = vi.hoisted(() => ({
   refresh: vi.fn(),
   setRoute: vi.fn(),
   agents: vi.fn(),
+  info: vi.fn(),
+  error: vi.fn(),
 }))
+
+vi.mock("sonner", () => ({ toast: { info: h.info, error: h.error } }))
 
 vi.mock("@/lib/api", () => ({
   usageLimitsSnapshot: h.snapshot,
@@ -202,5 +206,206 @@ describe("UsageLimitsStatusSummary", () => {
       screen.queryByTestId("usage-limits-status-summary")
     ).not.toBeInTheDocument()
     expect(h.refresh).not.toHaveBeenCalled()
+  })
+
+  it("opens the popover for a sole unfetched manual account and refreshes it in place", async () => {
+    const manual: UsageReport = {
+      ...report("antigravity:1", "antigravity", []),
+      agents: ["antigravity"],
+      refresh: "manual",
+      state: { kind: "not_fetched" },
+    }
+    const manualSnap: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [manual],
+    }
+    h.snapshot.mockResolvedValue(manualSnap)
+    h.refresh.mockResolvedValue(manualSnap)
+    renderSummary()
+
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    expect(summary).toHaveTextContent("Limits")
+
+    await userEvent.click(summary)
+    expect(h.setRoute).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(en.UsageLimits.notFetchedManual)
+    ).toBeInTheDocument()
+    const button = screen.getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+
+    h.refresh.mockClear()
+    await userEvent.click(button)
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({
+        ids: ["antigravity:1"],
+        manual: true,
+      })
+    )
+    // Popover stays open after clicking the refresh button.
+    expect(
+      screen.getByTestId("usage-limits-summary-account")
+    ).toBeInTheDocument()
+  })
+
+  it("shows the refresh button only on manual accounts when mixed with auto accounts", async () => {
+    const codex = report("codex:1", "codex", [win("five_hour", 40)])
+    const manual: UsageReport = {
+      ...report("antigravity:1", "antigravity", []),
+      agents: ["antigravity"],
+      refresh: "manual",
+      state: { kind: "not_fetched" },
+    }
+    const mixed: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [codex, manual],
+    }
+    h.snapshot.mockResolvedValue(mixed)
+    h.refresh.mockResolvedValue(mixed)
+    renderSummary()
+
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await userEvent.click(summary)
+    const accounts = screen.getAllByTestId("usage-limits-summary-account")
+    expect(accounts).toHaveLength(2)
+    expect(within(accounts[0]).queryByRole("button")).toBeNull()
+    expect(
+      within(accounts[1]).getByRole("button", {
+        name: en.UsageLimits.refreshManual,
+      })
+    ).toBeInTheDocument()
+  })
+
+  it("shows immediate pending feedback during refresh and respects snapshot fetching", async () => {
+    const manual: UsageReport = {
+      ...report("antigravity:1", "antigravity", []),
+      agents: ["antigravity"],
+      refresh: "manual",
+      state: { kind: "not_fetched" },
+    }
+    const manualSnap: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [manual],
+    }
+    h.snapshot.mockResolvedValue(manualSnap)
+    h.refresh.mockResolvedValue(manualSnap)
+    renderSummary()
+
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await userEvent.click(summary)
+    const button = screen.getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+
+    let resolveRefresh!: (value: UsageLimitsSnapshot) => void
+    h.refresh.mockImplementationOnce(
+      () =>
+        new Promise<UsageLimitsSnapshot>((resolve) => {
+          resolveRefresh = resolve
+        })
+    )
+    await userEvent.click(button)
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("aria-busy", "true")
+    expect(button.querySelector(".animate-spin")).not.toBeNull()
+    expect(screen.getByText(en.UsageLimits.fetching)).toBeInTheDocument()
+
+    resolveRefresh({
+      ...manualSnap,
+      revision: 2,
+      reports: [{ ...manual, fetching: true }],
+    })
+    await waitFor(() =>
+      expect(useUsageLimitsStore.getState().snapshot?.revision).toBe(2)
+    )
+    // Remains busy because snapshot reports fetching: true.
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("aria-busy", "true")
+    expect(button.querySelector(".animate-spin")).not.toBeNull()
+    expect(screen.getByText(en.UsageLimits.fetching)).toBeInTheDocument()
+  })
+
+  it("shows cooldown info and error toasts and re-enables the button after failure", async () => {
+    const manual: UsageReport = {
+      ...report("antigravity:1", "antigravity", []),
+      agents: ["antigravity"],
+      refresh: "manual",
+      state: { kind: "not_fetched" },
+    }
+    const manualSnap: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [manual],
+    }
+    h.snapshot.mockResolvedValue(manualSnap)
+    h.refresh.mockResolvedValue(manualSnap)
+    renderSummary()
+
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await userEvent.click(summary)
+    const button = screen.getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+
+    h.refresh.mockResolvedValueOnce({
+      ...manualSnap,
+      revision: 2,
+      reports: [
+        {
+          ...manual,
+          next_read_at: new Date(Date.now() + 39_900).toISOString(),
+        },
+      ],
+    })
+    await userEvent.click(button)
+    await waitFor(() =>
+      expect(h.info).toHaveBeenCalledWith(
+        "Checked a moment ago. Refresh again in 40 s."
+      )
+    )
+    await waitFor(() => expect(button).not.toBeDisabled())
+
+    h.refresh.mockRejectedValueOnce(new Error("boom"))
+    await userEvent.click(button)
+    await waitFor(() => expect(h.error).toHaveBeenCalledWith("boom"))
+    await waitFor(() => expect(button).not.toBeDisabled())
+  })
+
+  it("renders problem text and keeps the refresh button available for unavailable manual reports", async () => {
+    const manual: UsageReport = {
+      ...report("antigravity:1", "antigravity", []),
+      agents: ["antigravity"],
+      refresh: "manual",
+      state: {
+        kind: "unavailable",
+        problem: { kind: "failed", message: "network down" },
+        last: null,
+      },
+    }
+    const manualSnap: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [manual],
+    }
+    h.snapshot.mockResolvedValue(manualSnap)
+    h.refresh.mockResolvedValue(manualSnap)
+    renderSummary()
+
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await userEvent.click(summary)
+    expect(
+      screen.getByText("Could not read the limits: network down")
+    ).toBeInTheDocument()
+    const button = screen.getByRole("button", {
+      name: en.UsageLimits.refreshManual,
+    })
+    expect(button).not.toBeDisabled()
+    h.refresh.mockClear()
+    await userEvent.click(button)
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({
+        ids: ["antigravity:1"],
+        manual: true,
+      })
+    )
   })
 })
