@@ -4,6 +4,8 @@
 use std::time::{Duration, Instant};
 
 use codeg_relay_proto::{b64u_encode, close, token_hash, ConnKind, DeviceEntry, PairingSecret};
+use futures_util::SinkExt;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::common::*;
 
@@ -292,6 +294,34 @@ async fn concurrent_connections_are_limited() {
     host.arm(&secret, unix_now() + 60).await;
     let mut over = device_pair(&relay, &host.host_id, &secret).await;
     expect_close(&mut over, close::OVER_LIMIT).await;
+}
+
+#[tokio::test]
+async fn a_host_s_last_words_reach_a_device_that_was_still_sending() {
+    // Paced, so the order below is fixed: the Device's second frame is
+    // written to the Host after 0.5 s, the Host's last frame is due at
+    // 0.75 s.
+    let mut config = config();
+    config.max_bps = 20_000;
+    let relay = start(config).await;
+    let mut host = login(&relay).await;
+    let (mut device, mut data, _conn_id) = splice_pairing(&relay, &mut host).await;
+    send_binary(&mut device, vec![1u8; 20_000]).await;
+    send_binary(&mut device, vec![2u8; 10_000]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The Host says its last words and drops the socket with the Device's
+    // first frame unread, which resets the connection: writing the second
+    // one fails while the last words are still on their way.
+    let last_words = vec![3u8; 5_000];
+    data.feed(Message::binary(last_words.clone()))
+        .await
+        .expect("feed");
+    close_client(&mut data, 1000).await;
+    drop(data);
+
+    assert_eq!(recv_binary(&mut device).await, last_words);
+    recv_close(&mut device).await;
 }
 
 #[tokio::test]

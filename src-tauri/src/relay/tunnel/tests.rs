@@ -1393,6 +1393,33 @@ async fn a_close_while_a_send_waits_still_delivers_it_and_the_bye() {
 }
 
 #[tokio::test]
+async fn a_closed_tunnel_keeps_its_socket_until_the_close_is_answered() {
+    let mut t = start(TunnelConfig::default(), true).await;
+    t.tunnel.close(1000, "revoked");
+    // Reported at once, not after the other side's answer.
+    tokio::time::timeout(WAIT, t.tunnel.closed()).await.unwrap();
+    // What the Device had under way still finds the socket open. Dropped
+    // there, a TCP socket is reset and takes the bye down with it.
+    for _ in 0..3 {
+        t.device.send(Frame::pong([0u8; 8])).await;
+        tokio::task::yield_now().await;
+    }
+    let frame = t.device.frame().await;
+    assert_eq!(
+        frame.parse_ctrl().unwrap(),
+        Ctrl::Bye {
+            reason: "revoked".to_owned()
+        }
+    );
+    assert_eq!(t.device.close_code().await, 1000);
+    // Reading on answers the close, and the Host lets go.
+    let end = tokio::time::timeout(WAIT, t.device.ws.next())
+        .await
+        .unwrap();
+    assert!(!matches!(end, Some(Ok(_))), "{end:?}");
+}
+
+#[tokio::test]
 async fn the_device_closing_ends_the_tunnel() {
     let mut t = start(TunnelConfig::default(), true).await;
     t.device.open_events(1).await;

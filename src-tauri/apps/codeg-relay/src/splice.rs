@@ -19,7 +19,8 @@ use crate::hub::{killed, KillRx};
 use crate::limits::TokenBucket;
 use crate::ws::{clip_reason, close_message};
 
-/// Bound on the final close exchange with each side.
+/// Bound on the final close exchange with each side, and on delivering what
+/// a Host that is gone had sent before.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 type Tx = SplitSink<WebSocket, Message>;
@@ -138,7 +139,9 @@ pub(crate) struct Counters<'a> {
 }
 
 /// Forwards frames until either side ends, stops reading for
-/// `write_timeout`, or `kill` fires, then closes both.
+/// `write_timeout`, or `kill` fires, then closes both. A Host that can no
+/// longer be written to may have said its last words (`bye`) and closed
+/// already: those still reach the Device.
 pub(crate) async fn splice(
     device: WebSocket,
     host: WebSocket,
@@ -164,10 +167,20 @@ pub(crate) async fn splice(
             counters.down,
             write_timeout,
         );
-        tokio::select! {
-            end = up => Outcome::Device(end),
-            end = down => Outcome::Host(end),
+        tokio::pin!(up, down);
+        let first = tokio::select! {
+            end = &mut up => Outcome::Device(end),
+            end = &mut down => Outcome::Host(end),
             code = killed(kill) => Outcome::Killed(code),
+        };
+        match first {
+            // The same `down` goes on: it may hold a frame already read.
+            Outcome::Device(PumpEnd::DestinationGone) => tokio::select! {
+                end = &mut down => Outcome::Host(end),
+                code = killed(kill) => Outcome::Killed(code),
+                _ = tokio::time::sleep(CLOSE_TIMEOUT) => first,
+            },
+            first => first,
         }
     };
 

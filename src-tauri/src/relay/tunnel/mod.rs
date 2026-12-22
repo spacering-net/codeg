@@ -47,6 +47,9 @@ use self::state::{CloseInfo, Consumed, Fail, HttpIn, Pick, SharedBudget, State, 
 const DATA_CHUNK: usize = 61_440;
 /// How long the last CTRL frames and the close frame may take to go out.
 const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a closed tunnel's socket stays open for the other side to answer
+/// the close frame ([`linger`]).
+const CLOSE_LINGER: Duration = Duration::from_secs(5);
 /// The longest close reason a WebSocket close frame carries.
 const MAX_CLOSE_REASON: usize = 123;
 /// Close code when a tunnel task ended without saying why.
@@ -452,8 +455,9 @@ impl Inner {
         );
     }
 
-    /// Everything stopped: drop the streams and report how it ended.
-    fn finish(&self) {
+    /// Everything stopped: drop the streams and report how it ended. Returns
+    /// whether the other side ended it.
+    fn finish(&self) -> bool {
         let info = {
             let mut state = lock(&self.state);
             state.clear();
@@ -473,11 +477,13 @@ impl Inner {
             info.reason,
             if info.remote { " (by the device)" } else { "" }
         );
+        let remote = info.remote;
         self.closed_tx.send_replace(Some(TunnelClosed {
             code: info.code,
             reason: info.reason,
-            remote: info.remote,
+            remote,
         }));
+        remote
     }
 
     /// Encrypts one plaintext, preceded by `REKEY` (under the old key) when
@@ -639,7 +645,9 @@ struct RekeyClock {
     since: Instant,
 }
 
-async fn read_loop<R>(inner: Arc<Inner>, mut stream: R)
+/// Hands the stream back once the tunnel is closing: dropping it would drop
+/// the socket.
+async fn read_loop<R>(inner: Arc<Inner>, mut stream: R) -> R
 where
     R: Stream<Item = Result<Message, WsError>> + Unpin,
 {
@@ -647,7 +655,7 @@ where
     let mut proven = false;
     loop {
         let next = tokio::select! {
-            _ = inner.cancel.cancelled() => return,
+            _ = inner.cancel.cancelled() => return stream,
             next = tokio::time::timeout(inner.config.idle_timeout, stream.next()) => next,
         };
         let message = match next {
@@ -656,11 +664,11 @@ where
                     code: close::TIMEOUT,
                     reason: "nothing received",
                 });
-                return;
+                return stream;
             }
             Ok(None) => {
                 inner.remote_closed(ABNORMAL, String::new());
-                return;
+                return stream;
             }
             Ok(Some(Err(err))) => {
                 tracing::debug!(
@@ -668,7 +676,7 @@ where
                     inner.opts.conn_id
                 );
                 inner.remote_closed(ABNORMAL, String::new());
-                return;
+                return stream;
             }
             Ok(Some(Ok(message))) => message,
         };
@@ -695,7 +703,7 @@ where
                 };
                 if let Err(fail) = result {
                     inner.fail(fail);
-                    return;
+                    return stream;
                 }
             }
             Message::Close(frame) => {
@@ -704,11 +712,11 @@ where
                     None => (1005, String::new()),
                 };
                 inner.remote_closed(code, reason);
-                return;
+                return stream;
             }
             Message::Text(_) => {
                 inner.fail(Fail::protocol("text message"));
-                return;
+                return stream;
             }
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
         }
@@ -937,25 +945,50 @@ where
 }
 
 /// Waits for the loops, makes sure the tunnel is closing whichever ended
-/// first, and reports the end once both are gone.
-async fn supervise(inner: Arc<Inner>, mut reader: JoinHandle<()>, mut writer: JoinHandle<()>) {
+/// first, reports the end once both are gone, and lets go of the socket.
+async fn supervise<R>(inner: Arc<Inner>, mut reader: JoinHandle<R>, mut writer: JoinHandle<()>)
+where
+    R: Stream<Item = Result<Message, WsError>> + Unpin,
+{
     let unexpected = || CloseInfo {
         code: INTERNAL_ERROR,
         reason: String::from("tunnel task ended"),
         remote: false,
     };
-    tokio::select! {
+    let stream = tokio::select! {
         _ = &mut writer => {
             inner.shutdown(unexpected(), None);
-            reader.abort();
-            let _ = reader.await;
+            // Closing stops the reader too.
+            reader.await
         }
-        _ = &mut reader => {
+        stream = &mut reader => {
             inner.shutdown(unexpected(), None);
             let _ = writer.await;
+            stream
         }
+    };
+    let remote = inner.finish();
+    if let (Ok(stream), false) = (stream, remote) {
+        linger(stream).await;
     }
-    inner.finish();
+}
+
+/// Reads on, dropping what comes, until the other side answered the close
+/// frame. A socket dropped with frames unread (a `CREDIT` still under way) is
+/// reset, and the reset can overtake the last words: the Device would see
+/// the connection end without the `bye`.
+async fn linger<R>(mut stream: R)
+where
+    R: Stream<Item = Result<Message, WsError>> + Unpin,
+{
+    let answered = async {
+        while let Some(Ok(message)) = stream.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(CLOSE_LINGER, answered).await;
 }
 
 #[cfg(test)]
