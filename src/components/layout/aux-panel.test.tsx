@@ -64,91 +64,34 @@ vi.mock("motion/react", async () => {
 })
 
 // The tab bodies are whole subsystems of their own; only which one shows
-// matters here — and that each heads itself with the panel's island header,
-// which is the panel's to name.
-vi.mock("./aux-panel-session-details-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    SessionDetailsTab: () => (
-      <>
-        <AuxTabHeader tab="session_details" />
-        <div data-testid="body-session_details" />
-      </>
-    ),
-  }
-})
-vi.mock("./aux-panel-file-tree-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    FileTreeTab: () => (
-      <>
-        <AuxTabHeader tab="file_tree" />
-        <div data-testid="body-file_tree" />
-      </>
-    ),
-  }
-})
-vi.mock("./aux-panel-git-changes-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    GitChangesTab: () => (
-      <>
-        <AuxTabHeader tab="changes" />
-        <div data-testid="body-changes" />
-      </>
-    ),
-  }
-})
-vi.mock("./aux-panel-git-log-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    GitLogTab: () => (
-      <>
-        <AuxTabHeader tab="git_log" />
-        <div data-testid="body-git_log" />
-      </>
-    ),
-  }
-})
-vi.mock("./aux-panel-automations-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    AutomationsAuxTab: () => (
-      <>
-        <AuxTabHeader tab="automations" />
-        <div data-testid="body-automations" />
-      </>
-    ),
-  }
-})
-vi.mock("./aux-panel-tasks-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    TasksAuxTab: () => (
-      <>
-        <AuxTabHeader tab="tasks" />
-        <div data-testid="body-tasks" />
-      </>
-    ),
-  }
-})
-vi.mock("./aux-panel-forge-tab", async () => {
-  const { AuxTabHeader } = await import("./aux-panel-tab-header")
-  return {
-    ForgeAuxTab: ({
-      auxTab,
-      forgeTab,
-    }: {
-      auxTab: "issues" | "pull_requests"
-      forgeTab: string
-    }) => (
-      <>
-        <AuxTabHeader tab={auxTab} />
-        <div data-testid={`body-${auxTab}`} data-forge-tab={forgeTab} />
-      </>
-    ),
-  }
-})
+// matters here.
+vi.mock("./aux-panel-session-details-tab", () => ({
+  SessionDetailsTab: () => <div data-testid="body-session_details" />,
+}))
+vi.mock("./aux-panel-file-tree-tab", () => ({
+  FileTreeTab: () => <div data-testid="body-file_tree" />,
+}))
+vi.mock("./aux-panel-git-changes-tab", () => ({
+  GitChangesTab: () => <div data-testid="body-changes" />,
+}))
+vi.mock("./aux-panel-git-log-tab", () => ({
+  GitLogTab: () => <div data-testid="body-git_log" />,
+}))
+vi.mock("./aux-panel-automations-tab", () => ({
+  AutomationsAuxTab: () => <div data-testid="body-automations" />,
+}))
+vi.mock("./aux-panel-tasks-tab", () => ({
+  TasksAuxTab: () => <div data-testid="body-tasks" />,
+}))
+vi.mock("./aux-panel-forge-tab", () => ({
+  ForgeAuxTab: ({
+    auxTab,
+    forgeTab,
+  }: {
+    auxTab: "issues" | "pull_requests"
+    forgeTab: string
+  }) => <div data-testid={`body-${auxTab}`} data-forge-tab={forgeTab} />,
+}))
 // An extension's panel is the panel host's business: which one the tab asks
 // for, and where, is what matters here.
 vi.mock("@/components/extensions/panel-host", async () => {
@@ -329,15 +272,11 @@ function railTabs(): string[] {
 
 const storedOrder = () => JSON.parse(localStorage.getItem(KEY) ?? "null")
 
-/** The island header's title of the tab showing. The bodies are force-mounted,
- *  so every tab opened so far has its header in the DOM; jsdom applies no
- *  CSS, so the inactive ones count as shown unless scoped out. */
+/** The name of the tab showing: the tab seated on the panel's island. */
 function shownTitle(): HTMLElement {
-  const panel = document.querySelector<HTMLElement>(
-    "[role=tabpanel][data-state=active]"
-  )
-  if (!panel) throw new Error("no tab panel shown")
-  return within(panel).getByRole("heading", { level: 2 })
+  const tab = document.querySelector<HTMLElement>("[data-island-tab]")
+  if (!tab) throw new Error("no tab name shown")
+  return tab
 }
 
 /** What another window writing the key looks like from this one. */
@@ -440,42 +379,42 @@ describe("AuxPanel", () => {
     expect(rail()).toBeVisible()
   })
 
-  it("heads the selected tab's island with its name, the rail inside it", () => {
+  it("names the selected tab in a tab seated on its island, the rail inside it", () => {
     scene.initialTab = "git_log"
     renderPanel()
     expect(shownTitle()).toHaveTextContent("Commits")
-    expect(shownTitle().closest("[data-island-header]")).not.toBeNull()
-    // The header is inside the island, and so is the rail down its end edge:
-    // the two show and hide together.
-    const island = shownTitle().closest("[data-island]")
-    expect(island).not.toBeNull()
+    // The name sits on the canvas strip above the island, seated on it.
+    const strip = shownTitle().closest(".island-strip")
+    expect(strip).not.toBeNull()
+    expect(shownTitle().closest("[data-island]")).toBeNull()
+    // The island holds the tabs and the rail down its end edge: the two show
+    // and hide together.
+    const island = document.querySelector("[data-island]")
     expect(island).toContainElement(rail())
+    expect(island).toContainElement(screen.getByTestId("body-git_log"))
     // Nothing above the island hosts a tab switcher of its own.
     expect(screen.getAllByRole("tablist")).toHaveLength(1)
   })
 
-  it("keeps an empty top strip, reserving the window-chrome overlay's slot", () => {
+  it("keeps the top strip's end for the window-chrome overlay, the rest draggable", () => {
     renderPanel()
     const reserve = document.querySelector<HTMLElement>(".chrome-reserve")
     expect(reserve?.style.width).toBe(`${RIGHT_CHROME_CLUSTER}px`)
     const strip = reserve?.parentElement
-    // No title up there any more: the island's header names the tab.
-    expect(strip?.querySelector("h2")).toBeNull()
+    expect(strip).toContainElement(shownTitle())
     expect(strip?.querySelector("[data-tauri-drag-region]")).not.toBeNull()
   })
 
-  it("heads the tabs with island headers on the desktop only", () => {
+  it("seats the tab's name on the island on the desktop only", () => {
     const { unmount } = renderPanel()
-    expect(
-      document.querySelector("[data-island] [data-island-header]")
-    ).not.toBeNull()
+    expect(document.querySelector("[data-island-tab]")).not.toBeNull()
     unmount()
 
     // The narrow window's drawer: the tabs keep their own layout.
     scene.mobile = true
     const drawer = renderPanel()
     expect(document.querySelector("[data-island]")).toBeNull()
-    expect(document.querySelector("[data-island-header]")).toBeNull()
+    expect(document.querySelector("[data-island-tab]")).toBeNull()
     expect(screen.getByTestId("body-session_details")).toBeInTheDocument()
     drawer.unmount()
 
@@ -487,7 +426,7 @@ describe("AuxPanel", () => {
       </NextIntlClientProvider>
     )
     expect(document.querySelector("[data-island]")).toBeNull()
-    expect(document.querySelector("[data-island-header]")).toBeNull()
+    expect(document.querySelector("[data-island-tab]")).toBeNull()
     expect(screen.getByTestId("body-session_details")).toBeInTheDocument()
   })
 
@@ -851,7 +790,7 @@ describe("AuxPanel", () => {
     renderPanel()
 
     expect(document.querySelector("[data-aux-tab-rail]")).toBeNull()
-    expect(screen.queryByRole("heading", { level: 2 })).toBeNull()
+    expect(document.querySelector("[data-island-tab]")).toBeNull()
     const list = screen.getByRole("tablist")
     expect(list).toHaveAttribute("aria-orientation", "horizontal")
     expect(

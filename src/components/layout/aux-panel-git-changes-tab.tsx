@@ -67,11 +67,6 @@ import {
   useCommitMessageGeneration,
 } from "@/hooks/use-commit-message-generation"
 import { AuxPanelNoFolderEmpty } from "@/components/layout/aux-panel-no-folder-empty"
-import {
-  AuxTabFrame,
-  AuxTabHeader,
-  useAuxTabHeaders,
-} from "@/components/layout/aux-panel-tab-header"
 import { CommitMessageGenerateButton } from "@/components/layout/commit-message-generate-button"
 import { CommitMessageSettingsDialog } from "@/components/layout/commit-message-settings-dialog"
 import { CommitUntrackedFilesDialog } from "@/components/layout/commit-untracked-files-dialog"
@@ -507,9 +502,6 @@ function canOpenFile(status: string): boolean {
 
 export function GitChangesTab() {
   const ime = useImeGuard()
-  // The desktop panel heads the tab with an island header, which takes the
-  // toolbar's "more" menu.
-  const headed = useAuxTabHeaders()
   const t = useTranslations("Folder.gitChangesTab")
   const tCommon = useTranslations("Folder.common")
   const tFileTree = useTranslations("Folder.fileTreeTab")
@@ -1622,40 +1614,32 @@ export function GitChangesTab() {
   )
 
   if (!folder) {
-    return (
-      <AuxTabFrame header={<AuxTabHeader tab="changes" />}>
-        <AuxPanelNoFolderEmpty />
-      </AuxTabFrame>
-    )
+    return <AuxPanelNoFolderEmpty />
   }
 
   // `folderStale`: skeleton over the previous folder's rows while the deferred
   // render catches up to the switch (see the declaration above).
   if (loading || folderStale) {
     return (
-      <AuxTabFrame header={<AuxTabHeader tab="changes" />}>
-        <div className="p-2 space-y-2">
-          <Skeleton className="h-6 w-full" />
-          <Skeleton className="h-4 w-3/4" />
-          <Skeleton className="h-4 w-1/2" />
-          <Skeleton className="h-4 w-2/3" />
-        </div>
-      </AuxTabFrame>
+      <div className="p-2 space-y-2">
+        <Skeleton className="h-6 w-full" />
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-4 w-2/3" />
+      </div>
     )
   }
 
   if (error) {
     return (
-      <AuxTabFrame header={<AuxTabHeader tab="changes" />}>
-        <div className="p-2 text-xs text-destructive">
-          <p>{error}</p>
-        </div>
-      </AuxTabFrame>
+      <div className="p-2 text-xs text-destructive">
+        <p>{error}</p>
+      </div>
     )
   }
 
-  // The git operations menu: in the desktop island's header, otherwise at the
-  // end of the commit toolbar. Not on a non-repo folder, as the toolbar isn't.
+  // The git operations menu, at the end of the commit toolbar. Not on a
+  // non-repo folder, as the toolbar isn't.
   const moreMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -1755,23 +1739,13 @@ export function GitChangesTab() {
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <AuxTabHeader
-        tab="changes"
-        count={
-          workspaceState.isGitRepo
-            ? trackedChanges.length + untrackedChanges.length
-            : undefined
-        }
-        actions={workspaceState.isGitRepo ? moreMenu : undefined}
-      />
       {/* Toolbar: type a message and commit right here with Enter, or reach the
           same git operations the branch selector offers. A message box, the ✨
           that writes the message, and one round "more" circle — no commit
           button: Enter is the submit (the placeholder says so) and the menu's
           "commit code" row opens the full commit window, so a dedicated button
           would only repeat what both already do. The circles match the commits
-          tab's header, so the two tabs read as one panel. On the desktop the
-          "more" circle sits in the island's header instead. Hidden on a non-repo
+          tab's header, so the two tabs read as one panel. Hidden on a non-repo
           folder — there is nothing to commit to (the body shows the "not a
           repo" hint). Its single-line height is the other tabs' and the
           conversation header's `h-10`, border included: `min-h-10` counts the
@@ -1823,7 +1797,7 @@ export function GitChangesTab() {
             onStop={stopGeneration}
             className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
           />
-          {headed ? null : moreMenu}
+          {moreMenu}
           {/* Enter commits more than the tracked changes once untracked files
               were picked for the message, so that is said here — on a line of
               its own under the box, where the panel's whole width fits it. */}

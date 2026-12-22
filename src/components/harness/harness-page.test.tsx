@@ -118,6 +118,7 @@ import {
 } from "@/contexts/workbench-route-context"
 import { useOpenHarness } from "@/hooks/use-open-harness"
 import type { HarnessOpenRequest } from "@/lib/harness-sections"
+import { WorkbenchTitleAsTab } from "@/components/workbench/workbench-page-title"
 import { HarnessPage, HarnessPageTitle } from "./harness-page"
 
 const SECTION_KEY = "workspace:harness-section"
@@ -651,6 +652,40 @@ describe("HarnessPage — state that outlives the page", () => {
     )
     // Taken, not left parked to go off on a later visit.
     expect(screen.getByTestId("parked").textContent).toBe("clear")
+  })
+})
+
+describe("HarnessPage — title as a tab on the island", () => {
+  it("keeps only the name in the tab and heads the island with the sections", () => {
+    render(
+      <Intl>
+        <HarnessViewProvider>
+          <WorkbenchRouteProvider>
+            <WorkbenchTitleAsTab>
+              <div data-testid="strip">
+                <HarnessPageTitle />
+              </div>
+              <div data-testid="island">
+                <HarnessPage />
+              </div>
+            </WorkbenchTitleAsTab>
+          </WorkbenchRouteProvider>
+        </HarnessViewProvider>
+      </Intl>
+    )
+
+    const strip = screen.getByTestId("strip")
+    expect(
+      within(strip).getByRole("heading", { name: "Harness Engineering" })
+    ).toBeTruthy()
+    expect(within(strip).queryByRole("tablist")).toBeNull()
+    // One row of section tabs, at the top of the island.
+    expect(screen.getAllByRole("tablist")).toHaveLength(1)
+    expect(
+      within(screen.getByTestId("island")).getByRole("tablist", {
+        name: "Harness Engineering sections",
+      })
+    ).toBeTruthy()
   })
 })
 

@@ -4,6 +4,7 @@ import { createContext, useContext, type ReactNode } from "react"
 import { ChevronRight, MessagesSquare } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
+import { IslandTab, IslandTabStrip } from "@/components/layout/island-tab"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { cn } from "@/lib/utils"
 
@@ -29,6 +30,27 @@ interface WorkbenchPageTitleProps {
 }
 
 const WorkbenchTitleBackContext = createContext(true)
+const WorkbenchTitleTabContext = createContext(false)
+
+/**
+ * Draws the titles below as a tab seated on the page's island (the desktop
+ * workspace's islands — `WorkspaceContent`), like the conversation and file
+ * tabs: the way back to the conversations is the tab's ×. Wraps the page too,
+ * so a route can move what its title carried beside it (Harness's section
+ * tabs) into the island while its title is a tab.
+ */
+export function WorkbenchTitleAsTab({ children }: { children: ReactNode }) {
+  return (
+    <WorkbenchTitleTabContext.Provider value={true}>
+      {children}
+    </WorkbenchTitleTabContext.Provider>
+  )
+}
+
+/** Whether the route's title is a tab on its island (`WorkbenchTitleAsTab`). */
+export function useWorkbenchTitleAsTab(): boolean {
+  return useContext(WorkbenchTitleTabContext)
+}
 
 /**
  * Leaves the titles below without their way back to the conversations (the
@@ -61,6 +83,10 @@ export function WorkbenchTitleBackHidden({
  * No route glyph before the title: it repeated the icon on the sidebar row the
  * user just came from, and the title already names the page. A page that is
  * someone — the personal agent — puts their avatar there instead (`leading`).
+ *
+ * On the desktop workspace's islands (`WorkbenchTitleAsTab`) the same parts
+ * make a tab seated on the page's island instead, and the way back is the
+ * tab's ×, as closing a conversation or file tab is.
  */
 export function WorkbenchPageTitle({
   title,
@@ -73,6 +99,36 @@ export function WorkbenchPageTitle({
   const tTitleBar = useTranslations("Folder.folderTitleBar")
   const { openConversations } = useWorkbenchRoute()
   const showBack = useContext(WorkbenchTitleBackContext)
+  const asTab = useContext(WorkbenchTitleTabContext)
+
+  if (asTab) {
+    return (
+      <IslandTabStrip className={className}>
+        <IslandTab
+          onClose={showBack ? openConversations : undefined}
+          closeLabel={tTitleBar("backToConversations")}
+        >
+          {leading ? (
+            <span className="inline-flex shrink-0">{leading}</span>
+          ) : null}
+          {onTitleClick ? (
+            <button
+              type="button"
+              className="min-w-0 shrink-0 truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+              onClick={onTitleClick}
+              title={titleActionLabel}
+              aria-label={titleActionLabel}
+            >
+              {title}
+            </button>
+          ) : title ? (
+            <h1 className="min-w-0 truncate">{title}</h1>
+          ) : null}
+          {trail}
+        </IslandTab>
+      </IslandTabStrip>
+    )
+  }
 
   return (
     // pl-3, not pl-4: the icon button carries its own optical padding, so the

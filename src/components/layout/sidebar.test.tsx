@@ -833,18 +833,16 @@ describe("Sidebar — List tools placement", () => {
     }
   })
 
-  it("shows on desktop only while the sidebar is hovered or a tool has focus", () => {
+  it("sits in a tab seated on the island on desktop, always shown", () => {
     const { container } = renderSidebar()
     const tools = container.querySelector("[data-sidebar-list-tools]")!
-    expect(tools.className).toContain("opacity-0")
-    expect(tools.className).toContain("group-hover/sidebar:opacity-100")
-    expect(tools.className).toContain("focus-within:opacity-100")
-    // A device with no hover (a tablet in the wide layout) could never
-    // reveal them, so there they stay shown.
-    expect(tools.className).toContain("[@media(hover:none)]:opacity-100")
-    expect(container.querySelector("aside")!.className).toContain(
-      "group/sidebar"
-    )
+    expect(tools.className).not.toContain("opacity-0")
+    // A tab, like the conversation tabs beside it, on the canvas strip that
+    // overlaps the sidebar's island.
+    const tab = tools.closest("[data-island-tab]")
+    expect(tab).not.toBeNull()
+    expect(tab!.closest(".island-strip")).toBe(headerOf(container))
+    expect(tab!.closest("[data-island]")).toBeNull()
   })
 
   it("locates the active conversation in the list", async () => {
@@ -858,10 +856,12 @@ describe("Sidebar — List tools placement", () => {
   it("sits in the drawer's header on narrow screens, beside the title", () => {
     mockState.isMobile = true
     const { container } = renderSidebar()
-    // Touch-first: always shown.
+    // The drawer has no islands: the tools sit in its header as they are.
     expect(
-      container.querySelector("[data-sidebar-list-tools]")!.className
-    ).not.toContain("opacity-0")
+      container
+        .querySelector("[data-sidebar-list-tools]")!
+        .closest("[data-island-tab]")
+    ).toBeNull()
 
     const header = headerOf(container)
     expect(within(header).getByText("Conversations")).toBeTruthy()

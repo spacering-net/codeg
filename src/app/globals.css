@@ -1641,7 +1641,7 @@
 
 /* ===== 结构性 chrome 分隔线加强色 --ws-chrome-border =====
    挂 .ws-chrome-border 的 chrome 细分隔线：文件夹标题栏·窄屏路由条·aux 标签条底边、状态栏顶边、
-   自动化页的外框与分节线等。岛里的标题行（IslandHeader 的 border-border/50）不在此列：
+   自动化页的外框与分节线等。岛里的分割线（border-border/50）不在此列：
    开图时岛把 --border 换成 --ws-island-line（见下方 Islands 一节），跟着岛里的其它分割线走。
    这些持久的 chrome 细分隔线原本用主题 --border（浅色主题=0.922 灰，在浅色磨砂面上几乎看不见；深色
    主题=白/10%）。开启背景图后（默认遮罩 0.82 把画面veil向 --background），它们常被冲淡看不清（用户
@@ -1945,7 +1945,7 @@
   background-color: color-mix(in srgb, var(--primary) 15%, transparent);
 }
 
-/* 岛标题行（右栏各页签、终端）左右的留白：圆角大时跟着加大，标题和按钮不会压到圆弧上。 */
+/* 岛里首行（终端标签条、驾驭工程的分区标签）左右的留白：圆角大时跟着加大，标题和按钮不会压到圆弧上。 */
 .island-px {
   padding-inline-start: max(0.75rem, calc(var(--radius-xl) * 0.6));
   padding-inline-end: max(0.5rem, calc(var(--radius-xl) * 0.45));
@@ -4207,7 +4207,8 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    on hover, where the label widens its fade to clear the button (above); idle
    titles keep the full width and tabs never reflow-widen on hover. General (not
    workspace-bg gated). */
-.browser-tab-item[data-active="true"] .browser-tab-content {
+.browser-tab-item[data-active="true"]
+  .browser-tab-content:not(.island-tab-content) {
   padding-right: 1.5rem;
 }
 
@@ -4330,6 +4331,27 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    right, by the island's top-right corner. */
 .browser-tab-strip {
   padding-inline-start: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
+}
+/* A lone seated tab at the island's END (the sidebar's list tools, by its
+   top-right corner — `IslandTabStrip end`): the same inset, on that side. */
+.browser-tab-strip.island-tab-strip-end {
+  padding-inline-start: 0;
+  padding-inline-end: max(0.5rem, calc(var(--radius-xl) + var(--radius-md)));
+}
+
+/* The tab strips' maximize/restore buttons show while the pointer is over
+   their column (its strip or its island — `data-ws-column`, workspace
+   layout) or they have keyboard focus. A device that can't hover keeps them
+   shown. */
+.ws-column-hover-reveal {
+  transition-property: opacity, color, background-color;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+}
+@media (hover: hover) {
+  [data-ws-column]:not(:hover) .ws-column-hover-reveal:not(:focus-visible) {
+    opacity: 0;
+  }
 }
 
 /* On the islands the seat reaches out over both feet and draws their arc of

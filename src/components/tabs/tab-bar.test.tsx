@@ -192,6 +192,8 @@ describe("TabBar — maximize/restore", () => {
     // The file strip's glyphs: outward arrows to maximize, inward to restore.
     expect(button!.querySelector("svg.lucide-maximize-2")).not.toBeNull()
     expect(button!.querySelector("svg.lucide-minimize-2")).toBeNull()
+    // Shown only while the pointer is over its column (globals.css).
+    expect(button).toHaveClass("ws-column-hover-reveal")
     fireEvent.click(button!)
     expect(h.toggleConversationMaximized).toHaveBeenCalledTimes(1)
   })

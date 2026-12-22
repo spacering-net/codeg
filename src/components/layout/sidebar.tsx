@@ -101,6 +101,7 @@ import {
   SidebarTagFilterSubmenu,
 } from "@/components/conversations/sidebar-tag-filter"
 import { SidebarSectionOrderControl } from "./sidebar-section-order-control"
+import { IslandTab, IslandTabStrip } from "./island-tab"
 import { SidebarListTools } from "./sidebar-list-tools"
 import { cn } from "@/lib/utils"
 import {
@@ -550,13 +551,16 @@ export function Sidebar() {
     <aside className="group/sidebar @container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">
       <div
         className={cn(
-          "flex h-10 shrink-0 items-center gap-2 pr-2",
+          "flex h-10 shrink-0",
           // Desktop: the header is only the window's top edge beside the fixed
           // left window-chrome overlay (traffic lights, sidebar toggle,
-          // search), on the canvas above the sidebar's island, so it drops its
-          // own left padding and its divider. Mobile (Drawer): the original
-          // title padding + a full-strength divider — the drawer is unchanged.
-          isMobile ? "border-b border-border pl-4" : "pl-0"
+          // search), on the canvas above the sidebar's island, with the list
+          // tools seated on the island as a tab (`island-strip` lays it over
+          // the island's top edge). Mobile (Drawer): the original title
+          // padding + a full-strength divider — the drawer is unchanged.
+          isMobile
+            ? "items-center gap-2 border-b border-border pr-2 pl-4"
+            : "island-strip items-stretch"
         )}
       >
         {isMobile ? (
@@ -578,22 +582,22 @@ export function Sidebar() {
             empty space must move the window. */}
         <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
         {/* The list tools act on the whole list, so they head it from the
-            header — beside the drawer's title, after the window-chrome
-            reserve on desktop. On desktop they show while the pointer is over
-            the sidebar (or a tool has focus, or its menu is open), so the
-            header beside the window-chrome buttons stays quiet; the drawer is
-            touch-first and keeps them shown, and so does a wide layout on a
-            device with no hover (a tablet), which could never reveal them. */}
-        <div
-          className={cn(
-            !isMobile &&
-              !viewOptionsOpen &&
-              "opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-          )}
-          data-sidebar-list-tools=""
-        >
-          <SidebarListTools {...listTools} />
-        </div>
+            header — beside the drawer's title; on desktop, in a tab seated on
+            the island's top-end corner, always shown like the conversation
+            tabs beside it. */}
+        {isMobile ? (
+          <div data-sidebar-list-tools="">
+            <SidebarListTools {...listTools} />
+          </div>
+        ) : (
+          <IslandTabStrip end className="shrink-0">
+            <IslandTab className="px-1">
+              <div data-sidebar-list-tools="">
+                <SidebarListTools {...listTools} />
+              </div>
+            </IslandTab>
+          </IslandTabStrip>
+        )}
       </div>
 
       {/* Desktop: everything under the header is the sidebar's island

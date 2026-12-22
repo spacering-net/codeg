@@ -3,7 +3,10 @@
 import { type ComponentType } from "react"
 import { useTranslations } from "next-intl"
 
-import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
+import {
+  WorkbenchPageTitle,
+  useWorkbenchTitleAsTab,
+} from "@/components/workbench/workbench-page-title"
 import { useHarnessView } from "@/contexts/harness-view-context"
 import type { HarnessSectionId } from "@/lib/harness-sections"
 import { DiscoverSection } from "./discover/discover-section"
@@ -33,6 +36,9 @@ const SECTION_VIEWS: Record<HarnessSectionId, ComponentType> = {
  *  the page's section tabs. */
 export function HarnessPageTitle() {
   const t = useTranslations("Harness")
+  // As a tab on the page's island, the title is only the page's name: the
+  // section tabs head the island instead (`HarnessPage`).
+  if (useWorkbenchTitleAsTab()) return <WorkbenchPageTitle title={t("title")} />
   return (
     <WorkbenchPageTitle
       title={t("title")}
@@ -54,8 +60,9 @@ export function HarnessPageTitle() {
 }
 
 /**
- * The Harness route page: the current section, under the section tabs the
- * page's title carries in the window-chrome strip (`HarnessPageTitle`).
+ * The Harness route page: the current section, under the section tabs — which
+ * the page's title carries in the window-chrome strip (`HarnessPageTitle`),
+ * or, where that title is a tab on the page's island, the island's first row.
  *
  * The page keeps nothing of its own. Which section is current, and whatever a
  * section wants back after the user has been to a conversation and returned,
@@ -68,12 +75,18 @@ export function HarnessPageTitle() {
 export function HarnessPage() {
   const { section } = useHarnessView()
   const SectionView = SECTION_VIEWS[section]
+  const titleIsTab = useWorkbenchTitleAsTab()
 
   return (
     // No background of its own: the route overlay already paints
     // `bg-background ws-transparent-bg` (workspace/layout.tsx), so an opaque
     // layer here would hide the workspace background image behind the page.
     <div className="@container/harness flex h-full min-h-0 flex-col">
+      {titleIsTab ? (
+        <div className="island-px flex h-10 shrink-0 items-stretch border-b border-border/50">
+          <HarnessSectionNav />
+        </div>
+      ) : null}
       <div
         key={section}
         id={harnessPanelId(section)}

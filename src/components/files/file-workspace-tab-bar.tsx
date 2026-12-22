@@ -170,7 +170,7 @@ export function FileWorkspaceTabBar() {
             onClick={toggleFilesMaximized}
             className={cn(
               STRIP_ICON_BTN,
-              "mr-1.5",
+              "ws-column-hover-reveal mr-1.5",
               filesMaximized && "text-primary"
             )}
             aria-label={filesMaximized ? t("restore") : t("maximize")}

@@ -60,11 +60,7 @@ import {
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { Island } from "./island"
-import {
-  AuxTabFrame,
-  AuxTabHeader,
-  AuxTabHeadersProvider,
-} from "./aux-panel-tab-header"
+import { IslandTab, IslandTabStrip } from "./island-tab"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
 import { FileTreeTab } from "./aux-panel-file-tree-tab"
 import { GitChangesTab } from "./aux-panel-git-changes-tab"
@@ -561,22 +557,28 @@ export function AuxPanel({
           </>
         ) : (
           <>
-            {/* Desktop top strip: on the canvas, empty but for the window
-                chrome. It shares this h-10 row with the fixed top-right
+            {/* Desktop top strip, on the canvas: the open tab's name as a tab
+                seated on the island below, like the conversation tabs beside
+                it. It shares this h-10 row with the fixed top-right
                 window-chrome overlay, which floats over the reserved slot at
                 its end; the rest is a window-drag region, the row being the
-                window's top edge. The tab's name heads its island below. */}
-            <div className="flex h-10 shrink-0 items-center">
+                window's top edge. */}
+            <div className="island-strip flex h-10 shrink-0 items-stretch">
+              <IslandTabStrip className="shrink">
+                <IslandTab>
+                  {tabIcon(effectiveTab, "size-3.5 shrink-0")}
+                  <span className="min-w-0 truncate">
+                    {tabLabel(effectiveTab)}
+                  </span>
+                </IslandTab>
+              </IslandTabStrip>
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
               <ChromeReserve width={rightReserve} />
             </div>
-            {/* One island: the tabs, which head themselves (see
-                `aux-panel-tab-header.tsx`), and the rail down its end edge —
-                they show and hide together. */}
+            {/* One island: the tabs, each opening on its own toolbar, and the
+                rail down its end edge — they show and hide together. */}
             <Island className="flex-1 flex-row">
-              <AuxTabHeadersProvider titleOf={tabLabel}>
-                <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
-              </AuxTabHeadersProvider>
+              <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
               <AuxPanelTabRail
                 tabs={shownTabs}
                 visible={showFolderTabs || showChatTabs}
@@ -668,23 +670,15 @@ function ExtensionAuxTabContent({
       className="mt-0 flex-1 min-h-0 overflow-hidden"
     >
       {mounted ? (
-        // On the desktop the island's header names the panel, as it does a
-        // built-in tab; the extension's own content goes under it.
-        <AuxTabFrame
-          header={
-            isExtensionAuxTab(tab.key) ? <AuxTabHeader tab={tab.key} /> : null
-          }
-        >
-          <ExtensionPanelShownProvider shown={shown}>
-            <ExtensionPanelHost
-              panelKey={tab.key}
-              placement="workspace"
-              context={context}
-              launchTarget
-              className="h-full min-h-0"
-            />
-          </ExtensionPanelShownProvider>
-        </AuxTabFrame>
+        <ExtensionPanelShownProvider shown={shown}>
+          <ExtensionPanelHost
+            panelKey={tab.key}
+            placement="workspace"
+            context={context}
+            launchTarget
+            className="h-full min-h-0"
+          />
+        </ExtensionPanelShownProvider>
       ) : null}
     </TabsContent>
   )

@@ -24,7 +24,6 @@ import { MessageNavScrollContext } from "@/components/message/message-nav-scroll
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { TabItem } from "@/stores/tab-store"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
-import { AuxTabHeader } from "./aux-panel-tab-header"
 import {
   SessionDetailsInsights,
   type SessionDetailsAskTarget,
@@ -120,7 +119,6 @@ export function SessionDetailsTab() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <AuxTabHeader tab="session_details" />
       {summary ? (
         // Keyed apart from the pending view's scroll area, which sits in the
         // same place: reused, it would have initialized already, and never

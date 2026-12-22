@@ -40,9 +40,9 @@ export function RightEdgeChrome() {
   // Full-page workbench routes (tasks / automations) overlay the workspace the
   // terminal and aux panel live in — toggling them there is invisible, so the
   // two buttons hide and the route's own page-level controls take their slots
-  // (WorkbenchRouteChromeActions below). The way OUT of such a route is the
-  // breadcrumb button at the head of its title (see WorkbenchPageTitle), not
-  // this corner.
+  // (WorkbenchRouteChromeActions below). The way OUT of such a route is its
+  // title's — the × on the title's tab (see WorkbenchPageTitle) — not this
+  // corner.
   const { isConversations } = useWorkbenchRoute()
   const { isOpen: auxPanelOpen, toggle: toggleAuxPanel } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
