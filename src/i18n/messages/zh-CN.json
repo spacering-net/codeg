@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "工作区",
       "noChanges": "暂无本地改动",
+      "noChangesHint": "工作区很干净，修改过的文件会显示在这里",
       "notAGitRepoTitle": "不是 Git 仓库",
       "notAGitRepoHint": "可从上方分支菜单初始化 Git，或打开已有的 Git 仓库。",
       "trackedChanges": "本地已跟踪改动 ({count})",
@@ -7867,6 +7868,14 @@
     "title": "仓库面板",
     "pickFolder": "选择项目文件夹",
     "noRemote": "该文件夹没有可识别的代码托管远端（origin）",
+    "noRemoteTitle": "没有代码托管远端",
+    "unsupportedHostTitle": "不支持的代码托管平台",
+    "emptyOpenIssues": "没有开启中的议题",
+    "emptyOpenPrs": "没有开启中的拉取请求",
+    "emptyOpenMrs": "没有开启中的合并请求",
+    "emptyOpenIssuesHint": "新建一个议题，或在「全部」中查看已关闭的议题",
+    "emptyOpenChangesHint": "已关闭和已合并的可在「全部」中查看",
+    "showAllStates": "查看全部",
     "errors": {
       "noAccount": "还没有为 {host} 配置 {provider} 账号。请在「设置 → 版本控制」中添加后再加载该仓库。",
       "unsupportedHost": "仓库面板目前仅支持 GitHub、GitLab、Gitea 和 CNB，而 {host} 不是其中任何一种。如果它是自建的 GitHub Enterprise、GitLab、Gitea、Forgejo 或 CNB 实例，请在「设置 → 版本控制」中为它添加账号。",

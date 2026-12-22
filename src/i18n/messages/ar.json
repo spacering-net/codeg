@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "مساحة العمل",
       "noChanges": "لا توجد تغييرات محلية",
+      "noChangesHint": "شجرة العمل نظيفة. ستظهر الملفات المعدّلة هنا.",
       "notAGitRepoTitle": "ليس مستودع Git",
       "notAGitRepoHint": "قم بتهيئة Git من قائمة الفروع أعلاه، أو افتح مستودعًا موجودًا.",
       "trackedChanges": "التغييرات المتعقبة ({count})",
@@ -7867,6 +7868,14 @@
     "title": "لوحة المستودع",
     "pickFolder": "اختر مجلد مشروع",
     "noRemote": "لا يحتوي هذا المجلد على remote معروف (origin)",
+    "noRemoteTitle": "لا يوجد remote لمنصة استضافة",
+    "unsupportedHostTitle": "منصة استضافة غير مدعومة",
+    "emptyOpenIssues": "لا توجد مشكلات مفتوحة",
+    "emptyOpenPrs": "لا توجد طلبات سحب مفتوحة",
+    "emptyOpenMrs": "لا توجد طلبات دمج مفتوحة",
+    "emptyOpenIssuesHint": "أنشئ مشكلة جديدة، أو اطّلع على المغلقة ضمن «الكل».",
+    "emptyOpenChangesHint": "المغلقة والمدمجة تظهر ضمن «الكل».",
+    "showAllStates": "عرض الكل",
     "errors": {
       "noAccount": "لا يوجد حساب {provider} مُهيّأ للمضيف {host}. أضف حسابًا من الإعدادات ← التحكم بالإصدارات لتحميل هذا المستودع.",
       "unsupportedHost": "لوحة المستودع تدعم GitHub و GitLab و Gitea و CNB فقط، و{host} لا يُعرَف كأي منها. إذا كان مثيلًا مستضافًا ذاتيًا من GitHub Enterprise أو GitLab أو Gitea أو Forgejo أو CNB، فأضف له حسابًا من الإعدادات ← التحكم بالإصدارات.",

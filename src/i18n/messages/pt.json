@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "espaço de trabalho",
       "noChanges": "Sem alterações locais",
+      "noChangesHint": "A árvore de trabalho está limpa. Os arquivos alterados aparecerão aqui.",
       "notAGitRepoTitle": "Não é um repositório Git",
       "notAGitRepoHint": "Inicialize o Git pelo menu de ramificações acima, ou abra um repositório existente.",
       "trackedChanges": "Alterações rastreadas ({count})",
@@ -7867,6 +7868,14 @@
     "title": "Painel do repositório",
     "pickFolder": "Escolha uma pasta de projeto",
     "noRemote": "Esta pasta não tem um remoto reconhecível (origin)",
+    "noRemoteTitle": "Sem remoto de forja",
+    "unsupportedHostTitle": "Forja não suportada",
+    "emptyOpenIssues": "Nenhuma issue aberta",
+    "emptyOpenPrs": "Nenhum pull request aberto",
+    "emptyOpenMrs": "Nenhum merge request aberto",
+    "emptyOpenIssuesHint": "Crie uma nova issue ou veja as fechadas em Todos.",
+    "emptyOpenChangesHint": "Os fechados e mesclados aparecem em Todos.",
+    "showAllStates": "Ver todos",
     "errors": {
       "noAccount": "Nenhuma conta {provider} configurada para {host}. Adicione uma em Configurações → Controle de versão para carregar este repositório.",
       "unsupportedHost": "O painel do repositório só oferece suporte a GitHub, GitLab, Gitea e CNB, e {host} não é reconhecido como nenhum deles. Se for uma instância auto-hospedada do GitHub Enterprise, GitLab, Gitea, Forgejo ou CNB, adicione uma conta para ela em Configurações → Controle de versão.",

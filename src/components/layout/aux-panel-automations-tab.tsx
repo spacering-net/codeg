@@ -35,6 +35,7 @@ import {
 } from "@/lib/workbench-focus"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "./git-toolbar-controls"
+import { AuxPanelEmptyState } from "./aux-panel-empty-state"
 import { AuxPanelNoFolderEmpty } from "./aux-panel-no-folder-empty"
 
 /**
@@ -250,22 +251,22 @@ export function AutomationsAuxTab() {
       </div>
 
       {projectAutomations.length === 0 ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <Zap className="size-8 text-muted-foreground/40" aria-hidden="true" />
-          <div className="flex flex-col gap-1">
-            <p className="text-sm font-medium">{tAux("noAutomations")}</p>
-            <p className="text-xs text-muted-foreground">{t("onboardHint")}</p>
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            className="gap-1.5"
-            onClick={() => openPage({ intent: "create" })}
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            {t("new")}
-          </Button>
-        </div>
+        <AuxPanelEmptyState
+          icon={Zap}
+          title={tAux("noAutomations")}
+          hint={t("onboardHint")}
+          action={
+            <Button
+              type="button"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => openPage({ intent: "create" })}
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              {t("new")}
+            </Button>
+          }
+        />
       ) : (
         <ScrollArea className="min-h-0 flex-1">
           <ul className="flex flex-col gap-0.5 p-2">

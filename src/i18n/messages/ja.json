@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "ワークスペース",
       "noChanges": "ローカルの変更はありません",
+      "noChangesHint": "作業ツリーはクリーンです。変更されたファイルはここに表示されます",
       "notAGitRepoTitle": "Git リポジトリではありません",
       "notAGitRepoHint": "上のブランチメニューから Git を初期化するか、既存のリポジトリを開いてください。",
       "trackedChanges": "追跡中の変更 ({count})",
@@ -7867,6 +7868,14 @@
     "title": "リポジトリパネル",
     "pickFolder": "プロジェクトフォルダを選択",
     "noRemote": "このフォルダには認識できるリモート（origin）がありません",
+    "noRemoteTitle": "ホスティングのリモートがありません",
+    "unsupportedHostTitle": "未対応のホスティングサービス",
+    "emptyOpenIssues": "オープンなイシューはありません",
+    "emptyOpenPrs": "オープンなプルリクエストはありません",
+    "emptyOpenMrs": "オープンなマージリクエストはありません",
+    "emptyOpenIssuesHint": "新しいイシューを作成するか、「すべて」でクローズ済みのものを確認できます",
+    "emptyOpenChangesHint": "クローズ済み・マージ済みのものは「すべて」で確認できます",
+    "showAllStates": "すべて表示",
     "errors": {
       "noAccount": "{host} の {provider} アカウントが設定されていません。「設定 → バージョン管理」で追加するとこのリポジトリを読み込めます。",
       "unsupportedHost": "リポジトリパネルは GitHub、GitLab、Gitea、CNB にのみ対応しており、{host} はそのいずれとしても認識できません。自己ホスト型の GitHub Enterprise、GitLab、Gitea、Forgejo、CNB インスタンスであれば、「設定 → バージョン管理」でアカウントを追加してください。",

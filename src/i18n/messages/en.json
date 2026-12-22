@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "workspace",
       "noChanges": "No local changes",
+      "noChangesHint": "The working tree is clean. Changed files will show up here.",
       "notAGitRepoTitle": "Not a Git repository",
       "notAGitRepoHint": "Initialize Git from the branch menu above, or open a folder that is already tracked.",
       "trackedChanges": "Tracked changes ({count})",
@@ -7867,6 +7868,14 @@
     "title": "Repository panel",
     "pickFolder": "Pick a project folder",
     "noRemote": "This folder has no recognizable forge remote (origin)",
+    "noRemoteTitle": "No forge remote",
+    "unsupportedHostTitle": "Unsupported forge",
+    "emptyOpenIssues": "No open issues",
+    "emptyOpenPrs": "No open pull requests",
+    "emptyOpenMrs": "No open merge requests",
+    "emptyOpenIssuesHint": "File a new issue, or look through closed ones under All.",
+    "emptyOpenChangesHint": "Closed and merged ones are listed under All.",
+    "showAllStates": "Show all",
     "errors": {
       "noAccount": "No {provider} account is configured for {host}. Add one under Settings → Version Control to load this repository.",
       "unsupportedHost": "The repository panel supports GitHub, GitLab, Gitea and CNB only, and {host} is not recognized as any of them. If it is a self-hosted GitHub Enterprise, GitLab, Gitea, Forgejo or CNB instance, add an account for it under Settings → Version Control.",

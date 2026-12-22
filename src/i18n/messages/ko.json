@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "작업 공간",
       "noChanges": "로컬 변경 사항이 없습니다",
+      "noChangesHint": "작업 트리가 깨끗합니다. 변경된 파일은 여기에 표시됩니다",
       "notAGitRepoTitle": "Git 저장소가 아닙니다",
       "notAGitRepoHint": "위의 브랜치 메뉴에서 Git을 초기화하거나 기존 저장소를 여세요.",
       "trackedChanges": "추적된 변경 ({count})",
@@ -7867,6 +7868,14 @@
     "title": "리포지토리 패널",
     "pickFolder": "프로젝트 폴더 선택",
     "noRemote": "이 폴더에는 인식 가능한 원격 저장소(origin)가 없습니다",
+    "noRemoteTitle": "코드 호스팅 원격 저장소 없음",
+    "unsupportedHostTitle": "지원하지 않는 코드 호스팅",
+    "emptyOpenIssues": "열린 이슈가 없습니다",
+    "emptyOpenPrs": "열린 풀 리퀘스트가 없습니다",
+    "emptyOpenMrs": "열린 병합 요청이 없습니다",
+    "emptyOpenIssuesHint": "새 이슈를 만들거나 '전체'에서 닫힌 이슈를 확인하세요",
+    "emptyOpenChangesHint": "닫히거나 병합된 항목은 '전체'에서 확인할 수 있습니다",
+    "showAllStates": "전체 보기",
     "errors": {
       "noAccount": "{host}에 대한 {provider} 계정이 설정되지 않았습니다. 설정 → 버전 관리에서 추가하면 이 저장소를 불러올 수 있습니다.",
       "unsupportedHost": "리포지토리 패널은 GitHub, GitLab, Gitea, CNB만 지원하며, {host}는 그중 어느 쪽으로도 인식되지 않습니다. 자체 호스팅 GitHub Enterprise, GitLab, Gitea, Forgejo 또는 CNB 인스턴스라면 설정 → 버전 관리에서 계정을 추가하세요.",

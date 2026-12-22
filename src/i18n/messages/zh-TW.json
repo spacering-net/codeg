@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "工作區",
       "noChanges": "暫無本地變更",
+      "noChangesHint": "工作區很乾淨，修改過的檔案會顯示在這裡",
       "notAGitRepoTitle": "不是 Git 儲存庫",
       "notAGitRepoHint": "可從上方分支選單初始化 Git，或開啟已有的 Git 儲存庫。",
       "trackedChanges": "本地已追蹤變更 ({count})",
@@ -7867,6 +7868,14 @@
     "title": "儲存庫面板",
     "pickFolder": "選擇專案資料夾",
     "noRemote": "該資料夾沒有可識別的程式碼託管遠端（origin）",
+    "noRemoteTitle": "沒有程式碼託管遠端",
+    "unsupportedHostTitle": "不支援的程式碼託管平台",
+    "emptyOpenIssues": "沒有開啟中的議題",
+    "emptyOpenPrs": "沒有開啟中的拉取請求",
+    "emptyOpenMrs": "沒有開啟中的合併請求",
+    "emptyOpenIssuesHint": "新增一個議題，或在「全部」中查看已關閉的議題",
+    "emptyOpenChangesHint": "已關閉和已合併的可在「全部」中查看",
+    "showAllStates": "查看全部",
     "errors": {
       "noAccount": "尚未為 {host} 設定 {provider} 帳號。請先在「設定 → 版本控制」中新增，才能載入這個儲存庫。",
       "unsupportedHost": "儲存庫面板目前僅支援 GitHub、GitLab、Gitea 與 CNB，而 {host} 不屬於其中任何一種。如果它是自架的 GitHub Enterprise、GitLab、Gitea、Forgejo 或 CNB 執行個體，請在「設定 → 版本控制」中為它新增帳號。",

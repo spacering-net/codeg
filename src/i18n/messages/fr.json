@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "espace de travail",
       "noChanges": "Aucun changement local",
+      "noChangesHint": "L'arbre de travail est propre. Les fichiers modifiés apparaîtront ici.",
       "notAGitRepoTitle": "Pas un dépôt Git",
       "notAGitRepoHint": "Initialisez Git depuis le menu des branches ci-dessus, ou ouvrez un dépôt existant.",
       "trackedChanges": "Changements suivis ({count})",
@@ -7867,6 +7868,14 @@
     "title": "Panneau du dépôt",
     "pickFolder": "Choisir un dossier de projet",
     "noRemote": "Ce dossier n'a pas de remote reconnaissable (origin)",
+    "noRemoteTitle": "Aucun remote de forge",
+    "unsupportedHostTitle": "Forge non prise en charge",
+    "emptyOpenIssues": "Aucune issue ouverte",
+    "emptyOpenPrs": "Aucune pull request ouverte",
+    "emptyOpenMrs": "Aucune merge request ouverte",
+    "emptyOpenIssuesHint": "Créez une issue ou consultez les issues fermées dans Tous.",
+    "emptyOpenChangesHint": "Celles qui sont fermées ou fusionnées figurent dans Tous.",
+    "showAllStates": "Tout afficher",
     "errors": {
       "noAccount": "Aucun compte {provider} n'est configuré pour {host}. Ajoutez-en un dans Paramètres → Contrôle de version pour charger ce dépôt.",
       "unsupportedHost": "Le panneau du dépôt ne prend en charge que GitHub, GitLab, Gitea et CNB, et {host} n'est reconnu comme aucun d'entre eux. S'il s'agit d'une instance auto-hébergée de GitHub Enterprise, GitLab, Gitea, Forgejo ou CNB, ajoutez-y un compte dans Paramètres → Contrôle de version.",

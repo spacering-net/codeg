@@ -566,12 +566,24 @@ describe("GitChangesTab commit message box", () => {
     ).toBe("fix: two")
   })
 
-  it("has nothing to describe without any changes", () => {
-    setup(0)
-    const button = screen.getByRole("button", {
-      name: "No changes to describe",
-    })
-    expect(button).toBeDisabled()
+  it("shows the empty-state page, without a message box, on a clean tree", () => {
+    store.git = flatGit(0)
+    renderTab()
+    expect(screen.queryByPlaceholderText(PLACEHOLDER)).toBeNull()
+    expect(screen.queryByRole("button", { name: GENERATE })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "No changes to describe" })
+    ).toBeNull()
+    expect(screen.getByText("No local changes")).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "The working tree is clean. Changed files will show up here."
+      )
+    ).toBeInTheDocument()
+    // Pull, push, unstash and refresh still apply to a clean tree.
+    expect(
+      screen.getByRole("button", { name: "More Git actions" })
+    ).toBeInTheDocument()
   })
 })
 

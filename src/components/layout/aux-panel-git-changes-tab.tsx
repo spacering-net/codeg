@@ -18,6 +18,8 @@ import {
   CloudDownload,
   CloudSync,
   CloudUpload,
+  Folder,
+  FolderPen,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
@@ -66,6 +68,7 @@ import {
   sameFiles,
   useCommitMessageGeneration,
 } from "@/hooks/use-commit-message-generation"
+import { AuxPanelEmptyState } from "@/components/layout/aux-panel-empty-state"
 import { AuxPanelNoFolderEmpty } from "@/components/layout/aux-panel-no-folder-empty"
 import { CommitMessageGenerateButton } from "@/components/layout/commit-message-generate-button"
 import { CommitMessageSettingsDialog } from "@/components/layout/commit-message-settings-dialog"
@@ -867,6 +870,9 @@ export function GitChangesTab() {
 
   // The box grows with its message. `field-sizing: content` does it where the
   // engine has it; elsewhere (older WebKitGTK) it is measured here.
+  // Nothing to commit: the body is the empty-state page and the toolbar loses
+  // its message box (see the render below).
+  const hasChanges = trackedChanges.length > 0 || untrackedChanges.length > 0
   const commitBoxRef = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const box = commitBoxRef.current
@@ -875,7 +881,9 @@ export function GitChangesTab() {
       return
     box.style.height = "auto"
     box.style.height = `${box.scrollHeight}px`
-  }, [commitMessage])
+    // `hasChanges`: the box is mounted afresh when changes come back, holding
+    // whatever message was typed before the tree went clean.
+  }, [commitMessage, hasChanges])
 
   const commitFiles = useCallback(
     async (rawMessage: string, files: string[]) => {
@@ -1752,7 +1760,25 @@ export function GitChangesTab() {
           1px border-b, so the bottom padding gives that pixel back — with a
           plain `py-1` the 2rem box plus padding filled the whole 2.5rem and the
           border pushed the bar 1px taller than its neighbours. */}
-      {workspaceState.isGitRepo && (
+      {/* A clean tree has nothing to commit, so the message box goes and the
+          band is the automations tab's: which folder, and the git operations
+          that still apply (pull, push, unstash, refresh). */}
+      {workspaceState.isGitRepo && !hasChanges && (
+        <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
+          <Folder
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <span
+            className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            title={folder.path}
+          >
+            {folderName}
+          </span>
+          {moreMenu}
+        </div>
+      )}
+      {workspaceState.isGitRepo && hasChanges && (
         <div className="flex min-h-10 shrink-0 flex-wrap items-start gap-1 border-b border-border/50 px-2 pt-1 pb-[calc(0.25rem-1px)]">
           {/* Multi-line, because a message is: Enter commits, Shift+Enter
               starts a new line, and the box grows to about six lines before it
@@ -1844,27 +1870,22 @@ export function GitChangesTab() {
       {workspaceState.degraded && (
         <WorkspaceDegradedBanner onRetry={workspaceState.restart} />
       )}
-      <ScrollArea className="flex-1 min-h-0" x="scroll">
-        {trackedChanges.length === 0 && untrackedChanges.length === 0 ? (
-          !workspaceState.isGitRepo ? (
-            <div className="flex flex-col items-center justify-center h-full gap-1 p-6 text-center">
-              <GitBranch
-                className="size-5 text-muted-foreground/60"
-                aria-hidden
-              />
-              <p className="text-sm font-medium">{t("notAGitRepoTitle")}</p>
-              <p className="text-xs text-muted-foreground">
-                {t("notAGitRepoHint")}
-              </p>
-            </div>
-          ) : (
-            <div className="flex items-center justify-center h-full p-4">
-              <p className="text-xs text-muted-foreground text-center">
-                {t("noChanges")}
-              </p>
-            </div>
-          )
+      {!hasChanges ? (
+        !workspaceState.isGitRepo ? (
+          <AuxPanelEmptyState
+            icon={GitBranch}
+            title={t("notAGitRepoTitle")}
+            hint={t("notAGitRepoHint")}
+          />
         ) : (
+          <AuxPanelEmptyState
+            icon={FolderPen}
+            title={t("noChanges")}
+            hint={t("noChangesHint")}
+          />
+        )
+      ) : (
+        <ScrollArea className="flex-1 min-h-0" x="scroll">
           <div className="space-y-2 pb-2">
             {trackedChanges.length > 0 && (
               <section className="space-y-1">
@@ -2115,8 +2136,8 @@ export function GitChangesTab() {
               </section>
             )}
           </div>
-        )}
-      </ScrollArea>
+        </ScrollArea>
+      )}
 
       <Dialog
         open={Boolean(directoryGitActionType && directoryGitActionTarget)}

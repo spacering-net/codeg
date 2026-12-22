@@ -325,4 +325,61 @@ describe("ForgePage embedded in the aux panel", () => {
     await screen.findByText("Login times out")
     expect(screen.queryByTestId("forge-footer")).not.toBeInTheDocument()
   })
+
+  it("shows the empty-state page, without the filter row, for a repository with nothing open", async () => {
+    const user = userEvent.setup()
+    vi.mocked(forgeListIssues).mockResolvedValue(listOf([]))
+    render(<Host embed={embedOf()} />)
+
+    expect(await screen.findByText("No open issues")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("combobox", { name: "State" })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText("Nothing here")).not.toBeInTheDocument()
+    // The header's round button and the page's own.
+    expect(screen.getAllByRole("button", { name: "New issue" })).toHaveLength(2)
+
+    // Out of it: every state, with the filters back to narrow it again.
+    await user.click(screen.getByRole("button", { name: "Show all" }))
+    await waitFor(() =>
+      expect(sentQueries().some(([, query]) => query.state === "all")).toBe(
+        true
+      )
+    )
+    expect(
+      await screen.findByRole("combobox", { name: "State" })
+    ).toBeInTheDocument()
+    expect(await screen.findByText("Nothing here")).toBeInTheDocument()
+    expect(screen.queryByText("No open issues")).not.toBeInTheDocument()
+  })
+
+  it("keeps the list, not the empty-state page, for an incomplete empty search", async () => {
+    vi.mocked(forgeListIssues).mockResolvedValue(
+      listOf([], { incomplete: true })
+    )
+    render(<Host embed={embedOf()} />)
+    expect(await screen.findByText("Nothing here")).toBeInTheDocument()
+    expect(screen.queryByText("No open issues")).not.toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "State" })).toBeInTheDocument()
+  })
+
+  it("names the change-request kind on an empty pull request tab", async () => {
+    vi.mocked(forgeListIssues).mockResolvedValue(listOf([]))
+    render(<Host embed={embedOf({ tab: "prs" as ForgeTab })} />)
+    expect(await screen.findByText("No open pull requests")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "New issue" })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Show all" })).toBeInTheDocument()
+  })
+
+  it("shows the empty-state page for a folder with no forge remote", async () => {
+    vi.mocked(folderForgeRemote).mockResolvedValue(null)
+    render(<Host embed={embedOf()} />)
+    expect(await screen.findByText("No forge remote")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("combobox", { name: "State" })
+    ).not.toBeInTheDocument()
+    expect(forgeListIssues).not.toHaveBeenCalled()
+  })
 })

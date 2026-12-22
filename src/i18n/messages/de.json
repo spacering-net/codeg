@@ -3338,6 +3338,7 @@
     "gitChangesTab": {
       "workspace": "Arbeitsbereich",
       "noChanges": "Keine lokalen Änderungen",
+      "noChangesHint": "Der Arbeitsbaum ist sauber. Geänderte Dateien erscheinen hier.",
       "notAGitRepoTitle": "Kein Git-Repository",
       "notAGitRepoHint": "Initialisiere Git über das Branch-Menü oben oder öffne ein bestehendes Repository.",
       "trackedChanges": "Verfolgte Änderungen ({count})",
@@ -7867,6 +7868,14 @@
     "title": "Repository-Panel",
     "pickFolder": "Projektordner wählen",
     "noRemote": "Dieser Ordner hat kein erkennbares Forge-Remote (origin)",
+    "noRemoteTitle": "Kein Forge-Remote",
+    "unsupportedHostTitle": "Nicht unterstützte Forge",
+    "emptyOpenIssues": "Keine offenen Issues",
+    "emptyOpenPrs": "Keine offenen Pull Requests",
+    "emptyOpenMrs": "Keine offenen Merge Requests",
+    "emptyOpenIssuesHint": "Lege ein neues Issue an oder sieh dir geschlossene unter Alle an.",
+    "emptyOpenChangesHint": "Geschlossene und gemergte stehen unter Alle.",
+    "showAllStates": "Alle anzeigen",
     "errors": {
       "noAccount": "Für {host} ist kein {provider}-Konto konfiguriert. Füge unter Einstellungen → Versionskontrolle eines hinzu, um dieses Repository zu laden.",
       "unsupportedHost": "Das Repository-Panel unterstützt nur GitHub, GitLab, Gitea und CNB, und {host} wird als keines davon erkannt. Falls es sich um eine selbst gehostete GitHub-Enterprise-, GitLab-, Gitea-, Forgejo- oder CNB-Instanz handelt, füge unter Einstellungen → Versionskontrolle ein Konto dafür hinzu.",
