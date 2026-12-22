@@ -21,7 +21,10 @@
     "noteBody": "ノートを書く",
     "preview": "プレビュー",
     "deletePrompt": "「{title}」を削除しますか？",
-    "storageError": "このブラウザーに変更を保存できませんでした。"
+    "storageError": "このブラウザーに変更を保存できませんでした。",
+    "repoMode": "リポジトリに保存",
+    "repoModeHint": "オンにするとこの種類はプロジェクトリポジトリ（.codeg/knowledge/）に移動し、git で共有されます。オフにするとこのマシンへコピー戻しされ、リポジトリの写しはコミット待ちで残ります。切替はマシン単位です。",
+    "inRepoBadge": "リポジトリ側"
   },
   "HtmlCodePreview": {
     "code": "コード",
@@ -15292,5 +15295,18 @@
     "editOrder": "並べ替え",
     "done": "完了",
     "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
+  },
+  "ProjectTodo": {
+    "title": "やることリスト",
+    "search": "ToDo を検索",
+    "addPlaceholder": "ToDo を追加",
+    "add": "追加",
+    "empty": "ToDo はありません",
+    "noResults": "結果なし",
+    "blockedHint": "#{ids} の完了待ち",
+    "createTask": "ボードのタスクとして作成",
+    "delete": "削除",
+    "doneCount": "{count} 件完了",
+    "storageError": "このブラウザーでは変更を保存できません。"
   }
 }

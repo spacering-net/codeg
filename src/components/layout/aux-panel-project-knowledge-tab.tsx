@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 
 import { AuxPanelSearchToolbar } from "./aux-panel-search-toolbar"
@@ -39,9 +40,16 @@ export type ProjectKnowledgeEntry = {
   title: string
   body: string
   updatedAt: string
+  inRepo?: boolean
 }
 
 type Summary = Omit<ProjectKnowledgeEntry, "body">
+
+type ListPage = {
+  entries: Summary[]
+  nextOffset: number | null
+  repoMode: boolean
+}
 
 export function ProjectKnowledgeTab({
   projectKey,
@@ -85,6 +93,7 @@ function ProjectKnowledgePanel({
   const [query, setQuery] = useState("")
   const keyword = query.trim()
   const [entries, setEntries] = useState<Summary[]>([])
+  const [repoMode, setRepoMode] = useState(false)
   const [revision, setRevision] = useState(0)
   const [current, setCurrent] = useState<ProjectKnowledgeEntry>()
   const [draft, setDraft] = useState<string>()
@@ -106,18 +115,20 @@ function ProjectKnowledgePanel({
     async function list() {
       const items: Summary[] = []
       let offset: number | null = 0
+      let mode = false
       do {
-        const page: { entries: Summary[]; nextOffset: number | null } =
-          await knowledge(folderId, kind, {
-            action: "list",
-            query: keyword,
-            offset,
-          })
+        const page: ListPage = await knowledge<ListPage>(folderId, kind, {
+          action: "list",
+          query: keyword,
+          offset,
+        })
         if (cancelled) return
         items.push(...page.entries)
+        mode = page.repoMode
         offset = page.nextOffset
       } while (offset !== null)
       setEntries(items)
+      setRepoMode(mode)
       setSaveError(false)
     }
     void list().catch(() => {
@@ -374,6 +385,32 @@ function ProjectKnowledgePanel({
                 {t("plans")}
               </TabsTrigger>
             </TabsList>
+            <label
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground"
+              title={t("repoModeHint")}
+            >
+              <Switch
+                checked={repoMode}
+                disabled={busy}
+                onCheckedChange={(checked) => {
+                  setBusy(true)
+                  void knowledge<Record<string, unknown>>(folderId, kind, {
+                    action: "set_repo_mode",
+                    enabled: checked,
+                  })
+                    .then(() => {
+                      setRepoMode(checked)
+                      setEntries([])
+                      setRevision((value) => value + 1)
+                    })
+                    .catch(() => setSaveError(true))
+                    .finally(() => setBusy(false))
+                }}
+                className="h-4 w-7"
+                aria-label={t("repoMode")}
+              />
+              {t("repoMode")}
+            </label>
             <Button
               type="button"
               variant="ghost"
@@ -426,11 +463,20 @@ function ProjectKnowledgePanel({
                         aria-hidden
                       />
                       <span className="flex min-w-0 flex-1 flex-col">
-                        <span
-                          className="truncate text-[0.8125rem] font-medium"
-                          title={title(entry)}
-                        >
-                          {title(entry)}
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="truncate text-[0.8125rem] font-medium"
+                            title={title(entry)}
+                          >
+                            {title(entry)}
+                          </span>
+                          {/* A copy that lives in the repository on a
+                              machine that has not switched this kind on. */}
+                          {entry.inRepo && !repoMode && (
+                            <span className="shrink-0 rounded-sm bg-muted px-1 text-[0.625rem] text-muted-foreground">
+                              {t("inRepoBadge")}
+                            </span>
+                          )}
                         </span>
                         <time
                           dateTime={entry.updatedAt}

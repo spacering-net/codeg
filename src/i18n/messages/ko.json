@@ -21,7 +21,10 @@
     "noteBody": "노트 작성",
     "preview": "미리보기",
     "deletePrompt": "‘{title}’을(를) 삭제할까요?",
-    "storageError": "이 브라우저에 변경 사항을 저장하지 못했습니다."
+    "storageError": "이 브라우저에 변경 사항을 저장하지 못했습니다.",
+    "repoMode": "저장소에 보관",
+    "repoModeHint": "켜면 이 종류는 프로젝트 저장소(.codeg/knowledge/)로 이동해 git과 함께 공유됩니다. 끄면 이 기기로 사본이 돌아오고 저장소 사본은 커밋 대기 상태로 남습니다. 전환은 기기별입니다.",
+    "inRepoBadge": "저장소"
   },
   "HtmlCodePreview": {
     "code": "코드",
@@ -15292,5 +15295,18 @@
     "editOrder": "순서 편집",
     "done": "완료",
     "chooseAgent": "에이전트를 선택하면 세부 정보가 표시됩니다."
+  },
+  "ProjectTodo": {
+    "title": "할 일 목록",
+    "search": "할 일 검색",
+    "addPlaceholder": "할 일 추가",
+    "add": "추가",
+    "empty": "할 일이 없습니다",
+    "noResults": "결과 없음",
+    "blockedHint": "#{ids} 완료 대기",
+    "createTask": "보드 작업으로 만들기",
+    "delete": "삭제",
+    "doneCount": "{count}개 완료",
+    "storageError": "이 브라우저에서 변경사항을 저장할 수 없습니다."
   }
 }

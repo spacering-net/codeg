@@ -21,7 +21,10 @@
     "noteBody": "寫筆記",
     "preview": "預覽",
     "deletePrompt": "刪除「{title}」？",
-    "storageError": "此瀏覽器無法儲存變更。"
+    "storageError": "此瀏覽器無法儲存變更。",
+    "repoMode": "存入仓库",
+    "repoModeHint": "開啟後這一類內容移到專案倉庫的 .codeg/knowledge/，隨 git 共享；關閉會複製回本機，倉庫裡的副本留著等你提交。開關按機器生效。",
+    "inRepoBadge": "倉庫中"
   },
   "HtmlCodePreview": {
     "code": "程式碼",
@@ -15292,5 +15295,18 @@
     "editOrder": "編輯順序",
     "done": "完成",
     "chooseAgent": "選擇一個智能體查看詳情。"
+  },
+  "ProjectTodo": {
+    "title": "待辦清單",
+    "search": "搜尋待辦",
+    "addPlaceholder": "新增待辦",
+    "add": "新增",
+    "empty": "還沒有待辦",
+    "noResults": "沒有結果",
+    "blockedHint": "等待 #{ids} 完成",
+    "createTask": "建為看板工作",
+    "delete": "刪除",
+    "doneCount": "已完成 {count} 項",
+    "storageError": "此瀏覽器無法儲存變更。"
   }
 }

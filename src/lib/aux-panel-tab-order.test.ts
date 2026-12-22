@@ -24,6 +24,7 @@ const custom: AuxTabOrder = [
   "changes",
   "pull_requests",
   "project_knowledge",
+  "project_todo",
   "issues",
   "tasks",
   "automations",
@@ -60,6 +61,7 @@ describe("aux panel tab order", () => {
       "automations",
       "tasks",
       "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
     ])
@@ -95,6 +97,7 @@ describe("aux panel tab order", () => {
       "automations",
       "tasks",
       "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
     ])
@@ -103,6 +106,7 @@ describe("aux panel tab order", () => {
       "automations",
       "tasks",
       "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
       "session_details",
@@ -123,6 +127,7 @@ describe("aux panel tab order", () => {
       "automations",
       "tasks",
       "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
       "changes",
@@ -142,6 +147,7 @@ describe("aux panel tab order", () => {
       "automations",
       "tasks",
       "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
     ])
@@ -200,6 +206,7 @@ describe("aux panel tab order", () => {
       "automations",
       "tasks",
       "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
       "changes",
@@ -229,6 +236,7 @@ describe("aux panel tab order", () => {
         "automations",
         "tasks",
         "project_knowledge",
+        "project_todo",
         "issues",
         "pull_requests",
       ])
@@ -240,6 +248,7 @@ describe("aux panel tab order", () => {
         "automations",
         "tasks",
         "project_knowledge",
+        "project_todo",
         "issues",
         "pull_requests",
       ])

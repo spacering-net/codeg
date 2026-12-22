@@ -21,7 +21,10 @@
     "noteBody": "记录笔记",
     "preview": "预览",
     "deletePrompt": "删除「{title}」？",
-    "storageError": "此浏览器无法保存更改。"
+    "storageError": "此浏览器无法保存更改。",
+    "repoMode": "存入仓库",
+    "repoModeHint": "开启后这一类内容移到项目仓库的 .codeg/knowledge/，随 git 共享；关闭会复制回本机，仓库里的副本留着等你提交。开关按机器生效。",
+    "inRepoBadge": "仓库中"
   },
   "HtmlCodePreview": {
     "code": "代码",
@@ -15292,5 +15295,18 @@
     "editOrder": "编辑顺序",
     "done": "完成",
     "chooseAgent": "选择一个智能体查看详情。"
+  },
+  "ProjectTodo": {
+    "title": "待办清单",
+    "search": "搜索待办",
+    "addPlaceholder": "添加待办",
+    "add": "添加",
+    "empty": "还没有待办",
+    "noResults": "没有结果",
+    "blockedHint": "等待 #{ids} 完成",
+    "createTask": "建为看板任务",
+    "delete": "删除",
+    "doneCount": "已完成 {count} 项",
+    "storageError": "此浏览器无法保存更改。"
   }
 }

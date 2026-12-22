@@ -1,4 +1,8 @@
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
@@ -25,82 +29,158 @@ pub async fn run(
     if folder.kind != crate::db::entities::folder::FolderKind::Regular {
         return Err("This conversation has no project folder".into());
     }
-    let project_id = folder.parent_id.unwrap_or(folder.id);
-    if project_id != folder.id {
-        folder_service::get_folder_by_id(db, project_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or("Project folder no longer exists")?;
-    }
+    let (project_id, project_path) = match folder.parent_id {
+        Some(parent_id) => {
+            let parent = folder_service::get_folder_by_id(db, parent_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("Project folder no longer exists")?;
+            (parent.id, parent.path)
+        }
+        None => (folder.id, folder.path),
+    };
     let root = data_dir
         .join("project-knowledge")
         .join(project_id.to_string());
-    tokio::task::spawn_blocking(move || execute(&root, request))
+    let repo_root = Path::new(&project_path).join(".codeg").join("knowledge");
+    tokio::task::spawn_blocking(move || execute(&root, &repo_root, request))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
 }
 
-fn execute(root: &Path, request: Request) -> std::io::Result<Value> {
+/// One kind's entries live either in the local `root` or, once the kind is
+/// listed in `<repo>/.sync`, in the project repository under `repo`. The
+/// marker is committed, so every machine that pulls the repo reads the
+/// repository copy while its own older local copy just sits there unused
+/// until the entries land in it too — the list therefore merges both
+/// directories instead of trusting the marker alone.
+fn execute(local: &Path, repo: &Path, request: Request) -> std::io::Result<Value> {
     let kind = match &request {
         Request::List { kind, .. }
         | Request::Read { kind, .. }
         | Request::Save { kind, .. }
-        | Request::Delete { kind, .. } => *kind,
+        | Request::Delete { kind, .. }
+        | Request::SetRepoMode { kind, .. } => *kind,
     };
     let (name, extension) = kind.location();
-    let directory = root.join(name);
-    let file = |id: Uuid| directory.join(format!("{id}.{extension}"));
+    let file_in = |root: &Path, id: Uuid| root.join(name).join(format!("{id}.{extension}"));
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+    let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, "entity not found");
     match request {
+        Request::SetRepoMode { enabled, .. } => {
+            let _guard = lock_project(local)?;
+            let mut kinds = read_sync(repo)?;
+            let was_on = kinds.iter().any(|listed| listed == name);
+            let _repo_guard = (enabled || was_on)
+                .then(|| lock_project(repo))
+                .transpose()?;
+            let mut moved = 0;
+            if enabled {
+                write_repo_gitignore(repo)?;
+                let target_dir = repo.join(name);
+                fs::create_dir_all(&target_dir)?;
+                if let Ok(files) = fs::read_dir(local.join(name)) {
+                    for item in files.flatten() {
+                        let path = item.path();
+                        let Some(id) = id_of(&path, extension) else {
+                            continue;
+                        };
+                        let target = target_dir.join(format!("{id}.{extension}"));
+                        // With a copy already in the repository (an earlier
+                        // switch-off, or another machine), the newer one wins.
+                        let local_time = path.metadata()?.modified()?;
+                        let target_newer = match target.metadata() {
+                            Ok(meta) => meta.modified()? >= local_time,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                            Err(error) => return Err(error),
+                        };
+                        if !target_newer {
+                            fs::copy(&path, &target)?;
+                            moved += 1;
+                        }
+                        remove_if_exists(&path)?;
+                    }
+                }
+                if !was_on {
+                    kinds.push(name.to_string());
+                }
+            } else if was_on {
+                let target_dir = local.join(name);
+                fs::create_dir_all(&target_dir)?;
+                if let Ok(files) = fs::read_dir(repo.join(name)) {
+                    for item in files.flatten() {
+                        let path = item.path();
+                        let Some(id) = id_of(&path, extension) else {
+                            continue;
+                        };
+                        let target = target_dir.join(format!("{id}.{extension}"));
+                        // A local copy edited after moving in must survive.
+                        if target.exists() {
+                            continue;
+                        }
+                        fs::copy(&path, &target)?;
+                        moved += 1;
+                    }
+                }
+                kinds.retain(|listed| listed != name);
+            }
+            write_sync(repo, &kinds)?;
+            Ok(json!({ "repoMode": enabled, "moved": moved }))
+        }
         Request::List { query, offset, .. } => {
-            let files = match fs::read_dir(&directory) {
-                Ok(files) => files,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(json!({ "entries": [], "nextOffset": null }));
-                }
-                Err(error) => return Err(error),
-            };
             let query = query.unwrap_or_default().trim().to_lowercase();
-            let mut entries = Vec::new();
-            for item in files {
-                let item = item?;
-                let path = item.path();
-                if !item.file_type()?.is_file()
-                    || path.extension().and_then(|e| e.to_str()) != Some(extension)
-                {
-                    continue;
-                }
-                let Some(id) = path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .and_then(|stem| Uuid::parse_str(stem).ok())
-                else {
-                    continue;
-                };
-                let (body, updated) = match read(&path) {
-                    Ok(value) => value,
+            let on_repo = repo_lists(repo, name)?;
+            let mut entries: Vec<(Uuid, DateTime<Utc>, String, bool)> = Vec::new();
+            // The live directory is scanned second so its row wins for an id
+            // that also sits shadowed in the other one.
+            for (root, in_repo) in [
+                (if on_repo { local } else { repo }, !on_repo),
+                (if on_repo { repo } else { local }, on_repo),
+            ] {
+                let files = match fs::read_dir(root.join(name)) {
+                    Ok(files) => files,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(error) => return Err(error),
                 };
-                if query.is_empty() || body.to_lowercase().contains(&query) {
-                    entries.push((
-                        id,
-                        updated,
-                        title(&body, kind).chars().take(160).collect::<String>(),
-                    ));
+                for item in files {
+                    let item = item?;
+                    let path = item.path();
+                    if !item.file_type()?.is_file() {
+                        continue;
+                    }
+                    let Some(id) = id_of(&path, extension) else {
+                        continue;
+                    };
+                    let (body, updated) = match read(&path) {
+                        Ok(value) => value,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(error),
+                    };
+                    if !query.is_empty() && !body.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let entry_title = title(&body, kind).chars().take(160).collect::<String>();
+                    match entries.iter().position(|(known, ..)| *known == id) {
+                        Some(at) => entries[at] = (id, updated, entry_title, in_repo),
+                        None => entries.push((id, updated, entry_title, in_repo)),
+                    }
                 }
             }
-            entries.sort_unstable_by_key(|(id, updated, _)| (std::cmp::Reverse(*updated), *id));
+            entries.sort_unstable_by_key(|(id, updated, _, _)| (std::cmp::Reverse(*updated), *id));
             let offset = offset.unwrap_or_default();
             let next = offset.saturating_add(50);
             let next_offset = (next < entries.len()).then_some(next);
             let entries: Vec<_> = entries.into_iter().skip(offset).take(50)
-                .map(|(id, updated, title)| json!({ "id": id, "title": title, "updatedAt": updated }))
+                .map(|(id, updated, title, in_repo)| json!({ "id": id, "title": title, "updatedAt": updated, "inRepo": in_repo }))
                 .collect();
-            Ok(json!({ "entries": entries, "nextOffset": next_offset }))
+            Ok(json!({ "entries": entries, "nextOffset": next_offset, "repoMode": on_repo }))
         }
-        Request::Read { id, .. } => entry(&file(id), kind, id),
+        Request::Read { id, .. } => {
+            let (path, _) = locate(local, repo, kind, id, repo_lists(repo, name)?)
+                .ok_or_else(not_found)?;
+            entry(&path, kind, id)
+        }
         Request::Save {
             id,
             title: requested_title,
@@ -126,27 +206,119 @@ fn execute(root: &Path, request: Request) -> std::io::Result<Value> {
             if body.trim().is_empty() || body.len() > 128 * 1024 {
                 return Err(invalid("Content must be non-empty and at most 128 KiB"));
             }
-            let _guard = lock_project(root)?;
+            let _guard = lock_project(local)?;
+            let on_repo = repo_lists(repo, name)?;
+            let _repo_guard = on_repo.then(|| lock_project(repo)).transpose()?;
             let entry_id = id.unwrap_or_else(Uuid::new_v4);
-            let path = file(entry_id);
+            let path = match locate(local, repo, kind, entry_id, on_repo) {
+                Some((path, _)) => path,
+                None if id.is_some() => return Err(not_found()),
+                // New entries follow the marker; the repository directory is
+                // missing only when git has not brought it in yet, and this
+                // machine writing it is how the copy arrives.
+                None => file_in(if on_repo { repo } else { local }, entry_id),
+            };
             if id.is_some() {
                 check_expected(&path, expected.as_deref())?;
             }
-            fs::create_dir_all(&directory)?;
-            let mut temp = tempfile::NamedTempFile::new_in(&directory)?;
+            let directory = path.parent().unwrap();
+            fs::create_dir_all(directory)?;
+            let mut temp = tempfile::NamedTempFile::new_in(directory)?;
             temp.write_all(body.as_bytes())?;
             temp.as_file().sync_all()?;
             temp.persist(&path).map_err(|error| error.error)?;
             entry(&path, kind, entry_id)
         }
         Request::Delete { id, expected, .. } => {
-            let _guard = lock_project(root)?;
-            let path = file(id);
+            let _guard = lock_project(local)?;
+            let on_repo = repo_lists(repo, name)?;
+            let _repo_guard = on_repo.then(|| lock_project(repo)).transpose()?;
+            let (path, _) = locate(local, repo, kind, id, on_repo).ok_or_else(not_found)?;
             check_expected(&path, expected.as_deref())?;
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
+            // A copy left shadowed in the other directory would resurface
+            // the entry on the next list merge.
+            remove_if_exists(file_in(if path.starts_with(repo) { local } else { repo }, id).as_path())?;
             Ok(json!({ "deleted": true }))
         }
     }
+}
+
+/// Where an entry lives: the directory the marker lists wins; the copy in
+/// the other one is a shadow from before this machine moved in (or synced).
+fn locate(local: &Path, repo: &Path, kind: Kind, id: Uuid, on_repo: bool) -> Option<(PathBuf, bool)> {
+    let (name, extension) = kind.location();
+    let file = |root: &Path| root.join(name).join(format!("{id}.{extension}"));
+    let (live, shadow) = if on_repo { (repo, local) } else { (local, repo) };
+    if file(live).exists() {
+        Some((file(live), on_repo))
+    } else {
+        file(shadow).exists().then(|| (file(shadow), !on_repo))
+    }
+}
+
+fn id_of(path: &Path, extension: &str) -> Option<Uuid> {
+    (path.extension().and_then(|e| e.to_str()) == Some(extension))
+        .then(|| path.file_stem())
+        .flatten()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| Uuid::parse_str(stem).ok())
+}
+
+fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Whether `name` ("notes" / "plans") is listed in the repository's marker.
+fn repo_lists(repo: &Path, name: &str) -> std::io::Result<bool> {
+    Ok(read_sync(repo)?.iter().any(|listed| listed == name))
+}
+
+fn read_sync(repo: &Path) -> std::io::Result<Vec<String>> {
+    let text = match fs::read_to_string(repo.join(".sync")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    // trim_end_matches('\r'): git checkout with core.autocrlf turns the file
+    // into CRLF lines, and a marker row must still match the directory name.
+    Ok(text
+        .lines()
+        .map(|line| line.trim_end_matches('\r').to_string())
+        .collect())
+}
+
+fn write_sync(repo: &Path, kinds: &[String]) -> std::io::Result<()> {
+    if kinds.is_empty() {
+        return match fs::remove_file(repo.join(".sync")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+    }
+    fs::create_dir_all(repo)?;
+    fs::write(repo.join(".sync"), kinds.join("\n") + "\n")
+}
+
+/// Keep the lock file and atomic-write temporaries out of `git status`
+/// without touching what the user may have added to the file themselves.
+fn write_repo_gitignore(repo: &Path) -> std::io::Result<()> {
+    let path = repo.join(".gitignore");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => {
+            if text.lines().any(|line| line.trim() == ".lock") {
+                return Ok(())
+            }
+            text
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    fs::create_dir_all(repo)?;
+    fs::write(&path, text + ".lock\n.tmp*\n")
 }
 
 fn lock_project(root: &Path) -> std::io::Result<fs::File> {
@@ -233,9 +405,16 @@ fn check_expected(path: &Path, expected: Option<&str>) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A repository root no kind was ever moved into, so every request below
+    /// keeps behaving exactly as the local-only storage it was before.
+    fn quiet_repo() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
     #[test]
     fn explicit_titles_are_shared_by_save_read_and_list() {
         let directory = tempfile::tempdir().unwrap();
+        let repo = quiet_repo();
         for (kind, initial_body, renamed_body) in [
             (
                 "note",
@@ -249,7 +428,12 @@ mod tests {
             ),
         ] {
             let save = |arguments| {
-                execute(directory.path(), serde_json::from_value(arguments).unwrap()).unwrap()
+                execute(
+                    directory.path(),
+                    repo.path(),
+                    serde_json::from_value(arguments).unwrap(),
+                )
+                .unwrap()
             };
             let entry = save(json!({
                 "action": "save", "kind": kind, "title": "Recovery",
@@ -268,17 +452,21 @@ mod tests {
 
             let list = save(json!({ "action": "list", "kind": kind, "query": "Recovery checks" }));
             assert_eq!(list["entries"][0]["title"], "Recovery checks");
+            assert_eq!(list["entries"][0]["inRepo"], false);
+            assert_eq!(list["repoMode"], false);
         }
     }
 
     #[test]
     fn plan_is_a_markdown_file_and_stale_edits_are_rejected() {
         let directory = tempfile::tempdir().unwrap();
-        let first = directory.path().join("1");
-        let second = directory.path().join("2");
+        let other = tempfile::tempdir().unwrap();
+        let repo = quiet_repo();
+        let other_repo = quiet_repo();
         let body = "# Release plan\n\n- [ ] Verify offline recovery";
         let saved = execute(
-            &first,
+            directory.path(),
+            repo.path(),
             Request::Save {
                 kind: Kind::Plan,
                 id: None,
@@ -289,10 +477,11 @@ mod tests {
         )
         .unwrap();
         let id = saved["id"].as_str().unwrap().parse().unwrap();
-        let file = first.join("plans").join(format!("{id}.md"));
+        let file = directory.path().join("plans").join(format!("{id}.md"));
         assert_eq!(fs::read_to_string(&file).unwrap(), body);
         assert!(execute(
-            &second,
+            other.path(),
+            other_repo.path(),
             Request::Read {
                 kind: Kind::Plan,
                 id
@@ -300,7 +489,8 @@ mod tests {
         )
         .is_err());
         assert!(execute(
-            &first,
+            directory.path(),
+            repo.path(),
             Request::Delete {
                 kind: Kind::Plan,
                 id,
@@ -309,7 +499,8 @@ mod tests {
         )
         .is_err());
         execute(
-            &first,
+            directory.path(),
+            repo.path(),
             Request::Delete {
                 kind: Kind::Plan,
                 id,
@@ -318,6 +509,154 @@ mod tests {
         )
         .unwrap();
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn repo_mode_moves_entries_in_and_copies_them_back() {
+        let local = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let relist = |root: &Path, repo: &Path| {
+            execute(
+                root,
+                repo,
+                Request::List {
+                    kind: Kind::Note,
+                    query: None,
+                    offset: None,
+                },
+            )
+            .unwrap()
+        };
+        let saved = execute(
+            local.path(),
+            repo.path(),
+            Request::Save {
+                kind: Kind::Note,
+                id: None,
+                title: None,
+                body: "Shared decision".into(),
+                expected: None,
+            },
+        )
+        .unwrap();
+        let id: Uuid = saved["id"].as_str().unwrap().parse().unwrap();
+        let local_file = local.path().join("notes").join(format!("{id}.txt"));
+        let repo_file = repo.path().join("notes").join(format!("{id}.txt"));
+
+        let moved = execute(
+            local.path(),
+            repo.path(),
+            Request::SetRepoMode {
+                kind: Kind::Note,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(moved["moved"], 1);
+        assert!(repo_file.exists());
+        assert!(!local_file.exists());
+        assert!(fs::read_to_string(repo.path().join(".gitignore"))
+            .unwrap()
+            .contains(".lock"));
+        let listed = relist(local.path(), repo.path());
+        assert_eq!(listed["repoMode"], true);
+        assert_eq!(listed["entries"][0]["inRepo"], true);
+
+        // An edit of a repository-mode entry writes the repository file.
+        execute(
+            local.path(),
+            repo.path(),
+            Request::Save {
+                kind: Kind::Note,
+                id: Some(id),
+                title: None,
+                body: "Shared decision v2".into(),
+                expected: Some("Shared decision".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&repo_file).unwrap(), "Shared decision v2");
+
+        // Switching off copies back and leaves the repository copy for the
+        // next `git add`.
+        execute(
+            local.path(),
+            repo.path(),
+            Request::SetRepoMode {
+                kind: Kind::Note,
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&local_file).unwrap(), "Shared decision v2");
+        assert!(repo_file.exists());
+        let listed = relist(local.path(), repo.path());
+        assert_eq!(listed["entries"][0]["inRepo"], false);
+
+        // Deleting removes both the live entry and the shadow copy, or the
+        // entry would resurface on the next merge.
+        execute(
+            local.path(),
+            repo.path(),
+            Request::Delete {
+                kind: Kind::Note,
+                id,
+                expected: Some("Shared decision v2".into()),
+            },
+        )
+        .unwrap();
+        assert!(!local_file.exists());
+        assert!(!repo_file.exists());
+    }
+
+    #[test]
+    fn a_machine_that_never_switched_reads_the_committed_repository_copy() {
+        let local = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        fs::create_dir_all(repo.path().join("notes")).unwrap();
+        fs::write(repo.path().join("notes").join(format!("{id}.txt")), "From a teammate").unwrap();
+        fs::write(repo.path().join(".sync"), "notes\n").unwrap();
+        // The same machine still has its older local copy of the entry.
+        fs::create_dir_all(local.path().join("notes")).unwrap();
+        fs::write(local.path().join("notes").join(format!("{id}.txt")), "Mine first").unwrap();
+
+        let list = execute(
+            local.path(),
+            repo.path(),
+            Request::List {
+                kind: Kind::Note,
+                query: None,
+                offset: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(list["repoMode"], true);
+        assert_eq!(list["entries"][0]["inRepo"], true);
+        let read = execute(
+            local.path(),
+            repo.path(),
+            Request::Read { kind: Kind::Note, id },
+        )
+        .unwrap();
+        assert_eq!(read["body"], "From a teammate");
+    }
+
+    #[test]
+    fn switching_off_a_kind_that_never_moved_in_is_a_no_op() {
+        let local = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let done = execute(
+            local.path(),
+            repo.path(),
+            Request::SetRepoMode {
+                kind: Kind::Note,
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(done["moved"], 0);
+        assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 0);
     }
 }
 

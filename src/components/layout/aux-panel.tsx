@@ -13,6 +13,7 @@ import {
   FolderPen,
   GitCommit,
   GitPullRequestArrow,
+  ListChecks,
   ListTodo,
   NotebookPen,
   Puzzle,
@@ -71,6 +72,7 @@ import { AutomationsAuxTab } from "./aux-panel-automations-tab"
 import { TasksAuxTab } from "./aux-panel-tasks-tab"
 import { ForgeAuxTab } from "./aux-panel-forge-tab"
 import { ProjectKnowledgeTab } from "./aux-panel-project-knowledge-tab"
+import { ProjectTodoTab } from "./aux-panel-project-todo-tab"
 
 const LAZY_TABS: AuxPanelTab[] = [
   "file_tree",
@@ -81,6 +83,7 @@ const LAZY_TABS: AuxPanelTab[] = [
   "issues",
   "pull_requests",
   "project_knowledge",
+  "project_todo",
 ]
 
 /** Mounted on first view and kept: the built-in work tabs, and every
@@ -102,6 +105,7 @@ const TAB_ICONS: Record<AuxPanelTab, LucideIcon> = {
   git_log: GitCommit,
   automations: Zap,
   tasks: ListTodo,
+  project_todo: ListChecks,
   issues: CircleDot,
   pull_requests: GitPullRequestArrow,
   project_knowledge: NotebookPen,
@@ -216,6 +220,7 @@ export function AuxPanel({
   const tTasks = useTranslations("Tasks")
   const tForge = useTranslations("Forge")
   const tKnowledge = useTranslations("ProjectKnowledge")
+  const tTodo = useTranslations("ProjectTodo")
   const { isOpen, activeTab, setActiveTab, setOpen } = useAuxPanelContext()
   const { activeFolderId, activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
@@ -332,6 +337,8 @@ export function AuxPanel({
           return tTasks("title")
         case "project_knowledge":
           return tKnowledge("title")
+        case "project_todo":
+          return tTodo("title")
         case "issues":
           return tForge("tabIssues")
         case "pull_requests":
@@ -351,6 +358,7 @@ export function AuxPanel({
       tTasks,
       tForge,
       tKnowledge,
+      tTodo,
       forgeProvider,
       extensionTabByKey,
     ]
@@ -471,6 +479,15 @@ export function AuxPanel({
             projectKey={String(projectFolderId)}
             sessionTabId={sessionTabId}
           />
+        ) : null}
+      </TabsContent>
+      <TabsContent
+        value="project_todo"
+        forceMount
+        className="mt-0 flex-1 min-h-0 overflow-hidden"
+      >
+        {mountedTabs.has("project_todo") && projectFolderId != null ? (
+          <ProjectTodoTab projectKey={String(projectFolderId)} />
         ) : null}
       </TabsContent>
       <TabsContent

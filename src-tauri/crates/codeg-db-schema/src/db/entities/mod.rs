@@ -52,6 +52,7 @@ pub mod personal_agent_watch;
 pub mod personal_agent_watch_name;
 pub mod personal_agent_signal;
 pub mod prelude;
+pub mod project_todo;
 pub mod prompt_rewrites;
 pub mod quick_message;
 pub mod relay_device;

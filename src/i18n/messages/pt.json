@@ -21,7 +21,10 @@
     "noteBody": "Escreva uma nota",
     "preview": "Prévia",
     "deletePrompt": "Excluir “{title}”?",
-    "storageError": "Não foi possível salvar as alterações neste navegador."
+    "storageError": "Não foi possível salvar as alterações neste navegador.",
+    "repoMode": "No repositório",
+    "repoModeHint": "Ligado: este tipo passa a viver no repositório do projeto (.codeg/knowledge/) e viaja com o git. Desligado: as entradas são copiadas de volta para esta máquina e cópias no repositório aguardam commit. A chave é por máquina.",
+    "inRepoBadge": "repositório"
   },
   "HtmlCodePreview": {
     "code": "Código",
@@ -15292,5 +15295,18 @@
     "editOrder": "Editar ordem",
     "done": "Concluído",
     "chooseAgent": "Escolha um agente para ver os detalhes."
+  },
+  "ProjectTodo": {
+    "title": "Lista de tarefas",
+    "search": "Buscar tarefas",
+    "addPlaceholder": "Adicionar tarefa",
+    "add": "Adicionar",
+    "empty": "Nenhuma tarefa ainda",
+    "noResults": "Sem resultados",
+    "blockedHint": "Aguardando #{ids}",
+    "createTask": "Criar tarefa do quadro",
+    "delete": "Excluir",
+    "doneCount": "{count, plural, one {# concluída} other {# concluídas}}",
+    "storageError": "Não foi possível salvar as alterações neste navegador."
   }
 }

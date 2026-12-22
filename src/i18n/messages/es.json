@@ -21,7 +21,10 @@
     "noteBody": "Escribe una nota",
     "preview": "Vista previa",
     "deletePrompt": "¿Eliminar «{title}»?",
-    "storageError": "No se pudieron guardar los cambios en este navegador."
+    "storageError": "No se pudieron guardar los cambios en este navegador.",
+    "repoMode": "En el repositorio",
+    "repoModeHint": "Activado: este tipo vive en el repositorio del proyecto (.codeg/knowledge/) y viaja con git. Desactivado: las entradas vuelven a esta máquina y las copias del repositorio esperan su confirmación. El interruptor es por máquina.",
+    "inRepoBadge": "repo"
   },
   "HtmlCodePreview": {
     "code": "Código",
@@ -15292,5 +15295,18 @@
     "editOrder": "Editar orden",
     "done": "Listo",
     "chooseAgent": "Elige un agente para ver sus detalles."
+  },
+  "ProjectTodo": {
+    "title": "Lista de pendientes",
+    "search": "Buscar pendientes",
+    "addPlaceholder": "Añadir pendiente",
+    "add": "Añadir",
+    "empty": "Aún no hay pendientes",
+    "noResults": "Sin resultados",
+    "blockedHint": "Espera a #{ids}",
+    "createTask": "Crear tarea del tablero",
+    "delete": "Eliminar",
+    "doneCount": "{count, plural, one {# completado} other {# completados}}",
+    "storageError": "No se pudieron guardar los cambios en este navegador."
   }
 }

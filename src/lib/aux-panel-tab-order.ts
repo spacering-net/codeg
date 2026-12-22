@@ -46,6 +46,7 @@ export const AUX_PANEL_TABS = [
   "automations",
   "tasks",
   "project_knowledge",
+  "project_todo",
   "issues",
   "pull_requests",
 ] as const

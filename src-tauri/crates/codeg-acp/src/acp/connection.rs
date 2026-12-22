@@ -10582,6 +10582,10 @@ struct CompanionFeatureFlags {
     ask: bool,
     sessions: bool,
     project_knowledge: bool,
+    /// `project_todo`, riding the same gate: the checklist is the task layer
+    /// of the same feature, and a session that can see plans that can be
+    /// checked off should be able to see the list they check off into.
+    project_todo: bool,
     /// Per-spawn (task-engine launches only), not a settings toggle — on its own
     /// it still injects the companion so a task session always has its reporting
     /// tools.
@@ -10635,6 +10639,9 @@ fn companion_features_arg(flags: CompanionFeatureFlags) -> Option<String> {
     }
     if flags.project_knowledge {
         features.push("project_knowledge");
+    }
+    if flags.project_todo {
+        features.push("project_todo");
     }
     if flags.tasks {
         features.push("tasks");
@@ -10822,6 +10829,7 @@ where
         ask: injection.ask.is_enabled().await,
         sessions: injection.sessions.is_enabled().await,
         project_knowledge: host_tools.hosts_channels(),
+        project_todo: host_tools.hosts_channels(),
         tasks: groups.tasks,
         result: groups.result,
         automations: authoring.automations_enabled && !groups.personal_agent,
@@ -57034,6 +57042,7 @@ mod tests {
                 ask: true,
                 sessions: true,
                 project_knowledge: false,
+                project_todo: false,
                 tasks: true,
                 result: true,
                 automations: true,
