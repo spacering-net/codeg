@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react"
 import type { ReactNode } from "react"
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import {
@@ -106,6 +106,22 @@ describe("useMobileNavigator", () => {
     expect(window.history.length).toBe(length)
   })
 
+  it("leaves nothing of a screen opened cold behind, its closed drawer's entry included", async () => {
+    window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    const drawer = renderHook(
+      ({ open }: { open: boolean }) => useHistoryBackDismiss(open, () => {}),
+      { initialProps: { open: true } }
+    )
+    drawer.rerender({ open: false })
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=settings")
+    expect(result.current.location.view).toBeNull()
+    // The entry the screen was on, not the one above it.
+    expect(window.history.state).not.toHaveProperty("codegBackDismissDepth")
+    drawer.unmount()
+  })
+
   it("switches tabs without stacking them", () => {
     const { result } = renderHook(useMobileNavigator, { wrapper })
     const length = window.history.length
@@ -149,6 +165,45 @@ describe("useMobileNavigator", () => {
     const length = window.history.length
     act(() => result.current.push({ v: "conv", id: 7 }))
     expect(window.history.length).toBe(length)
+  })
+})
+
+describe("the iOS app's swipe back", () => {
+  /** Whether the page took it. */
+  const swipe = () =>
+    !window.dispatchEvent(new Event("codeg:native-back", { cancelable: true }))
+
+  it("closes an open drawer, on a screen opened cold too", async () => {
+    window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    const onDismiss = vi.fn()
+    const drawer = renderHook(() => useHistoryBackDismiss(true, onDismiss))
+    await back({ back: () => expect(swipe()).toBe(true) })
+    expect(onDismiss).toHaveBeenCalledTimes(1)
+    expect(result.current.location.view).toEqual({ v: "conv", id: 7 })
+    drawer.unmount()
+  })
+
+  it("steps over what a closed drawer left", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    const drawer = renderHook(
+      ({ open }: { open: boolean }) => useHistoryBackDismiss(open, () => {}),
+      { initialProps: { open: true } }
+    )
+    drawer.rerender({ open: false })
+    await back({ back: () => expect(swipe()).toBe(true) })
+    expect(address()).toBe("/mobile?tab=conversations")
+    drawer.unmount()
+  })
+
+  it("goes to the root from a screen opened cold, and stays on a root", () => {
+    window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
+    renderHook(useMobileNavigator, { wrapper })
+    act(() => expect(swipe()).toBe(true))
+    expect(address()).toBe("/mobile?tab=settings")
+    act(() => expect(swipe()).toBe(true))
+    expect(address()).toBe("/mobile?tab=settings")
   })
 })
 

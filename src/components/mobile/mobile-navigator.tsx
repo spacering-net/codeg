@@ -12,7 +12,10 @@ import {
   type ReactNode,
 } from "react"
 
-import { leftoverBackDismissEntries } from "@/hooks/use-history-back-dismiss"
+import {
+  backDismissLayerOpen,
+  leftoverBackDismissEntries,
+} from "@/hooks/use-history-back-dismiss"
 import { isConversationDeleted } from "@/stores/app-workspace-store"
 
 import { effectiveTabOf, ownerTabOf, useMobileLayout } from "./mobile-layout"
@@ -40,6 +43,11 @@ const DEPTH_KEY = "codegMobileDepth"
 /** Fired after this module moves the address itself: `pushState` and
  *  `replaceState` fire no event of their own. */
 const NAV_EVENT = "codeg:mobile-nav"
+/** The iOS app's swipe back where the browser's own does not fit: over a
+ *  layer (a drawer) or what a closed one left in the history, and on a screen
+ *  with no entry of ours below. Sent by the app (`SwipeBack.swift`), which
+ *  goes back itself when the page does not take it. */
+const NATIVE_BACK_EVENT = "codeg:native-back"
 
 function currentDepth(): number {
   const state: unknown = window.history.state
@@ -171,8 +179,27 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
       window.history.go(-(1 + leftoverBackDismissEntries()))
       return
     }
-    go({ tab: currentLocation().tab, view: null }, "replace")
+    const toRoot = () =>
+      go({ tab: currentLocation().tab, view: null }, "replace")
+    const leftover = leftoverBackDismissEntries()
+    if (leftover === 0) {
+      toRoot()
+      return
+    }
+    // The screen's own entry, below what closed layers left on it: replacing
+    // the top one alone would have the next back show the screen again.
+    window.addEventListener("popstate", toRoot, { once: true })
+    window.history.go(-leftover)
   }, [])
+  useEffect(() => {
+    const onNativeBack = (event: Event) => {
+      event.preventDefault()
+      if (backDismissLayerOpen()) window.history.back()
+      else if (currentLocation().view !== null) back()
+    }
+    window.addEventListener(NATIVE_BACK_EVENT, onNativeBack)
+    return () => window.removeEventListener(NATIVE_BACK_EVENT, onNativeBack)
+  }, [back])
   const switchTab = useCallback(
     (tab: MobileTab) => {
       const now = currentLocation()

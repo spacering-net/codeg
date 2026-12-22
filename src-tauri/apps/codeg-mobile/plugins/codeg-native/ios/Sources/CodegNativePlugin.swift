@@ -1,8 +1,8 @@
 // The Codeg mobile app's own native pieces on iOS (see `src/lib.rs`):
 // the share sheet, the save dialog, the status bar's style, signing in to
 // SpaceRing in the system browser, the Universal Links that start a
-// scene, and push notifications (`Push.swift`). Called from the app's Rust
-// only.
+// scene, and push notifications (`Push.swift`), called from the app's Rust
+// only; and swiping back from the screen's edge (`SwipeBack.swift`).
 
 import AuthenticationServices
 import ObjectiveC
@@ -56,6 +56,11 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
   private var linkHandler: Channel?
   /// A link that came before the handler was set.
   private var pendingLink: String?
+  private let swipeBack = SwipeBack()
+
+  @objc public override func load(webview: WKWebView) {
+    swipeBack.attach(to: webview)
+  }
 
   /// The share sheet: with the file as a file, iOS offers sending it, the
   /// apps that open its type, and "Save to Files" (and "Save Image" for an

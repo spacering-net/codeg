@@ -43,6 +43,11 @@ export function leftoverBackDismissEntries(): number {
   return currentDepth()
 }
 
+/** Whether a layer is open that the next back closes. */
+export function backDismissLayerOpen(): boolean {
+  return heldDepths.size > 0
+}
+
 /**
  * Makes a state-toggled overlay (a panel swap, a drawer) consume one browser
  * back gesture instead of letting that back fall through the real navigation
