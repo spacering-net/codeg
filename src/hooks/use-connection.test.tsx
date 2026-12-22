@@ -205,6 +205,29 @@ describe("useConnection in-flight connect", () => {
     expect(result.current.status).toBe("connected")
   })
 
+  it("reports `connecting` over the dropped connection a reconnect replaces", () => {
+    fake.reset()
+    fake.setConn(makeConn({ status: "disconnected" }))
+    const { result } = renderHook(() => useConnection("k"))
+    expect(result.current.status).toBe("disconnected")
+
+    // The dropped entry stays until the new one replaces it.
+    act(() => fake.setPending({ agentType: "claude_code", workingDir: "/w" }))
+    expect(result.current.status).toBe("connecting")
+
+    // The attempt failed: back to what the entry says.
+    act(() => fake.setPending(null))
+    expect(result.current.status).toBe("disconnected")
+  })
+
+  it("keeps a live entry's status over an in-flight connect()", () => {
+    fake.reset()
+    fake.setConn(makeConn({ status: "prompting" }))
+    fake.setPending({ agentType: "claude_code", workingDir: "/w" })
+    const { result } = renderHook(() => useConnection("k"))
+    expect(result.current.status).toBe("prompting")
+  })
+
   it("falls back to null once a failed connect clears its marker", () => {
     fake.reset()
     fake.setPending({ agentType: "codex", workingDir: null })

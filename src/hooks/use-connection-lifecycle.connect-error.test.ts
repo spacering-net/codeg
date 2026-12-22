@@ -34,6 +34,9 @@ vi.mock("@/contexts/task-context", () => {
 const conn = vi.hoisted(() => ({
   status: null as string | null,
   connectError: null as ConnectErrorInfo | null,
+  agentType: null as string | null,
+  error: null as string | null,
+  selectorsReady: false,
 }))
 
 vi.mock("@/hooks/use-connection", () => {
@@ -43,9 +46,10 @@ vi.mock("@/hooks/use-connection", () => {
   return {
     useConnection: () => ({
       status: conn.status,
-      agentType: null,
+      agentType: conn.agentType,
       connectError: conn.connectError,
-      selectorsReady: false,
+      error: conn.error,
+      selectorsReady: conn.selectorsReady,
       hasCachedSelectors: false,
       connect,
       disconnect: noop,
@@ -82,6 +86,30 @@ describe("useConnectionLifecycle autoConnectError", () => {
   beforeEach(() => {
     conn.status = null
     conn.connectError = null
+    conn.agentType = null
+    conn.error = null
+    conn.selectorsReady = false
+  })
+
+  it("reports why an agent quit before its session came up", () => {
+    conn.status = "disconnected"
+    conn.agentType = "codex"
+    conn.error = "agent exited: code 1"
+    expect(renderDraft().result.current.autoConnectError).toBe(
+      "agent exited: code 1"
+    )
+
+    // Trying again: nothing has failed yet.
+    conn.status = "connecting"
+    expect(renderDraft().result.current.autoConnectError).toBeNull()
+  })
+
+  it("does not blame the connection for an error of a session that was up", () => {
+    conn.status = "disconnected"
+    conn.agentType = "codex"
+    conn.error = "last turn failed"
+    conn.selectorsReady = true
+    expect(renderDraft().result.current.autoConnectError).toBeNull()
   })
 
   it("reports the published failure of a request that was parked", async () => {

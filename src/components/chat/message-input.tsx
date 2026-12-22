@@ -2775,6 +2775,9 @@ export function MessageInput({
                     }
                     agentPicker={agentPicker}
                     onChange={handleSessionSettingChange}
+                    // As writing in the box does: reconnects a session that
+                    // dropped, so its settings load instead of missing.
+                    onOpen={onFocus}
                     fit
                     brief={!open}
                     iconOnly={chipIconOnly}

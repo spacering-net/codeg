@@ -23,7 +23,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { isConnectionBusy } from "@/lib/connection-teardown"
-import { connRenderEqual } from "@/hooks/use-connection"
+import { connectionStatusOf, connRenderEqual } from "@/hooks/use-connection"
 import { cn } from "@/lib/utils"
 
 // Connection-only states. The session "prompting" state is intentionally
@@ -126,10 +126,10 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
     getConnSnapshot,
     getConnSnapshot
   )
-  // A `connect()` in flight has no store entry yet — the backend call that
-  // creates one only returns once the agent has spawned and resumed the
-  // session. Without this the whole (often multi-second) establishment showed
-  // the dimmed "disconnected" heart, which is the opposite of what's happening.
+  // A `connect()` in flight has no store entry of its own yet, only the dropped
+  // connection's on a reconnect (see `connectionStatusOf`). Without this the
+  // whole (often multi-second) establishment showed the dimmed "disconnected"
+  // heart, which is the opposite of what's happening.
   const getPendingSnapshot = useCallback(
     () => (tabId ? store.getConnectPending(tabId) : undefined),
     [store, tabId]
@@ -152,8 +152,8 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   )
   const failedConnect = !conn && !connectPending ? connectError : undefined
   const status =
-    conn?.status ??
-    (connectPending ? "connecting" : failedConnect ? "error" : null)
+    connectionStatusOf(conn, connectPending !== undefined) ??
+    (failedConnect ? "error" : null)
   // What went wrong, in one line: the live connection's error, or why the
   // last connect attempt failed.
   const errorText =

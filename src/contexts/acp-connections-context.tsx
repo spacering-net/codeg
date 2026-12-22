@@ -3697,7 +3697,8 @@ function connectionsReducer(
 // ── Ref-based store (replaces useReducer + Context) ──
 
 /**
- * A `connect()` that has started but has not yet produced a store entry.
+ * A `connect()` that has started but has not yet produced a store entry (on a
+ * reconnect the dropped connection's entry is still there meanwhile).
  *
  * The whole establishment leg — agent spawn, ACP `initialize`, then
  * `session/resume|load|new` — happens inside ONE `await acpConnect(...)`, and
@@ -8543,6 +8544,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           agentType,
           workingDir: nextWorkingDir,
         })
+        // The entry speaks for itself from here: with the marker still up, one
+        // that fails while its snapshot loads would read as still connecting.
+        setConnectPending(contextKey, null)
 
         // Subscribe-with-Snapshot path. When the active transport supports
         // the attach protocol (currently web mode), the per-connection WS

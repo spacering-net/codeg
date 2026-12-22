@@ -60,6 +60,9 @@ interface SessionSettingsPickerProps {
    *  the placeholder held in their place. `null` when nothing is loading. */
   loadingLabel: string | null
   onChange: OnChange
+  /** The popover was opened, by the user: the host's moment to bring back a
+   *  session that dropped, which the settings are read from. */
+  onOpen?: () => void
   /** The agents to switch between, down the side of the popover. With it the
    *  chip is always there — an agent still loading, or that cannot run, is
    *  one to switch away from — and the popover stays open over a switch. */
@@ -209,6 +212,7 @@ export function SessionSettingsPicker({
   settings,
   loadingLabel,
   onChange,
+  onOpen,
   agentPicker = null,
   fit = false,
   iconOnly = false,
@@ -284,6 +288,7 @@ export function SessionSettingsPicker({
       open={open}
       setOpen={setOpen}
       onChange={onChange}
+      onOpen={onOpen}
       contentRef={contentRef}
       onPointerDownOutside={onPointerDownOutside}
       onFocusOutside={onFocusOutside}
@@ -305,6 +310,7 @@ function SettingsChip({
   open,
   setOpen,
   onChange,
+  onOpen,
   contentRef,
   onPointerDownOutside,
   onFocusOutside,
@@ -322,6 +328,7 @@ function SettingsChip({
   open: boolean
   setOpen: (open: boolean) => void
   onChange: OnChange
+  onOpen?: () => void
   contentRef: Dismiss["contentRef"]
   onPointerDownOutside: Dismiss["onPointerDownOutside"]
   onFocusOutside: Dismiss["onFocusOutside"]
@@ -389,7 +396,9 @@ function SettingsChip({
   const [heldHeight, setHeldHeight] = useState<number | null>(null)
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
-    if (!next) {
+    if (next) {
+      onOpen?.()
+    } else {
       setExpandedKey(null)
       setHeldHeight(null)
     }

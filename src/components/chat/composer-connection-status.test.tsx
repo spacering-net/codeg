@@ -8,6 +8,7 @@ import enMessages from "@/i18n/messages/en.json"
 import type {
   ConnectErrorInfo,
   ConnectionState,
+  ConnectPendingInfo,
 } from "@/contexts/acp-connections-context"
 
 const fake = vi.hoisted(() => {
@@ -18,6 +19,8 @@ const fake = vi.hoisted(() => {
     conn: undefined as ConnectionState | undefined,
     /** Why the last connect failed (the store's side table). */
     connectError: undefined as ConnectErrorInfo | undefined,
+    /** The connect in flight (the store's side table). */
+    connectPending: undefined as ConnectPendingInfo | undefined,
     reconnectInfo: null as {
       agentType: string
       workingDir: string | null
@@ -35,7 +38,7 @@ const fake = vi.hoisted(() => {
     // `getConnection` must return a stable reference for useSyncExternalStore.
     store: {
       getConnection: () => state.conn,
-      getConnectPending: () => undefined,
+      getConnectPending: () => state.connectPending,
       getConnectError: () => state.connectError,
       getActiveKey: () => null,
       subscribeKey: (_key: string, cb: () => void) => {
@@ -110,6 +113,7 @@ describe("ComposerConnectionStatus", () => {
     vi.clearAllMocks()
     fake.state.conn = connected()
     fake.state.connectError = undefined
+    fake.state.connectPending = undefined
     fake.state.reconnectInfo = {
       agentType: "claude_code",
       workingDir: "/Users/dev/repo",
@@ -274,6 +278,18 @@ describe("ComposerConnectionStatus", () => {
       await screen.findByRole("button", { name: copy.reconnect })
     )
     expect(fake.state.reconnectedKeys).toEqual(["tab-1"])
+  })
+
+  it("reads as connecting while a dropped connection is being replaced", () => {
+    fake.state.conn = connected({ status: "disconnected" })
+    fake.state.connectPending = {
+      agentType: "claude_code",
+      workingDir: "/Users/dev/repo",
+    }
+    renderStatus()
+    expect(
+      screen.getByRole("button", { name: new RegExp(copy.connecting, "i") })
+    ).toBeInTheDocument()
   })
 
   it("lets a live entry's own state win over a stale connect failure", () => {

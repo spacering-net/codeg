@@ -976,6 +976,29 @@ describe("SessionSettingsPicker — the agents", () => {
     expect(agents(popover)).toHaveLength(4)
   })
 
+  it("tells the host each time it is opened, and loads in place", async () => {
+    const user = userEvent.setup()
+    const onOpen = vi.fn()
+    const { update } = renderWithAgents({ settings: [], onOpen })
+    expect(onOpen).not.toHaveBeenCalled()
+    const popover = await openPopover(user)
+    expect(onOpen).toHaveBeenCalledOnce()
+
+    // What the host answers with: the session reconnects under the panel.
+    update({ settings: [], loadingLabel: MSGS.loadingSettings, onOpen })
+    expect(
+      within(popover).getByRole("status", { name: MSGS.loadingSettings })
+    ).toBeInTheDocument()
+    expect(popover).not.toHaveTextContent(MSGS.noAgentSettings)
+    update({ onOpen })
+    expect(row(popover, "Effort")).toBeInTheDocument()
+
+    // Closing it is not an opening.
+    await user.keyboard("{Escape}")
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+
   it("only shows the agent of an existing conversation", async () => {
     const user = userEvent.setup()
     const { onSelect } = renderWithAgents({}, { locked: true })

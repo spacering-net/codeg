@@ -546,9 +546,17 @@ export function useConnectionLifecycle({
   // that fails comes later), so fall back to what the provider published for
   // this key — the record the toast and the status chip show — as long as it
   // names the agent this surface wants. `detail ?? title` is the text that
-  // request would have rejected with.
+  // request would have rejected with. Last, an agent that started but quit
+  // before its session came up: no `connect()` failed, and the reason is on
+  // the entry it left behind.
   const publishedConnectError =
     conn.connectError?.agentType === agentType ? conn.connectError : null
+  const startError =
+    (status === "disconnected" || status === "error") &&
+    conn.agentType === agentType &&
+    !selectorsReady
+      ? conn.error
+      : null
   const autoConnectError =
     status === "connected" || status === "prompting"
       ? null
@@ -557,7 +565,7 @@ export function useConnectionLifecycle({
         ? lastAutoConnectError.message
         : publishedConnectError
           ? (publishedConnectError.detail ?? publishedConnectError.title)
-          : null
+          : (startError ?? null)
 
   // How many of this surface's sends went to the backend and are still
   // waiting for its answer (`acp_prompt` returns once the prompt is admitted
