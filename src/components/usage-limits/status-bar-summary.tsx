@@ -34,6 +34,10 @@ import {
   useProblemText,
   useReportTitle,
 } from "./usage-limit-card"
+import {
+  UsageReportRefreshButton,
+  useUsageLimitsRefresh,
+} from "./usage-refresh"
 
 /** Windows an account shows in the bubble; the page has the rest. */
 const WINDOWS_PER_ACCOUNT = 2
@@ -48,11 +52,13 @@ export const STATUS_BAR_CAPSULE =
 /**
  * The status bar's limits entry (plan §9.2), beside "N conversations". With
  * figures to show it is each account's most strained window, in the agents'
- * order and as many as fit, one capsule; a click opens a bubble listing every
- * account in the same order; without (no account yet,
- * or none read) it is "Limits", and a click opens the limits page. While it
- * shows it counts as someone looking, so the figures refresh as they do on
- * the page. Nothing when the reads or the summary are switched off.
+ * order and as many as fit, one capsule; when `reports.length > 0` (even if
+ * `tight.length === 0`, e.g. a sole unfetched manual account) it shows
+ * "Limits" and a click opens the bubble listing every account in the same
+ * order; only when `reports.length === 0` (no account yet) does a click
+ * navigate directly to the limits page. While it shows it counts as someone
+ * looking, so the figures refresh as they do on the page. Nothing when the
+ * reads or the summary are switched off.
  */
 export function UsageLimitsStatusSummary() {
   const t = useTranslations("UsageLimits")
@@ -67,6 +73,7 @@ export function UsageLimitsStatusSummary() {
   const headlineBalance = useHeadlineBalance()
   const reportTitle = useReportTitle()
   const now = useNow(30_000)
+  const { refresh, isPending } = useUsageLimitsRefresh()
 
   // Watched whenever the summary is switched on, accounts or not: the
   // backend's look for logins rides on the same ask, so one signed in later
@@ -222,11 +229,18 @@ export function UsageLimitsStatusSummary() {
               : []
             const balance =
               figures && windows.length === 0 ? headlineBalance(figures) : null
+            const busy = report.fetching || isPending(report.id)
             const note =
               report.state.kind === "unavailable"
                 ? problemText(report.state.problem, now)
                 : report.state.kind === "not_fetched"
-                  ? t(report.fetching ? "fetching" : "notFetched")
+                  ? t(
+                      busy
+                        ? "fetching"
+                        : report.refresh === "manual"
+                          ? "notFetchedManual"
+                          : "notFetched"
+                    )
                   : null
             return (
               <div key={report.id} data-testid="usage-limits-summary-account">
@@ -240,14 +254,29 @@ export function UsageLimitsStatusSummary() {
                       {report.plan_label}
                     </span>
                   ) : null}
-                  {balance ? (
-                    <span className="ms-auto shrink-0 tabular-nums">
-                      {balance}
+                  {balance || report.refresh === "manual" ? (
+                    <span className="ms-auto flex shrink-0 items-center gap-1">
+                      {balance ? (
+                        <span className="tabular-nums">{balance}</span>
+                      ) : null}
+                      {report.refresh === "manual" ? (
+                        <UsageReportRefreshButton
+                          report={report}
+                          onRefresh={(id) => refresh([id])}
+                          pending={isPending(report.id)}
+                          compact
+                        />
+                      ) : null}
                     </span>
                   ) : null}
                 </div>
                 {note && windows.length === 0 ? (
-                  <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                  <p
+                    className={cn(
+                      "mt-1 text-xs text-muted-foreground",
+                      report.state.kind === "unavailable" && "line-clamp-2"
+                    )}
+                  >
                     {note}
                   </p>
                 ) : null}

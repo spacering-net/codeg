@@ -444,7 +444,7 @@ impl Reader {
                 )?;
                 let mut steps = Vec::new();
                 for item in stmt.query_map([start, end], |r| r.get::<_, Vec<u8>>(0))? {
-                    if let Ok(step) = Step::decode(item?.as_slice()) {
+                    if let Ok(step) = decode_step(item?.as_slice()) {
                         steps.push(step);
                     }
                 }

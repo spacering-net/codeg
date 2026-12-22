@@ -1,6 +1,6 @@
 "use client"
 
-import { Puzzle, RefreshCw, Wallet } from "lucide-react"
+import { Puzzle, Wallet } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { useCallback } from "react"
 
@@ -10,7 +10,6 @@ import {
   useEnabledExtensions,
   useExtensionName,
 } from "@/components/extensions/use-extension-ui"
-import { Button } from "@/components/ui/button"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
@@ -40,6 +39,7 @@ import {
 } from "@/lib/usage-limits/format"
 import type { LimitsReadout } from "@/lib/usage-limits/view-prefs"
 import { cn } from "@/lib/utils"
+import { UsageReportRefreshButton } from "./usage-refresh"
 
 const SOURCE_AGENT: Partial<Record<UsageSource, AgentType>> = {
   claude: "claude_code",
@@ -466,11 +466,13 @@ export function UsageLimitCard({
   report,
   readout,
   now,
+  pending = false,
   onRefresh,
 }: {
   report: UsageReport
   readout: LimitsReadout
   now: number
+  pending?: boolean
   onRefresh: (id: string) => void
 }) {
   const t = useTranslations("UsageLimits")
@@ -493,6 +495,7 @@ export function UsageLimitCard({
   const checkedAt = report.live_at ?? report.succeeded_at ?? report.checked_at
   const windows = figures ? orderWindows(figures.windows) : []
   const extra = figures?.balances.find((b) => b.id === "extra_usage")
+  const busy = report.fetching || pending
 
   let note: { text: string; tone: "amber" | "gray" } | null = null
   if (report.state.kind === "unavailable") {
@@ -511,7 +514,7 @@ export function UsageLimitCard({
     }
   } else if (report.state.kind === "not_fetched") {
     note = {
-      text: report.fetching
+      text: busy
         ? t("fetching")
         : report.refresh === "manual"
           ? t("notFetchedManual")
@@ -573,27 +576,11 @@ export function UsageLimitCard({
               {timeAgo(checkedAt, now, locale)}
             </span>
           ) : null}
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="size-7 text-muted-foreground"
-            disabled={report.fetching}
-            onClick={() => onRefresh(report.id)}
-            title={
-              report.refresh === "manual" ? t("refreshManual") : t("refresh")
-            }
-            aria-label={
-              report.refresh === "manual" ? t("refreshManual") : t("refresh")
-            }
-          >
-            <span
-              aria-hidden="true"
-              className={cn("inline-flex", report.fetching && "animate-spin")}
-            >
-              <RefreshCw className="size-3.5" />
-            </span>
-          </Button>
+          <UsageReportRefreshButton
+            report={report}
+            onRefresh={onRefresh}
+            pending={pending}
+          />
         </div>
       </header>
 
