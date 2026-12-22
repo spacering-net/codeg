@@ -25,6 +25,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { useOverlaySafeArea } from "@/components/ui/overlay-safe-area"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
@@ -918,7 +919,8 @@ const FLYOUT_GAP_PX = 4
  * A setting's options, out beside the panel: on its inline-end side (the
  * right, in a left-to-right layout), level with the setting's row, else on
  * the other side, else — no room beside it, a phone or a narrow window — over
- * the panel itself, under the row's top. Kept inside the viewport.
+ * the panel itself, under the row's top. Kept inside the viewport, and on a
+ * phone clear of its notch and home indicator (`useOverlaySafeArea`).
  *
  * A child of the popover's content, not a layer of its own (see
  * `SessionSettingsPicker`): it is placed by hand, absolutely, against the
@@ -939,6 +941,7 @@ function OptionsFlyout({
 }) {
   const headerId = useId()
   const flyoutRef = useRef<HTMLDivElement | null>(null)
+  const safeArea = useOverlaySafeArea()
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
 
   useLayoutEffect(() => {
@@ -951,12 +954,14 @@ function OptionsFlyout({
       const anchor = row?.getBoundingClientRect() ?? box
       const width = flyout.offsetWidth
       const height = flyout.offsetHeight
-      const viewportWidth = window.innerWidth
-      const viewportHeight = window.innerHeight
+      const safe = safeArea?.getBoundingClientRect()
+      const minLeft = (safe?.left ?? 0) + FLYOUT_MARGIN_PX
+      const maxRight = (safe?.right ?? window.innerWidth) - FLYOUT_MARGIN_PX
+      const minTop = (safe?.top ?? 0) + FLYOUT_MARGIN_PX
+      const maxBottom = (safe?.bottom ?? window.innerHeight) - FLYOUT_MARGIN_PX
       const rtl = getComputedStyle(content).direction === "rtl"
-      const roomRight =
-        viewportWidth - box.right - FLYOUT_GAP_PX - FLYOUT_MARGIN_PX
-      const roomLeft = box.left - FLYOUT_GAP_PX - FLYOUT_MARGIN_PX
+      const roomRight = maxRight - box.right - FLYOUT_GAP_PX
+      const roomLeft = box.left - FLYOUT_GAP_PX - minLeft
       const right = box.width + FLYOUT_GAP_PX
       const left = -FLYOUT_GAP_PX - width
       let x: number
@@ -972,15 +977,15 @@ function OptionsFlyout({
         // Over the panel, its inline-end edges together, inside the viewport.
         const end = rtl ? 0 : box.width - width
         x = Math.min(
-          Math.max(end, FLYOUT_MARGIN_PX - box.left),
-          viewportWidth - FLYOUT_MARGIN_PX - box.left - width
+          Math.max(end, minLeft - box.left),
+          maxRight - box.left - width
         )
         y = anchor.top - box.top
       }
       // Inside the viewport, top and bottom.
-      const bottom = box.top + y + height - (viewportHeight - FLYOUT_MARGIN_PX)
+      const bottom = box.top + y + height - maxBottom
       if (bottom > 0) y -= bottom
-      if (box.top + y < FLYOUT_MARGIN_PX) y = FLYOUT_MARGIN_PX - box.top
+      if (box.top + y < minTop) y = minTop - box.top
       setPlace((prev) =>
         prev && prev.left === x && prev.top === y ? prev : { left: x, top: y }
       )
@@ -999,7 +1004,7 @@ function OptionsFlyout({
       window.removeEventListener("resize", measure)
       ro?.disconnect()
     }
-  }, [contentRef, panelRef, setting.key])
+  }, [contentRef, panelRef, safeArea, setting.key])
 
   return (
     <div
@@ -1008,7 +1013,7 @@ function OptionsFlyout({
       style={place ?? undefined}
       // Measured before it is seen: drawn once placed.
       className={cn(
-        "absolute z-10 flex max-h-[calc(100dvh-1rem)] w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-foreground/10",
+        "absolute z-10 flex max-h-[calc(100dvh-1rem-var(--safe-top,0px)-var(--safe-bottom,0px))] w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-foreground/10",
         place ? null : "invisible top-0 start-0"
       )}
     >

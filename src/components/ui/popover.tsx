@@ -4,6 +4,7 @@ import * as React from "react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
 import { useOverlayPortalContainer } from "@/components/ui/overlay-portal-container"
+import { useOverlaySafeArea } from "@/components/ui/overlay-safe-area"
 import { useNestedLayerDismissGuard } from "@/hooks/use-nested-layer-dismiss-guard"
 import { detectEnvironment } from "@/lib/transport/detect"
 import { cn } from "@/lib/utils"
@@ -98,12 +99,14 @@ function PopoverContent({
   // a long list actually scrolls it; inside a Drawer it is the drawer's popup.
   // `null` elsewhere = portal to the body.
   const container = useOverlayPortalContainer()
+  const safeArea = useOverlaySafeArea()
   return (
     <PopoverPrimitive.Portal container={container ?? undefined}>
       <PopoverPrimitive.Content
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
+        collisionBoundary={safeArea}
         ref={setNode}
         onPointerDownOutside={(event) => {
           onPointerDownOutside?.(event)
