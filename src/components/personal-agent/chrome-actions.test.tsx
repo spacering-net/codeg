@@ -80,6 +80,25 @@ describe("the top band's buttons", () => {
   })
 })
 
+describe("the search in the top band", () => {
+  it("comes before the settings, once there is a primary to search", async () => {
+    usePersonalAgentRoster.setState({
+      entries: [{ id: 1, kind: "primary" }] as never,
+    })
+    const user = userEvent.setup()
+    wrap(<PersonalAgentChromeActions buttonClassName="" iconClassName="" />)
+    const buttons = screen.getAllByRole("button")
+    expect(buttons).toHaveLength(3)
+    expect(buttons[0].hasAttribute("data-pa-history-open")).toBe(true)
+    expect(buttons[1].getAttribute("aria-label")).toBe(
+      "Personal agent settings"
+    )
+    await user.click(buttons[0])
+    expect(usePersonalAgentUi.getState().searchOpen).toBe(true)
+    usePersonalAgentUi.getState().setSearchOpen(false)
+  })
+})
+
 describe("the ⋯ by the face on the panel", () => {
   it("acts on the assistant itself", async () => {
     const user = userEvent.setup()

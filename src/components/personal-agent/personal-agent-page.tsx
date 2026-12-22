@@ -83,7 +83,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
-import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
+import {
+  useWorkbenchTitleAsTab,
+  WorkbenchPageTitle,
+} from "@/components/workbench/workbench-page-title"
 import {
   usePersonalAgent,
   usePersonalAgentSwitch,
@@ -104,10 +107,7 @@ import {
 
 import { useAnswerStanding, type AnsweringQuestion } from "./answer-bar"
 import { BotAvatar, faceColorOf } from "./bot-avatar"
-import {
-  HistorySearchButton,
-  PersonalAgentHistorySearch,
-} from "./history-search"
+import { PersonalAgentHistorySearch } from "./history-search"
 import { PersonalAgentAuxPanel } from "./aux-panel"
 import {
   PersonalAgentRoster,
@@ -151,6 +151,8 @@ const NARROW_PAGE_REM = 48
 /** The size of the agent's avatar in the title's capsule, in px at 100%
  *  zoom (10.6). */
 const TITLE_AVATAR_SIZE = 18
+/** In the title's tab (`useWorkbenchTitleAsTab`), at the tabs' text size. */
+const TITLE_TAB_AVATAR_SIZE = 16
 
 /**
  * What the page draws while another assistant is read: the one it showed,
@@ -229,6 +231,9 @@ export function PersonalAgentPageTitle() {
   const { snapshot, botId } = usePersonalAgent()
   const showAux = usePersonalAgentUi((s) => s.showAux)
   const word = useStatusWord()
+  // Seated on the island as a tab, the tab is the frame: the name in it is
+  // drawn as the other tabs' titles are, with no capsule of its own.
+  const asTab = useWorkbenchTitleAsTab()
   const botName = useBotName()
   // Switching, or shown before it is read: the one picked, at once — its
   // face and name from the roster — with a spinner for the chevron while it
@@ -245,11 +250,6 @@ export function PersonalAgentPageTitle() {
   )
   const shown = snapshot?.agent ?? null
   const agent = picked ?? shown
-  // The time machine (8.2) reads only what is indexed, and nothing is until
-  // the primary is set up: not on a converted assistant's page before then.
-  const primarySetUp = usePersonalAgentRoster(
-    (s) => s.entries?.some((e) => e.kind === "primary") ?? false
-  )
   const title = picked ? botName(picked) : shown?.name?.trim() || t("title")
   const look = useBotLook(agent?.id ?? null)
   const readOnly = snapshot?.status.engine !== "here"
@@ -293,26 +293,43 @@ export function PersonalAgentPageTitle() {
                       ? t("bots.roster.opening", { name: title })
                       : t("bots.roster.switch")
                   }
-                  className="flex min-w-0 items-center gap-1.5 rounded-4xl border border-border/70 bg-background/60 py-0.5 ps-1 pe-2 text-[0.8125rem] font-semibold transition-colors hover:bg-foreground/10 aria-expanded:bg-foreground/10"
+                  className={cn(
+                    "flex min-w-0 items-center gap-1.5 transition-colors hover:bg-foreground/10 aria-expanded:bg-foreground/10",
+                    asTab
+                      ? // Its hover fill's padding hangs outside the text's
+                        // line, so the face starts where a tab's title does.
+                        "-ms-1 h-6 rounded-4xl ps-1 pe-1.5 font-medium"
+                      : "rounded-4xl border border-border/70 bg-background/60 py-0.5 ps-1 pe-2 text-[0.8125rem] font-semibold"
+                  )}
                 >
                   <BotAvatar
                     avatar={agent.avatar}
                     name={title}
-                    size={TITLE_AVATAR_SIZE}
+                    size={asTab ? TITLE_TAB_AVATAR_SIZE : TITLE_AVATAR_SIZE}
                     look={look}
                   />
-                  <span className="min-w-0 truncate">{title}</span>
+                  {/* In the tab, no wider than a conversation tab: a long name
+                      would run it under the window's corner buttons. */}
+                  <span className={cn("min-w-0 truncate", asTab && "max-w-48")}>
+                    {title}
+                  </span>
                   {picked ? (
                     <span data-pa-title-opening className="flex shrink-0">
                       <SyncedSpinner
                         small
-                        className="size-3.5 text-muted-foreground"
+                        className={cn(
+                          "text-muted-foreground",
+                          asTab ? "size-3" : "size-3.5"
+                        )}
                       />
                     </span>
                   ) : (
                     <ChevronDown
                       aria-hidden
-                      className="size-3.5 shrink-0 text-muted-foreground"
+                      className={cn(
+                        "shrink-0 text-muted-foreground",
+                        asTab ? "size-3" : "size-3.5"
+                      )}
                     />
                   )}
                 </button>
@@ -334,28 +351,30 @@ export function PersonalAgentPageTitle() {
             {rosterDialogs.node}
           </>
         ) : (
-          <span className="truncate text-[0.8125rem] font-semibold">
+          <span
+            className={cn(
+              "truncate",
+              asTab ? "font-medium" : "text-[0.8125rem] font-semibold"
+            )}
+          >
             {title}
           </span>
         )
       }
+      // Its state, a word: how it runs is in the panel's numbers. Not in the
+      // tab, which is its name alone: its face says how it is.
       trail={
-        <>
-          {/* Its state, a word: how it runs is in the panel's numbers. */}
-          {word ? (
-            <button
-              type="button"
-              className="ms-1 shrink-0 rounded-md px-1.5 py-0.5 text-xs leading-none text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
-              onClick={() => showAux("stats")}
-              title={t("statusWord.open")}
-              aria-live="polite"
-            >
-              {word}
-            </button>
-          ) : null}
-          {/* The time machine (8.2). */}
-          {agent && primarySetUp ? <HistorySearchButton /> : null}
-        </>
+        word && !asTab ? (
+          <button
+            type="button"
+            className="ms-1 shrink-0 rounded-md px-1.5 py-0.5 text-xs leading-none text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+            onClick={() => showAux("stats")}
+            title={t("statusWord.open")}
+            aria-live="polite"
+          >
+            {word}
+          </button>
+        ) : null
       }
     />
   )

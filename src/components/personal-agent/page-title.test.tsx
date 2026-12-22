@@ -58,6 +58,8 @@ vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ openConversations: vi.fn(), setRoute: vi.fn() }),
 }))
 
+import { WorkbenchTitleAsTab } from "@/components/workbench/workbench-page-title"
+
 import { PersonalAgentPageTitle } from "./personal-agent-page"
 
 const entry = (id: number, kind: "primary" | "worker", name: string) =>
@@ -139,5 +141,24 @@ describe("the title's capsule", () => {
     draw()
     expect(capsule().textContent).toBe("Nova")
     expect(capsule().getAttribute("aria-busy")).toBe("true")
+  })
+
+  it("has a frame of its own only where no tab frames it", () => {
+    draw()
+    expect(capsule().className).toContain("border")
+    expect(document.body.textContent).toContain("Idle")
+    cleanup()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <WorkbenchTitleAsTab>
+          <PersonalAgentPageTitle />
+        </WorkbenchTitleAsTab>
+      </NextIntlClientProvider>
+    )
+    expect(capsule().closest("[data-island-tab]")).not.toBeNull()
+    expect(capsule().textContent).toBe("Nova")
+    expect(capsule().className).not.toContain("border")
+    // The tab is its name alone: no status word.
+    expect(document.body.textContent).not.toContain("Idle")
   })
 })

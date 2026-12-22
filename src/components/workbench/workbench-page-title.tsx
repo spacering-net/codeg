@@ -108,8 +108,10 @@ export function WorkbenchPageTitle({
           onClose={showBack ? openConversations : undefined}
           closeLabel={tTitleBar("backToConversations")}
         >
+          {/* Shrinks, so a long name truncates before it pushes the trail and
+              the × out of the tab. */}
           {leading ? (
-            <span className="inline-flex shrink-0">{leading}</span>
+            <span className="inline-flex min-w-0">{leading}</span>
           ) : null}
           {onTitleClick ? (
             <button

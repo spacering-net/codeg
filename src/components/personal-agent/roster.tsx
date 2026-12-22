@@ -100,6 +100,7 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import { Input } from "@/components/ui/input"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { ShimmerLight } from "@/components/ui/shimmer-text"
 import {
   personalAgentBotCopy,
@@ -1604,35 +1605,39 @@ export const PersonalAgentRoster = memo(function PersonalAgentRoster({
         data-pa-roster-popover
         className="flex max-h-[inherit] min-h-0 flex-col"
       >
-        <div className="field-scrollbar min-h-0 flex-1 overflow-y-auto p-1.5">
-          {primary ? (
-            <div className="pt-1.5">{primaryTile(primary)}</div>
-          ) : null}
-          {/* The groups, each its name over its rows, a little apart. */}
-          <div className="flex flex-col gap-1">
-            {groups.pinned.length > 0 ? (
-              <div data-pa-roster-group="pinned">
-                {groupHead(tr("pinned"))}
-                {rows(groups.pinned)}
-              </div>
+        {/* Its bar floats over the rows' end margin: no gutter kept for it,
+            the rows as far from one side as from the other. */}
+        <ScrollArea className="min-h-0 flex-1" defer={false}>
+          <div className="p-1.5">
+            {primary ? (
+              <div className="pt-1.5">{primaryTile(primary)}</div>
             ) : null}
-            {groups.sections.map((sec) => (
-              <div key={sec.name} data-pa-roster-group={sec.name}>
-                {groupHead(sec.name, sec.name)}
-                {folded.has(sec.name) ? null : rows(sec.entries)}
-              </div>
-            ))}
-            {groups.rest.length > 0 ? (
-              <div data-pa-roster-group="rest">
-                {hasGroups ? groupHead(tr("others")) : null}
-                {rows(groups.rest)}
-              </div>
-            ) : null}
-            {hiddenShown.length > 0 ? (
-              <div data-pa-roster-group="hidden">{rows(hiddenShown)}</div>
-            ) : null}
+            {/* The groups, each its name over its rows, a little apart. */}
+            <div className="flex flex-col gap-1">
+              {groups.pinned.length > 0 ? (
+                <div data-pa-roster-group="pinned">
+                  {groupHead(tr("pinned"))}
+                  {rows(groups.pinned)}
+                </div>
+              ) : null}
+              {groups.sections.map((sec) => (
+                <div key={sec.name} data-pa-roster-group={sec.name}>
+                  {groupHead(sec.name, sec.name)}
+                  {folded.has(sec.name) ? null : rows(sec.entries)}
+                </div>
+              ))}
+              {groups.rest.length > 0 ? (
+                <div data-pa-roster-group="rest">
+                  {hasGroups ? groupHead(tr("others")) : null}
+                  {rows(groups.rest)}
+                </div>
+              ) : null}
+              {hiddenShown.length > 0 ? (
+                <div data-pa-roster-group="hidden">{rows(hiddenShown)}</div>
+              ) : null}
+            </div>
           </div>
-        </div>
+        </ScrollArea>
         {/* At its foot: a new one, the width of the list. */}
         <div
           data-pa-roster-foot

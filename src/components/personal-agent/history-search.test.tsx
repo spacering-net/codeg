@@ -65,7 +65,7 @@ function results(
 function draw(openers: HistoryOpeners) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <HistorySearchButton />
+      <HistorySearchButton buttonClassName="" iconClassName="" />
       <HistorySearchDialog openers={openers} />
     </NextIntlClientProvider>
   )
