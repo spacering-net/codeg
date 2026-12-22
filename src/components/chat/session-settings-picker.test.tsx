@@ -503,6 +503,22 @@ describe("SessionSettingsPicker — the popover", () => {
     expect(popover.querySelector('[data-slot="settings-options"]')).toBeNull()
   })
 
+  // Placed on arrival, in one pass: outside StrictMode its layout effect runs
+  // once, in a commit where Radix has the content's ref detached.
+  it("shows a row's options as soon as they open", async () => {
+    const user = userEvent.setup()
+    renderPicker()
+    const popover = await openPopover(user)
+    for (const title of ["Effort", "Mode"]) {
+      await expand(user, popover, title)
+      const flyout = popover.querySelector<HTMLElement>(
+        '[data-slot="settings-options"]'
+      )
+      expect(flyout).not.toHaveClass("invisible")
+      expect(flyout?.style.top).not.toBe("")
+    }
+  })
+
   it("opens a row's options with the arrow it points along", async () => {
     const user = userEvent.setup()
     renderPicker()

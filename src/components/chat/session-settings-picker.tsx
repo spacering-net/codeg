@@ -661,7 +661,6 @@ function SettingsChip({
             // Fresh per setting: its focus and roving state are its own.
             key={expandedSetting.key}
             setting={expandedSetting}
-            contentRef={contentRef}
             panelRef={panelRef}
             focusSearch={expandedByKeyboard}
             onPick={(value) => {
@@ -1006,13 +1005,11 @@ const FLYOUT_GAP_PX = 4
  */
 function OptionsFlyout({
   setting,
-  contentRef,
   panelRef,
   focusSearch,
   onPick,
 }: {
   setting: SessionChoiceSetting
-  contentRef: RefObject<HTMLDivElement | null>
   panelRef: RefObject<HTMLDivElement | null>
   focusSearch: boolean
   onPick: (value: string) => void
@@ -1023,9 +1020,13 @@ function OptionsFlyout({
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
 
   useLayoutEffect(() => {
-    const content = contentRef.current
     const flyout = flyoutRef.current
-    if (!content || !flyout) return
+    // Its parent, not the content's ref: Radix's popper re-attaches that ref
+    // on every render, after the layout effects of what is inside, so here it
+    // reads null and the options would never be placed, nor seen. (StrictMode
+    // runs this twice, which hides it in development.)
+    const content = flyout?.parentElement
+    if (!flyout || !content) return
     const measure = () => {
       const box = content.getBoundingClientRect()
       const row = findSettingRow(panelRef.current, setting.key)
@@ -1082,7 +1083,7 @@ function OptionsFlyout({
       window.removeEventListener("resize", measure)
       ro?.disconnect()
     }
-  }, [contentRef, panelRef, safeArea, setting.key])
+  }, [panelRef, safeArea, setting.key])
 
   return (
     <div
