@@ -411,6 +411,10 @@ describe("ConnectDeviceDialog", () => {
     relayApi.startRelayPairing.mockResolvedValue(pairing())
     mount()
     await waitFor(() => expect(qrValue()).toBe(shown(LINK)))
+    // The countdown's ticker starts in a passive effect that may still be
+    // pending once the code shows: flush it before moving the clock, or the
+    // advance runs with nothing ticking.
+    await act(async () => {})
 
     await act(async () => {
       vi.advanceTimersByTime(65_000)
