@@ -1017,6 +1017,7 @@ mod tests {
                             exit_code: Some(7),
                             output: "failed".into(),
                         }),
+                        ..Default::default()
                     }),
                 }),
                 ..Default::default()
