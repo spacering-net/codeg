@@ -221,6 +221,10 @@ const TOP_CONVERSATIONS: usize = 8;
 /// * `20` — Antigravity: a turn that rendered nothing keeps its steps' usage,
 ///   and a failing step's own call counts, where both were dropped. See
 ///   `parsers::antigravity::PendingAssistant::unshown_spend`.
+/// * `21` — Antigravity: `invoke_subagent` and `swarm add` descendant
+///   trajectory usage (with fork cutoff and `response_id` deduplication) folds
+///   into parent turns via `add_usage_to_turn_current_at`. See
+///   `parsers::antigravity::AntigravityParser::attach_subagent_stats`.
 ///
 /// Only the accounting stored in `token_usage_turn` counts: the four token
 /// counters, the duration and the timestamp. A conversation's context WINDOW is
@@ -235,7 +239,7 @@ const TOP_CONVERSATIONS: usize = 8;
 /// counters predate it, since a custom/BYO model has always exposed them and
 /// the parser reads every session under `~/.qoder/projects`, not just the ones
 /// codeg launched.
-pub const FACT_SCHEMA_VERSION: &str = "20";
+pub const FACT_SCHEMA_VERSION: &str = "21";
 
 pub const FACT_SCHEMA_VERSION_KEY: &str = "token_usage_fact_schema_version";
 
@@ -2220,5 +2224,56 @@ mod tests {
             1,
             "the failed settle and its retry must both preserve recorded usage"
         );
+    }
+
+    #[tokio::test]
+    async fn antigravity_schema_v21_records_folded_descendant_usage_on_parent_turn() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+        use crate::parsers::AgentParser;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        crate::parsers::antigravity::write_test_billed_swarm_pair(
+            dir.path(),
+            "parent-tu-v21",
+            "child-tu-v21",
+        );
+        let parsed =
+            crate::parsers::antigravity::AntigravityParser::with_base_dir(dir.path().to_path_buf())
+                .get_conversation("parent-tu-v21")
+                .expect("parse parent with swarm child");
+
+        let mut d = detail(parsed.turns, parsed.session_stats);
+        d.summary.agent_type = crate::models::AgentType::Antigravity;
+        d.summary.model = parsed.summary.model;
+
+        let facts = facts_from_detail(&d, ts("2026-08-01T12:00:00Z"));
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].turn_key, "agy-0");
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/tu-agy-v21").await;
+        let conv = seed_conversation(&db, folder, crate::models::AgentType::Antigravity).await;
+        let updated_at = crate::db::entities::conversation::Entity::find_by_id(conv)
+            .one(&db.conn)
+            .await
+            .expect("query")
+            .expect("row")
+            .updated_at;
+        usage_service::replace_conversation_facts(&db.conn, conv, updated_at, &facts)
+            .await
+            .expect("replace facts");
+
+        let rows = usage_service::fetch_facts(&db.conn, &FactQuery::default(), 100)
+            .await
+            .expect("fetch facts");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        let expected_parent_at = DateTime::from_timestamp(1_700_000_010, 0).expect("parent ts");
+        assert_eq!(row.occurred_at, expected_parent_at);
+        assert_eq!(row.model.as_deref(), Some("gemini-3.8-flash-high"));
+        assert_eq!(row.input_tokens, 400);
+        assert_eq!(row.output_tokens, 80);
+        assert_eq!(row.cache_creation_tokens, 20);
+        assert_eq!(row.cache_read_tokens, 450);
     }
 }
