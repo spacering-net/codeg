@@ -744,11 +744,58 @@ pub struct AntigravityAskItem {
     pub skipped: bool,
 }
 
-/// `exa.cortex_pb.CortexStepAskQuestion`, carried on `Step` field 154.
+/// `exa.cortex_pb.CortexStepAskQuestion`, carried on `Step` field 154 by
+/// antigravity-acp and filled in by [`decode_step`] for `agy acp`.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AntigravityAskQuestions {
     #[prost(message, repeated, tag = "1")]
     pub items: Vec<AntigravityAskItem>,
+}
+
+/// The message name of the typed payload `agy acp` stores with an answered
+/// `ask_question`, whose fields are those of [`AntigravityAskQuestions`].
+pub const ASK_QUESTION_RESULT_TYPE: &str = "exa.cortex.core.tools.AskQuestion";
+
+/// Where that payload sits in a step (checked against 1.5.32 and 1.6.1): beside
+/// the model-facing text of the generic arm, `Step.140.2.6`. Decoded by
+/// [`decode_step`] only, as no other generic tool's payload is read.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskStepPayload {
+    #[prost(message, optional, tag = "140")]
+    pub generic_tool: Option<AskGenericTool>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskGenericTool {
+    #[prost(message, optional, tag = "2")]
+    pub result: Option<AskGenericResult>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskGenericResult {
+    #[prost(message, optional, tag = "6")]
+    pub payload: Option<ProtoAny>,
+}
+
+/// Decode one stored step. `agy acp` runs `ask_question` through the generic
+/// arm, whose text ("A1: Beta") the question card cannot read, so the typed
+/// answers stored beside it are put where the dedicated arm keeps them.
+pub fn decode_step(payload: &[u8]) -> Result<Step, ::prost::DecodeError> {
+    let mut step = Step::decode(payload)?;
+    let is_ask = step
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.tool_call.as_ref())
+        .is_some_and(|call| call.name == "ask_question");
+    if is_ask && step.ask_question.is_none() {
+        step.ask_question = AskStepPayload::decode(payload)
+            .ok()
+            .and_then(|step| step.generic_tool?.result?.payload)
+            .filter(|any| any.holds(ASK_QUESTION_RESULT_TYPE))
+            .and_then(|any| AntigravityAskQuestions::decode(any.value.as_slice()).ok())
+            .filter(|ask| !ask.items.is_empty());
+    }
+    Ok(step)
 }
 
 /// The `CHECKPOINT` step (step type 23) a context compaction leaves: agy
@@ -2094,7 +2141,7 @@ pub fn read_steps(conn: &Connection, db_path: &Path) -> TrajectorySteps {
     let mut indices = Vec::new();
     let mut watermark = None;
     for (idx, payload) in rows.flatten() {
-        match Step::decode(payload.as_slice()) {
+        match decode_step(payload.as_slice()) {
             Ok(step) => {
                 // An in-progress planner row is rewritten at the same index.
                 // Only its final content covers a published background reply.
@@ -3336,7 +3383,12 @@ pub fn step_outcome(step: &Step) -> Option<StepOutcome> {
     let status_error = step.status == STEP_STATUS_ERROR;
     let step_error = step.error.as_ref().and_then(ErrorDetails::best_message);
 
-    if let Some(result) = step.generic_result() {
+    // An ask's answers are read from their typed form below, not from the
+    // generic arm's text.
+    if let Some(result) = step
+        .generic_result()
+        .filter(|_| step.ask_question.is_none())
+    {
         let command = step.command_result();
         // A command's own output is the structured body, kept verbatim; only
         // the model-facing result text carries the harness's clock lines.
@@ -5609,6 +5661,98 @@ mod tests {
             val["answers"][1]["selected"],
             serde_json::json!(["Ship it on Friday"])
         );
+    }
+
+    /// `agy acp` stores an ask through the generic arm (1.5.32 and 1.6.1): the
+    /// typed answers beside the text are what the reopened card shows.
+    #[test]
+    fn antigravity_ask_question_outcome_reads_the_generic_arms_typed_answers() {
+        let outcome = |text: &str, type_url: &str, items: Vec<AntigravityAskItem>| {
+            let step = Step {
+                status: STEP_STATUS_DONE,
+                metadata: Some(StepMetadata {
+                    created_at: ts(1_700_000_000),
+                    tool_call: Some(dispatch("ask_question", "{}")),
+                    ..Default::default()
+                }),
+                generic_tool: Some(GenericTool {
+                    result: Some(GenericResult {
+                        text: text.into(),
+                        render: None,
+                    }),
+                }),
+                ..Default::default()
+            };
+            let payload = AskStepPayload {
+                generic_tool: Some(AskGenericTool {
+                    result: Some(AskGenericResult {
+                        payload: Some(ProtoAny {
+                            type_url: type_url.into(),
+                            value: AntigravityAskQuestions { items }.encode_to_vec(),
+                        }),
+                    }),
+                }),
+            };
+            // Concatenated encodings merge, which puts both on one step.
+            let bytes = [step.encode_to_vec(), payload.encode_to_vec()].concat();
+
+            let dir = tempfile::tempdir().unwrap();
+            write_steps(dir.path(), "test-session", &[]);
+            let db = dir.path().join("test-session.db");
+            Connection::open(&db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                    rusqlite::params![bytes],
+                )
+                .unwrap();
+            let steps = read_trajectory(&db, TrajectoryRead::Full).steps;
+            step_outcome(&steps[0])
+                .expect("an outcome")
+                .output
+                .expect("a body")
+        };
+        const TYPE_URL: &str = "type.googleapis.com/exa.cortex.core.tools.AskQuestion";
+        let json = |body: String| serde_json::from_str::<serde_json::Value>(&body).unwrap();
+
+        let mut typed = ask_item("Which strategy?", &["(Recommended) Alpha", "Beta"], &[]);
+        typed.write_in_response = "Gamma".into();
+        let mut multi = ask_item("Which regions?", &["US", "EU", "APAC"], &["2", "3"]);
+        multi.is_multi_select = true;
+        multi.write_in_response = "Mars".into();
+        let answered = json(outcome(
+            "A1: Gamma\nA2: EU, APAC, Mars",
+            TYPE_URL,
+            vec![typed, multi],
+        ));
+        assert_eq!(answered["declined"], false);
+        assert_eq!(
+            answered["answers"][0]["selected"],
+            serde_json::json!(["Gamma"])
+        );
+        assert_eq!(answered["answers"][1]["multi_select"], true);
+        assert_eq!(
+            answered["answers"][1]["selected"],
+            serde_json::json!(["EU", "APAC", "Mars"])
+        );
+
+        let mut skipped = ask_item("Which strategy?", &["Alpha", "Beta"], &[]);
+        skipped.skipped = true;
+        assert_eq!(
+            json(outcome("A1: User Skipped", TYPE_URL, vec![skipped])),
+            serde_json::json!({ "answers": [], "declined": true })
+        );
+
+        // Another payload, or none that decodes to a question, keeps the text.
+        assert_eq!(
+            outcome(
+                "A1: Beta",
+                "type.googleapis.com/exa.cortex.core.tools.Other",
+                vec![ask_item("Q?", &["Alpha", "Beta"], &["2"])],
+            ),
+            "A1: Beta"
+        );
+        assert_eq!(outcome("invalid arguments", TYPE_URL, vec![]), "invalid arguments");
     }
 
     /// Dismissing the card leaves every question skipped with nothing chosen:
