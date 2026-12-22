@@ -2367,10 +2367,17 @@ impl ClaudeRecordAccumulator {
                         for block in content.iter_mut() {
                             if let ContentBlock::ToolResult {
                                 ref mut agent_stats,
+                                ref mut output_preview,
                                 ..
                             } = block
                             {
                                 *agent_stats = Some(stats);
+                                if let Some(notes) = output_preview
+                                    .as_deref()
+                                    .and_then(unwrap_notes_without_report)
+                                {
+                                    *output_preview = Some(notes);
+                                }
                                 break;
                             }
                         }
@@ -4090,7 +4097,15 @@ pub fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
                             .get("is_error")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
-                        let output = extract_tool_result_text(item).map(|s| truncate_str(&s, 500));
+                        let answers_agent = calls.iter().any(|(call_id, name, _)| {
+                            *call_id == id && matches!(name.as_str(), "Agent" | "Task")
+                        });
+                        let output = extract_tool_result_text(item)
+                            .map(|s| match unwrap_notes_without_report(&s) {
+                                Some(notes) if answers_agent => notes,
+                                _ => s,
+                            })
+                            .map(|s| truncate_str(&s, 500));
                         if !id.is_empty() {
                             results.insert(id, (output, is_error));
                         }
@@ -4163,8 +4178,8 @@ const HANDBACK_HEADER: &str = "[Subagent hand-back] The text below is the final 
 /// caller can keep the original string without a copy.
 ///
 /// Harness notes (the maxTurns note, "output saved to" tails) precede the
-/// header and are indented too, which is why they need the same de-indent. A
-/// subagent without a report leaves the notes alone
+/// header and are indented too, which is why they need the same de-indent.
+/// A subagent without a report leaves the notes alone, with no header
 /// ([`unwrap_notes_without_report`]).
 ///
 /// What else the frame holds for the model alone goes with it, as in
@@ -4181,10 +4196,7 @@ fn unwrap_handback_frame(text: &str) -> Option<String> {
             (*index == 0 || text.as_bytes()[index - 1] == b'\n')
                 && text.as_bytes().get(index + HANDBACK_HEADER.len()) == Some(&b'\n')
         })
-        .map(|(index, _)| index);
-    let Some(header_start) = header_start else {
-        return unwrap_notes_without_report(text);
-    };
+        .map(|(index, _)| index)?;
     let notes = handback_notes(&text[..header_start.saturating_sub(1)]);
     let report = strip_agent_trailer(&text[header_start + HANDBACK_HEADER.len() + 1..]);
     let report = dedent_handback(report);
@@ -4223,10 +4235,11 @@ fn is_partial_output_note(line: &str) -> bool {
 /// Claude Code 2.1.355 writes one when a subagent ends without calling
 /// `SubagentHandback`, or at its maxTurns limit before it reported.
 ///
-/// With no header to anchor on, the trailer at column zero below nothing but
-/// indented lines is what tells the frame from another tool's output. An agent
-/// type that cannot be continued gets no trailer, so the maxTurns note is also
-/// taken by its own wording.
+/// Only for the result of an `Agent`/`Task` call: with no header to anchor on,
+/// nothing in the text itself tells it from another tool's output. `None` for
+/// a result that is no such frame: a refusal, or a report from a CLI before the
+/// hand-back frame. An agent type that cannot be continued gets no trailer, so
+/// the maxTurns note is also taken by its own wording.
 fn unwrap_notes_without_report(text: &str) -> Option<String> {
     let body = strip_agent_trailer(text);
     if !body.split('\n').all(|line| line.starts_with("  ")) {
@@ -4592,16 +4605,90 @@ mod tests {
             format!("  {TOOLS_USED}\n  \n  {MAX_TURNS_NOTE}\n  {AGENT_TRAILER}"),
         ] {
             assert_eq!(
-                unwrap_handback_frame(&text).as_deref(),
+                unwrap_notes_without_report(&text).as_deref(),
                 Some(PARTIAL_OUTPUT_LABEL),
                 "{text}"
             );
         }
-        // Another tool's output that merely holds the words is not a frame.
-        assert_eq!(unwrap_handback_frame(MAX_TURNS_NOTE), None);
+    }
+
+    /// The whole result of a foreground subagent that never called
+    /// `SubagentHandback` (CLI 2.1.355): notes and trailer, no header. Read as a
+    /// frame for an `Agent` call only, in the main transcript (`toolUseResult`
+    /// names the agent) and in a subagent's own (the call's name does).
+    #[test]
+    fn handback_notes_without_a_report_are_unwrapped_for_an_agent_call_only() {
+        let note = "The subagent ended without delivering a report through SubagentHandback, \
+            so no report was delivered.";
+        let raw = format!("  [harness: neutralized.]\n  {note}\n  {AGENT_TRAILER}");
+        let shown = format!("[harness: neutralized.]\n{note}");
+
+        let item = json!({"type": "tool_result", "content": raw});
+        assert_eq!(extract_tool_result_text(&item).as_deref(), Some(&*raw));
+
+        let transcript = |sidechain: bool| {
+            let record = |kind: &str, uuid: &str, message: serde_json::Value| {
+                json!({
+                    "type": kind, "uuid": uuid, "sessionId": "s1", "isSidechain": sidechain,
+                    "timestamp": "2026-12-22T10:00:00.000Z", "message": message,
+                })
+            };
+            let call =
+                |id: &str, name: &str| json!({"type": "tool_use", "id": id, "name": name, "input": {}});
+            let result = |id: &str| {
+                let content = json!([{"type": "text", "text": raw}]);
+                let content =
+                    json!([{"type": "tool_result", "tool_use_id": id, "content": content}]);
+                record("user", id, json!({"role": "user", "content": content}))
+            };
+            let mut agent_result = result("t-agent");
+            if !sidechain {
+                agent_result["toolUseResult"] =
+                    json!({"status": "completed", "agentType": "general-purpose"});
+            }
+            let calls = json!([call("t-agent", "Agent"), call("t-bash", "Bash")]);
+            [
+                record("user", "u1", json!({"role": "user", "content": "go"})),
+                record(
+                    "assistant",
+                    "a1",
+                    json!({"id": "msg_1", "role": "assistant", "content": calls}),
+                ),
+                agent_result,
+                result("t-bash"),
+            ]
+            .map(|record| record.to_string())
+            .join("\n")
+        };
+
+        let base = tempfile::tempdir().expect("temp dir");
+        let project = base.path().join("-w");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), transcript(false)).unwrap();
+        let detail = ClaudeParser::with_base_dir(base.path().to_path_buf())
+            .get_conversation("s1")
+            .unwrap();
+        let output_of = |wanted: &str| {
+            let mut blocks = detail.turns.iter().flat_map(|turn| &turn.blocks);
+            blocks.find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    output_preview,
+                    ..
+                } if id == wanted => output_preview.clone(),
+                _ => None,
+            })
+        };
+        assert_eq!(output_of("t-agent").as_deref(), Some(&*shown));
+        assert_eq!(output_of("t-bash").as_deref(), Some(&*raw));
+
+        let nested = base.path().join("agent-x.jsonl");
+        std::fs::write(&nested, transcript(true)).unwrap();
+        let (calls, ..) = parse_subagent_tool_calls(&nested);
+        assert_eq!(calls[0].output_preview.as_deref(), Some(&*shown));
         assert_eq!(
-            unwrap_handback_frame(&format!("  12\t{MAX_TURNS_NOTE}")),
-            None
+            calls[1].output_preview.as_deref(),
+            Some(&*truncate_str(&raw, 500))
         );
     }
 

@@ -4416,9 +4416,9 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     a reopened card's report from there, so
             //     `parsers::claude::unwrap_handback_frame` now drops it too,
             //     with the `agentId: …` / `<usage>` trailer below the report
-            //     and the frame a subagent leaves when it delivers no report
-            //     (notes and trailer, no header), which the live card never
-            //     showed either.
+            //     (an `Agent` result with no report has the notes and trailer
+            //     but no header: `unwrap_notes_without_report`). The live card
+            //     never showed those either.
             //   * #1676 sends one `usage_update` right after the response of a
             //     load, resume or fork (not of a new session). The composer's
             //     context ring prefers it to the transcript's figures, so a
