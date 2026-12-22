@@ -44,7 +44,10 @@ import {
 } from "@/lib/api"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { cn } from "@/lib/utils"
-import { useConversationExport } from "@/components/conversations/use-conversation-export"
+import {
+  hasExportableTranscript,
+  useConversationExport,
+} from "@/components/conversations/use-conversation-export"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { forgetInboxItem } from "@/stores/inbox-store"
@@ -107,10 +110,17 @@ export function MobileConversationTopBar({
   const { closeTab } = useTabActions()
   const tConv = useTranslations("Folder.conversation")
   const tCard = useTranslations("Folder.conversationCard")
-  const { exportMarkdown, exportHtml, exportImage } = useConversationExport(id)
+  const runtimeId = tab.runtimeConversationId ?? id
+  const { exportMarkdown, exportHtml, exportImage } = useConversationExport(
+    id,
+    runtimeId
+  )
   // As the desktop's menu: once the transcript is loaded.
   const canExport = useConversationRuntimeStore(
-    (s) => id != null && s.byConversationId.get(id)?.detail != null
+    (s) =>
+      id != null &&
+      runtimeId != null &&
+      hasExportableTranscript(s.byConversationId.get(runtimeId))
   )
 
   const [sheetOpen, setSheetOpen] = useState(false)

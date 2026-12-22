@@ -93,6 +93,7 @@ vi.mock("@/components/conversations/use-conversation-export", () => ({
     exportHtml: vi.fn(),
     exportImage: vi.fn(),
   }),
+  hasExportableTranscript: () => false,
 }))
 
 import enMessages from "@/i18n/messages/en.json"

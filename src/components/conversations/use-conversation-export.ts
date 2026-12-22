@@ -12,28 +12,52 @@ import {
 } from "@/lib/export-conversation"
 import { isWindowedDetail } from "@/lib/turn-window"
 import { useExportLabels } from "@/lib/use-export-labels"
-import { getRuntimeSession } from "@/stores/conversation-runtime-store"
+import {
+  getRuntimeSession,
+  type ConversationRuntimeSession,
+} from "@/stores/conversation-runtime-store"
+
+/** Whether a conversation has a transcript to export: a loaded detail, or turns
+ *  completed in this session (a draft-started tab never loads a detail). */
+export function hasExportableTranscript(
+  session: ConversationRuntimeSession | null | undefined
+): boolean {
+  return (
+    session != null && (session.detail != null || session.localTurns.length > 0)
+  )
+}
 
 /**
  * Export a conversation — as Markdown, HTML or an image — from its loaded
  * transcript (the whole of it: a tail window is fetched in full first).
  * Each reports its outcome as a toast, the image also as a task. Shared by
  * the conversation panel's context menu and the phone's conversation menu.
+ *
+ * `runtimeConversationId` is the key the tab's session lives under when it is
+ * not the row id: a tab that started as a draft keeps its virtual one.
  */
-export function useConversationExport(conversationId: number | null) {
+export function useConversationExport(
+  conversationId: number | null,
+  runtimeConversationId?: number | null
+) {
   const t = useTranslations("Folder.conversation")
   const { addTask, updateTask } = useTaskContext()
   const exportLabels = useExportLabels()
 
   const getExportData = useCallback(async () => {
     if (!conversationId) return null
-    const session = getRuntimeSession(conversationId)
-    if (!session?.detail) return null
+    const session = getRuntimeSession(runtimeConversationId ?? conversationId)
+    if (!session || !hasExportableTranscript(session)) return null
     let detail = session.detail
-    // The loaded detail may be a tail WINDOW (paginated loading); an export
-    // must cover the whole transcript, so fetch the legacy full response on
-    // demand. The window is full when it starts at offset 0.
-    if (isWindowedDetail(detail) && detail.turns_offset > 0) {
+    // The loaded detail may be a tail WINDOW (paginated loading), or lack the
+    // turns completed since it was loaded; an export must cover the whole
+    // transcript, so fetch the legacy full response on demand. The window is
+    // full when it starts at offset 0.
+    if (
+      !detail ||
+      session.localTurns.length > 0 ||
+      (isWindowedDetail(detail) && detail.turns_offset > 0)
+    ) {
       detail = await getFolderConversation(
         session.dbConversationId ?? conversationId
       )
@@ -44,7 +68,7 @@ export function useConversationExport(conversationId: number | null) {
       sessionStats: detail.session_stats,
       labels: exportLabels,
     }
-  }, [conversationId, exportLabels])
+  }, [conversationId, runtimeConversationId, exportLabels])
 
   const exportMarkdown = useCallback(async () => {
     try {
