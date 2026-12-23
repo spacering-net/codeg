@@ -4498,7 +4498,8 @@ function replyText(turns: readonly MessageTurn[]): string {
  * read is missing the newest reply, this session's own turns stand in for
  * their part of it. That needs a proven place to put them: where the batch
  * starts must be known and the history before it unchanged. Out-of-turn
- * replies are only in the read, so it stays as it is when there are any.
+ * replies are not among those turns, so with any about (shown, or dropped
+ * unrendered) the read stays as it is.
  */
 export function wholeTranscriptTurns(
   detail: DbConversationDetail,
@@ -4509,7 +4510,8 @@ export function wholeTranscriptTurns(
     localTurns.length === 0 ||
     batchBoundaryIndex === null ||
     batchBoundaryPrefixHash === null ||
-    session.backgroundTurns.length > 0
+    session.backgroundTurns.length > 0 ||
+    session.pendingOutOfTurnContent
   ) {
     return detail.turns
   }

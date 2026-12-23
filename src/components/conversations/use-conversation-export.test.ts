@@ -51,6 +51,12 @@ const batchAfter = (...ids: string[]) => ({
   batchBoundaryIndex: ids.length,
   batchBoundaryPrefixHash: extendPrefixFingerprint(FNV_SEED_HEX, ids.map(turn)),
 })
+/** The fields that make a detail a tail window starting at `offset`. */
+const windowAt = (offset: number) => ({
+  turns_offset: offset,
+  turns_total: offset + 2,
+  prefix_hash: FNV_SEED_HEX,
+})
 const sessionOf = (session: Partial<ConversationRuntimeSession>) => ({
   dbConversationId: null,
   detail: null,
@@ -142,7 +148,10 @@ describe("useConversationExport", () => {
     const session = { detail: detailOf("u1", "r1"), ...batchAfter("u1", "r1") }
     h.sessions.set(
       ROW_ID,
-      sessionOf({ ...session, pendingOutOfTurnContent: true })
+      sessionOf({
+        ...session,
+        detail: { ...session.detail, ...windowAt(1) },
+      })
     )
     h.getFolderConversation.mockImplementation(async () => {
       h.sessions.set(
@@ -156,6 +165,25 @@ describe("useConversationExport", () => {
     })
 
     expect(await exportedTurns()).toEqual(["u1", "r1", "u2-live", "r2-live"])
+  })
+
+  it.each([
+    ["shown", { backgroundTurns: [{ turn: turn("x2"), watermark: 1 }] }],
+    ["not shown yet", { pendingOutOfTurnContent: true }],
+  ])("never drops an out-of-turn reply %s", async (_, state) => {
+    // The file has it, and is still missing the reply to the newest prompt.
+    h.getFolderConversation.mockResolvedValue(detailOf("u1", "r1", "x2", "u3"))
+    h.sessions.set(
+      ROW_ID,
+      sessionOf({
+        detail: detailOf("u1", "r1"),
+        localTurns: [turn("u3-live"), turn("r3-live")],
+        ...batchAfter("u1", "r1"),
+        ...state,
+      })
+    )
+
+    expect(await exportedTurns()).toEqual(["u1", "r1", "x2", "u3"])
   })
 
   it.each([
