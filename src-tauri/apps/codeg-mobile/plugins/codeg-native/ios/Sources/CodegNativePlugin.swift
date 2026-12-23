@@ -57,6 +57,18 @@ private func placeStatusBarAgain(in scene: UIWindowScene) {
   }
 }
 
+/// Gives every page the whole screen from its first layout on. Every page here
+/// asks for it (`viewport-fit=cover`) and keeps clear of the bars itself, but
+/// WebKit lays a new page out within the safe area until it has read that, and
+/// on iOS 18 may never send the full height after: the page stayed short by
+/// both bars, its tab bar well above the bottom of the screen. WebKit takes
+/// the height from the scroll view's insets as it lays the web view out, so
+/// have it do so again in case it already has.
+private func fillScreen(_ webview: WKWebView) {
+  webview.scrollView.contentInsetAdjustmentBehavior = .never
+  webview.setNeedsLayout()
+}
+
 class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
   ASWebAuthenticationPresentationContextProviding
 {
@@ -75,6 +87,7 @@ class CodegNativePlugin: Plugin, UIDocumentPickerDelegate,
   private let swipeBack = SwipeBack()
 
   @objc public override func load(webview: WKWebView) {
+    fillScreen(webview)
     swipeBack.attach(to: webview)
   }
 
