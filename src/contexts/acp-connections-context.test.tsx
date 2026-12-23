@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import { act, cleanup, render } from "@testing-library/react"
 import { useTranslations } from "next-intl"
 import {
@@ -39,6 +39,10 @@ import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
+import {
+  resetConversationRuntimeStore,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime-store"
 import type {
   DbConversationSummary,
   EventEnvelope,
@@ -1035,6 +1039,246 @@ describe("AcpConnectionsProvider unmount teardown (desktop)", () => {
     unmount()
 
     expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn", true)
+  })
+})
+
+// Two views of one conversation share its backend connection (the first owns
+// it, the second attaches as a viewer) and write one runtime session.
+describe("AcpConnectionsProvider two views of one conversation", () => {
+  const DRAWER = "drawer-42"
+
+  // The wiring both real surfaces share: the lifecycle hook, the live-message
+  // sink and the turn's promotion on the prompting → idle edge.
+  function View({
+    contextKey,
+    session,
+  }: {
+    contextKey: string
+    session: number
+  }) {
+    const { conn } = useConnectionLifecycle({
+      contextKey,
+      agentType: "claude_code",
+      isActive: true,
+      workingDir: "/tmp/x",
+      sessionId: "sess-1",
+      conversationId: 42,
+    })
+    const { registerLiveMessageSink } = useAcpActions()
+    useEffect(
+      () =>
+        registerLiveMessageSink(
+          contextKey,
+          (message, isLive) =>
+            useConversationRuntimeStore
+              .getState()
+              .actions.setLiveMessage(session, message, isLive),
+          session
+        ),
+      [contextKey, registerLiveMessageSink, session]
+    )
+    const { status } = conn
+    const prevStatus = useRef(status)
+    useEffect(() => {
+      const wasPrompting = prevStatus.current === "prompting"
+      prevStatus.current = status
+      if (wasPrompting && status !== "prompting")
+        useConversationRuntimeStore.getState().actions.completeTurn(session)
+    }, [session, status])
+    return null
+  }
+
+  function tree(keys: string[], drawerSession = 42) {
+    return (
+      <AcpConnectionsProvider>
+        <TaskProvider>
+          <Probe />
+          {keys.map((key) => (
+            <View
+              key={key}
+              contextKey={key}
+              session={key === DRAWER ? drawerSession : 42}
+            />
+          ))}
+        </TaskProvider>
+      </AcpConnectionsProvider>
+    )
+  }
+
+  async function settle() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  /** The tab, then the drawer over it, both connected and idle. */
+  async function openBoth(drawerSession?: number) {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    const view = render(tree([TAB]))
+    await settle()
+    const owner = latestAttachHandlers()
+    emitAcpEvent(owner, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "connected",
+    })
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "spawned-conn",
+      event_seq: 1,
+    })
+    view.rerender(tree([TAB, DRAWER], drawerSession))
+    await settle()
+    const viewer = latestAttachHandlers()
+    emitAcpEvent(viewer, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "connected",
+    })
+    expect(h.store!.getConnection(DRAWER)?.isViewer).toBe(true)
+    return { view, owner, viewer }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetConversationRuntimeStore()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    resetConversationRuntimeStore()
+  })
+
+  it("hands the connection to the view still open when its owner closes", async () => {
+    const { view } = await openBoth()
+
+    view.rerender(tree([DRAWER]))
+    await settle()
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+    expect(h.attach.mock.results[0]!.value.detach).toHaveBeenCalled()
+    expect(h.store!.getConnection(DRAWER)).toMatchObject({
+      connectionId: "spawned-conn",
+      status: "connected",
+      isViewer: false,
+    })
+
+    // It owns the agent now, so the last view to close is the one that ends it.
+    view.rerender(tree([]))
+    await settle()
+    expect(h.acpDisconnect).toHaveBeenCalledTimes(1)
+    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn", true)
+  })
+
+  it("hands over a busy owner's connection once its work settles", async () => {
+    const { view, owner, viewer } = await openBoth()
+    const both = (envelope: EventEnvelope) => {
+      emitAcpEvent(owner, envelope)
+      emitAcpEvent(viewer, envelope)
+    }
+    both({
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    view.rerender(tree([DRAWER]))
+    both({
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      session_id: "sess-1",
+      stop_reason: "end_turn",
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        CONNECTION_IDLE_TIMEOUT_MS + IDLE_SWEEP_INTERVAL_MS + 1000
+      )
+    })
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+    expect(h.store!.getConnection(DRAWER)?.isViewer).toBe(false)
+  })
+
+  it("streams one reply into the shared session, and keeps it once", async () => {
+    const { owner, viewer } = await openBoth()
+    const session = () => useConversationRuntimeStore.getState()
+    const liveIds = new Set<string>()
+    const off = useConversationRuntimeStore.subscribe((state) => {
+      const id = state.byConversationId.get(42)?.liveMessage?.id
+      if (id) liveIds.add(id)
+    })
+    const each = (envelope: EventEnvelope) => {
+      // One frame per attach stream: each view hears it on its own.
+      emitAcpEvent(owner, envelope)
+      emitAcpEvent(viewer, envelope)
+    }
+    each({
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    each({
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: "Hello",
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_FLUSH_MAX_MS)
+    })
+    // The last words land with the turn's end still coalescing.
+    each({
+      seq: 4,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: " world",
+    })
+    each({
+      seq: 5,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      session_id: "sess-1",
+      stop_reason: "end_turn",
+    })
+    off()
+
+    expect(liveIds.size).toBe(1)
+    const reply = session().byConversationId.get(42)!
+    expect(reply.liveMessage).toBeNull()
+    expect(reply.localTurns).toHaveLength(1)
+    expect(JSON.stringify(reply.localTurns)).toContain("Hello world")
+  })
+
+  it("keeps streaming into each view's own runtime session", async () => {
+    // A conversation started in the drawer keeps its draft session there.
+    const DRAFT = -7
+    const { owner, viewer } = await openBoth(DRAFT)
+    for (const handlers of [owner, viewer]) {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "Hello",
+      })
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_FLUSH_MAX_MS)
+    })
+    const { byConversationId } = useConversationRuntimeStore.getState()
+    for (const id of [42, DRAFT]) {
+      expect(byConversationId.get(id)?.liveMessage?.content).toEqual([
+        expect.objectContaining({ type: "text", text: "Hello" }),
+      ])
+    }
   })
 })
 
