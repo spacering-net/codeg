@@ -301,7 +301,7 @@ impl GrokParser {
             title,
             started_at: meta.created_at.or(parsed.first_ts).unwrap_or_else(Utc::now),
             ended_at: meta.updated_at.or(parsed.last_ts),
-            message_count: parsed.turns.len() as u32,
+            message_count: super::message_turn_count(&parsed.turns),
             model: meta.model.clone().or_else(|| parsed.model.clone()),
             git_branch: meta.git_branch.clone(),
             parent_id: None,
@@ -939,6 +939,15 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                     // A prompt that got no reply, or one a mid-turn user chunk
                     // already closed, was billed all the same.
                     out.unplaced_spend.push((now, usage));
+                }
+                // A run the output token limit ended says so only here; the live
+                // view gets it as the prompt's rejection.
+                let is =
+                    |key: &str, value: &str| update.get(key).and_then(Value::as_str) == Some(value);
+                if is("error_kind", "max_tokens_truncation") || is("stop_reason", "max_tokens") {
+                    if let Some(line) = super::truncated_reply_message(String::new(), None, now) {
+                        out.turns.push(super::turn_error_turn(String::new(), line));
+                    }
                 }
                 turn_meta = GrokTurnMeta::default();
                 tool_result_idx.clear();
@@ -3492,5 +3501,40 @@ mod tests {
             GrokParser::for_env(&env).base_dir,
             PathBuf::from("/relocated/grok").join("sessions")
         );
+    }
+
+    /// The `turn_completed` grok 1.0.116 writes for a run the output token limit
+    /// ended: the reply so far, then why it stops there, then the next prompt.
+    #[test]
+    fn a_run_the_output_limit_ended_closes_with_a_failure_line() {
+        let updates = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"do a big task"},"_meta":{"promptIndex":0}}},"timestamp":1783584019}"#,
+            "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking and still thinking"}}},"timestamp":1783584024}"#,
+            "\n",
+            r#"{"method":"_x.ai/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"retry_state","type":"failed","error_type":"max_tokens_truncation","message":"response truncated by max_tokens"}},"timestamp":1783584025}"#,
+            "\n",
+            r#"{"method":"_x.ai/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p0","stop_reason":"error","agent_result":"response truncated by max_tokens","error_kind":"max_tokens_truncation","error":{"code":-32603,"message":"Internal error"}}},"timestamp":1783584025}"#,
+            "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"continue"},"_meta":{"promptIndex":1}}},"timestamp":1783584030}"#,
+            "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"REPLY OK"}}},"timestamp":1783584031}"#,
+            "\n",
+            r#"{"method":"_x.ai/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p1","stop_reason":"end_turn"}},"timestamp":1783584032}"#,
+            "\n",
+        );
+        let (_tmp, sessions) = fixture(SUMMARY, updates);
+        let detail = GrokParser::with_base_dir(sessions)
+            .get_conversation("019f45e3-e1ef-7690-a29f-fe2554382b49")
+            .unwrap();
+        assert_eq!(
+            crate::parsers::turn_error_lines(&detail.turns),
+            vec![(
+                2,
+                "Response was truncated: the model reached its output token limit.".to_string()
+            )]
+        );
+        assert_eq!(detail.turns.len(), 5);
+        assert_eq!(detail.summary.message_count, 4);
     }
 }

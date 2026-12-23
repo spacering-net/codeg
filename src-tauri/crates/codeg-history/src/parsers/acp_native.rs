@@ -572,6 +572,16 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                     pending = Some(turn);
                 }
                 flush(&mut pending, &mut turns, &mut seq);
+                // The line the live view closed this turn with.
+                if entry.p.get("stopReason").and_then(|v| v.as_str()) == Some("max_tokens") {
+                    let id = format!("acp-{seq}");
+                    if let Some(line) =
+                        super::truncated_reply_message(id.clone(), None, epoch_ms_to_utc(entry.t))
+                    {
+                        turns.push(super::turn_error_turn(id, line));
+                        seq += 1;
+                    }
+                }
                 prompt_just_recorded = false;
                 turn_start_hint = None;
                 user_prose_open = false;
@@ -1676,6 +1686,37 @@ mod tests {
         assert_eq!(turns[1].timestamp, epoch_ms_to_utc(1000));
         // The trailing turn is flushed even with no TurnEnd line.
         assert!(matches!(turns[3].role, TurnRole::Assistant));
+    }
+
+    /// A turn that ended on ACP's `max_tokens` closes with the failure line the
+    /// live view drew, also when nothing came before the limit.
+    #[test]
+    fn a_turn_ended_by_the_output_limit_closes_with_a_failure_line() {
+        let end = |t: u64, reason: &str| {
+            entry(
+                t,
+                EntryKind::TurnEnd,
+                serde_json::json!({"stopReason": reason}),
+            )
+        };
+        let turns = project_turns(&[
+            prompt(1000, "do a big task"),
+            update(1010, text_chunk("agent_thought_chunk", "still thinking")),
+            end(1030, "max_tokens"),
+            prompt(2000, "again"),
+            end(2030, "max_tokens"),
+            prompt(3000, "continue"),
+            update(3010, text_chunk("agent_message_chunk", "ok")),
+            end(3030, "end_turn"),
+        ]);
+        let line = "Response was truncated: the model reached its output token limit.".to_string();
+        assert_eq!(
+            crate::parsers::turn_error_lines(&turns),
+            vec![(2, line.clone()), (4, line)]
+        );
+        assert_eq!(turns.len(), 7);
+        let ids: std::collections::HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), turns.len());
     }
 
     #[test]

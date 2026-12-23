@@ -563,6 +563,9 @@ impl OpenClawParser {
         let mut title: Option<String> = None;
         let mut first_timestamp: Option<DateTime<Utc>> = None;
         let mut last_timestamp: Option<DateTime<Utc>> = None;
+        // The line for a reply cut off at the output token limit, held until the
+        // run is known to end there, as for pi, whose agent core OpenClaw shares.
+        let mut truncated: Option<UnifiedMessage> = None;
 
         for id in &branch_ids {
             let rec = match tree.records.get(id) {
@@ -606,6 +609,7 @@ impl OpenClawParser {
                             title = Some(title_from_user_text(text));
                         }
                     }
+                    messages.extend(truncated.take());
                     messages.push(UnifiedMessage {
                         id: msg_id,
                         role: MessageRole::User,
@@ -630,6 +634,16 @@ impl OpenClawParser {
                     if model.is_none() {
                         model = msg_model.clone();
                     }
+                    truncated = (rec.value.pointer("/message/stopReason")
+                        == Some(&serde_json::Value::from("length")))
+                    .then(|| {
+                        super::truncated_reply_message(
+                            format!("{msg_id}-truncated"),
+                            usage.as_ref().map(|usage| usage.output_tokens),
+                            timestamp,
+                        )
+                    })
+                    .flatten();
                     messages.push(UnifiedMessage {
                         id: msg_id,
                         role: MessageRole::Assistant,
@@ -643,6 +657,7 @@ impl OpenClawParser {
                     });
                 }
                 "toolResult" => {
+                    truncated = None;
                     let content = extract_tool_result_content(&rec.value);
                     messages.push(UnifiedMessage {
                         id: msg_id,
@@ -659,6 +674,7 @@ impl OpenClawParser {
                 _ => {}
             }
         }
+        messages.extend(truncated);
 
         if let Some(meta) = session_meta {
             if model.is_none() {
@@ -692,7 +708,7 @@ impl OpenClawParser {
             title,
             started_at: first_timestamp.unwrap_or_else(Utc::now),
             ended_at: last_timestamp,
-            message_count: turns.len() as u32,
+            message_count: super::message_turn_count(&turns),
             model,
             git_branch: None,
             parent_id: None,
@@ -1406,5 +1422,65 @@ mod tests {
         );
         assert_eq!(extract_session_id_from_filename("sessions.json"), None);
         assert_eq!(extract_session_id_from_filename("readme.txt"), None);
+    }
+
+    /// OpenClaw records pi's `stopReason: "length"`: the reply it ended the run on
+    /// gets the line, one it went on from does not.
+    #[test]
+    fn a_reply_cut_off_at_the_output_limit_closes_with_a_failure_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test-session.jsonl");
+        let message = |id: &str, parent: Option<&str>, n: u32, message: serde_json::Value| {
+            json!({"type":"message","id":id,"parentId":parent,
+                   "timestamp":format!("2026-03-17T04:56:{n:02}.000Z"),"message":message})
+        };
+        let user = |text: &str| json!({"role":"user","content":[{"type":"text","text":text}]});
+        let reply = |stop: &str, part: serde_json::Value| {
+            json!({"role":"assistant","content":[part],"model":"m","stopReason":stop,
+                   "usage":{"input":100,"output":4096,"cacheRead":0,"cacheWrite":0,"totalTokens":4196}})
+        };
+        let call = json!({"type":"toolCall","id":"c1","name":"exec","arguments":{}});
+        let lines = [
+            json!({"type":"session","version":3,"id":"test-session","timestamp":"2026-03-17T04:46:14.113Z","cwd":"/tmp/demo"}),
+            message("u1", None, 1, user("do a big task")),
+            message("a1", Some("u1"), 2, reply("length", call)),
+            message(
+                "t1",
+                Some("a1"),
+                3,
+                json!({"role":"toolResult","toolCallId":"c1","toolName":"exec","content":[{"type":"text","text":"ok"}]}),
+            ),
+            message(
+                "a2",
+                Some("t1"),
+                4,
+                reply(
+                    "length",
+                    json!({"type":"thinking","thinking":"still thinking"}),
+                ),
+            ),
+            message("u2", Some("a2"), 5, user("continue")),
+            message(
+                "a3",
+                Some("u2"),
+                6,
+                reply("stop", json!({"type":"text","text":"REPLY OK"})),
+            ),
+        ];
+        fs::write(&path, lines.map(|line| line.to_string()).join("\n")).unwrap();
+        let detail =
+            OpenClawParser::parse_conversation_detail(&path, "test/test-session", None, None)
+                .expect("parse detail");
+        assert_eq!(
+            crate::parsers::turn_error_lines(&detail.turns),
+            vec![(
+                3,
+                "Response was truncated: the model reached its output token limit \
+                 (4096 output tokens)."
+                    .to_string()
+            )]
+        );
+        assert_eq!(detail.turns.len(), 6);
+        assert_eq!(detail.summary.message_count, 5);
     }
 }

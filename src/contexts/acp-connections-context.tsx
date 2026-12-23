@@ -5835,6 +5835,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           return t("backendErrors.turnFailedMaxTokens", {
             agent: agentLabel,
           })
+        case "turn_failed_context_full":
+          return t("backendErrors.turnFailedContextFull", {
+            agent: agentLabel,
+          })
         case "turn_failed_max_turn_requests":
           return t("backendErrors.turnFailedMaxTurnRequests", {
             agent: agentLabel,

@@ -123,8 +123,10 @@ export function isTurnFailureCode(code: string | null | undefined): boolean {
 
 /**
  * The verdicts that mean the turn FAILED — nothing came back, or the agent
- * would not run it — as opposed to one that ended early WITH output
- * (`turn_failed_refusal`, `turn_failed_max_tokens`,
+ * would not run it, or the reply was cut off at the model's output token limit
+ * (reasoning can use all of it, leaving no reply at all), or the conversation
+ * no longer fits the context window — as opposed to one
+ * that ended early WITH output (`turn_failed_refusal`,
  * `turn_failed_max_turn_requests`). A failed turn closes with a failure line in
  * the transcript, as it does on reload from the agent's own record.
  */
@@ -134,6 +136,8 @@ const FAILED_TURN_VERDICTS: ReadonlySet<string> = new Set([
   "turn_failed_empty_protocol",
   "turn_failed_empty_metadata",
   "turn_failed_empty_hook",
+  "turn_failed_max_tokens",
+  "turn_failed_context_full",
   "turn_failed_unknown",
 ])
 

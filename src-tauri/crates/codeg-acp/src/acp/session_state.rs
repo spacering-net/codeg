@@ -733,6 +733,10 @@ pub struct SessionState {
     pub antigravity_skip_cancels_turn: bool,
     /// Configured Gemini home for this launch's trajectory (backend only).
     pub antigravity_sessions_dir: Option<std::path::PathBuf>,
+    /// Where the built-in Kimi Code of this launch keeps its sessions, read for
+    /// what its turn end leaves out (`connection.rs::kimi_stop_reason`).
+    /// Backend-only.
+    pub kimi_sessions_dir: Option<std::path::PathBuf>,
     /// A transiently unreadable task DB at the foreground boundary. Passive
     /// releases wait for the next successful read (bounded if the DB is lost).
     pub antigravity_reconcile_at: Option<DateTime<Utc>>,
@@ -1169,6 +1173,7 @@ impl SessionState {
             antigravity_interactions: agent_type == AgentType::Antigravity,
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
+            kimi_sessions_dir: None,
             antigravity_reconcile_at: None,
             native_steering: None,
             codex_user_input_shape: None,

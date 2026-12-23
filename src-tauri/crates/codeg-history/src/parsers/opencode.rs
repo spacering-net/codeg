@@ -854,8 +854,9 @@ impl OpenCodeParser {
     /// The rest are text for the model too (`system`, such as the "the
     /// available tools have changed" notice its 1.x migration appends to a
     /// session that called a renamed tool, or a code-mode catalog update;
-    /// `skill`) or bookkeeping (`idle`, `agent-switched`, `model-switched`,
-    /// `location-switched`).
+    /// `skill`) or bookkeeping (`agent-switched`, `model-switched`,
+    /// `location-switched`). `idle` closes a run; it is read only for a run the
+    /// output token limit ended ([`v2_output_limit_error`]).
     ///
     /// Ordered by `seq`, the order OpenCode itself reads a session in; message
     /// times are not unique within a session.
@@ -871,7 +872,7 @@ impl OpenCodeParser {
                 SELECT id, type, time_created, data
                 FROM session_message
                 WHERE session_id = ?
-                  AND type IN ('user', 'assistant', 'compaction', 'shell', 'synthetic')
+                  AND type IN ('user', 'assistant', 'compaction', 'shell', 'synthetic', 'idle')
                 ORDER BY seq ASC
                 "#,
                 [conversation_id.into()],
@@ -953,6 +954,13 @@ impl OpenCodeParser {
                 if let Some(goal_id) = goal_notice {
                     goals.on_notice(goal_id, &value, timestamp, &mut messages);
                 }
+                continue;
+            }
+            if msg_type == "idle" {
+                messages.extend(
+                    v2_output_limit_error(&value)
+                        .and_then(|error| super::turn_error_message(msg_id, error, timestamp)),
+                );
                 continue;
             }
             if matches!(msg_type.as_str(), "user" | "shell") {
@@ -1076,6 +1084,17 @@ impl OpenCodeParser {
             latest_model,
         })
     }
+}
+
+/// OpenCode's own words for a run it gave up because the replies kept hitting the
+/// model's output token limit: `idle` rows are the only record of it, since each
+/// cut-off reply is stored as a finished one.
+fn v2_output_limit_error(idle: &serde_json::Value) -> Option<&str> {
+    let error = idle.get("error")?;
+    if error.get("type").and_then(|t| t.as_str()) != Some("output-limit") {
+        return None;
+    }
+    error.get("message").and_then(|m| m.as_str())
 }
 
 /// A session's messages, read from either store.
@@ -5091,6 +5110,63 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// What OpenCode 2.6.7 stores for a run whose replies kept hitting the output
+    /// token limit: finished replies with OpenCode's nudges between them, and the
+    /// reason it gave up on the `idle` row that closes the run.
+    #[test]
+    fn a_run_the_output_limit_ended_closes_with_a_failure_line() {
+        use crate::parsers::AgentParser;
+
+        let t0: i64 = 1_798_043_698_000;
+        let time = serde_json::json!({ "created": t0, "completed": t0 + 5 });
+        let reply = |text: &str, finish: &str| {
+            serde_json::json!({
+                "time": time, "agent": "build", "finish": finish,
+                "model": { "id": "test-model", "providerID": "fake" },
+                "content": [{ "type": "text", "text": text }],
+            })
+        };
+        let failed = |kind: &str, message: &str| {
+            serde_json::json!({
+                "time": { "created": t0 }, "outcome": "failed",
+                "error": { "type": kind, "message": message },
+            })
+        };
+        let user = |text: &str| serde_json::json!({ "time": { "created": t0 }, "text": text });
+        let gave_up = "Response still truncated after two output token limit continuations";
+        let mut fx = DbFixture::new(&V2_TABLES);
+        fx.v2_session("ses_cut", None, None, t0, t0 + 900);
+        for (seq, kind, data) in [
+            (0, "user", user("do a big task")),
+            (1, "assistant", reply("The answer so far is", "length")),
+            (
+                2,
+                "synthetic",
+                user("Your last response hit the output token limit."),
+            ),
+            (3, "assistant", reply("The answer so far is", "length")),
+            (4, "idle", failed("output-limit", gave_up)),
+            (5, "user", user("continue")),
+            (6, "assistant", reply("REPLY OK", "stop")),
+            (
+                7,
+                "idle",
+                serde_json::json!({ "time": { "created": t0 }, "outcome": "succeeded" }),
+            ),
+            (8, "user", user("more")),
+            (9, "idle", failed("provider", "shown by its own message")),
+        ] {
+            fx.v2_message("ses_cut", &format!("m{seq}"), seq, kind, t0 + seq, data);
+        }
+        let (_dir, parser) = fx.build();
+        let detail = parser.get_conversation("ses_cut").expect("detail");
+        assert_eq!(
+            crate::parsers::turn_error_lines(&detail.turns),
+            vec![(3, gave_up.to_string())]
+        );
+        assert_eq!(detail.turns.len(), 7);
     }
 
     /// OpenCode 2.4.6 keeps no `/goal` transition in the conversation, only the

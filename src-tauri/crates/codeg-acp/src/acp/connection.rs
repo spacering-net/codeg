@@ -2160,11 +2160,16 @@ pub fn current_config_option_values(
 }
 
 fn current_model_id_from_opts(opts: &[SessionConfigOptionInfo]) -> Option<String> {
+    current_select_value(opts, "model")
+}
+
+/// The value the first option of `category` currently holds.
+fn current_select_value(opts: &[SessionConfigOptionInfo], category: &str) -> Option<String> {
     opts.iter()
-        .find(|o| o.category.as_deref() == Some("model"))
+        .find(|o| o.category.as_deref() == Some(category))
         .and_then(|o| {
-            // A model selector is always a `select`; any other kind carries no
-            // model id to report.
+            // These selectors are always a `select`; any other kind carries no
+            // id to report.
             let SessionConfigKindInfo::Select(sel) = &o.kind else {
                 return None;
             };
@@ -3456,6 +3461,14 @@ pub async fn spawn_agent_connection(
             crate::parsers::antigravity::resolve_antigravity_sessions_dir_for_env(
                 &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
             ),
+        );
+    }
+    if agent_type == AgentType::KimiCode {
+        initial_state.kimi_sessions_dir = Some(
+            crate::parsers::kimi_code::resolve_kimi_code_home_dir_for_env(
+                &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
+            )
+            .join("sessions"),
         );
     }
     // A `codeg-cli` run's root: marked before anything can look, the codeg-mcp
@@ -17266,6 +17279,54 @@ fn zcode_stop_reason(
     }
 }
 
+/// How long [`kimi_stop_reason`] waits for Kimi Code to log the end of a turn it
+/// has already answered, and how often it looks. Measured on 2.11.0: under 20 ms.
+const KIMI_TURN_LOG_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+const KIMI_TURN_LOG_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// A Kimi Code turn whose reply the output token limit cut off, told as
+/// `max_tokens`.
+///
+/// Kimi 2.11.0 answers such a prompt with a bare `end_turn`, so a reply that
+/// stops mid-sentence read as a finished one, to the user and to a delegation
+/// alike. Its session log has the reason
+/// (`parsers::kimi_code::newest_turn_was_cut_off`).
+async fn kimi_stop_reason(
+    state: &Arc<RwLock<SessionState>>,
+    session_id: &str,
+    reason: StopReason,
+    turn_started_at_ms: u64,
+) -> StopReason {
+    if reason != StopReason::EndTurn {
+        return reason;
+    }
+    let Some(dir) = state.read().await.kimi_sessions_dir.clone() else {
+        return reason;
+    };
+    let Some(since) = i64::try_from(turn_started_at_ms)
+        .ok()
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+    else {
+        return reason;
+    };
+    let session = session_id.to_string();
+    let cut_off = tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + KIMI_TURN_LOG_WAIT;
+        loop {
+            let answer = crate::parsers::kimi_code::newest_turn_was_cut_off(&dir, &session, since);
+            if answer.is_some() || std::time::Instant::now() >= deadline {
+                return answer;
+            }
+            std::thread::sleep(KIMI_TURN_LOG_POLL);
+        }
+    })
+    .await;
+    match cut_off {
+        Ok(Some(true)) => StopReason::MaxTokens,
+        _ => reason,
+    }
+}
+
 /// Classify a `session/load` failure into a stable frontend `code` when the
 /// historical session cannot be restored — either the agent has no record of
 /// it (`ResourceNotFound`, -32002) or the agent process/session died mid-load.
@@ -18477,9 +18538,23 @@ fn turn_failure_error_event(
             format!("{agent_type} refused to continue this turn."),
             None,
         ),
+        // Gemini CLI sends this only for `ContextWindowWillOverflow`: the next
+        // request would not fit. A reply cut off at the output limit it ends as
+        // a plain `end_turn`.
+        "max_tokens" if agent_type == AgentType::Gemini => (
+            "turn_failed_context_full",
+            format!(
+                "{agent_type} stopped because this conversation no longer fits the model's \
+                 context window. Start a new conversation to continue."
+            ),
+            None,
+        ),
         "max_tokens" => (
             "turn_failed_max_tokens",
-            format!("{agent_type} reached the maximum token limit for this turn."),
+            format!(
+                "{agent_type} hit the model's output token limit, so its reply was cut off. \
+                 Send a message to continue."
+            ),
             None,
         ),
         "max_turn_requests" => (
@@ -18523,6 +18598,49 @@ fn turn_failure_error_event(
         // delegation post-mortem.
         terminal: false,
     })
+}
+
+/// The evidence for a `max_tokens` stop: the model and thinking level it ran
+/// with, and how full the context was, which tells a small output cap from a
+/// full context window (issue #1567). The output cap itself is not on the wire.
+fn token_limit_details(state: &SessionState) -> String {
+    let mut lines = vec!["stop reason: max_tokens".to_string()];
+    let options = state.config_options.as_deref().unwrap_or_default();
+    for (label, category) in [("model", "model"), ("thinking level", "thought_level")] {
+        if let Some(value) = current_select_value(options, category) {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    if let Some(usage) = state.usage.as_ref().filter(|usage| usage.size > 0) {
+        lines.push(format!(
+            "context: {} of {} tokens ({:.0}%)",
+            usage.used,
+            usage.size,
+            usage.used as f64 / usage.size as f64 * 100.0
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Emit the [`turn_failure_error_event`] of a turn that ended on `reason_str`,
+/// if that is a failure.
+async fn emit_turn_failure(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    reason_str: &str,
+    agent_type: AgentType,
+    empty: Option<&EmptyTurnReport>,
+) {
+    let Some(mut event) = turn_failure_error_event(reason_str, agent_type, empty) else {
+        return;
+    };
+    if reason_str == "max_tokens" {
+        if let AcpEvent::Error { details, .. } = &mut event {
+            let snapshot = state.read().await;
+            *details = Some(token_limit_details(&snapshot));
+        }
+    }
+    emit_with_state(state, emitter, event).await;
 }
 
 /// Returns `Ok(None)` on normal exit (disconnect / command channel closed),
@@ -19921,6 +20039,8 @@ async fn run_conversation_loop(
                                 probe.zcode_last_chunk.as_deref(),
                                 probe.zcode_earlier_reply,
                             );
+                            let reason =
+                                kimi_stop_reason(state, &sid.0, reason, turn_started_at_ms).await;
                             if !tracked_terminal_tool_calls.is_empty() {
                                 poll_tracked_terminal_tool_calls(
                                     terminal_runtime.as_ref(),
@@ -19950,11 +20070,14 @@ async fn run_conversation_loop(
                             } else {
                                 finish_turn_reason(&probe, raw_reason_str, stderr_tail)
                             };
-                            if let Some(err_event) =
-                                turn_failure_error_event(reason_str, agent_type, empty_report.as_ref())
-                            {
-                                emit_with_state(state, emitter, err_event).await;
-                            }
+                            emit_turn_failure(
+                                state,
+                                emitter,
+                                reason_str,
+                                agent_type,
+                                empty_report.as_ref(),
+                            )
+                            .await;
                             // Clean completions only — a canceled/empty turn
                             // may be unpersisted (see journal_turn_span).
                             if reason_str == "end_turn" {
@@ -31043,9 +31166,7 @@ async fn close_grok_agent_turn(
         return false;
     };
     remember_grok_ended_prompt(&mut cb_state.grok_ended_prompt_ids, &prompt_id);
-    if let Some(error) = turn_failure_error_event(stop_reason, agent_type, None) {
-        emit_with_state(state, emitter, error).await;
-    }
+    emit_turn_failure(state, emitter, stop_reason, agent_type, None).await;
     emit_agent_initiated_turn_end(
         state, emitter, perms, agent_type, session_id, stop_reason, origin,
     )
@@ -45383,6 +45504,13 @@ mod tests {
             assert_eq!(code.as_deref(), Some(expected));
             assert!(details.is_none(), "{reason} must not carry details");
         }
+        // Gemini's `max_tokens` is a full context window.
+        let Some(AcpEvent::Error { code, .. }) =
+            turn_failure_error_event("max_tokens", AgentType::Gemini, None)
+        else {
+            panic!("max_tokens should produce an error event");
+        };
+        assert_eq!(code.as_deref(), Some("turn_failed_context_full"));
     }
 
     /// The synthesized reason for an `authRequired` prompt REJECTION
@@ -46898,6 +47026,77 @@ mod tests {
         );
         assert_eq!(current_model_id_from_opts(&[select("m", "model", "")]), None);
         assert_eq!(current_model_id_from_opts(&[]), None);
+    }
+
+    /// A `max_tokens` stop says what it ran with and how full the context was:
+    /// a small output cap and a full context window need different fixes, and
+    /// the stop reason alone names neither (issue #1567).
+    #[tokio::test]
+    async fn a_max_tokens_failure_carries_the_model_and_the_context_use() {
+        let select = |category: &str, current: &str| SessionConfigOptionInfo {
+            id: category.to_string(),
+            name: category.to_string(),
+            description: None,
+            category: Some(category.to_string()),
+            kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                current_value: current.to_string(),
+                options: Vec::new(),
+                groups: Vec::new(),
+            }),
+            recommended_value: None,
+        };
+        let details_of = |state: Arc<RwLock<SessionState>>, reason: &'static str| async move {
+            emit_turn_failure(&state, &EventEmitter::Noop, reason, AgentType::Pi, None).await;
+            let guard = state.read().await;
+            let events = guard.recent_events_after(0).expect("events recorded");
+            assert_eq!(events.len(), 1);
+            match &events[0].payload {
+                AcpEvent::Error { details, .. } => details.clone(),
+                other => panic!("expected an error, got {other:?}"),
+            }
+        };
+        let new_state = || {
+            SessionState::new(
+                "conn-pi".to_string(),
+                AgentType::Pi,
+                None,
+                "win".to_string(),
+                None,
+            )
+        };
+
+        let mut state = new_state();
+        state.config_options = Some(vec![
+            select("model", "openrouter/deepseek-flash"),
+            select("thought_level", "max"),
+        ]);
+        state.usage = Some(crate::acp::session_state::UsageInfo {
+            used: 601_774,
+            size: 1_048_576,
+        });
+        assert_eq!(
+            details_of(Arc::new(RwLock::new(state)), "max_tokens")
+                .await
+                .as_deref(),
+            Some(
+                "stop reason: max_tokens\n\
+                 model: openrouter/deepseek-flash\n\
+                 thinking level: max\n\
+                 context: 601774 of 1048576 tokens (57%)"
+            )
+        );
+        // What the agent does not report is left out, and no other reason
+        // gains details.
+        assert_eq!(
+            details_of(Arc::new(RwLock::new(new_state())), "max_tokens")
+                .await
+                .as_deref(),
+            Some("stop reason: max_tokens")
+        );
+        assert_eq!(
+            details_of(Arc::new(RwLock::new(new_state())), "refusal").await,
+            None
+        );
     }
 
     /// A fork continues the conversation, so it must continue the conversation's
@@ -49799,6 +49998,57 @@ mod tests {
         assert_eq!(
             finish_turn_reason(&probe, "end_turn", &stderr).0,
             "end_turn"
+        );
+    }
+
+    /// Kimi answers a cut-off reply with a bare `end_turn` and logs the reason
+    /// just after, so the turn's end waits for the log.
+    #[tokio::test]
+    async fn a_cut_off_kimi_reply_ends_the_turn_on_max_tokens() {
+        const STARTED_AT_MS: u64 = 1_798_043_904_000;
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-kimi".to_string(),
+            AgentType::KimiCode,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        // Not a built-in Kimi: nothing to read, nothing changes.
+        assert_eq!(
+            kimi_stop_reason(&state, "sess", StopReason::EndTurn, STARTED_AT_MS).await,
+            StopReason::EndTurn
+        );
+        state.write().await.kimi_sessions_dir = Some(dir.path().to_path_buf());
+
+        let log = dir.path().join("wd_app/sess/agents/main");
+        std::fs::create_dir_all(&log).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::write(
+                log.join("wire.jsonl"),
+                concat!(
+                    r#"{"type":"context.append_loop_event","agentId":"main","event":{"type":"step.end","turnId":"0","step":1,"finishReason":"max_tokens"},"time":1798043904120}"#,
+                    "\n",
+                    r#"{"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":1798043904126}"#,
+                    "\n",
+                ),
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            kimi_stop_reason(&state, "sess", StopReason::EndTurn, STARTED_AT_MS).await,
+            StopReason::MaxTokens
+        );
+        writer.join().unwrap();
+        assert_eq!(
+            kimi_stop_reason(&state, "sess", StopReason::Cancelled, STARTED_AT_MS).await,
+            StopReason::Cancelled
+        );
+        // A later turn that logs nothing keeps its own end.
+        assert_eq!(
+            kimi_stop_reason(&state, "sess", StopReason::EndTurn, STARTED_AT_MS + 1_000).await,
+            StopReason::EndTurn
         );
     }
 

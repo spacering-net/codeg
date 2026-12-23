@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -80,7 +80,8 @@ fn resolve_kimi_code_home_from(
 ///     (reasoning, text under `part.think`),
 ///   - `tool.call` (`toolCallId` / `name` / `args`),
 ///   - `tool.result` (`toolCallId` / `result.output` / optional `result.isError`),
-///   - `step.begin` / `step.end` (ignored; `step.end.usage` duplicates the
+///   - `step.begin` / `step.end` (read only for a `finishReason` of
+///     `max_tokens`, a reply cut off; `step.end.usage` duplicates the
 ///     adjacent `usage.record`).
 /// - `usage.record` — **per-step** token usage (`inputOther` / `output` /
 ///   `inputCacheRead` / `inputCacheCreation`); a turn's total is the sum of its
@@ -342,6 +343,56 @@ fn main_wire_path(session_dir: &Path) -> PathBuf {
     session_dir.join("agents").join("main").join("wire.jsonl")
 }
 
+/// Whether a step's `step.end` says the output token limit cut its reply off.
+fn step_was_cut_off(event: &Value) -> bool {
+    event.get("finishReason").and_then(Value::as_str) == Some("max_tokens")
+}
+
+/// Whether a `turn.ended` record is of a turn that was neither stopped nor failed.
+fn turn_ran_to_its_end(record: &Value) -> bool {
+    record.get("reason").and_then(Value::as_str) == Some("completed")
+}
+
+/// Whether the turn that ran since `since` ended on a reply the output token
+/// limit cut off, read off the end of the session's log. `None` until the log
+/// holds the turn's end: Kimi 2.11.0 writes it a few milliseconds after it
+/// answers the prompt, and that answer is a plain `end_turn` either way.
+pub fn newest_turn_was_cut_off(
+    sessions_dir: &Path,
+    session_id: &str,
+    since: DateTime<Utc>,
+) -> Option<bool> {
+    // The step's end and the turn's are two short records apart at most.
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let parser = KimiCodeParser {
+        base_dir: sessions_dir.to_path_buf(),
+    };
+    let mut file = fs::File::open(main_wire_path(&parser.find_session_dir(session_id)?)).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let mut records = tail
+        .split(|byte| *byte == b'\n')
+        .rev()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
+    let is = |record: &Value, kind: &str| record.get("type").and_then(Value::as_str) == Some(kind);
+    let end = records.find(|record| {
+        is(record, "turn.ended") && event_millis(record).is_some_and(|at| at >= since)
+    })?;
+    if !turn_ran_to_its_end(&end) {
+        return Some(false);
+    }
+    let last_step = records
+        .find(|record| is(record, "context.append_loop_event") || is(record, "turn.prompt"))?;
+    Some(
+        last_step
+            .get("event")
+            .is_some_and(|event| is(event, "step.end") && step_was_cut_off(event)),
+    )
+}
+
 /// Parse a `wire.jsonl` event stream into a flat, chronologically-ordered list of
 /// `UnifiedMessage`s plus session metadata. Unknown / malformed lines are skipped
 /// (`continue`) so a forward-compatible or partially-written log never panics.
@@ -372,6 +423,11 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
     // `promptId` of the turn in progress, to recognize a `turn.steer` that only
     // repeats it (see `steer_repeats_turn_prompt`).
     let mut turn_prompt_id: Option<String> = None;
+    // The line for a reply cut off at the output token limit, held until the
+    // turn is known to end there: Kimi goes on after one that called tools. The
+    // step is the only record of it — the turn ends as `completed`, and over ACP
+    // as a plain `end_turn`.
+    let mut truncated: Option<UnifiedMessage> = None;
     // A fork's copy of its source: spend that is the source's (see
     // `inherited_lines` and `fork_created_at`).
     let inherited = inherited_lines(path);
@@ -429,6 +485,7 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                         &mut pending_usage,
                         &mut last_assistant_idx,
                     );
+                    wp.messages.extend(truncated.take());
                     turn_prompt_id = value
                         .get("promptId")
                         .and_then(Value::as_str)
@@ -464,6 +521,7 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                     continue;
                 };
                 let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+                truncated = None;
                 match event_type {
                     "content.part" => {
                         let part = event.get("part").cloned().unwrap_or(Value::Null);
@@ -593,9 +651,18 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                             ts,
                         ));
                     }
+                    "step.end" if step_was_cut_off(event) => {
+                        truncated = super::truncated_reply_message(
+                            format!("kc-truncated-{idx}"),
+                            usage_from_record(event.get("usage")).map(|usage| usage.output_tokens),
+                            ts_raw.or(wp.last_ts).unwrap_or_else(Utc::now),
+                        );
+                    }
                     _ => {} // step.begin / step.end carry no renderable content
                 }
             }
+            // Stopped or failed: that is why it ended, not the cut-off.
+            "turn.ended" if !turn_ran_to_its_end(&value) => truncated = None,
             "usage.record" => {
                 if let Some(usage) = usage_from_record(value.get("usage")) {
                     // Snapshot the latest step for the context-window occupancy
@@ -616,6 +683,7 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
     }
 
     flush_usage(&mut wp.messages, &mut pending_usage, &mut last_assistant_idx);
+    wp.messages.extend(truncated);
     wp
 }
 
@@ -3013,6 +3081,107 @@ mod tests {
         assert_eq!(
             detail.summary.title.as_deref(),
             Some("what is this button for?")
+        );
+    }
+
+    /// The live view asks the log about the turn that just ended: no answer until
+    /// its end is written, and an earlier turn's cut-off is not its own.
+    #[test]
+    fn the_newest_turn_is_cut_off_only_when_its_last_step_was() {
+        let root = unique_root("newest-turn");
+        let step = |time: i64, reason: &str| {
+            json!({"type":"context.append_loop_event","agentId":"main","time":time,
+                   "event":{"type":"step.end","uuid":"s1","turnId":"0","step":1,"finishReason":reason}})
+        };
+        let prompt = |time: i64| json!({"type":"turn.prompt","input":[{"type":"text","text":"go"}],"origin":{"kind":"user"},"time":time});
+        let ended = |time: i64| json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":time});
+        let mut wire = vec![prompt(1_000), step(1_100, "max_tokens")];
+        let mut ask = |more: &[Value], since: i64| {
+            wire.extend_from_slice(more);
+            write_session(&root, "wd_app_0f0f", "sess", &json!({}), &wire);
+            newest_turn_was_cut_off(
+                &root,
+                "sess",
+                DateTime::from_timestamp_millis(since).unwrap(),
+            )
+        };
+        assert_eq!(ask(&[], 900), None);
+        assert_eq!(ask(&[ended(1_101)], 900), Some(true));
+        assert_eq!(ask(&[prompt(2_000)], 1_900), None);
+        assert_eq!(
+            ask(&[step(2_100, "end_turn"), ended(2_101)], 1_900),
+            Some(false)
+        );
+        assert_eq!(
+            ask(
+                &[
+                    prompt(3_000),
+                    step(3_100, "max_tokens"),
+                    step(3_200, "tool_use"),
+                    ended(3_201)
+                ],
+                2_900
+            ),
+            Some(false)
+        );
+        let mut stopped = ended(3_501);
+        stopped["reason"] = json!("cancelled");
+        assert_eq!(
+            ask(&[prompt(3_400), step(3_500, "max_tokens"), stopped], 3_300),
+            Some(false)
+        );
+        // A turn that ran no step.
+        assert_eq!(ask(&[prompt(4_000), ended(4_001)], 3_900), Some(false));
+        std::fs::remove_dir_all(root.parent().unwrap_or(&root)).ok();
+    }
+
+    /// Kimi 2.11.0 ends a turn whose reply the output token limit cut off as a
+    /// `completed` one; only the step says so. A cut-off step it went on from is
+    /// no end.
+    #[test]
+    fn a_reply_cut_off_at_the_output_limit_closes_with_a_failure_line() {
+        let step = |event: Value, time: i64| json!({"type":"context.append_loop_event","agentId":"main","event":event,"time":time});
+        let prompt = |text: &str, time: i64| json!({"type":"turn.prompt","input":[{"type":"text","text":text}],"origin":{"kind":"user"},"time":time});
+        let begin =
+            |n: u64| json!({"type":"step.begin","uuid":format!("s{n}"),"turnId":"0","step":n});
+        let text = |n: u64, text: &str| json!({"type":"content.part","uuid":format!("p{n}"),"turnId":"0","step":n,"part":{"type":"text","text":text}});
+        let end = |n: u64, reason: &str| {
+            json!({"type":"step.end","uuid":format!("s{n}"),"turnId":"0","step":n,"finishReason":reason,
+                   "usage":{"inputOther":5600,"output":4096,"inputCacheCreation":0}})
+        };
+        let ended = json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","continuation":"none","time":1798043904126i64});
+        let (_, users, detail) = parse_one(
+            "truncated",
+            &[
+                prompt("do a big task", 1798043904000),
+                step(begin(1), 1798043904010),
+                step(text(1, "The answer so far is"), 1798043904050),
+                step(end(1, "max_tokens"), 1798043904060),
+                ended.clone(),
+                prompt("continue", 1798043904130),
+                step(begin(2), 1798043904131),
+                step(text(2, "cut "), 1798043904132),
+                step(end(2, "max_tokens"), 1798043904133),
+                step(begin(3), 1798043904134),
+                step(text(3, "REPLY OK"), 1798043904135),
+                step(end(3, "end_turn"), 1798043904136),
+                ended,
+                prompt("stopped", 1798043904140),
+                step(begin(4), 1798043904141),
+                step(text(4, "cut "), 1798043904142),
+                step(end(4, "max_tokens"), 1798043904143),
+                json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"cancelled","time":1798043904144i64}),
+            ],
+        );
+        assert_eq!(users, ["do a big task", "continue", "stopped"]);
+        assert_eq!(
+            crate::parsers::turn_error_lines(&detail.turns),
+            vec![(
+                2,
+                "Response was truncated: the model reached its output token limit \
+                 (4096 output tokens)."
+                    .to_string()
+            )]
         );
     }
 }

@@ -936,6 +936,17 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                     &mut sp.spend_elsewhere,
                 );
                 turn_started_at = None;
+                if data
+                    .and_then(|d| d.pointer("/reason/kind"))
+                    .and_then(Value::as_str)
+                    == Some("max-tokens")
+                {
+                    let at = ts.or(sp.last_ts).unwrap_or_else(Utc::now);
+                    let id = format!("turn-{}", sp.turns.len());
+                    if let Some(line) = super::truncated_reply_message(id.clone(), None, at) {
+                        sp.turns.push(super::turn_error_turn(id, line));
+                    }
+                }
             }
             "user/message" => {
                 let Some(data) = data else { continue };
@@ -3715,5 +3726,56 @@ mod tests {
         assert_eq!(sp.turns[3].duration_ms, Some(300));
         assert_eq!(sp.turns[1].completed_at, DateTime::from_timestamp_millis(1_300));
         assert_eq!(sp.turns[3].completed_at, DateTime::from_timestamp_millis(1_600));
+    }
+
+    /// deepseek-acp 0.14.0 ends a turn the output token limit cut off with
+    /// `reason.kind: "max-tokens"`; a completed one gets no line.
+    #[test]
+    fn a_turn_the_output_limit_ended_closes_with_a_failure_line() {
+        let step = |seq: u64, time: i64, turn: u64, part: Value| {
+            event(
+                "assistant/message",
+                seq,
+                time,
+                json!({
+                    "turn": turn, "step": 1,
+                    "message": {"role": "assistant", "content": [part], "source": {"kind": "model", "model": "deepseek-flash"}, "id": format!("a-{seq}")}
+                }),
+            )
+        };
+        let log = [
+            header_line("/w"),
+            event("turn/start", 1, 1_000, json!({"turn": 1})),
+            step(
+                2,
+                1_100,
+                1,
+                json!({"type": "reasoning", "text": "still thinking"}),
+            ),
+            event(
+                "turn/end",
+                3,
+                1_200,
+                json!({"turn": 1, "reason": {"kind": "max-tokens"}}),
+            ),
+            event("turn/start", 4, 2_000, json!({"turn": 2})),
+            step(5, 2_100, 2, json!({"type": "text", "text": "REPLY OK"})),
+            event(
+                "turn/end",
+                6,
+                2_200,
+                json!({"turn": 2, "reason": {"kind": "completed"}}),
+            ),
+        ]
+        .join("\n");
+        let sp = parse_session_events(&log, None);
+        assert_eq!(sp.turns.len(), 3);
+        assert_eq!(
+            crate::parsers::turn_error_lines(&sp.turns),
+            vec![(
+                1,
+                "Response was truncated: the model reached its output token limit.".to_string()
+            )]
+        );
     }
 }

@@ -1203,6 +1203,62 @@ pub fn turn_error_message(
     })
 }
 
+/// [`turn_error_message`] for a reply the model's output token limit cut off, for
+/// an agent that records the cut-off without words of its own.
+///
+/// Reasoning can use the whole limit, so such a reply may hold nothing but a
+/// thought: without the line the thread ends there with no word of why. Only for
+/// a run that ended on it: most agents carry on by themselves first.
+pub fn truncated_reply_message(
+    id: String,
+    output_tokens: Option<u64>,
+    timestamp: DateTime<Utc>,
+) -> Option<crate::models::UnifiedMessage> {
+    let output = output_tokens
+        .filter(|output| *output > 0)
+        .map(|output| format!(" ({output} output tokens)"))
+        .unwrap_or_default();
+    turn_error_message(
+        id,
+        &format!("Response was truncated: the model reached its output token limit{output}."),
+        timestamp,
+    )
+}
+
+/// A failure line ([`turn_error_message`]) as a turn, for a parser that builds
+/// turns directly.
+pub fn turn_error_turn(id: String, line: crate::models::UnifiedMessage) -> MessageTurn {
+    MessageTurn {
+        send_id: None,
+        extension_appended: Vec::new(),
+        id,
+        role: TurnRole::System,
+        blocks: line.content,
+        timestamp: line.timestamp,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: line.completed_at,
+        agent_message_id: None,
+    }
+}
+
+/// Where the failure lines of `turns` are, and what they say.
+#[cfg(test)]
+pub(crate) fn turn_error_lines(turns: &[MessageTurn]) -> Vec<(usize, String)> {
+    turns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, turn)| match turn.blocks.as_slice() {
+            [ContentBlock::TurnError { message }] => {
+                assert!(matches!(turn.role, TurnRole::System));
+                Some((i, message.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// How many of `turns` are somebody's message: all but a failed turn's line
 /// ([`turn_error_message`]), which reports a failure rather than saying
 /// anything — the list summaries never counted its record either.

@@ -254,6 +254,9 @@ impl HermesParser {
             .await?;
 
         let mut messages = Vec::with_capacity(rows.len());
+        // The line for a reply that stayed cut off after Hermes' own
+        // continuations, held until the next prompt shows the run ended there.
+        let mut truncated: Option<UnifiedMessage> = None;
 
         for row in rows {
             // `messages.id` is INTEGER (not TEXT like `sessions.id`).
@@ -272,6 +275,9 @@ impl HermesParser {
                 // stored separately in `sessions.system_prompt`); skip them.
                 _ => continue,
             };
+            if !matches!(role, MessageRole::User) {
+                truncated = None;
+            }
 
             let mut blocks: Vec<ContentBlock> = Vec::new();
             let mut msg_model: Option<String> = None;
@@ -316,6 +322,18 @@ impl HermesParser {
                             });
                         }
                     }
+
+                    // 4) `length` is also what a full context window leaves, and
+                    // the row does not say which, so neither does the line.
+                    let finish_reason: Option<String> = row.try_get("", "finish_reason")?;
+                    if finish_reason.as_deref() == Some("length") {
+                        truncated = super::turn_error_message(
+                            format!("{msg_id}-truncated"),
+                            "Response was truncated: the model stopped before finishing its \
+                             reply (finish reason: length).",
+                            timestamp,
+                        );
+                    }
                 }
                 MessageRole::Tool => {
                     let tool_call_id: Option<String> = row.try_get("", "tool_call_id")?;
@@ -340,6 +358,9 @@ impl HermesParser {
                 continue;
             }
 
+            if matches!(role, MessageRole::User) {
+                messages.extend(truncated.take());
+            }
             messages.push(UnifiedMessage {
                 id: msg_id.to_string(),
                 role,
@@ -354,6 +375,7 @@ impl HermesParser {
             agent_message_id: None,
             });
         }
+        messages.extend(truncated);
 
         Ok(messages)
     }
@@ -1184,6 +1206,43 @@ mod tests {
         assert_eq!(
             HermesParser::for_env(&env).base_dir,
             PathBuf::from("/relocated/hermes")
+        );
+    }
+
+    /// Hermes 1.0.8 keeps the text of a reply that stayed cut off after its own
+    /// continuations as one row with `finish_reason: "length"`.
+    #[tokio::test]
+    async fn a_reply_that_stayed_cut_off_closes_with_a_failure_line() {
+        let conn = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, \
+             role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, \
+             reasoning TEXT, reasoning_content TEXT, timestamp REAL, finish_reason TEXT, \
+             active INTEGER DEFAULT 1)",
+            "INSERT INTO messages (session_id, role, content, timestamp, finish_reason) VALUES \
+             ('s', 'user', 'do a big task', 1780980974.0, NULL), \
+             ('s', 'assistant', 'The answer so far is', 1780980975.0, 'length'), \
+             ('s', 'user', 'continue', 1780980976.0, NULL), \
+             ('s', 'assistant', 'cut', 1780980977.0, 'length'), \
+             ('s', 'assistant', 'REPLY OK', 1780980978.0, 'stop')",
+        ] {
+            conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
+                .await
+                .unwrap();
+        }
+        let messages = HermesParser::with_base_dir(PathBuf::new())
+            .load_sqlite_messages(&conn, "s", None)
+            .await
+            .unwrap();
+        let turns = group_into_turns(messages);
+        assert_eq!(
+            crate::parsers::turn_error_lines(&turns),
+            vec![(
+                2,
+                "Response was truncated: the model stopped before finishing its reply \
+                 (finish reason: length)."
+                    .to_string()
+            )]
         );
     }
 }

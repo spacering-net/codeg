@@ -570,6 +570,10 @@ struct SessionParse {
     /// Spend no rendered assistant message carries: `(recorded at, usage)`.
     /// See [`spend_off_the_rendered_path`].
     spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
+    /// The line for a reply cut off at the output token limit, held until the
+    /// run is known to end there: pi carries on after one that made tool calls
+    /// or that it compacts and retries. See [`truncated_reply_line`].
+    truncated: Option<UnifiedMessage>,
 }
 
 /// One parsed line of a session file, kept with its original line index so the
@@ -662,6 +666,7 @@ fn parse_session(path: &Path) -> SessionParse {
         }
     }
 
+    sp.messages.extend(sp.truncated.take());
     sp.spend_elsewhere
         .extend(spend_off_the_rendered_path(&entries, active.as_ref()));
     sp
@@ -1021,6 +1026,7 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
             if text.trim().is_empty() && images.is_empty() {
                 return;
             }
+            sp.messages.extend(sp.truncated.take());
             sp.content_events += 1;
             sp.message_count += 1;
             // Like pi-acp's name, the title comes from the first prompt with
@@ -1052,6 +1058,7 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                 sp.model = Some(m.clone());
                 sp.provider = string_field(message, "provider");
             }
+            sp.truncated = truncated_reply_line(message, ts, idx);
 
             let mut blocks = assistant_content_blocks(message.get("content"));
             // `stopReason: "error"` is the only record a failed turn leaves. Its
@@ -1080,6 +1087,7 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
             ));
         }
         "toolResult" => {
+            sp.truncated = None;
             let tool_call_id = message
                 .get("toolCallId")
                 .and_then(Value::as_str)
@@ -1125,6 +1133,20 @@ fn assistant_error_text(message: &Value) -> Option<String> {
         Some(error) => format!("[pi error] {}", truncate_str(&error, 2000)),
         None => "[pi error]".to_string(),
     })
+}
+
+/// The failure line for an assistant message pi settled with `stopReason:
+/// "length"`, or `None` for every other stop reason. pi's own TUI marks these
+/// replies too.
+fn truncated_reply_line(message: &Value, ts: DateTime<Utc>, idx: usize) -> Option<UnifiedMessage> {
+    if message.get("stopReason").and_then(Value::as_str) != Some("length") {
+        return None;
+    }
+    super::truncated_reply_message(
+        format!("pi-truncated-{idx}"),
+        usage_from_object(message.get("usage")).map(|usage| usage.output_tokens),
+        ts,
+    )
 }
 
 /// Surface a compaction as the provider-neutral tool pair every agent's
@@ -3366,6 +3388,83 @@ mod tests {
             texts.iter().any(|t| t.contains("429 rate limited")),
             "got: {texts:?}"
         );
+    }
+
+    fn failure_lines(detail: &ConversationDetail) -> Vec<(usize, String)> {
+        detail
+            .turns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, turn)| match turn.blocks.as_slice() {
+                [ContentBlock::TurnError { message }] => Some((i, message.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assistant(id: &str, parent: &str, stop: &str, content: Value) -> Value {
+        json!({"type":"message","id":id,"parentId":parent,"timestamp":"2026-06-27T10:00:02.000Z",
+               "message":{"role":"assistant","model":"m","stopReason":stop,"content":content,
+                 "usage":{"input":560000,"output":4096,"cacheRead":0,"cacheWrite":0,"totalTokens":564096}}})
+    }
+
+    /// Reasoning that uses the whole output limit leaves a thought and no reply:
+    /// the round has to say why it stopped, before the next prompt (issue #1567).
+    #[test]
+    fn reply_cut_off_at_the_output_limit_closes_with_a_failure_line() {
+        let id = "length-0001";
+        let thought = json!([{"type":"thinking","thinking":"still thinking"}]);
+        let detail = parse_one(
+            &[
+                header(id),
+                user_message("u1", None, json!("go")),
+                assistant("a1", "u1", "length", thought.clone()),
+                user_message("u2", Some("a1"), json!("continue")),
+                assistant("a2", "u2", "length", thought),
+            ],
+            id,
+        );
+        let line = "Response was truncated: the model reached its output token limit \
+                    (4096 output tokens)."
+            .to_string();
+        assert_eq!(failure_lines(&detail), vec![(2, line.clone()), (5, line)]);
+        assert!(matches!(detail.turns[2].role, TurnRole::System));
+        assert_eq!(detail.turns.len(), 6);
+        assert_eq!(detail.summary.message_count, 4);
+    }
+
+    /// pi goes on after a cut-off message that made tool calls (it fails the
+    /// calls) or that it compacts and retries, so the round did not end there.
+    #[test]
+    fn cut_off_message_pi_carried_on_from_leaves_no_failure_line() {
+        let id = "length-0002";
+        let detail = parse_one(
+            &[
+                header(id),
+                user_message("u1", None, json!("go")),
+                assistant(
+                    "a1",
+                    "u1",
+                    "length",
+                    json!([{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]),
+                ),
+                json!({"type":"message","id":"r1","parentId":"a1","timestamp":"2026-06-27T10:00:03.000Z",
+                       "message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":true,
+                         "content":[{"type":"text","text":"truncated"}]}}),
+                assistant(
+                    "a2",
+                    "r1",
+                    "length",
+                    json!([{"type":"thinking","thinking":"hm"}]),
+                ),
+                json!({"type":"compaction","id":"k1","parentId":"a2","timestamp":"2026-06-27T10:00:04.000Z",
+                       "summary":"earlier work","tokensBefore":564096}),
+                assistant("a3", "k1", "stop", json!([{"type":"text","text":"done"}])),
+            ],
+            id,
+        );
+        assert_eq!(failure_lines(&detail), vec![]);
+        assert!(text_blocks(&detail).iter().any(|t| t == "done"));
     }
 
     /// A compaction renders through the same provider-neutral pair every other

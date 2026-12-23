@@ -297,7 +297,13 @@ impl CodeBuddyParser {
                     "assistant" => {
                         message_count += 1;
                         let text = collect_text(&value, "output_text");
-                        if !text.trim().is_empty() {
+                        if is_truncation_notice(&value, &text) {
+                            messages.extend(super::turn_error_message(
+                                format!("cb-truncated-{idx}"),
+                                &text,
+                                ts,
+                            ));
+                        } else if !text.trim().is_empty() {
                             messages.push(text_message(
                                 format!("cb-assistant-{idx}"),
                                 MessageRole::Assistant,
@@ -1185,6 +1191,16 @@ fn is_injected_user_record(value: &Value) -> bool {
         .and_then(|p| p.get("isMeta"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// Whether an assistant record is the notice CodeBuddy writes when it gives up on
+/// a reply the output token limit kept cutting off (`handleLengthFinishReason`).
+/// It is CodeBuddy's account of the failure, not something the model said. The
+/// flags alone also mark a turn the user interrupted.
+fn is_truncation_notice(value: &Value, text: &str) -> bool {
+    value.get("status").and_then(Value::as_str) == Some("incomplete")
+        && value.pointer("/providerData/skipRun") == Some(&Value::Bool(true))
+        && text.starts_with("Response was repeatedly truncated")
 }
 
 /// Whether a `message` record is CodeBuddy's compaction bookkeeping rather
@@ -3779,5 +3795,78 @@ mod tests {
             "{users:?}"
         );
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// What CodeBuddy 2.191.6 writes when it gives up on a reply the output token
+    /// limit kept cutting off is its failure, not the model's reply; the same
+    /// flags on an interrupted turn's note are no such failure.
+    #[test]
+    fn the_notice_of_a_repeatedly_truncated_reply_is_a_failure_line() {
+        let root = std::env::temp_dir().join(format!("codeg-cb-length-{}", uuid::Uuid::new_v4()));
+        let sid = "sess-length";
+        let notice = "Response was repeatedly truncated due to length limit. The operation is too \
+                      large for a single response. Please try breaking the task into smaller steps \
+                      manually.";
+        let record = |ts: i64, role: &str, kind: &str, text: &str, status: &str, data: Value| {
+            json!({"type":"message","role":role,"timestamp":ts,"cwd":"/Users/demo/app","sessionId":sid,
+                   "status":status,"content":[{"type":kind,"text":text}],"providerData":data})
+        };
+        let given_up = json!({"skipRun":true,"agent":"cli"});
+        write_session(
+            &root,
+            "Users-demo-app",
+            sid,
+            &[
+                record(
+                    1798043906865,
+                    "user",
+                    "input_text",
+                    "do a big task",
+                    "completed",
+                    json!({"agent":"cli"}),
+                ),
+                record(
+                    1798043907347,
+                    "assistant",
+                    "output_text",
+                    "The answer so far is",
+                    "completed",
+                    json!({"agent":"cli"}),
+                ),
+                record(
+                    1798043907600,
+                    "assistant",
+                    "output_text",
+                    notice,
+                    "incomplete",
+                    given_up.clone(),
+                ),
+                record(
+                    1798043907700,
+                    "user",
+                    "input_text",
+                    "continue",
+                    "completed",
+                    json!({"agent":"cli"}),
+                ),
+                record(
+                    1798043907800,
+                    "assistant",
+                    "output_text",
+                    "Interrupted by user",
+                    "incomplete",
+                    given_up,
+                ),
+            ],
+        );
+        let detail = CodeBuddyParser::with_base_dir(root.clone())
+            .get_conversation(sid)
+            .expect("detail");
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(
+            crate::parsers::turn_error_lines(&detail.turns),
+            vec![(2, notice.to_string())]
+        );
+        assert_eq!(detail.turns.len(), 5);
     }
 }

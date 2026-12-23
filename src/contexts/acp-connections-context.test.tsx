@@ -1835,8 +1835,7 @@ describe("AcpConnectionsProvider failed-turn line", () => {
     const handlers = await promptingOwner()
     for (const [seq, code] of [
       [2, "turn_failed_refusal"],
-      [3, "turn_failed_max_tokens"],
-      [4, "turn_failed_max_turn_requests"],
+      [3, "turn_failed_max_turn_requests"],
     ] as const) {
       emitAcpEvent(handlers, {
         seq,
@@ -1848,6 +1847,27 @@ describe("AcpConnectionsProvider failed-turn line", () => {
       })
     }
     expect(lineOf()).toEqual([])
+  })
+
+  // Reasoning can use the whole output limit, so the turn may hold no reply at
+  // all: without the line it would end on a collapsed thought (issue #1567).
+  it("closes a turn cut off at the output token limit", async () => {
+    const handlers = await promptingOwner()
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "error",
+      message: "cut off",
+      agent_type: "pi",
+      code: "turn_failed_max_tokens",
+    })
+    expect(lineOf()).toEqual([
+      {
+        type: "turn_error",
+        message: "backendErrors.turnFailedMaxTokens",
+        fromAgent: false,
+      },
+    ])
   })
 
   it("adds nothing outside a turn", async () => {

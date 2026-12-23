@@ -159,6 +159,8 @@ describe("isFailedTurnVerdict", () => {
       "turn_failed_empty_protocol",
       "turn_failed_empty_metadata",
       "turn_failed_empty_hook",
+      "turn_failed_max_tokens",
+      "turn_failed_context_full",
       "turn_failed_unknown",
     ]) {
       expect(isFailedTurnVerdict(code)).toBe(true)
@@ -168,7 +170,6 @@ describe("isFailedTurnVerdict", () => {
   it("is not a turn that ended early with output, nor any other code", () => {
     for (const code of [
       "turn_failed_refusal",
-      "turn_failed_max_tokens",
       "turn_failed_max_turn_requests",
       "set_mode_failed",
       null,
