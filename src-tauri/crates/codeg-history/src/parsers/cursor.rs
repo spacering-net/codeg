@@ -45,6 +45,11 @@ const RUN_RECORD_END_SLOP_MS: u64 = 1_000;
 /// machine's clock, so an ordinary turn on a machine whose clock is a second or
 /// two off falls slightly outside its own window. The check only has to tell a
 /// turn from an OLDER identical prompt, which this margin does not blur.
+///
+/// Background continuations are placed by their raw stamps, since a skew cannot
+/// be told from network latency. A skewed clock can therefore move a split
+/// between two replies of one request (their sum stays exact), or count one
+/// that ran in the request's last moments on top of it, by at most the skew.
 const SERVER_CLOCK_SKEW_MS: u64 = 5_000;
 
 /// Resolve Cursor's config home, mirroring the CLI's own chain:
