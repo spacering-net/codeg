@@ -125,6 +125,51 @@ describe("textTokenAt", () => {
     )
   })
 
+  it("drops what closes the sentence after such a url", () => {
+    const url = "https://zh.wikipedia.org/wiki/刘洋（航天员）"
+    for (const text of [
+      `见 ${url}。`,
+      `（见 ${url}）`,
+      `“${url}。”`,
+      `(见 ${url}。)`,
+    ]) {
+      for (const needle of ["wikipedia", "航天员"]) {
+        const token = textTokenAt(text, at(text, needle))
+        expect(token?.kind).toBe("url")
+        expect(token?.href).toBe(url)
+        expect(text.slice(token?.start, token?.end)).toBe(url)
+      }
+    }
+    const wrapped = "（https://zh.wikipedia.org/wiki/三体）"
+    expect(textTokenAt(wrapped, at(wrapped, "wikipedia"))?.href).toBe(
+      "https://zh.wikipedia.org/wiki/三体"
+    )
+  })
+
+  it("does not read the text after a link as part of it", () => {
+    for (const text of [
+      "https://example.com/a，然后运行测试",
+      "example.com/a，然后运行测试。",
+      "https://example.com/a，https://example.com/b，然后运行测试",
+    ]) {
+      const token = textTokenAt(text, at(text, "然后"))
+      expect(token?.kind).toBe("word")
+      expect(token?.value).toBe("然后运行测试")
+      expect(token?.href).toBeUndefined()
+      expect(text.slice(token?.start, token?.end)).toBe(token?.value)
+    }
+  })
+
+  it("keeps the link at the punctuation right after it", () => {
+    const text = "https://example.com/a，然后"
+    const comma = text.indexOf("，")
+    expect(textTokenAt(text, comma)?.value).toBe("https://example.com/a")
+    const closed = "https://example.com/a。）"
+    expect(textTokenAt(closed, closed.length)?.value).toBe(
+      "https://example.com/a"
+    )
+  })
+
   it("keeps CJK punctuation inside a file name", () => {
     const text = "打开 C:\\文档\\报告（终稿）.docx"
     const token = textTokenAt(text, at(text, "报告"))
