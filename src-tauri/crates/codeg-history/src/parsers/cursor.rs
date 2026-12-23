@@ -498,20 +498,15 @@ fn agent_turn_has_visible_steps(conn: &Connection, agent_turn: &[u8]) -> bool {
 fn step_has_visible_content(step: &[u8]) -> bool {
     for (no, val) in wire::Fields::new(step) {
         let Some(body) = val.bytes() else { continue };
-        match no {
-            1 | 3 => {
-                if wire::first_str(body, 1).is_some_and(|t| !t.is_empty()) {
-                    return true;
-                }
-            }
-            2 => {
-                if wire::Fields::new(body).any(|(fno, v)| {
-                    fno != 57 && tool_name_for_field(fno).is_some() && v.bytes().is_some()
-                }) {
-                    return true;
-                }
-            }
-            _ => {}
+        let visible = match no {
+            1 | 3 => wire::first_str(body, 1).is_some_and(|t| !t.is_empty()),
+            2 => wire::Fields::new(body).any(|(fno, v)| {
+                fno != 57 && tool_name_for_field(fno).is_some() && v.bytes().is_some()
+            }),
+            _ => false,
+        };
+        if visible {
+            return true;
         }
     }
     false
