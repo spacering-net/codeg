@@ -18,6 +18,8 @@ const view = {
   tasks: [] as WorkTask[],
   loading: false,
   refetch: vi.fn(async () => {}),
+  refreshTasks: vi.fn(),
+  addTask: vi.fn(),
   viewMode: "board" as "board" | "list",
 }
 vi.mock("@/contexts/tasks-view-context", () => ({
@@ -166,7 +168,7 @@ describe("TasksPage handle later", () => {
       within(column("Needs you")).getByRole("button", { name: "Handle later" })
     )
     await waitFor(() => expect(workTaskDefer).toHaveBeenCalledWith(1, true))
-    expect(view.refetch).toHaveBeenCalled()
+    await waitFor(() => expect(view.refreshTasks).toHaveBeenCalledWith([1]))
   })
 
   it("follows a deferred card back up through the follow-up dialog", async () => {

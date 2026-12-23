@@ -71,7 +71,8 @@ const toasts = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: toasts }))
 const tasksView = vi.hoisted(() => ({
   tasks: [] as unknown[],
-  refetch: vi.fn(),
+  refreshTasks: vi.fn(),
+  addTask: vi.fn(),
 }))
 vi.mock("@/contexts/tasks-view-context", () => ({
   useTasksView: () => tasksView,

@@ -39,7 +39,10 @@ interface UseTaskDialogsOptions {
   /** Every task the provider holds — the dialogs read their LIVE rows from it,
    *  so a status flip shows in an open sheet. */
   tasks: WorkTask[]
-  refetch: () => Promise<void>
+  /** Reads tasks again after acting on them (`useTasksView`). */
+  refreshTasks: (ids: readonly number[]) => void
+  /** Shows a task the editor just made (`useTasksView`). */
+  addTask: (task: WorkTask) => void
   /** folder id → display name, for the detail sheet's location line. */
   folderNames: Map<number, string>
   /** The project a NEW task starts in — the board's folder filter, or the aux
@@ -52,8 +55,9 @@ interface UseTaskDialogsOptions {
 }
 
 export interface TaskDialogs {
-  /** Runs a mutation, toasts its failure, and refetches either way. */
-  act: (fn: () => Promise<unknown>) => Promise<void>
+  /** Runs a mutation of these tasks, toasts its failure, and reads them again
+   *  either way. */
+  act: (ids: readonly number[], fn: () => Promise<unknown>) => Promise<void>
   /** One handler set, wired the same way for a board card and a list row. */
   handlersFor: (task: WorkTask) => TaskActionHandlers
   /** Opens the detail sheet on a task. */
@@ -77,7 +81,8 @@ export interface TaskDialogs {
  */
 export function useTaskDialogs({
   tasks,
-  refetch,
+  refreshTasks,
+  addTask,
   folderNames,
   defaultFolderId,
   pinRuns = false,
@@ -182,16 +187,16 @@ export function useTaskDialogs({
   )
 
   const act = useCallback(
-    async (fn: () => Promise<unknown>) => {
+    async (ids: readonly number[], fn: () => Promise<unknown>) => {
       try {
         await fn()
       } catch (e) {
         toast.error(toErrorMessage(e))
       } finally {
-        void refetch()
+        refreshTasks(ids)
       }
     },
-    [refetch]
+    [refreshTasks]
   )
 
   const openSession = useCallback((task: WorkTask) => {
@@ -202,12 +207,17 @@ export function useTaskDialogs({
 
   const submitEditor = useCallback(
     async (draft: WorkTaskDraft, flags?: TaskEditorSubmitFlags) => {
-      if (editorTask) await workTaskUpdate(editorTask.id, draft, flags)
-      else await workTaskCreate(draft)
+      if (editorTask) {
+        await workTaskUpdate(editorTask.id, draft, flags)
+        refreshTasks([editorTask.id])
+      } else {
+        const task = await workTaskCreate(draft)
+        addTask(task)
+        refreshTasks([task.id])
+      }
       setEditorOpen(false)
-      void refetch()
     },
-    [editorTask, refetch]
+    [editorTask, refreshTasks, addTask]
   )
 
   const openMerge = useCallback((task: WorkTask) => {
@@ -263,23 +273,27 @@ export function useTaskDialogs({
 
   const handlersFor = useCallback(
     (task: WorkTask): TaskActionHandlers => ({
-      onStart: () => void act(() => workTaskStart(task.id)),
+      onStart: () => void act([task.id], () => workTaskStart(task.id)),
       onCancel: () => openCancel(task),
       onRetry: () => openRestart(task, "retry"),
       onRequeue: () => openRestart(task, "requeue"),
       onViewSession: () => openSession(task),
       onMerge: () => openMerge(task),
       onDeliverPr: () => openDeliver(task),
-      onUnqueueMerge: () => void act(() => workTaskMergeUnqueue(task.id)),
+      onUnqueueMerge: () =>
+        void act([task.id], () => workTaskMergeUnqueue(task.id)),
       onComplete: () => openComplete(task),
       onArchive: () =>
-        void act(() => workTaskArchive(task.id, task.archived_at == null)),
-      onDefer: () => void act(() => workTaskDefer(task.id, !isDeferred(task))),
+        void act([task.id], () =>
+          workTaskArchive(task.id, task.archived_at == null)
+        ),
+      onDefer: () =>
+        void act([task.id], () => workTaskDefer(task.id, !isDeferred(task))),
       onFollowUp: () => openFollowUp(task),
       onEdit: () => openEdit(task),
       onSchedule: () => openSchedule(task),
       onStopBackgroundWait: () =>
-        void act(() => workTaskStopBackgroundWait(task.id)),
+        void act([task.id], () => workTaskStopBackgroundWait(task.id)),
       onGuide: () => openGuide(task),
     }),
     [

@@ -308,7 +308,8 @@ export function TaskRow({
  * The list's row on a phone, where there is no width for columns: the same
  * task, stacked. The title leads and may take two lines, with "more" at its
  * end; under it the status, where the task lives, its diff and its age; then
- * the note. The actions are behind "more" — a menu that names each one
+ * the note. No accent down its edge, which here is the screen's: the status
+ * says it. The actions are behind "more" — a menu that names each one
  * beside its icon, since a touch screen has no hover to explain a bare glyph.
  */
 export function TaskRowStacked({
@@ -343,16 +344,13 @@ export function TaskRowStacked({
         }
       }}
       className={cn(
-        "relative flex cursor-pointer gap-2.5 py-3 ps-4 pe-2 text-left transition-colors",
-        "active:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        // The phone's gutter on both sides (`mobile-metrics`): "more" is a
+        // round button, so its glyph rather than its edge ends on it.
+        "flex cursor-pointer gap-2.5 py-3 ps-4 pe-2 text-start transition-colors",
+        "hover:bg-muted/50 active:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         archived && "opacity-60"
       )}
     >
-      <span
-        className={cn("absolute inset-y-0 left-0 w-[3px]", statusAccent(task))}
-        aria-hidden="true"
-      />
-
       {/* In a gutter of its own, so every line after the title starts where
           the title does. */}
       <TaskAgentMark task={task} className="mt-[0.1875rem] size-4" />

@@ -5,7 +5,7 @@ import type { WorkTask } from "@/lib/types"
 const listMock = vi.fn()
 const notifyMock = vi.fn()
 const attentionMock = vi.fn()
-let changedHandler: (() => void) | null = null
+let changedHandler: ((change?: unknown) => void) | null = null
 let reconnectHandler: (() => void) | null = null
 
 vi.mock("@/lib/api", () => ({
@@ -29,7 +29,7 @@ vi.mock("@/stores/app-workspace-store", () => ({
   },
 }))
 vi.mock("@/lib/platform", () => ({
-  subscribe: vi.fn((channel: string, cb: () => void) => {
+  subscribe: vi.fn((channel: string, cb: (change?: unknown) => void) => {
     if (channel === "task://changed") changedHandler = cb
     return Promise.resolve(() => {
       changedHandler = null
@@ -219,5 +219,86 @@ describe("TasksViewProvider", () => {
       "work_task",
       expect.objectContaining({ body: expect.stringContaining("notifyReview") })
     )
+  })
+
+  /** A list answer to be given when the test says. */
+  function held() {
+    let resolve!: (list: WorkTask[]) => void
+    const promise = new Promise<WorkTask[]>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+  const upsert = (id: number) => changedHandler?.({ kind: "upsert", id })
+
+  async function renderListed(list: WorkTask[]) {
+    listMock.mockResolvedValueOnce(list)
+    render(
+      <TasksViewProvider>
+        <Probe />
+      </TasksViewProvider>
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId("count").textContent).toBe(String(list.length))
+    )
+  }
+
+  it("reads a named task alone, and drops one that is gone", async () => {
+    await renderListed([sample(1, "todo"), sample(2, "todo")])
+
+    listMock.mockResolvedValueOnce([sample(1, "failed")])
+    await act(async () => upsert(1))
+    expect(listMock).toHaveBeenLastCalledWith(null, [1])
+    expect(screen.getByTestId("count").textContent).toBe("2")
+    expect(screen.getByTestId("attention").textContent).toBe("1")
+
+    listMock.mockResolvedValueOnce([])
+    await act(async () => changedHandler?.({ kind: "deleted", id: 1 }))
+    expect(screen.getByTestId("count").textContent).toBe("1")
+    expect(listMock).toHaveBeenCalledTimes(3)
+  })
+
+  it("shows each step of a run of changes, though the next is asked for", async () => {
+    await renderListed([sample(1, "todo")])
+    const first = held()
+    const second = held()
+    listMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    await act(async () => {
+      upsert(1)
+      upsert(1)
+    })
+    await act(async () => first.resolve([sample(1, "review")]))
+    expect(screen.getByTestId("attention").textContent).toBe("1")
+    // Shown, but not told of: the task is known to have changed since.
+    expect(notifyMock).not.toHaveBeenCalled()
+    await act(async () => second.resolve([sample(1, "canceled")]))
+    expect(screen.getByTestId("attention").textContent).toBe("0")
+    expect(notifyMock).not.toHaveBeenCalled()
+  })
+
+  it("asks for a burst of changed tasks together", async () => {
+    await renderListed([1, 2, 3, 4, 5, 6].map((id) => sample(id, "todo")))
+    const first = held()
+    listMock.mockReturnValueOnce(first.promise)
+    listMock.mockReturnValue(new Promise(() => {}))
+    await act(async () => [1, 2, 3, 4, 5, 6].forEach(upsert))
+    expect(listMock).toHaveBeenCalledTimes(4)
+    await act(async () => first.resolve([sample(1, "failed")]))
+    expect(listMock).toHaveBeenCalledTimes(5)
+    expect(listMock).toHaveBeenLastCalledWith(null, [4, 5, 6])
+    listMock.mockReset()
+  })
+
+  it("reads the whole list at the next change after a row's read failed", async () => {
+    await renderListed([sample(1, "todo"), sample(2, "todo")])
+    listMock.mockRejectedValueOnce(new Error("offline"))
+    await act(async () => upsert(1))
+    listMock.mockResolvedValueOnce([sample(2, "todo")])
+    listMock.mockResolvedValueOnce([sample(1, "failed"), sample(2, "todo")])
+    await act(async () => upsert(2))
+    expect(listMock).toHaveBeenLastCalledWith(null)
+    expect(screen.getByTestId("attention").textContent).toBe("1")
   })
 })

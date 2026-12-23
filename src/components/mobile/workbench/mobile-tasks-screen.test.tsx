@@ -120,6 +120,16 @@ describe("MobileTasksScreen", () => {
     expect(screen.getByTestId("forge-page").dataset.newInChrome).toBe("true")
   })
 
+  it("lets the lists run on under the tab bar", () => {
+    renderScreen()
+    const inset = (testId: string) =>
+      screen.getByTestId(testId).parentElement?.className ?? ""
+    expect(inset("tasks-page")).not.toContain("mobile-tabbar-inset")
+    fireEvent.click(screen.getByRole("button", { name: T.modes.todo }))
+    fireEvent.click(screen.getByRole("menuitemradio", { name: T.modes.prs }))
+    expect(inset("forge-page")).not.toContain("mobile-tabbar-inset")
+  })
+
   it("pins a phone's page to the list without storing the pick", () => {
     renderScreen()
     expect(pinned.modes[pinned.modes.length - 1]).toBe("list")

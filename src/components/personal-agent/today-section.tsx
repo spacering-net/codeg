@@ -577,7 +577,7 @@ function BriefRowsWithTasks({
   rows: TodayRow[]
   dispatches: DispatchInfo[]
 }) {
-  const { tasks, refetch } = useTasksView()
+  const { tasks, refreshTasks, addTask } = useTasksView()
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const folderNames = useMemo(() => {
     const map = new Map<number, string>()
@@ -586,7 +586,8 @@ function BriefRowsWithTasks({
   }, [allFolders])
   const { openDetail, dialogs } = useTaskDialogs({
     tasks,
-    refetch,
+    refreshTasks,
+    addTask,
     folderNames,
     defaultFolderId: null,
   })

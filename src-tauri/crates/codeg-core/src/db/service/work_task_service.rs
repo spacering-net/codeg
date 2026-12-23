@@ -253,12 +253,34 @@ pub async fn list(
     conn: &DatabaseConnection,
     folder_id: Option<i32>,
 ) -> Result<Vec<WorkTaskInfo>, DbError> {
+    list_where(conn, folder_id, None).await
+}
+
+/// The rows of [`list`] among `ids`: a task [`list`] would leave out (deleted,
+/// or its folder is) is absent here too. What a client reads after a change
+/// that names its task, instead of the whole board.
+pub async fn list_by_ids(
+    conn: &DatabaseConnection,
+    folder_id: Option<i32>,
+    ids: &[i32],
+) -> Result<Vec<WorkTaskInfo>, DbError> {
+    list_where(conn, folder_id, Some(ids)).await
+}
+
+async fn list_where(
+    conn: &DatabaseConnection,
+    folder_id: Option<i32>,
+    ids: Option<&[i32]>,
+) -> Result<Vec<WorkTaskInfo>, DbError> {
     let mut q = work_task::Entity::find()
         .filter(work_task::Column::DeletedAt.is_null())
         .inner_join(folder::Entity)
         .filter(folder::Column::DeletedAt.is_null());
     if let Some(fid) = folder_id {
         q = q.filter(work_task::Column::FolderId.eq(fid));
+    }
+    if let Some(ids) = ids {
+        q = q.filter(work_task::Column::Id.is_in(ids.iter().copied()));
     }
     let rows = q
         .order_by_asc(work_task::Column::SortOrder)

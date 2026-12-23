@@ -21,7 +21,7 @@ vi.mock("@/lib/platform", () => ({
 }))
 vi.mock("@/contexts/tasks-view-context", () => ({
   useOptionalTasksView: () => null,
-  useTasksView: () => ({ tasks: [], refetch: vi.fn() }),
+  useTasksView: () => ({ tasks: [], refreshTasks: vi.fn(), addTask: vi.fn() }),
 }))
 vi.mock("./session-link", () => ({
   useSessionLinkOpener: () => vi.fn(),

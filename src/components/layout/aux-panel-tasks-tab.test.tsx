@@ -25,7 +25,8 @@ const scene = vi.hoisted(() => ({
 const view = {
   tasks: [] as WorkTask[],
   loading: false,
-  refetch: vi.fn(async () => {}),
+  refreshTasks: vi.fn(),
+  addTask: vi.fn(),
   viewMode: "board" as "board" | "list",
 }
 

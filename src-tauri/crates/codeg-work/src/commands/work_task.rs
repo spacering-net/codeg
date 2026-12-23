@@ -61,8 +61,13 @@ fn nudge_merge_pump(folder_id: i32) {
 pub async fn work_task_list_core(
     db: &AppDatabase,
     folder_id: Option<i32>,
+    // Only these tasks (see `work_task_service::list_by_ids`); `None` = all.
+    ids: Option<Vec<i32>>,
 ) -> Result<Vec<WorkTaskInfo>, DbError> {
-    let mut infos = work_task_service::list(&db.conn, folder_id).await?;
+    let mut infos = match ids {
+        Some(ids) => work_task_service::list_by_ids(&db.conn, folder_id, &ids).await?,
+        None => work_task_service::list(&db.conn, folder_id).await?,
+    };
     annotate_worktree_missing(db, &mut infos).await?;
     annotate_agent_type(db, &mut infos).await?;
     Ok(infos)
@@ -1262,8 +1267,9 @@ pub async fn work_task_template_delete_core(db: &AppDatabase, id: i32) -> Result
 pub async fn work_task_list(
     db: tauri::State<'_, AppDatabase>,
     folder_id: Option<i32>,
+    ids: Option<Vec<i32>>,
 ) -> Result<Vec<WorkTaskInfo>, DbError> {
-    work_task_list_core(&db, folder_id).await
+    work_task_list_core(&db, folder_id, ids).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1735,9 +1741,45 @@ mod tests {
         assert_eq!(agent_of(&db, overridden.id).await.as_deref(), Some("gemini"));
 
         // A list stamps every row the same way a get does.
-        let listed = work_task_list_core(&db, Some(folder_id)).await.unwrap();
+        let listed = work_task_list_core(&db, Some(folder_id), None).await.unwrap();
         let stamped: Vec<Option<String>> = listed.into_iter().map(|t| t.agent_type).collect();
         assert!(stamped.iter().all(|a| a.is_some()), "{stamped:?}");
+    }
+
+    /// A list narrowed to some ids says of them what the whole list does, and
+    /// leaves out what the whole list leaves out — which is how a client
+    /// learns a task it asked about is gone.
+    #[tokio::test]
+    async fn a_list_of_ids_is_those_rows_of_the_whole_list() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-list-ids").await;
+        let mut ids = Vec::new();
+        for title in ["a", "b", "c"] {
+            let task = work_task_service::create(&db.conn, draft(folder_id, title, Some("codex")))
+                .await
+                .unwrap();
+            ids.push(task.id);
+        }
+        assert!(
+            work_task_service::soft_delete(&db.conn, ids[1], WorkTaskStatus::Todo)
+                .await
+                .unwrap()
+        );
+
+        let whole = work_task_list_core(&db, None, None).await.unwrap();
+        assert_eq!(whole.iter().map(|t| t.id).collect::<Vec<_>>(), [ids[0], ids[2]]);
+
+        let some = work_task_list_core(&db, None, Some(vec![ids[1], ids[2], 9999]))
+            .await
+            .unwrap();
+        assert_eq!(some.iter().map(|t| t.id).collect::<Vec<_>>(), [ids[2]]);
+        assert_eq!(
+            serde_json::to_value(&some[0]).unwrap(),
+            serde_json::to_value(&whole[1]).unwrap()
+        );
+
+        let none = work_task_list_core(&db, None, Some(Vec::new())).await.unwrap();
+        assert!(none.is_empty());
     }
 
     /// A folder with no default and no settings anywhere leaves the field

@@ -228,7 +228,8 @@ function BoardNextWithTasks({
   }, [allFolders])
   const { openDetail, dialogs } = useTaskDialogs({
     tasks: view.tasks,
-    refetch: view.refetch,
+    refreshTasks: view.refreshTasks,
+    addTask: view.addTask,
     folderNames,
     defaultFolderId: null,
   })

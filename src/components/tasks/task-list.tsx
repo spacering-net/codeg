@@ -1,5 +1,6 @@
 "use client"
 
+import { memo } from "react"
 import { useTranslations } from "next-intl"
 import { ListFilter } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -42,8 +43,8 @@ interface TaskListProps {
 }
 
 /**
- * The list view: one bounded card with a fixed column header and a scrolling
- * body, rather than a stack of rows that scrolls the whole page. The header is
+ * The list view: one bounded card (a phone's `stacked` list has none, nor the
+ * header) with a fixed column header and a scrolling body, rather than a stack of rows that scrolls the whole page. The header is
  * what makes the columns read as columns — and it shares TASK_LIST_CELLS with
  * the rows, so the two cannot drift out of alignment.
  *
@@ -67,111 +68,163 @@ export function TaskList({
   stacked = false,
 }: TaskListProps) {
   const t = useTranslations("Tasks")
-  const Row = stacked ? TaskRowStacked : TaskRow
+
+  // Nothing here but a way out of each filter that can empty the list.
+  const empty =
+    tasks.length === 0 ? (
+      <div
+        className={cn(
+          "flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center",
+          stacked && "pb-[var(--mobile-tabbar-inset,2rem)]"
+        )}
+      >
+        <ListFilter
+          className="size-8 text-muted-foreground/40"
+          aria-hidden="true"
+        />
+        <p className="text-xs text-muted-foreground">
+          {searchQuery
+            ? t("searchNoResults", { query: searchQuery })
+            : t("listEmpty")}
+        </p>
+        {/* Offer a way out of each filter that can empty this list. */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {searchQuery && onClearSearch ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onClearSearch}
+            >
+              {t("clearSearch")}
+            </Button>
+          ) : null}
+          {filtered ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onClearFilter}
+            >
+              {t("statusFilterAll")}
+            </Button>
+          ) : null}
+          {onClearTimeFilter ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onClearTimeFilter}
+            >
+              {t("timeFilterAll")}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    ) : null
+
+  // One provider for the whole list: the rows' action tooltips share its
+  // skip-delay, so sweeping across a row's buttons names them instantly while
+  // merely crossing the list doesn't flash one.
+  const rows = (
+    <TooltipProvider delayDuration={400}>
+      <div className={stacked ? undefined : "divide-y divide-border/50"}>
+        {tasks.map((task) => (
+          <TaskListItem
+            key={task.id}
+            task={task}
+            folderName={folderNames.get(task.folder_id) ?? null}
+            now={now}
+            mergeQueueRank={mergeQueueRanks.get(task.id)}
+            onOpenTask={onOpen}
+            handlersFor={handlersFor}
+            stacked={stacked}
+          />
+        ))}
+      </div>
+    </TooltipProvider>
+  )
+
+  // A phone's list is the page itself, as its conversations are: no card
+  // around it, its rows from edge to edge, scrolling on under the floating
+  // tab bar with room after the last one to clear it.
+  if (stacked) {
+    return (
+      empty ?? (
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="pb-[var(--mobile-tabbar-inset,1rem)]">{rows}</div>
+        </ScrollArea>
+      )
+    )
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-4 pb-4 pt-2">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-foreground/15 bg-card ws-msg-card">
         {/* Column header. Quiet on purpose — it labels, it doesn't compete. */}
-        {stacked ? null : (
+        <div
+          className={cn(
+            TASK_LIST_LINE,
+            "shrink-0 border-b border-border/60 bg-muted/30 py-1.5 text-[0.625rem] font-medium tracking-wide text-muted-foreground"
+          )}
+        >
+          <div className={TASK_LIST_CELLS.status}>{t("listColStatus")}</div>
+          {/* pl-5 clears the rows' agent-mark gutter (14px mark + 6px gap), so
+            the heading sits over the titles rather than over their icons. */}
           <div
             className={cn(
-              TASK_LIST_LINE,
-              "shrink-0 border-b border-border/60 bg-muted/30 py-1.5 text-[0.625rem] font-medium tracking-wide text-muted-foreground"
+              TASK_LIST_CELLS.title,
+              "flex items-center gap-1.5 pl-5"
             )}
           >
-            <div className={TASK_LIST_CELLS.status}>{t("listColStatus")}</div>
-            {/* pl-5 clears the rows' agent-mark gutter (14px mark + 6px gap), so
-              the heading sits over the titles rather than over their icons. */}
-            <div
-              className={cn(
-                TASK_LIST_CELLS.title,
-                "flex items-center gap-1.5 pl-5"
-              )}
-            >
-              {t("listColTask")}
-              <span className="rounded-4xl bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
-                {tasks.length}
-              </span>
-            </div>
-            <div className={TASK_LIST_CELLS.location}>
-              {t("listColLocation")}
-            </div>
-            <div className={TASK_LIST_CELLS.changes}>{t("listColChanges")}</div>
-            <div className={TASK_LIST_CELLS.updated}>{t("listColUpdated")}</div>
-            {/* Unlabelled: the actions column heads a set of buttons, not data. */}
-            <div className={TASK_LIST_CELLS.actions} aria-hidden="true" />
+            {t("listColTask")}
+            <span className="rounded-4xl bg-muted/70 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
+              {tasks.length}
+            </span>
           </div>
-        )}
-
-        {tasks.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <ListFilter
-              className="size-8 text-muted-foreground/40"
-              aria-hidden="true"
-            />
-            <p className="text-xs text-muted-foreground">
-              {searchQuery
-                ? t("searchNoResults", { query: searchQuery })
-                : t("listEmpty")}
-            </p>
-            {/* Offer a way out of each filter that can empty this list. */}
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {searchQuery && onClearSearch ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={onClearSearch}
-                >
-                  {t("clearSearch")}
-                </Button>
-              ) : null}
-              {filtered ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={onClearFilter}
-                >
-                  {t("statusFilterAll")}
-                </Button>
-              ) : null}
-              {onClearTimeFilter ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={onClearTimeFilter}
-                >
-                  {t("timeFilterAll")}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ) : (
-          <ScrollArea className="min-h-0 flex-1">
-            {/* One provider for the whole list: the rows' action tooltips share
-                its skip-delay, so sweeping across a row's buttons names them
-                instantly while merely crossing the list doesn't flash one. */}
-            <TooltipProvider delayDuration={400}>
-              <div className="divide-y divide-border/50">
-                {tasks.map((task) => (
-                  <Row
-                    key={task.id}
-                    task={task}
-                    folderName={folderNames.get(task.folder_id) ?? null}
-                    now={now}
-                    mergeQueueRank={mergeQueueRanks.get(task.id)}
-                    onOpen={() => onOpen(task.id)}
-                    {...handlersFor(task)}
-                  />
-                ))}
-              </div>
-            </TooltipProvider>
-          </ScrollArea>
-        )}
+          <div className={TASK_LIST_CELLS.location}>{t("listColLocation")}</div>
+          <div className={TASK_LIST_CELLS.changes}>{t("listColChanges")}</div>
+          <div className={TASK_LIST_CELLS.updated}>{t("listColUpdated")}</div>
+          {/* Unlabelled: the actions column heads a set of buttons, not data. */}
+          <div className={TASK_LIST_CELLS.actions} aria-hidden="true" />
+        </div>
+        {empty ?? <ScrollArea className="min-h-0 flex-1">{rows}</ScrollArea>}
       </div>
     </div>
   )
 }
+
+/**
+ * A row of the list, drawn again only when what it shows changes: a list can
+ * hold hundreds, and one task moving on must not draw the others again. The
+ * list's callbacks must be stable (`useTaskDialogs`' are).
+ */
+const TaskListItem = memo(function TaskListItem({
+  task,
+  folderName,
+  now,
+  mergeQueueRank,
+  onOpenTask,
+  handlersFor,
+  stacked,
+}: {
+  task: WorkTask
+  folderName: string | null
+  now: number
+  mergeQueueRank: number | undefined
+  onOpenTask: (taskId: number) => void
+  handlersFor: (task: WorkTask) => TaskActionHandlers
+  stacked: boolean
+}) {
+  const Row = stacked ? TaskRowStacked : TaskRow
+  return (
+    <Row
+      task={task}
+      folderName={folderName}
+      now={now}
+      mergeQueueRank={mergeQueueRank}
+      onOpen={() => onOpenTask(task.id)}
+      {...handlersFor(task)}
+    />
+  )
+})

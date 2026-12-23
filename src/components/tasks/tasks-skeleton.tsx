@@ -35,7 +35,14 @@ const GHOST_ROWS = ["w-2/5", "w-1/3", "w-1/2", "w-1/4", "w-2/5", "w-1/3"]
  * chrome strip), and below it the ghosts sit on the board's own insets in
  * whichever mode is about to render.
  */
-export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
+export function TasksSkeleton({
+  mode,
+  stacked = false,
+}: {
+  mode: TasksViewMode
+  /** The phone's list: stacked rows, no card (`TaskList`'s `stacked`). */
+  stacked?: boolean
+}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" aria-hidden>
       {/* Toolbar: same metrics as the live one (h-8 pills, px-4 pb-2 pt-4) —
@@ -50,7 +57,17 @@ export function TasksSkeleton({ mode }: { mode: TasksViewMode }) {
         <Skeleton className="h-8 w-24 rounded-4xl" />
       </div>
 
-      {mode === "list" ? (
+      {mode === "list" && stacked ? (
+        GHOST_ROWS.map((width, i) => (
+          <div key={i} className="flex gap-2.5 px-4 py-3">
+            <Skeleton className="size-4 shrink-0 rounded" />
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <Skeleton className={cn("h-4 rounded", width)} />
+              <Skeleton className="h-3 w-3/5 rounded" />
+            </div>
+          </div>
+        ))
+      ) : mode === "list" ? (
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4 pt-2">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-foreground/15 bg-card ws-msg-card">
             {/* The header is drawn for real, like the board's column headers —

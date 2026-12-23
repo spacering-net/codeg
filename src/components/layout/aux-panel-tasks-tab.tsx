@@ -86,7 +86,7 @@ const SECTION_TONE: Record<BoardColumnId, string> = {
 export function TasksAuxTab() {
   const t = useTranslations("Tasks")
   const tAux = useTranslations("Folder.auxPanel")
-  const { tasks, loading, refetch } = useTasksView()
+  const { tasks, loading, refreshTasks, addTask } = useTasksView()
   const projectFolderId = useActiveProjectFolderId()
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const { setRoute } = useWorkbenchRoute()
@@ -154,7 +154,8 @@ export function TasksAuxTab() {
 
   const { handlersFor, openDetail, openNewTask, dialogs } = useTaskDialogs({
     tasks,
-    refetch,
+    refreshTasks,
+    addTask,
     folderNames,
     defaultFolderId: projectFolderId,
   })

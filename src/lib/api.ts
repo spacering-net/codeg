@@ -5244,10 +5244,16 @@ export async function automationCancelRun(runId: number): Promise<void> {
 
 // Work tasks
 
+/** With `ids`, only those tasks: one asked for and not returned is gone from
+ *  the list. A server from before `ids` returns the whole list. */
 export async function workTaskList(
-  folderId?: number | null
+  folderId?: number | null,
+  ids?: readonly number[]
 ): Promise<WorkTask[]> {
-  return getTransport().call("work_task_list", { folderId: folderId ?? null })
+  return getTransport().call("work_task_list", {
+    folderId: folderId ?? null,
+    ...(ids ? { ids } : {}),
+  })
 }
 
 export async function workTaskGet(id: number): Promise<WorkTask> {

@@ -1,7 +1,7 @@
 /**
  * "Create a task from this message": the editor opens over the page the
- * message is on, and the page stays put — the task is saved, the board
- * refetched, and a toast leads to the board.
+ * message is on, and the page stays put — the task is saved and put on the
+ * board, and a toast leads there.
  */
 import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -21,13 +21,17 @@ import type { WorkTask, WorkTaskDraft } from "@/lib/types"
 import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
 
 const scene = vi.hoisted(() => ({
-  refetch: vi.fn(async () => {}),
+  refreshTasks: vi.fn(),
+  addTask: vi.fn(),
   create: vi.fn(),
   toast: vi.fn(),
 }))
 
 vi.mock("@/contexts/tasks-view-context", () => ({
-  useTasksView: () => ({ refetch: scene.refetch }),
+  useTasksView: () => ({
+    refreshTasks: scene.refreshTasks,
+    addTask: scene.addTask,
+  }),
 }))
 vi.mock("@/lib/api", () => ({
   workTaskGet: vi.fn().mockRejectedValue(new Error("not in this test")),
@@ -119,7 +123,8 @@ const route = () => screen.getByRole("status", { name: "route" }).textContent
 beforeEach(() => {
   resetTaskFromMessageForTests()
   clearTasksFocus(peekTasksFocus())
-  scene.refetch.mockClear()
+  scene.refreshTasks.mockClear()
+  scene.addTask.mockClear()
   scene.toast.mockClear()
   scene.create.mockReset()
   scene.create.mockImplementation(
@@ -145,7 +150,7 @@ describe("TaskFromMessageHost", () => {
     expect(route()).toBe("conversations")
   })
 
-  it("saves the task, refetches the board and toasts a way to it", async () => {
+  it("saves the task, shows it on the board and toasts a way to it", async () => {
     const user = userEvent.setup()
     mount()
     open("Fix the login timeout")
@@ -154,7 +159,8 @@ describe("TaskFromMessageHost", () => {
 
     expect(scene.create).toHaveBeenCalledWith(draft)
     expect(screen.queryByRole("dialog")).toBeNull()
-    expect(scene.refetch).toHaveBeenCalledTimes(1)
+    expect(scene.addTask).toHaveBeenCalledTimes(1)
+    expect(scene.refreshTasks).toHaveBeenCalledTimes(1)
     expect(route()).toBe("conversations")
     expect(scene.toast).toHaveBeenCalledTimes(1)
     const [message, options] = scene.toast.mock.calls[0] as [
@@ -179,7 +185,7 @@ describe("TaskFromMessageHost", () => {
     await user.click(screen.getByRole("button", { name: "save" }))
 
     expect(screen.getByRole("dialog")).toBeInTheDocument()
-    expect(scene.refetch).not.toHaveBeenCalled()
+    expect(scene.addTask).not.toHaveBeenCalled()
     expect(scene.toast).not.toHaveBeenCalled()
   })
 

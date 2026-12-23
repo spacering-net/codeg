@@ -362,7 +362,7 @@ export function HistorySearchDialog({ openers }: { openers: HistoryOpeners }) {
   )
 }
 
-const noRefetch = async () => {}
+const noop = () => {}
 
 /** The page's search, a hit opening where it is: the row in its
  *  assistant's conversation (as a followed notification does), the
@@ -374,7 +374,6 @@ export function PersonalAgentHistorySearch() {
   const primaryId = snapshot?.agent?.id ?? null
   const view = useOptionalTasksView()
   const tasks = useMemo(() => view?.tasks ?? [], [view?.tasks])
-  const refetch = view?.refetch ?? noRefetch
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const folderNames = useMemo(() => {
     const map = new Map<number, string>()
@@ -383,7 +382,8 @@ export function PersonalAgentHistorySearch() {
   }, [allFolders])
   const { openDetail, dialogs } = useTaskDialogs({
     tasks,
-    refetch,
+    refreshTasks: view?.refreshTasks ?? noop,
+    addTask: view?.addTask ?? noop,
     folderNames,
     defaultFolderId: null,
   })

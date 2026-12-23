@@ -117,8 +117,8 @@ export function TasksPageTitle() {
  * window's top-right cluster (TasksChromeActions), so the toolbar is purely
  * "narrow what you see" + "add one".
  * Data comes from the always-mounted TasksViewProvider;
- * every mutation is fire-and-refetch — the engine's `task://changed` nudges
- * keep all clients converged.
+ * every mutation is sent and its tasks read again — the engine's
+ * `task://changed` nudges keep all clients converged.
  */
 export function TasksPage({
   onOpenSettings,
@@ -132,11 +132,13 @@ export function TasksPage({
    *  the phone's tasks tab. The empty state keeps its own. */
   newTaskInChrome?: boolean
   /** The list's rows stacked, with no columns: a phone's width
-   *  (`TaskList`'s `stacked`). */
+   *  (`TaskList`'s `stacked`). The page then runs on under the phone's
+   *  floating tab bar, and keeps its last row clear of it. */
   stackedRows?: boolean
 } = {}) {
   const t = useTranslations("Tasks")
-  const { tasks, loading, refetch, viewMode } = useTasksView()
+  const { tasks, loading, refetch, refreshTasks, addTask, viewMode } =
+    useTasksView()
   const folders = useAppWorkspaceStore((s) => s.folders)
   const projectFolders = useMemo(
     () => folders.filter((f) => f.parent_id == null && f.kind === "regular"),
@@ -243,7 +245,8 @@ export function TasksPage({
   const { act, handlersFor, openDetail, openNewTask, dialogs } = useTaskDialogs(
     {
       tasks,
-      refetch,
+      refreshTasks,
+      addTask,
       folderNames,
       defaultFolderId: folderFilter,
     }
@@ -497,7 +500,9 @@ export function TasksPage({
         // The row may have advanced during the drag; the engine would reject
         // the stale start anyway, so don't spend a request and a toast on it.
         const live = tasksRef.current.find((row) => row.id === task.id)
-        if (live?.status === "todo") void act(() => workTaskStart(task.id))
+        if (live?.status === "todo") {
+          void act([task.id], () => workTaskStart(task.id))
+        }
         return
       }
       const order = dragOrderRef.current
@@ -531,8 +536,9 @@ export function TasksPage({
   const archiveAllDone = useCallback(() => {
     const targets = archivableDone
     if (targets.length === 0) return
-    void act(() =>
-      Promise.all(targets.map((task) => workTaskArchive(task.id, true)))
+    void act(
+      targets.map((task) => task.id),
+      () => Promise.all(targets.map((task) => workTaskArchive(task.id, true)))
     )
   }, [act, archivableDone])
 
@@ -736,9 +742,14 @@ export function TasksPage({
 
       {/* Board / list */}
       {showSkeleton ? (
-        <TasksSkeleton mode={viewMode} />
+        <TasksSkeleton mode={viewMode} stacked={stackedRows} />
       ) : !hasAnyTask ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+        <div
+          className={cn(
+            "flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center",
+            stackedRows && "pb-[var(--mobile-tabbar-inset,2rem)]"
+          )}
+        >
           <ListTodo
             className="size-10 text-muted-foreground/40"
             aria-hidden="true"

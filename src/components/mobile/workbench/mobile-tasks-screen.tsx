@@ -130,7 +130,15 @@ export function MobileTasksScreen() {
             )
           }
         />
-        <div className="min-h-0 flex-1 pb-[var(--mobile-tabbar-inset,0px)]">
+        {/* The lists scroll on under the floating tab bar and clear it
+            themselves; the to-dos' board and table, on a wider screen, end
+            above it. */}
+        <div
+          className={cn(
+            "min-h-0 flex-1",
+            mode === "todo" && !compact && "pb-[var(--mobile-tabbar-inset,0px)]"
+          )}
+        >
           {mode === "todo" ? (
             <TasksPage
               onOpenSettings={openSettings}

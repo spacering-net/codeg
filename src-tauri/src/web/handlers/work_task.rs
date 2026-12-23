@@ -20,6 +20,9 @@ fn default_event_limit() -> u64 {
 pub struct ListParams {
     #[serde(default)]
     pub folder_id: Option<i32>,
+    /// Only these tasks; absent = all of them.
+    #[serde(default)]
+    pub ids: Option<Vec<i32>>,
 }
 
 #[derive(Deserialize)]
@@ -271,7 +274,7 @@ pub async fn work_task_list(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<ListParams>,
 ) -> Result<Json<Vec<WorkTaskInfo>>, AppCommandError> {
-    let result = core::work_task_list_core(&state.db, params.folder_id)
+    let result = core::work_task_list_core(&state.db, params.folder_id, params.ids)
         .await
         .map_err(AppCommandError::from)?;
     Ok(Json(result))

@@ -23,8 +23,25 @@ import {
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { isDeferred } from "@/components/tasks/task-acceptance"
 import type { WorkTask } from "@/lib/types"
+import { TaskListSync } from "./tasks-list-sync"
 
 const WORK_TASK_CHANGED_EVENT = "task://changed"
+
+/** What `task://changed` says (Rust `WorkTaskChange`): the task it is about,
+ *  or a change to many. */
+type WorkTaskChange =
+  | { kind: "upsert" | "deleted"; id: number }
+  | { kind: "settings"; folder_id: number }
+  | { kind: "refresh" }
+
+/** Requests for changed rows under way at once; the ids of further changes
+ *  wait and go together in the next. */
+const MAX_ROW_REQUESTS = 3
+
+/** A change to one task brings the whole list again too when it was last read
+ *  longer ago than this: it is what brings in anything no event names (a
+ *  project removed, a worktree deleted from disk). */
+const LIST_MAX_AGE_MS = 5 * 60_000
 
 /** Statuses that need the user ("等你处理") — drives the sidebar badge. A task
  *  the user archived or put aside to handle later is not counted, whatever its
@@ -40,7 +57,13 @@ interface TasksViewContextValue {
    *  flashing the empty state. Never flips back on later refetches — those
    *  update an already-painted board. */
   loading: boolean
+  /** Reads the whole list again. It can be megabytes: after a change to
+   *  known tasks, `refreshTasks` is the one to call. */
   refetch: () => Promise<void>
+  /** Reads these tasks again, and shows them as soon as they come. */
+  refreshTasks: (ids: readonly number[]) => void
+  /** Shows a task just made, from the answer to making it. */
+  addTask: (task: WorkTask) => void
   /** Board ⇄ list. Lifted here rather than owned by TasksPage because the
    *  switch renders in the window-chrome strip (TasksPageTitle) — a different
    *  branch of the tree — while the layout it drives renders in the page. */
@@ -58,8 +81,10 @@ const TasksViewContext = createContext<TasksViewContextValue | null>(null)
  * subscription, kept always-mounted so the sidebar's attention badge stays
  * live. Single source for both the badge and the Tasks route page (the board
  * filters per folder client-side). Mirrors AutomationsViewProvider: the engine
- * runs headless, so `task://changed` nudges + refetch are the only way an open
- * board learns a task advanced.
+ * runs headless, so `task://changed` nudges are the only way an open board
+ * learns a task advanced. A nudge that names a task reads that task alone: the
+ * whole list runs to megabytes, which over a phone's connection took longer
+ * than the next change took to come (see `TaskListSync`).
  */
 /** The board's tasks where a provider is above; `null` elsewhere. */
 export function useOptionalTasksView() {
@@ -118,31 +143,80 @@ export function TasksViewProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     saveTasksViewMode(viewMode)
   }, [viewMode])
-  const reqRef = useRef(0)
-  // Statuses as of the last successful fetch; null until then, so the first
-  // load (pure history) never notifies.
-  const prevStatusRef = useRef<Map<number, WorkTask["status"]> | null>(null)
+  const [sync] = useState(() => new TaskListSync())
+  const listRequestsRef = useRef(0)
+  const listReadAtRef = useRef(0)
+  const rowRequestsRef = useRef(0)
+  const rowsWantedRef = useRef(new Set<number>())
+
+  const load = useCallback(
+    async (ids: readonly number[] | null) => {
+      const seq = sync.ask(ids)
+      const list = await (ids ? workTaskList(null, ids) : workTaskList(null))
+      const { tasks: next, flipped } = sync.apply(seq, ids, list)
+      notifyFlips(flipped, tRef.current)
+      if (next) setTasks(next)
+    },
+    [sync]
+  )
 
   const refetch = useCallback(async () => {
-    const id = ++reqRef.current
+    listRequestsRef.current += 1
     try {
-      const list = await workTaskList(null)
-      // Drop stale responses; keep the previous list on transient error rather
-      // than blanking the board (same idiom as automations-view-context).
-      if (id !== reqRef.current) return
-      notifyFlips(prevStatusRef.current, list, tRef.current)
-      prevStatusRef.current = new Map(
-        list.map((task) => [task.id, task.status])
-      )
-      setTasks(list)
+      await load(null)
+      listReadAtRef.current = Date.now()
       setLoading(false)
     } catch {
-      // ignore — a later event/refetch recovers. A failed FIRST fetch still
-      // ends the loading state (unless a newer one is already in flight): the
-      // board falls back to its empty state rather than pulsing forever.
-      if (id === reqRef.current) setLoading(false)
+      // Keep the list there is rather than blank the board: a later
+      // event/refetch recovers.
+    } finally {
+      listRequestsRef.current -= 1
+      // A failed FIRST fetch still ends the loading state (unless another is
+      // under way): the board falls back to its empty state rather than
+      // pulsing forever.
+      if (listRequestsRef.current === 0) setLoading(false)
     }
-  }, [])
+  }, [load])
+
+  const refreshTasks = useCallback(
+    (ids: readonly number[]) => {
+      const wanted = rowsWantedRef.current
+      for (const id of ids) wanted.add(id)
+      const pump = () => {
+        while (wanted.size > 0 && rowRequestsRef.current < MAX_ROW_REQUESTS) {
+          const batch = [...wanted]
+          wanted.clear()
+          rowRequestsRef.current += 1
+          load(batch)
+            // These rows may now be out of date with no further event of
+            // their own to come: the next one, of any task, reads them all.
+            .catch(() => {
+              listReadAtRef.current = 0
+            })
+            .finally(() => {
+              rowRequestsRef.current -= 1
+              pump()
+            })
+        }
+      }
+      pump()
+      if (
+        listRequestsRef.current === 0 &&
+        Date.now() - listReadAtRef.current > LIST_MAX_AGE_MS
+      ) {
+        void refetch()
+      }
+    },
+    [load, refetch]
+  )
+
+  const addTask = useCallback(
+    (task: WorkTask) => {
+      const next = sync.add(task)
+      if (next) setTasks(next)
+    },
+    [sync]
+  )
 
   useEffect(() => {
     // Initial fetch + subscribe for backend-pushed nudges. Same
@@ -151,8 +225,9 @@ export function TasksViewProvider({ children }: { children: ReactNode }) {
     void refetch()
     let unsub: (() => void) | undefined
     let cancelled = false
-    void subscribe(WORK_TASK_CHANGED_EVENT, () => {
-      void refetch()
+    void subscribe<WorkTaskChange | null>(WORK_TASK_CHANGED_EVENT, (change) => {
+      if (change && "id" in change) refreshTasks([change.id])
+      else void refetch()
     }).then((u: () => void) => {
       if (cancelled) u()
       else unsub = u
@@ -169,7 +244,7 @@ export function TasksViewProvider({ children }: { children: ReactNode }) {
       offReconnect?.()
     }
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [refetch])
+  }, [refetch, refreshTasks])
 
   const attentionCount = useMemo(
     () =>
@@ -183,8 +258,17 @@ export function TasksViewProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<TasksViewContextValue>(
-    () => ({ tasks, attentionCount, loading, refetch, viewMode, setViewMode }),
-    [tasks, attentionCount, loading, refetch, viewMode]
+    () => ({
+      tasks,
+      attentionCount,
+      loading,
+      refetch,
+      refreshTasks,
+      addTask,
+      viewMode,
+      setViewMode,
+    }),
+    [tasks, attentionCount, loading, refetch, refreshTasks, addTask, viewMode]
   )
 
   return (
@@ -196,14 +280,13 @@ export function TasksViewProvider({ children }: { children: ReactNode }) {
 
 /**
  * System notification — and a taskbar / Dock nudge — when a task flips into
- * review (ready for acceptance) or failed. The engine runs headless, so this
- * fetch-to-fetch diff is the only place that sees the transition; the
+ * review (ready for acceptance) or failed. The engine runs headless, so the
+ * statuses `TaskListSync` finds changed are the only sight of the transition; the
  * window-state gates and the user's per-event switches live inside
  * `notifyDesktop` and `requestWindowAttention`.
  */
 function notifyFlips(
-  prev: Map<number, WorkTask["status"]> | null,
-  list: WorkTask[],
+  flipped: WorkTask[],
   t: (
     key:
       | "notifyReview"
@@ -213,9 +296,7 @@ function notifyFlips(
     values?: { title: string }
   ) => string
 ) {
-  if (prev == null) return
-  for (const task of list) {
-    if (prev.get(task.id) === task.status) continue
+  for (const task of flipped) {
     if (task.status !== "review" && task.status !== "failed") continue
     if (task.archived_at != null) continue
     const folder = useAppWorkspaceStore

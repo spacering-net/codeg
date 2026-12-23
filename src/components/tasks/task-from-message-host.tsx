@@ -35,7 +35,7 @@ export function TaskFromMessageHost() {
     currentTaskFromMessage,
     () => null
   )
-  const { refetch } = useTasksView()
+  const { refreshTasks, addTask } = useTasksView()
   const { routeId, setRoute } = useWorkbenchRoute()
   // Read when the toast is raised and again when its action is clicked, which
   // can be a while later and on another page.
@@ -49,7 +49,8 @@ export function TaskFromMessageHost() {
       if (!request) return
       const task = await workTaskCreate(draft)
       closeTaskFromMessage(request.id)
-      void refetch()
+      addTask(task)
+      refreshTasks([task.id])
       // Asked from the board itself (a task's session drawer), the card is
       // already on the page behind: nothing to lead to.
       const onBoard = routeRef.current === "tasks"
@@ -72,7 +73,7 @@ export function TaskFromMessageHost() {
             }
       )
     },
-    [request, refetch, setRoute, t]
+    [request, refreshTasks, addTask, setRoute, t]
   )
 
   return (

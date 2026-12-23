@@ -17,6 +17,7 @@ import {
   Funnel,
   GitPullRequestArrow,
   Layers,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -102,7 +103,9 @@ import {
 import { buildForgeSourceKey } from "@/lib/forge-source-key"
 import { chipStateForLink } from "@/lib/forge-task-chip"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import {
+  DEFAULT_FORGE_PAGE_SIZE,
   FORGE_PAGE_SIZES,
   loadForgeFolderId,
   loadForgePageSize,
@@ -181,6 +184,14 @@ const SEARCH_DEBOUNCE_MS = 350
 const CHECKS_PROVIDERS: ReadonlySet<ForgeProviderId> = new Set<ForgeProviderId>(
   ["github", "gitlab", "gitea"]
 )
+
+/** Room under the last thing on a phone's page: the floating tab bar's where
+ *  there is one, else the screen's own edge. */
+const PHONE_END =
+  "pb-[var(--mobile-tabbar-inset,max(var(--safe-bottom,0px),0.75rem))]"
+
+/** How far before the end of an endless list its next page is asked for. */
+const LOAD_MORE_MARGIN = "400px"
 
 /** Page-number slots the strip may use. Narrow phones cannot fit the desktop
  *  seven next to the page-size select without the footer wrapping twice. */
@@ -411,16 +422,20 @@ function belongsOnPage(
  * pushed off the end belongs to page 2 now — and the counters the new row is
  * part of moved up by one.
  *
+ * An `endless` list keeps that row: its next page is asked of an index that may
+ * not have the new row yet, and so would not start with it.
+ *
  * Split out from `insertRow` because `reconcile` needs the same placement on a
  * bare `ForgeIssueList`, and a page that gains a row in two places must gain it
  * the same way in both.
  */
 function prependRow(
   data: ForgeIssueList,
-  created: ForgeIssueRow
+  created: ForgeIssueRow,
+  endless: boolean
 ): ForgeIssueList {
   const rows = [created, ...data.rows]
-  const overflow = rows.length > data.per_page
+  const overflow = !endless && rows.length > data.per_page
   // `reachable_count` is a CEILING, not a tally — how many matches the forge
   // will page through at all (GitHub Search serves 1000 and answers 422 past
   // them), and it is what the footer builds page NUMBERS from. Filing an issue
@@ -450,7 +465,8 @@ function prependRow(
  */
 function insertRow(
   held: LoadedList | null,
-  created: ForgeIssueRow
+  created: ForgeIssueRow,
+  endless: boolean
 ): LoadedList | null {
   if (held == null) return held
   // The index is allowed to be ahead of this page for once — a refresh may have
@@ -458,7 +474,35 @@ function insertRow(
   if (held.data.rows.some((r) => sameItem(r, created))) {
     return replaceRow(held, created)
   }
-  return { ...held, data: prependRow(held.data, created) }
+  return { ...held, data: prependRow(held.data, created, endless) }
+}
+
+/**
+ * The next page put after the ones an endless list already shows, which is
+ * then as far as that page: its number, whether more follows, its totals.
+ *
+ * Pages are cut by position, so a row that moved down since the last one was
+ * read comes back in this one: the copy on screen stays, since it may carry a
+ * write the forge's index has not caught up with.
+ */
+function appendPage(
+  held: LoadedList | null,
+  scope: string,
+  next: ForgeIssueList
+): LoadedList | null {
+  if (held == null || held.scope !== scope) return held
+  const shown = new Set(held.data.rows.map(rowKey))
+  return {
+    ...held,
+    data: {
+      ...next,
+      rows: [
+        ...held.data.rows,
+        ...next.rows.filter((r) => !shown.has(rowKey(r))),
+      ],
+      incomplete: held.data.incomplete || next.incomplete,
+    },
+  }
 }
 
 /**
@@ -501,7 +545,8 @@ function reconcile(
   data: ForgeIssueList,
   requestId: number,
   scope: string,
-  adopted: Map<string, AdoptedRow>
+  adopted: Map<string, AdoptedRow>,
+  endless: boolean
 ): ForgeIssueList {
   if (adopted.size === 0) return data
   for (const [key, entry] of adopted) {
@@ -526,7 +571,7 @@ function reconcile(
   for (const entry of adopted.values()) {
     if (entry.insertScope !== scope) continue
     if (held.has(rowKey(entry.row))) continue
-    next = prependRow(next, entry.row)
+    next = prependRow(next, entry.row, endless)
   }
   return next
 }
@@ -625,6 +670,11 @@ function AddAccountButton({ label }: { label: string }) {
  * different list than the count and the page numbers describe. The page SIZE is
  * remembered across sessions; the page number deliberately is not — coming back
  * to page 7 of a list that has since moved is worse than page 1.
+ *
+ * On a phone (`useMobileUi`) there is no footer: the list is `endless`, its next
+ * page put after the last as the end comes near (`loadMore`). `page` then stays
+ * 1 — what a filter, a reload or a visit starts from — and how far the list has
+ * got is the loaded data's own `page`.
  */
 /**
  * The page drawn inside the aux panel's Issues or Pull requests tab: the same
@@ -665,6 +715,7 @@ export function ForgePage({
   newIssueInChrome?: boolean
 } = {}) {
   const embedded = embed != null
+  const endless = useMobileUi() && !embedded
   const t = useTranslations("Forge")
   // Root-scoped translator: backend errors carry FULL dotted keys
   // (`Forge.errors.noAccount`), which the namespaced `t` above cannot resolve.
@@ -718,7 +769,10 @@ export function ForgePage({
   const [page, setPage] = useState(1)
   // Restored synchronously: this page only mounts after a client-side route
   // switch, so there is no SSR markup for the remembered size to mismatch.
-  const [pageSize, setPageSize] = useState<ForgePageSize>(loadForgePageSize)
+  const [pickedPageSize, setPageSize] =
+    useState<ForgePageSize>(loadForgePageSize)
+  // An endless list has no size to pick, nor one picked elsewhere to follow.
+  const pageSize = endless ? DEFAULT_FORGE_PAGE_SIZE : pickedPageSize
   const [loaded, setLoaded] = useState<LoadedList | null>(null)
   const [loading, setLoading] = useState(false)
   const [counts, setCounts] = useState<TabCounts>({})
@@ -728,6 +782,10 @@ export function ForgePage({
   const [countsInFlight, setCountsInFlight] = useState(0)
   const countsLoading = countsInFlight > 0
   const [error, setError] = useState<ListFailure | null>(null)
+  /** The next page of an endless list, on its way or failed. Its own state: the
+   *  rows on screen are not out of date for it, nor lost with it. */
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState<ListFailure | null>(null)
   const [links, setLinks] = useState<Map<string, ForgeTaskLink>>(new Map())
   const [startRow, setStartRow] = useState<ForgeIssueRow | null>(null)
   /**
@@ -793,6 +851,19 @@ export function ForgePage({
   const [labelOptions, setLabelOptions] = useState<ForgeLabel[]>([])
   const [labelsTruncated, setLabelsTruncated] = useState(false)
   const reqRef = useRef(0)
+  /** A list request is out — the first page or a next one. Read by `loadMore`
+   *  as it is called: its own request would supersede one that replaces the
+   *  list. */
+  const listBusyRef = useRef(false)
+  /** The list's scroll viewport, once there is one: state for the end of the
+   *  list, which watches it, and a ref for `fetchPage`, which must not run
+   *  again because it came. */
+  const [viewport, setViewport] = useState<HTMLElement | null>(null)
+  const viewportRef = useRef<HTMLElement | null>(null)
+  const onViewport = useCallback((element: HTMLElement | null) => {
+    viewportRef.current = element
+    setViewport(element)
+  }, [])
   /** Rows taken from a write, keyed by item — what `reconcile` writes back
    *  over a list response that went out before the write. A ref, not state: it
    *  has to be readable by a fetch already in flight, and changing it must
@@ -1013,8 +1084,12 @@ export function ForgePage({
   const fetchPage = useCallback(async () => {
     if (effectiveFolderId == null || readable == null) return
     const id = ++reqRef.current
+    listBusyRef.current = true
     setLoading(true)
     setError(null)
+    // This replaces the list, and any next page on its way to the old one.
+    setLoadingMore(false)
+    setMoreError(null)
     try {
       const result = await forgeListIssues(effectiveFolderId, {
         tab,
@@ -1031,7 +1106,16 @@ export function ForgePage({
       // request went out put back over it — see `reconcile`. Landing it raw
       // would undo a close the user watched succeed, because the list is
       // served from an index that lags a write by seconds.
-      const data = reconcile(result, id, placementScope, adoptedRef.current)
+      const data = reconcile(
+        result,
+        id,
+        placementScope,
+        adoptedRef.current,
+        endless
+      )
+      // From its head: left where it was scrolled to, an endless list cut back
+      // to one page would be at its end, and ask for the next at once.
+      if (endless && viewportRef.current) viewportRef.current.scrollTop = 0
       setLoaded({
         scope: listScope,
         data,
@@ -1078,7 +1162,10 @@ export function ForgePage({
       setLoaded(null)
       setError({ raw: e })
     } finally {
-      if (id === reqRef.current) setLoading(false)
+      if (id === reqRef.current) {
+        listBusyRef.current = false
+        setLoading(false)
+      }
     }
   }, [
     effectiveFolderId,
@@ -1097,7 +1184,65 @@ export function ForgePage({
     sort,
     page,
     pageSize,
+    endless,
   ])
+
+  /**
+   * The page after `after`, put at the end of an endless list.
+   *
+   * Never while another list request is out: this one would supersede it. A
+   * filter change or a reload meanwhile supersedes this one in turn, and its
+   * rows are dropped. A failure leaves the list as it is and waits to be asked
+   * again (see `EndlessFoot`).
+   */
+  const loadMore = useCallback(
+    async (after: number) => {
+      if (effectiveFolderId == null || readable == null) return
+      if (listBusyRef.current) return
+      const id = ++reqRef.current
+      listBusyRef.current = true
+      setLoadingMore(true)
+      setMoreError(null)
+      try {
+        const result = await forgeListIssues(effectiveFolderId, {
+          tab,
+          state: stateFilter,
+          assignedMe,
+          labels: labelFilter,
+          search,
+          sort,
+          page: after + 1,
+          perPage: pageSize,
+        })
+        if (id !== reqRef.current) return
+        // No placement scope: a row filed here belongs at the head of the list,
+        // never at the head of a later page.
+        const data = reconcile(result, id, "", adoptedRef.current, true)
+        setLoaded((held) => appendPage(held, listScope, data))
+        void fetchChecks(data.rows.filter((r) => r.is_pr).map((r) => r.number))
+      } catch (e) {
+        if (id === reqRef.current) setMoreError({ raw: e })
+      } finally {
+        if (id === reqRef.current) {
+          listBusyRef.current = false
+          setLoadingMore(false)
+        }
+      }
+    },
+    [
+      effectiveFolderId,
+      readable,
+      listScope,
+      fetchChecks,
+      tab,
+      stateFilter,
+      assignedMe,
+      labelFilter,
+      search,
+      sort,
+      pageSize,
+    ]
+  )
 
   /**
    * The OTHER tab's badge — the one number this page cannot get for free.
@@ -1610,7 +1755,7 @@ export function ForgePage({
         // existed and cannot contain it — puts the row back instead of
         // quietly dropping it (see `reconcile`).
         rememberWrite(created, placementScope)
-        setLoaded((held) => insertRow(held, created))
+        setLoaded((held) => insertRow(held, created, endless))
       }
       // The badge counts MATCHES, not the rows on screen, so it moves on the
       // filters alone: a reader on page 2, or sorted oldest-first, still has
@@ -1644,6 +1789,7 @@ export function ForgePage({
       rememberWrite,
       claimCount,
       recordCount,
+      endless,
     ]
   )
 
@@ -1824,6 +1970,13 @@ export function ForgePage({
         extractAppCommandError(error.raw)?.i18n_key === NO_ACCOUNT_I18N_KEY,
     }
   }, [error, tRoot])
+  const moreFailure =
+    moreError == null
+      ? null
+      : toLocalizedErrorMessage(
+          moreError.raw,
+          tRoot as unknown as AppErrorTranslator
+        )
 
   // GitLab and CNB call the same thing a merge request; GitHub and Gitea a
   // pull request.
@@ -2181,7 +2334,10 @@ export function ForgePage({
           OVERLAYS: a native scrollbar eats a column of the viewport, which
           pulled every row's trailing action a scrollbar's width left of the
           filters directly above them. */}
-          <ScrollArea className="min-h-0 flex-1">
+          <ScrollArea
+            className="min-h-0 flex-1"
+            onViewportRef={endless ? onViewport : undefined}
+          >
             {effectiveFolderId == null ? (
               <EmptyHint text={t("pickFolder")} />
             ) : remoteLoading ? (
@@ -2217,7 +2373,7 @@ export function ForgePage({
               // Nothing to keep: either the first page has not arrived yet, or the
               // last one belongs to a repository/tab this is no longer showing.
               <ListSkeleton rows={skeletonRows} />
-            ) : rows.length === 0 ? (
+            ) : rows.length === 0 && !(endless && list.has_next) ? (
               <EmptyHint text={page > 1 ? t("emptyPage") : t("empty")} />
             ) : (
               // Still the page you were reading, marked as no longer current. The
@@ -2261,6 +2417,17 @@ export function ForgePage({
                     onStart={() => setStartRow(row)}
                   />
                 ))}
+                {endless ? (
+                  <EndlessFoot
+                    list={list}
+                    viewport={viewport}
+                    paused={pending}
+                    loading={loadingMore}
+                    failure={moreFailure}
+                    clearsTabBar={selected.size === 0}
+                    onMore={loadMore}
+                  />
+                ) : null}
               </div>
             )}
           </ScrollArea>
@@ -2271,6 +2438,7 @@ export function ForgePage({
         <SelectionBar
           count={selected.size}
           offPage={offPageCount}
+          clearsTabBar={endless}
           onKeyDown={escapeClears}
           onClear={clearSelection}
           onCombine={() =>
@@ -2287,7 +2455,7 @@ export function ForgePage({
         />
       ) : null}
 
-      {embedded ? (
+      {endless ? null : embedded ? (
         // A sidebar has no room for page numbers and a size picker: previous,
         // where you are, next — and nothing at all for a list that fits on one
         // page. The page size is the full page's to choose.
@@ -2434,6 +2602,7 @@ export function ForgePage({
 function SelectionBar({
   count,
   offPage,
+  clearsTabBar,
   onKeyDown,
   onClear,
   onCombine,
@@ -2441,6 +2610,8 @@ function SelectionBar({
   count: number
   /** How many of them the list on screen does not show. */
   offPage: number
+  /** Nothing is under it: on a phone, it keeps clear of the floating tabs. */
+  clearsTabBar: boolean
   onKeyDown: (e: ReactKeyboardEvent) => void
   onClear: () => void
   onCombine: () => void
@@ -2453,7 +2624,10 @@ function SelectionBar({
       aria-label={t("selectionLabel")}
       data-forge-select=""
       onKeyDown={onKeyDown}
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-muted/30 px-4 py-2 text-xs"
+      className={cn(
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-muted/30 px-4 py-2 text-xs",
+        clearsTabBar && PHONE_END
+      )}
     >
       <span className="font-medium">{t("selectionCount", { count })}</span>
       {offPage > 0 ? (
@@ -2667,6 +2841,104 @@ function CompactListFooter({
           </PaginationContent>
         </Pagination>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * The end of an endless list: what asks for the next page as it comes near,
+ * then a spinner, or why that page did not come and a way to ask again. Once
+ * there is no more, only the two notes of the desktop's footer about a list
+ * that is not the whole of its matches.
+ */
+function EndlessFoot({
+  list,
+  viewport,
+  paused,
+  loading,
+  failure,
+  clearsTabBar,
+  onMore,
+}: {
+  list: ForgeIssueList
+  viewport: HTMLElement | null
+  /** The list is about to be replaced: nothing is added to it. */
+  paused: boolean
+  loading: boolean
+  /** Why the last one failed. It waits to be asked again: scrolling about the
+   *  end must not repeat what a forge has just refused. */
+  failure: string | null
+  /** Nothing is between it and the phone's floating tabs. */
+  clearsTabBar: boolean
+  onMore: (after: number) => void
+}) {
+  const t = useTranslations("Forge")
+  const ref = useRef<HTMLDivElement>(null)
+  const { page, has_next: hasNext } = list
+  const armed = hasNext && !paused && !loading && failure == null
+  useEffect(() => {
+    const end = ref.current
+    if (!armed || end == null || viewport == null) return
+    // Made anew for every page (`page`): an observer speaks only when the end
+    // comes into view, and a short page leaves it there.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onMore(page)
+      },
+      { root: viewport, rootMargin: `0px 0px ${LOAD_MORE_MARGIN} 0px` }
+    )
+    observer.observe(end)
+    return () => observer.disconnect()
+  }, [armed, viewport, page, onMore])
+
+  return (
+    <div
+      ref={ref}
+      data-testid="forge-endless-foot"
+      className={cn(
+        "flex flex-col items-center gap-2 px-4 pt-3 text-center text-xs text-muted-foreground",
+        clearsTabBar ? PHONE_END : "pb-3"
+      )}
+    >
+      {failure != null || hasNext ? (
+        // As high for the spinner as for the button that may take its place,
+        // which would otherwise come up under the floating tabs.
+        <div className="flex min-h-9 items-center justify-center gap-3">
+          {failure != null ? (
+            <>
+              <span className="min-w-0 max-w-md text-start wrap-anywhere">
+                {failure}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="shrink-0"
+                onClick={() => onMore(page)}
+              >
+                {t("commentsRetry")}
+              </Button>
+            </>
+          ) : (
+            <Loader2
+              role="status"
+              aria-label={t("commentsLoading")}
+              className="size-4 animate-spin"
+            />
+          )}
+        </div>
+      ) : (
+        <>
+          {list.incomplete ? (
+            <span className="text-amber-600 dark:text-amber-500">
+              {t("incompleteResults")}
+            </span>
+          ) : null}
+          {list.reachable_count != null ? (
+            <span>{t("reachableCap", { count: list.reachable_count })}</span>
+          ) : null}
+        </>
+      )}
     </div>
   )
 }
@@ -3093,7 +3365,7 @@ function EmptyHint({
   action?: ReactNode
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
+    <div className="flex h-full flex-col items-center justify-center gap-2 px-6 pb-[var(--mobile-tabbar-inset,0px)] text-center text-sm text-muted-foreground">
       <GitPullRequestArrow className="h-6 w-6 opacity-40" />
       <span className="max-w-md text-balance">{text}</span>
       {action != null ? <div className="mt-1">{action}</div> : null}

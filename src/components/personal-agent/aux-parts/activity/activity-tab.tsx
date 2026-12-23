@@ -106,7 +106,7 @@ export function ActivityTab({
     dispatchVersion,
     routineVersion,
   ])
-  const { tasks, refetch } = useTasksView()
+  const { tasks, refreshTasks, addTask } = useTasksView()
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const folderNames = useMemo(() => {
     const map = new Map<number, string>()
@@ -116,7 +116,8 @@ export function ActivityTab({
   // A row's cancel, merge or delivery acts on the run its dialog opened on.
   const { openDetail, handlersFor, dialogs } = useTaskDialogs({
     tasks,
-    refetch,
+    refreshTasks,
+    addTask,
     folderNames,
     defaultFolderId: null,
     pinRuns: true,

@@ -97,7 +97,8 @@ function settings(): WorkTaskFolderSettings {
 function Harness({ tasks }: { tasks: WorkTask[] }) {
   const { handlersFor, dialogs } = useTaskDialogs({
     tasks,
-    refetch: async () => {},
+    refreshTasks: () => {},
+    addTask: () => {},
     folderNames: new Map(),
     defaultFolderId: null,
   })
