@@ -13,6 +13,8 @@
  * means all of it, not the fragment between two dots.
  */
 
+import { CJK_PUNCTUATION } from "@/components/ai-elements/remark-cjk-autolink-tail"
+
 export type TextTokenKind = "email" | "url" | "path" | "word"
 
 export interface TextToken {
@@ -196,6 +198,41 @@ function classify(value: string): { kind: TextTokenKind; href?: string } {
   return { kind: "word" }
 }
 
+const NON_ASCII = /[^ -~]/
+/** CJK punctuation that closes a sentence or clause, up to the end of a run. */
+const CJK_STOPS_ONLY = /^[。．，、？！：；]+$/
+
+/**
+ * The address or link around `anchor` when CJK punctuation ends it, or null.
+ *
+ * Chinese and Japanese put no space after `。` or `，`, so the whitespace run
+ * holds whatever follows the link too. Only an address or a url is cut there:
+ * a file name can contain these characters (`报告（终稿）.docx`). So can a url
+ * whose path is not percent-encoded (`…/wiki/刘洋（航天员）`), so that one only
+ * loses the stops at its very end.
+ */
+function linkBeforeCjkPunctuation(
+  text: string,
+  start: number,
+  end: number,
+  anchor: number
+): TextToken | null {
+  let lo = anchor
+  let hi = anchor
+  while (lo > start && !CJK_PUNCTUATION.has(text[lo - 1])) lo -= 1
+  while (hi < end && !CJK_PUNCTUATION.has(text[hi])) hi += 1
+  if (lo === start && hi === end) return null
+
+  const [from, to] = trimWrappers(text, lo, hi)
+  const value = text.slice(from, to)
+  const { kind, href } = classify(value)
+  if (kind !== "email" && kind !== "url") return null
+  if (NON_ASCII.test(value) && !CJK_STOPS_ONLY.test(text.slice(hi, end))) {
+    return null
+  }
+  return { kind, href, value, start: from, end: to }
+}
+
 /**
  * The token covering `offset`, or null when the caret sits in whitespace (or
  * the text is empty) and there is nothing under it to act on.
@@ -216,6 +253,9 @@ export function textTokenAt(text: string, offset: number): TextToken | null {
   let end = anchor + 1
   while (start > 0 && !WHITESPACE.test(text[start - 1])) start -= 1
   while (end < text.length && !WHITESPACE.test(text[end])) end += 1
+
+  const link = linkBeforeCjkPunctuation(text, start, end, anchor)
+  if (link) return link
 
   const [from, to] = trimWrappers(text, start, end)
   // A run that is nothing but punctuation (`...`, `-->`) keeps its raw bounds:

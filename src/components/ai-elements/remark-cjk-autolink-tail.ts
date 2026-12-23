@@ -30,7 +30,7 @@ type MdastNodeLike = {
 }
 
 // Mirrors the set in `@streamdown/cjk` so both plugins cut at the same place.
-const CJK_PUNCTUATION = new Set(
+export const CJK_PUNCTUATION: ReadonlySet<string> = new Set(
   "。．，、？！：；（）【】「」『』〈〉《》".split("")
 )
 
