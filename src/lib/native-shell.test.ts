@@ -18,6 +18,8 @@ import {
   nativeFeatureNow,
   nativeHaptic,
   openExternalNatively,
+  openNativeSwitcher,
+  reopenNativeRoute,
   resetNativeShellForTests,
   saveFileNatively,
   setNativePush,
@@ -384,5 +386,41 @@ describe("in the mobile app", () => {
     const failure = await setNativePush(false).catch((err: unknown) => err)
     expect(failure).toBeInstanceOf(NativePushError)
     expect((failure as NativePushError).reason).toBe("not_reachable")
+  })
+})
+
+describe("the way to the computer", () => {
+  beforeEach(() => {
+    w.__CODEG_MOBILE__ = { shell: 1, platform: "ios", version: "2.0.0" }
+  })
+  afterEach(() => {
+    delete w.__CODEG_MOBILE__
+    resetNativeShellForTests()
+    vi.unstubAllGlobals()
+  })
+
+  it("asks the app for another only where it can", async () => {
+    let fetchMock = stubApp(["switcher"])
+    await loadNativeShellInfo()
+    await reopenNativeRoute()
+    expect(callsTo(fetchMock, "/v1/reconnect")).toHaveLength(0)
+
+    resetNativeShellForTests()
+    fetchMock = stubApp(["switcher", "reconnect"])
+    await loadNativeShellInfo()
+    await reopenNativeRoute()
+    expect(callsTo(fetchMock, "/v1/reconnect")).toHaveLength(1)
+    // The app gone meanwhile: the requests after it say so.
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"))
+    await expect(reopenNativeRoute()).resolves.toBeUndefined()
+  })
+
+  it("tells the switcher when the computer removed the phone", async () => {
+    const fetchMock = stubApp(["switcher"])
+    await openNativeSwitcher()
+    await openNativeSwitcher(true)
+    const urls = callsTo(fetchMock, "/v1/switcher").map(([url]) => String(url))
+    expect(urls[0]).toMatch(/\/switcher$/)
+    expect(urls[1]).toMatch(/\/switcher\?reason=revoked$/)
   })
 })

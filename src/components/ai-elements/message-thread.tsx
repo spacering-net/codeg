@@ -342,7 +342,8 @@ export const ScrollToLatestButton = ({
 }: MessageThreadScrollButtonProps) => (
   <Button
     className={cn(
-      "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-4xl bg-background/90 hover:bg-muted/90",
+      // Up over the connection notice while that shows in its place.
+      "absolute bottom-4 left-[50%] mb-[var(--connection-notice-room,0px)] translate-x-[-50%] rounded-4xl bg-background/90 hover:bg-muted/90",
       className
     )}
     size="icon"

@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
-        "promptSuggestionHint": "空白鍵填入"
+        "promptSuggestionHint": "空白鍵填入",
+        "writeWhileOffline": "可以先寫，連上後再傳送"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "此頁面仍是 {version}，重新整理後即可使用伺服器上的版本。",
     "reloadPage": "重新整理",
     "relayRefusedTitle": "連線被拒絕",
-    "relayRefusedDescription": "電腦上的 Codeg 拒絕了此裝置。請重新整理後再連線；如果仍被拒絕，請在電腦上重新連線此裝置。"
+    "relayRefusedDescription": "電腦上的 Codeg 拒絕了此裝置。請重新整理後再連線；如果仍被拒絕，請在電腦上重新連線此裝置。",
+    "connecting": "正在連線…",
+    "reconnecting": "正在重新連線…",
+    "phoneOffline": "手機沒有網路",
+    "deviceOffline": "這台裝置沒有網路",
+    "serverUnreachable": "連不上伺服器",
+    "computerOffline": "{name} 不在線上",
+    "computerUnreachable": "連不上 {name}",
+    "theComputer": "電腦",
+    "retry": "重試",
+    "retrying": "正在重試…",
+    "phoneRemovedTitle": "這支手機已被移除",
+    "phoneRemovedDescription": "電腦不再接受這支手機。重新加入這台電腦後，就能繼續在這裡使用。",
+    "addAgain": "重新加入"
   },
   "RelayApp": {
     "uploadTooLarge": "經中繼存取時單一檔案不能超過 512 MB"

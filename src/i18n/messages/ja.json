@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "スキル",
         "mentionGroupAssistant": "アシスタント",
         "mentionManageAssistants": "アシスタントを管理…",
-        "promptSuggestionHint": "スペースで入力"
+        "promptSuggestionHint": "スペースで入力",
+        "writeWhileOffline": "先に入力できます。接続後に送信してください"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "このページはまだ {version} です。再読み込みするとサーバーのバージョンを使用します。",
     "reloadPage": "再読み込み",
     "relayRefusedTitle": "接続が拒否されました",
-    "relayRefusedDescription": "コンピューター上の Codeg がこのデバイスを拒否しました。再読み込みして接続し直してください。拒否が続く場合は、コンピューター側でこのデバイスをもう一度接続してください。"
+    "relayRefusedDescription": "コンピューター上の Codeg がこのデバイスを拒否しました。再読み込みして接続し直してください。拒否が続く場合は、コンピューター側でこのデバイスをもう一度接続してください。",
+    "connecting": "接続しています…",
+    "reconnecting": "再接続しています…",
+    "phoneOffline": "スマートフォンがオフラインです",
+    "deviceOffline": "このデバイスはオフラインです",
+    "serverUnreachable": "サーバーに接続できません",
+    "computerOffline": "{name} はオフラインです",
+    "computerUnreachable": "{name} に接続できません",
+    "theComputer": "コンピューター",
+    "retry": "再試行",
+    "retrying": "再試行中…",
+    "phoneRemovedTitle": "このスマートフォンは削除されました",
+    "phoneRemovedDescription": "コンピューターはこのスマートフォンを受け付けなくなりました。引き続き使うには、コンピューターを追加し直してください。",
+    "addAgain": "追加し直す"
   },
   "RelayApp": {
     "uploadTooLarge": "リレー経由のアクセスでは 512 MB を超えるファイルはアップロードできません。"

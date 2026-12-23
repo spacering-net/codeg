@@ -20,6 +20,7 @@ import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
+import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useDocumentVisible } from "@/lib/document-visibility"
 import { isWindowedDetail } from "@/lib/turn-window"
 import { CompletedTurnContent } from "./completed-turn-content"
@@ -1384,7 +1385,9 @@ function UserMessageEditor({
     el.focus()
     el.setSelectionRange(el.value.length, el.value.length)
   }, [])
-  const canSend = !disabled && !pending && text.trim().length > 0
+  // As in the composer: written now, sent once the link is back.
+  const linkDown = useWebLinkDown()
+  const canSend = !disabled && !linkDown && !pending && text.trim().length > 0
   const submit = async () => {
     if (!canSend) return
     setPending(true)

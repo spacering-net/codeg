@@ -67,6 +67,7 @@ import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
+import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useBotId } from "@/contexts/personal-agent-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -185,6 +186,9 @@ export function PersonalAgentComposer({
   // A send from an earlier box for this assistant is still out.
   const [awaiting, setAwaiting] = useState(() => outgoing.has(draftKey))
   const busy = sending || awaiting
+  // Nothing can be sent while the link to the server is down; the draft can
+  // still be written.
+  const linkDown = useWebLinkDown()
 
   const { groupLabels, uiLabels, primaryAssistantName } =
     useComposerMentionLabels()
@@ -265,7 +269,7 @@ export function PersonalAgentComposer({
     attach.attachments.length === 0 &&
     // eslint-disable-next-line react-hooks/refs -- the pasted files' bytes sit in a ref the editor writes; every edit re-renders, so this reads it fresh
     embeddedBlocks().length === 0
-  const canSend = !readOnly && !busy && !empty
+  const canSend = !readOnly && !busy && !linkDown && !empty
   const hasImages = attach.imageAttachments.length > 0
   // The editor mounts after the first render (`onReady`).
   const [editorReady, setEditorReady] = useState(false)
@@ -580,15 +584,17 @@ export function PersonalAgentComposer({
 
   const placeholder = readOnly
     ? t("readOnly")
-    : turn
-      ? t("placeholderBusy", { name: agentName })
-      : t("placeholder", { name: agentName })
+    : linkDown
+      ? tInput("writeWhileOffline")
+      : turn
+        ? t("placeholderBusy", { name: agentName })
+        : t("placeholder", { name: agentName })
 
   const buttonBase =
     "inline-flex size-8 shrink-0 items-center justify-center rounded-4xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
 
   return (
-    <div className="shrink-0 pt-1 pb-4">
+    <div data-bottom-dock="" className="shrink-0 pt-1 pb-4">
       <div className="mx-auto w-full chat-content-w px-4">
         <div
           ref={containerRef}

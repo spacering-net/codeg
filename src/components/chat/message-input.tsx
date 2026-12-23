@@ -44,6 +44,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { cn, copyTextFromMenu } from "@/lib/utils"
+import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { imageFilesFromClipboardApi } from "@/lib/clipboard-images"
 import { toErrorMessage } from "@/lib/app-error"
@@ -565,12 +566,17 @@ export function MessageInput({
   }, [knownInvocations])
   const { shortcuts } = useShortcutSettings()
   const effectiveDraftStorageKey = draftStorageKey ?? null
-  const resolvedPlaceholder = placeholder ?? t("askAnything")
+  // The link to the server is down: a draft can still be written, nothing
+  // can be sent (nor queued: a queued message would go out by itself later).
+  const linkDown = useWebLinkDown()
+  const resolvedPlaceholder = linkDown
+    ? t("writeWhileOffline")
+    : (placeholder ?? t("askAnything"))
   // The predicted follow-up prompt, only where sending it could follow: never
   // mid-turn (Enter then queues or steers), never into a queued message being
   // edited, never into a composer that cannot send.
   const offeredSuggestion =
-    !isPrompting && !disabled && !isEditingQueueItem
+    !isPrompting && !disabled && !linkDown && !isEditingQueueItem
       ? promptSuggestion?.trim() || null
       : null
   // A suggestion takes the placeholder's place, drawn with its "Space to
@@ -1987,6 +1993,7 @@ export function MessageInput({
     // can keep typing, but a plain send is blocked — only enqueue / queue-edit
     // save go through. Mirrors the legacy textarea's keydown guard.
     if (disabled && !isPrompting && !isEditingQueueItem) return
+    if (linkDown && !isEditingQueueItem) return
     // An image whose web/remote upload hasn't settled has no server-side uri
     // yet — the transport would strip its base64 and the backend would have
     // nothing to hydrate. Block ALL three branches below (send / enqueue /
@@ -2030,6 +2037,7 @@ export function MessageInput({
     resetComposer()
   }, [
     disabled,
+    linkDown,
     hasUploadingImage,
     tAttach,
     t,
@@ -2062,7 +2070,7 @@ export function MessageInput({
   // hydrate from yet), since the enqueue fallback below bypasses its gate.
   const [steering, setSteering] = useState(false)
   const handleSteerClick = useCallback(async () => {
-    if (!onSteer || steering) return
+    if (!onSteer || steering || linkDown) return
     if (hasUploadingImage) {
       toast.error(tAttach("attachUploadInProgress"))
       return
@@ -2126,6 +2134,7 @@ export function MessageInput({
   }, [
     onSteer,
     steering,
+    linkDown,
     hasUploadingImage,
     tAttach,
     buildDraft,
@@ -2351,6 +2360,7 @@ export function MessageInput({
       <div className="flex items-center gap-1">
         <Button
           onClick={onCancel}
+          disabled={linkDown}
           variant="destructive"
           size="icon"
           className="h-8 w-8"
@@ -2361,7 +2371,7 @@ export function MessageInput({
         <div className="flex items-center">
           <Button
             onClick={handleSend}
-            disabled={steering}
+            disabled={steering || linkDown}
             size="icon"
             className="h-8 w-8 rounded-r-none"
             title={t("queueMessage")}
@@ -2371,7 +2381,7 @@ export function MessageInput({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
-                disabled={steering}
+                disabled={steering || linkDown}
                 size="icon"
                 className="h-8 w-5 rounded-l-none border-l border-primary-foreground/20"
                 aria-label={t(
@@ -2384,7 +2394,7 @@ export function MessageInput({
             <DropdownMenuContent align="end" side="top">
               <DropdownMenuItem
                 onSelect={() => void handleSteerClick()}
-                disabled={steering}
+                disabled={steering || linkDown}
               >
                 {/* Icon carries the same promise as the label: the bolt is
                     the instant insert, the clock is the note that waits —
@@ -2403,6 +2413,7 @@ export function MessageInput({
     ) : (
       <Button
         onClick={onCancel}
+        disabled={linkDown}
         variant="destructive"
         size="icon"
         className="h-8 w-8"
@@ -2417,6 +2428,7 @@ export function MessageInput({
     // comes back to the composer).
     <Button
       onClick={onCancel}
+      disabled={linkDown}
       variant="destructive"
       size="icon"
       className="h-8 w-8"
@@ -2429,7 +2441,7 @@ export function MessageInput({
     <div className="flex items-center gap-1">
       <Button
         onClick={handleSend}
-        disabled={disabled || !hasSendableContent}
+        disabled={disabled || linkDown || !hasSendableContent}
         size="icon"
         className="h-8 w-8"
         title={t("send")}

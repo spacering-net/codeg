@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "Skills",
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Manage assistants…",
-        "promptSuggestionHint": "Space to use"
+        "promptSuggestionHint": "Space to use",
+        "writeWhileOffline": "Write now, send once connected"
       },
       "messageQueue": {
         "addToQueue": "Queue message",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "This page is still on {version}. Reload it to use the server's version.",
     "reloadPage": "Reload",
     "relayRefusedTitle": "Connection refused",
-    "relayRefusedDescription": "Codeg on the computer refused this device. Reload to connect again; if it keeps refusing, connect this device again from the computer."
+    "relayRefusedDescription": "Codeg on the computer refused this device. Reload to connect again; if it keeps refusing, connect this device again from the computer.",
+    "connecting": "Connecting…",
+    "reconnecting": "Reconnecting…",
+    "phoneOffline": "Your phone is offline",
+    "deviceOffline": "This device is offline",
+    "serverUnreachable": "Can't reach the server",
+    "computerOffline": "{name} is offline",
+    "computerUnreachable": "Can't reach {name}",
+    "theComputer": "the computer",
+    "retry": "Try again",
+    "retrying": "Trying…",
+    "phoneRemovedTitle": "This phone was removed",
+    "phoneRemovedDescription": "The computer no longer accepts this phone. Add the computer again to keep using it here.",
+    "addAgain": "Add again"
   },
   "RelayApp": {
     "uploadTooLarge": "Files larger than 512 MB can't be uploaded over relay access."

@@ -1,14 +1,35 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
 
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { OverlaySafeAreaProvider } from "@/components/ui/overlay-safe-area"
 import { WorkspaceProviders } from "@/components/workspace/workspace-providers"
+import { openStartUpLane } from "@/lib/transport/start-up-lane"
+
+import { followMobileSnapshot, restoreMobileSnapshot } from "./mobile-snapshot"
 
 // As long as the workspace keeps its toasts (`app/workspace/layout.tsx`).
 const TOAST_DURATION_MS = 15000
+
+/**
+ * What has to happen before anything of the phone UI mounts: the list kept
+ * from the last time goes into the stores, and the calls of the first screen
+ * get to go first. Whether it has, so the tree can mount (still before the
+ * first paint).
+ */
+function useMobileStart(): boolean {
+  const [started, setStarted] = useState(false)
+  useLayoutEffect(() => {
+    openStartUpLane()
+    restoreMobileSnapshot()
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the static page has no storage to read, and nothing may mount before it was
+    setStarted(true)
+  }, [])
+  useEffect(() => followMobileSnapshot(), [])
+  return started
+}
 
 /**
  * Everything the workspace runs on, with the phone's own tabs: the tab store
@@ -16,6 +37,8 @@ const TOAST_DURATION_MS = 15000
  * (plan §1.1).
  */
 export function MobileLayoutClient({ children }: { children: ReactNode }) {
+  const started = useMobileStart()
+  if (!started) return null
   return (
     <WorkspaceProviders tabSync="local">
       {/* Everything here is the phone UI's (see `MobileUiProvider`). */}

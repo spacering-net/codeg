@@ -299,7 +299,7 @@ function MobileShellLayout() {
             tabsOverList || strip
               ? ({
                   "--mobile-tabbar-inset": strip
-                    ? "max(var(--safe-bottom), 1rem)"
+                    ? "calc(max(var(--safe-bottom), 1rem) + var(--connection-notice-room, 0px))"
                     : MOBILE_TAB_BAR_INSET,
                 } as CSSProperties)
               : undefined

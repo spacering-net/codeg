@@ -90,6 +90,16 @@ export interface AppWorkspaceStoreState {
    */
   activeFolderId: number | null
 
+  /**
+   * Shows what this device kept from the last time (`mobile-snapshot`) until
+   * the server's own arrives. Nothing is marked hydrated or loaded for it:
+   * whatever prunes by these lists goes on waiting for the real ones.
+   */
+  restoreLists: (kept: {
+    conversations: DbConversationSummary[]
+    folders: FolderDetail[]
+    allFolders: FolderDetail[]
+  }) => void
   fetchFolders: () => Promise<void>
   refreshConversations: () => Promise<void>
   /**
@@ -348,6 +358,16 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
     gitHeads: new Map(),
     stats: null,
     activeFolderId: null,
+
+    restoreLists: ({ conversations, folders, allFolders }) => {
+      const state = get()
+      if (!state.conversationsHydrated && state.conversations.length === 0) {
+        set(withConversations(conversations))
+      }
+      if (!state.foldersHydrated && state.allFolders.length === 0) {
+        set({ folders, allFolders })
+      }
+    },
 
     fetchFolders: async () => {
       set({ foldersLoading: true })

@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
-        "promptSuggestionHint": "空格填入"
+        "promptSuggestionHint": "空格填入",
+        "writeWhileOffline": "可以先写，连上后再发"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "此页面仍是 {version}，刷新后即可使用服务器上的版本。",
     "reloadPage": "刷新",
     "relayRefusedTitle": "连接被拒绝",
-    "relayRefusedDescription": "电脑上的 Codeg 拒绝了此设备。请刷新后重新连接；如果仍被拒绝，请在电脑上重新连接此设备。"
+    "relayRefusedDescription": "电脑上的 Codeg 拒绝了此设备。请刷新后重新连接；如果仍被拒绝，请在电脑上重新连接此设备。",
+    "connecting": "正在连接…",
+    "reconnecting": "正在重新连接…",
+    "phoneOffline": "手机没有网络",
+    "deviceOffline": "这台设备没有网络",
+    "serverUnreachable": "连不上服务器",
+    "computerOffline": "{name} 不在线",
+    "computerUnreachable": "连不上 {name}",
+    "theComputer": "电脑",
+    "retry": "重试",
+    "retrying": "正在重试…",
+    "phoneRemovedTitle": "这部手机已被移除",
+    "phoneRemovedDescription": "电脑不再接受这部手机。重新添加这台电脑后，就能继续在这里使用。",
+    "addAgain": "重新添加"
   },
   "RelayApp": {
     "uploadTooLarge": "通过中继访问时单个文件不能超过 512 MB"

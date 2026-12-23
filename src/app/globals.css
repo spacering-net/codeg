@@ -1720,6 +1720,15 @@
   );
 }
 
+/* 断线提示胶囊（components/connection/connection-notice.tsx）浮在输入框上方时，会话末尾多留
+   一段可滚动的空间，最后一行能滚到胶囊之上。用滚动容器的伪元素而不是内容的内边距：内容和
+   视口的尺寸都不变，贴底跟随不会触发，画面上什么都不动。 */
+[role="log"] > div:first-of-type::after {
+  content: "";
+  display: block;
+  height: var(--connection-notice-room, 0px);
+}
+
 /* ===== 桌面工作区的 Islands 布局 =====
    工作区底下是一层底色（canvas），会话、文件、终端、右栏、整页路由各是一座圆角的岛，
    岛与岛之间隔一道缝（--island-gap），缝本身就是拖拽把手（ResizableHandle variant="gap"）。

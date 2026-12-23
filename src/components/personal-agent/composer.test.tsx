@@ -25,6 +25,8 @@ const api = vi.hoisted(() => ({
   personalAgentCancel: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
+const link = vi.hoisted(() => ({ down: false }))
+vi.mock("@/hooks/use-web-link", () => ({ useWebLinkDown: () => link.down }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
 }))
@@ -364,6 +366,21 @@ describe("PersonalAgentComposer", () => {
     draw(RUNNING)
     expect(screen.queryByRole("button", { name: /stop/i })).toBeNull()
     expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled()
+  })
+
+  it("writes but does not send while the link to the server is down", () => {
+    link.down = true
+    try {
+      draw(RUNNING)
+      const box = screen.getByRole("textbox", {
+        name: "Message to your personal agent",
+      })
+      fireEvent.change(box, { target: { value: "later" } })
+      expect(box).toHaveValue("later")
+      expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled()
+    } finally {
+      link.down = false
+    }
   })
 
   it("sends while the agent works, and says the message went out", async () => {

@@ -171,6 +171,12 @@ const SCRIPT = `
     document.documentElement.style.fontSize = (16 * zoom / 100) + "px";
     document.documentElement.style.setProperty("--ui-zoom", String(zoom / 100));
 
+    // 在 Codeg 移动 App 里（App 在页面脚本之前打的标记）：启动画面接着 App 自己的那一屏
+    // （见 AppBootLoading），首帧就要知道。
+    if ("__CODEG_MOBILE__" in window) {
+      document.documentElement.setAttribute("data-native-shell", "");
+    }
+
     // 聊天区域动画开关：仅显式关闭（"0"）时打属性，缺省保持开启。
     if (localStorage.getItem("${STORAGE_KEY_CHAT_ANIMATIONS}") === "0") {
       document.documentElement.setAttribute("data-chat-animations", "off");

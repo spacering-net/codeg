@@ -7,6 +7,7 @@
 
 import { keepHarnessLinkForLogin } from "@/lib/harness-link"
 import { isRelayEmbedded } from "@/lib/relay/embedded"
+import { isNativeShell } from "@/lib/transport/detect"
 import { keepSrnResultForLogin } from "@/lib/srn-account/web-result"
 
 // The browser's credential: its own device token (`cdt_…`, see
@@ -59,17 +60,21 @@ export function unauthorizedSource(
   // Inside the relay Shell the Host's bridge authenticates every request;
   // a 401 there is not something a token typed in here could fix.
   if (isRelayEmbedded()) return "proxy"
-  if (isProxyAuthenticated() && !getCodegToken()) return "proxy"
+  // In the mobile app the challenge says it: Codeg's own means the computer
+  // no longer takes this phone, any other is a proxy's in front of it.
+  if (!isNativeShell() && isProxyAuthenticated() && !getCodegToken()) {
+    return "proxy"
+  }
   return CODEG_CHALLENGE.test((challenge ?? "").trim()) ? "codeg" : "proxy"
 }
 
 /**
  * Admitted without a token: by a proxy in front of Codeg, or — inside the
- * relay Shell — by the Host's relay bridge, which drops whatever
- * authorization the request carries and puts in its own.
+ * relay Shell or the mobile app — by what carries the page's requests, which
+ * drops whatever authorization they have and puts in the device's own.
  */
 export function isProxyAuthenticated(): boolean {
-  if (isRelayEmbedded()) return true
+  if (isRelayEmbedded() || isNativeShell()) return true
   return localStorage.getItem(PROXY_AUTH_KEY) === "1"
 }
 

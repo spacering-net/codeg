@@ -112,6 +112,8 @@ vi.mock("@/lib/platform", () => ({
   openFileDialog: vi.fn(),
   openUrl: platform.openUrl,
 }))
+const link = vi.hoisted(() => ({ down: false }))
+vi.mock("@/hooks/use-web-link", () => ({ useWebLinkDown: () => link.down }))
 vi.mock("@/lib/transport", () => ({
   getActiveRemoteConnectionId: () => null,
   isDesktop: () => false,
@@ -1075,6 +1077,31 @@ describe("MessageInput mid-turn send with no queue", () => {
     expect(toast.info).toHaveBeenCalledWith(MI.heldWhileResponding, {
       id: expect.any(String),
     })
+  })
+
+  it("keeps the draft while the link to the server is down, sending nothing", async () => {
+    const onSend = vi.fn()
+    const onEnqueue = vi.fn()
+    link.down = true
+    try {
+      const { view, editor } = await mountWithDraft({ onSend, onEnqueue })
+      expect(screen.getByTitle(MI.send)).toBeDisabled()
+      pressEnter(editor)
+      // Nor queued: that would go out by itself later.
+      view.rerender(tree({ onSend, onEnqueue, isPrompting: true }))
+      pressEnter(editor)
+      expect(onSend).not.toHaveBeenCalled()
+      expect(onEnqueue).not.toHaveBeenCalled()
+      expect(composerHandle.current?.getText()).toBe("12")
+
+      link.down = false
+      view.rerender(tree({ onSend, onEnqueue }))
+      expect(screen.getByTitle(MI.send)).toBeEnabled()
+      pressEnter(editor)
+      expect(onSend).toHaveBeenCalledTimes(1)
+    } finally {
+      link.down = false
+    }
   })
 
   it("sends the held message once the turn is over", async () => {

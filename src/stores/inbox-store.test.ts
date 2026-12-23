@@ -17,7 +17,9 @@ import {
   forgetInboxItem,
   inboxCountsOf,
   markInboxItemRead,
+  markInboxStale,
   refreshInbox,
+  restoreInboxSummary,
   useInboxStore,
 } from "./inbox-store"
 
@@ -99,7 +101,30 @@ describe("inbox store", () => {
     expect(useInboxStore.getState()).toEqual({
       summary: fetched,
       failed: false,
+      live: true,
     })
+  })
+
+  it("shows a kept inbox, and one from before a drop, as not live", async () => {
+    restoreInboxSummary(summary([item(1)]))
+    expect(useInboxStore.getState().live).toBe(false)
+    const fetched = summary([item(2)])
+    h.getInboxSummary.mockResolvedValueOnce(fetched)
+    await refreshInbox()
+    expect(useInboxStore.getState()).toMatchObject({
+      summary: fetched,
+      live: true,
+    })
+    // A kept one never takes the place of the computer's.
+    restoreInboxSummary(summary([item(1)]))
+    expect(useInboxStore.getState().summary).toBe(fetched)
+    markInboxStale()
+    expect(useInboxStore.getState()).toMatchObject({
+      summary: fetched,
+      live: false,
+    })
+    applyInboxSummary(fetched)
+    expect(useInboxStore.getState().live).toBe(true)
   })
 
   it("drops a row marked read at once and tells the backend which turn was seen", async () => {

@@ -4,7 +4,15 @@ import { useEffect } from "react"
 
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import type { InboxSummary } from "@/lib/types"
-import { applyInboxSummary, refreshInbox } from "@/stores/inbox-store"
+import {
+  getWebConnectionSnapshot,
+  subscribeWebConnection,
+} from "@/lib/transport/web-connection-store"
+import {
+  applyInboxSummary,
+  markInboxStale,
+  refreshInbox,
+} from "@/stores/inbox-store"
 
 const INBOX_CHANGED_EVENT = "inbox://changed"
 
@@ -20,6 +28,9 @@ export function InboxSync() {
     let disposed = false
     let unlisten: (() => void) | null = null
 
+    // At once: subscribing waits for the socket, and the list is not kept
+    // waiting for that.
+    void refreshInbox()
     void subscribe<InboxSummary>(INBOX_CHANGED_EVENT, (summary) => {
       if (!disposed) applyInboxSummary(summary)
     })
@@ -30,8 +41,8 @@ export function InboxSync() {
       .catch((err) => {
         console.warn("[Inbox] subscribe failed:", err)
       })
-      // Subscribed (or not) before the first fetch: nothing published in
-      // between is missed.
+      // Again once subscribed (or not): what was published between the first
+      // fetch and here was missed.
       .finally(() => {
         if (!disposed) void refreshInbox()
       })
@@ -41,11 +52,15 @@ export function InboxSync() {
       if (document.visibilityState === "visible") void refreshInbox()
     }
     document.addEventListener("visibilitychange", onVisible)
+    const offLink = subscribeWebConnection(() => {
+      if (getWebConnectionSnapshot() !== "connected") markInboxStale()
+    })
 
     return () => {
       disposed = true
       unlisten?.()
       offReconnect?.()
+      offLink()
       document.removeEventListener("visibilitychange", onVisible)
     }
   }, [])

@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "Fähigkeiten",
         "mentionGroupAssistant": "Assistenten",
         "mentionManageAssistants": "Assistenten verwalten…",
-        "promptSuggestionHint": "Leertaste zum Übernehmen"
+        "promptSuggestionHint": "Leertaste zum Übernehmen",
+        "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "Diese Seite läuft noch mit {version}. Lade sie neu, um die Version des Servers zu verwenden.",
     "reloadPage": "Neu laden",
     "relayRefusedTitle": "Verbindung abgelehnt",
-    "relayRefusedDescription": "Codeg auf dem Computer hat dieses Gerät abgelehnt. Lade neu, um dich erneut zu verbinden; wird es weiter abgelehnt, verbinde dieses Gerät vom Computer aus erneut."
+    "relayRefusedDescription": "Codeg auf dem Computer hat dieses Gerät abgelehnt. Lade neu, um dich erneut zu verbinden; wird es weiter abgelehnt, verbinde dieses Gerät vom Computer aus erneut.",
+    "connecting": "Verbinden…",
+    "reconnecting": "Verbindung wird wiederhergestellt…",
+    "phoneOffline": "Das Telefon ist offline",
+    "deviceOffline": "Dieses Gerät ist offline",
+    "serverUnreachable": "Server nicht erreichbar",
+    "computerOffline": "{name} ist offline",
+    "computerUnreachable": "{name} ist nicht erreichbar",
+    "theComputer": "Computer",
+    "retry": "Erneut versuchen",
+    "retrying": "Wird versucht…",
+    "phoneRemovedTitle": "Dieses Telefon wurde entfernt",
+    "phoneRemovedDescription": "Der Computer akzeptiert dieses Telefon nicht mehr. Füge den Computer erneut hinzu, um ihn hier weiter zu nutzen.",
+    "addAgain": "Erneut hinzufügen"
   },
   "RelayApp": {
     "uploadTooLarge": "Beim Zugriff über Relay können keine Dateien über 512 MB hochgeladen werden."

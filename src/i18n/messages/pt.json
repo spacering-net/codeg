@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "Habilidades",
         "mentionGroupAssistant": "Assistentes",
         "mentionManageAssistants": "Gerenciar assistentes…",
-        "promptSuggestionHint": "Espaço para usar"
+        "promptSuggestionHint": "Espaço para usar",
+        "writeWhileOffline": "Escreva agora e envie ao conectar"
       },
       "messageQueue": {
         "addToQueue": "Adicionar à fila",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "Esta página ainda está na versão {version}. Recarregue-a para usar a versão do servidor.",
     "reloadPage": "Recarregar",
     "relayRefusedTitle": "Conexão recusada",
-    "relayRefusedDescription": "O Codeg no computador recusou este dispositivo. Recarregue para conectar de novo; se continuar recusando, conecte este dispositivo novamente a partir do computador."
+    "relayRefusedDescription": "O Codeg no computador recusou este dispositivo. Recarregue para conectar de novo; se continuar recusando, conecte este dispositivo novamente a partir do computador.",
+    "connecting": "Conectando…",
+    "reconnecting": "Reconectando…",
+    "phoneOffline": "O telefone está sem conexão",
+    "deviceOffline": "Este dispositivo está sem conexão",
+    "serverUnreachable": "Não foi possível acessar o servidor",
+    "computerOffline": "{name} está offline",
+    "computerUnreachable": "Não foi possível acessar {name}",
+    "theComputer": "o computador",
+    "retry": "Tentar novamente",
+    "retrying": "Tentando…",
+    "phoneRemovedTitle": "Este telefone foi removido",
+    "phoneRemovedDescription": "O computador não aceita mais este telefone. Adicione o computador novamente para continuar usando-o aqui.",
+    "addAgain": "Adicionar novamente"
   },
   "RelayApp": {
     "uploadTooLarge": "Arquivos com mais de 512 MB não podem ser enviados pelo acesso via relay."

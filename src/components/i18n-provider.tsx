@@ -69,6 +69,18 @@ function persistLanguageSettings(settings: SystemLanguageSettings) {
   }
 }
 
+/** The settings this browser last had from this server, or null. */
+function storedLanguageSettings(): SystemLanguageSettings | null {
+  try {
+    const raw = window.localStorage.getItem(LANGUAGE_SETTINGS_STORAGE_KEY)
+    return raw
+      ? normalizeLanguageSettings(JSON.parse(raw) as SystemLanguageSettings)
+      : null
+  } catch {
+    return null
+  }
+}
+
 function persistLanguageCookies(
   settings: SystemLanguageSettings,
   appLocale: AppLocale
@@ -188,6 +200,17 @@ export function AppI18nProvider({
 
   useEffect(() => {
     let cancelled = false
+
+    // Over the network the answer takes a round trip, with nothing but the
+    // boot screen meanwhile: start in the language of the last visit, and
+    // take the answer when it comes. (The desktop's own answer is there at
+    // once, and always right.)
+    const stored = isTauriRuntime() ? null : storedLanguageSettings()
+    if (stored) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the static page has no storage to read
+      setLanguageSettingsState(stored)
+      setLanguageSettingsLoaded(true)
+    }
 
     getSystemLanguageSettings()
       .then((settings) => {

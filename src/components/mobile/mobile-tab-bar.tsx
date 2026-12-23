@@ -30,9 +30,10 @@ export const MOBILE_TAB_ICONS: Record<
 export const MOBILE_TAB_ICON_SIZE = "size-[1.4375rem]"
 
 /** How far a tab root's list must keep its last row above the bar's top
- *  edge: the bar floats over the list, which scrolls on under it. */
+ *  edge: the bar floats over the list, which scrolls on under it — and so
+ *  does the connection notice over the bar, while it shows. */
 export const MOBILE_TAB_BAR_INSET =
-  "calc(3.875rem + max(var(--safe-bottom), 0.625rem) + 1rem)"
+  "calc(3.875rem + max(var(--safe-bottom), 0.625rem) + 1rem + var(--connection-notice-room, 0px))"
 
 /** The frosted glass both pieces of the bar are made of. */
 const MOBILE_TAB_GLASS =
@@ -69,6 +70,7 @@ export function MobileTabBar({
   const t = useTranslations("Mobile")
   return (
     <nav
+      data-bottom-dock=""
       aria-label={t("tabBar")}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(var(--safe-bottom),0.625rem)]",

@@ -190,6 +190,7 @@ export const ChatInput = memo(function ChatInput({
   // side padding.
   return (
     <div
+      data-bottom-dock=""
       className={cn("pt-0", flush ? "pb-1" : cn("pb-1", CHAT_DOCK_PX))}
       onContextMenu={(event) => event.stopPropagation()}
       // Touch and pen open a context menu from a LONG PRESS, which Radix arms on

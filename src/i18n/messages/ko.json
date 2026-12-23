@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "스킬",
         "mentionGroupAssistant": "어시스턴트",
         "mentionManageAssistants": "어시스턴트 관리…",
-        "promptSuggestionHint": "스페이스로 입력"
+        "promptSuggestionHint": "스페이스로 입력",
+        "writeWhileOffline": "먼저 작성하고 연결되면 보내세요"
       },
       "messageQueue": {
         "addToQueue": "대기열에 추가",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "이 페이지는 아직 {version}입니다. 새로고침하면 서버의 버전을 사용합니다.",
     "reloadPage": "새로고침",
     "relayRefusedTitle": "연결이 거부되었습니다",
-    "relayRefusedDescription": "컴퓨터의 Codeg가 이 기기를 거부했습니다. 새로고침해 다시 연결하세요. 계속 거부되면 컴퓨터에서 이 기기를 다시 연결하세요."
+    "relayRefusedDescription": "컴퓨터의 Codeg가 이 기기를 거부했습니다. 새로고침해 다시 연결하세요. 계속 거부되면 컴퓨터에서 이 기기를 다시 연결하세요.",
+    "connecting": "연결 중…",
+    "reconnecting": "다시 연결 중…",
+    "phoneOffline": "휴대폰이 오프라인입니다",
+    "deviceOffline": "이 기기가 오프라인입니다",
+    "serverUnreachable": "서버에 연결할 수 없습니다",
+    "computerOffline": "{name}: 오프라인",
+    "computerUnreachable": "{name}에 연결할 수 없습니다",
+    "theComputer": "컴퓨터",
+    "retry": "다시 시도",
+    "retrying": "다시 시도 중…",
+    "phoneRemovedTitle": "이 휴대폰이 제거되었습니다",
+    "phoneRemovedDescription": "컴퓨터가 더 이상 이 휴대폰을 허용하지 않습니다. 계속 사용하려면 컴퓨터를 다시 추가하세요.",
+    "addAgain": "다시 추가"
   },
   "RelayApp": {
     "uploadTooLarge": "릴레이 경유 액세스에서는 512 MB보다 큰 파일을 업로드할 수 없습니다."

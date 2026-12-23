@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "Compétences",
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Gérer les assistants…",
-        "promptSuggestionHint": "Espace pour utiliser"
+        "promptSuggestionHint": "Espace pour utiliser",
+        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté"
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "Cette page est encore en version {version}. Rechargez-la pour utiliser la version du serveur.",
     "reloadPage": "Recharger",
     "relayRefusedTitle": "Connexion refusée",
-    "relayRefusedDescription": "Codeg sur l’ordinateur a refusé cet appareil. Rechargez pour vous reconnecter ; s’il refuse toujours, connectez de nouveau cet appareil depuis l’ordinateur."
+    "relayRefusedDescription": "Codeg sur l’ordinateur a refusé cet appareil. Rechargez pour vous reconnecter ; s’il refuse toujours, connectez de nouveau cet appareil depuis l’ordinateur.",
+    "connecting": "Connexion…",
+    "reconnecting": "Reconnexion…",
+    "phoneOffline": "Le téléphone est hors ligne",
+    "deviceOffline": "Cet appareil est hors ligne",
+    "serverUnreachable": "Serveur injoignable",
+    "computerOffline": "{name} est hors ligne",
+    "computerUnreachable": "{name} est injoignable",
+    "theComputer": "Ordinateur",
+    "retry": "Réessayer",
+    "retrying": "Nouvel essai…",
+    "phoneRemovedTitle": "Ce téléphone a été supprimé",
+    "phoneRemovedDescription": "L'ordinateur n'accepte plus ce téléphone. Ajoutez de nouveau l'ordinateur pour continuer à l'utiliser ici.",
+    "addAgain": "Ajouter de nouveau"
   },
   "RelayApp": {
     "uploadTooLarge": "Les fichiers de plus de 512 Mo ne peuvent pas être envoyés via l’accès par relais."

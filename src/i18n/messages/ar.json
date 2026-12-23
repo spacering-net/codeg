@@ -3806,7 +3806,8 @@
         "mentionGroupSkill": "المهارات",
         "mentionGroupAssistant": "المساعدون",
         "mentionManageAssistants": "إدارة المساعدين…",
-        "promptSuggestionHint": "المسافة للاستخدام"
+        "promptSuggestionHint": "المسافة للاستخدام",
+        "writeWhileOffline": "اكتب الآن وأرسل بعد الاتصال"
       },
       "messageQueue": {
         "addToQueue": "إضافة للقائمة",
@@ -6201,7 +6202,20 @@
     "versionChangedDescription": "لا تزال هذه الصفحة على الإصدار {version}. أعد تحميلها لاستخدام إصدار الخادم.",
     "reloadPage": "إعادة التحميل",
     "relayRefusedTitle": "رُفض الاتصال",
-    "relayRefusedDescription": "رفض Codeg على الحاسوب هذا الجهاز. أعد تحميل الصفحة للاتصال مجددًا؛ وإذا استمر الرفض، فاربط هذا الجهاز من جديد من الحاسوب."
+    "relayRefusedDescription": "رفض Codeg على الحاسوب هذا الجهاز. أعد تحميل الصفحة للاتصال مجددًا؛ وإذا استمر الرفض، فاربط هذا الجهاز من جديد من الحاسوب.",
+    "connecting": "جارٍ الاتصال…",
+    "reconnecting": "جارٍ إعادة الاتصال…",
+    "phoneOffline": "الهاتف غير متصل بالشبكة",
+    "deviceOffline": "هذا الجهاز غير متصل بالشبكة",
+    "serverUnreachable": "تعذر الوصول إلى الخادم",
+    "computerOffline": "{name} غير متصل",
+    "computerUnreachable": "تعذر الوصول إلى {name}",
+    "theComputer": "الحاسوب",
+    "retry": "إعادة المحاولة",
+    "retrying": "جارٍ المحاولة…",
+    "phoneRemovedTitle": "تمت إزالة هذا الهاتف",
+    "phoneRemovedDescription": "لم يعد الحاسوب يقبل هذا الهاتف. أضف الحاسوب من جديد لمتابعة استخدامه هنا.",
+    "addAgain": "الإضافة من جديد"
   },
   "RelayApp": {
     "uploadTooLarge": "لا يمكن رفع ملفات أكبر من 512 ميغابايت عند الوصول عبر المُرحِّل."

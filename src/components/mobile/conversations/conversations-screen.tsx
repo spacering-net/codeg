@@ -12,7 +12,6 @@ import {
   ChevronsUp,
   CircleCheckBig,
   ListFilter,
-  Loader2,
   Pin,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -20,6 +19,7 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
@@ -94,6 +94,25 @@ function SectionHeading({
     <div className={cn(HEADING, GUTTER)}>
       {children}
       {action ? <span className="ms-auto">{action}</span> : null}
+    </div>
+  )
+}
+
+const SKELETON_TITLES = ["w-3/5", "w-2/5", "w-1/2", "w-3/4", "w-2/5", "w-3/5"]
+
+/** Rows to come, where the rows will be (`MobileConversationRow`). */
+function RowsSkeleton() {
+  return (
+    <div aria-hidden className="pt-10">
+      {SKELETON_TITLES.map((width, i) => (
+        <div key={i} className="flex items-center gap-3 px-4 py-2.5">
+          <Skeleton className="size-9 shrink-0 rounded-lg" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Skeleton className={cn("h-3.5", width)} />
+            <Skeleton className="h-3 w-1/4" />
+          </div>
+        </div>
+      ))}
     </div>
   )
 }
@@ -299,11 +318,7 @@ export function ConversationsScreen() {
   } else if (summary === null || (!anything && !conversationsHydrated)) {
     // Nothing to show until both have come: "no conversations" before the
     // list has is only a flash of something untrue.
-    body = (
-      <div className="flex justify-center py-16 text-muted-foreground">
-        <Loader2 className="size-5 animate-spin" aria-hidden />
-      </div>
-    )
+    body = <RowsSkeleton />
   } else {
     body = (
       <>

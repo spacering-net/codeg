@@ -18,7 +18,10 @@ const nativeEvents = vi.hoisted(() => ({
   handler: null as ((event: "resumed" | "tunnel-ready") => void) | null,
 }))
 
+const reopenNativeRoute = vi.hoisted(() => vi.fn(async () => {}))
+
 vi.mock("../native-shell", () => ({
+  reopenNativeRoute,
   subscribeNativeEvents: (
     handler: (event: "resumed" | "tunnel-ready") => void
   ) => {
@@ -219,6 +222,26 @@ describe("WebTransport connection state machine", () => {
     expect(t.getConnectionSnapshot()).toBe("reconnecting")
   })
 
+  it("asks at least every 8s while the page is looked at, rarely while it is not", async () => {
+    const { ws } = connectReady()
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"))
+
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(63_000) // 1 + 2 + 4 + 8 + 8 …
+    const calls = fetchMock.mock.calls.length
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(fetchMock.mock.calls.length).toBe(calls + 1)
+
+    const seen = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden")
+    await vi.advanceTimersByTimeAsync(8_000) // the one already due
+    const hidden = fetchMock.mock.calls.length
+    await vi.advanceTimersByTimeAsync(24_000)
+    expect(fetchMock.mock.calls.length).toBe(hidden)
+    seen.mockRestore()
+  })
+
   it("reconnectNow() probes immediately without waiting for backoff", async () => {
     const { t, ws } = connectReady()
     fetchMock.mockResolvedValue(ok200())
@@ -234,16 +257,72 @@ describe("WebTransport connection state machine", () => {
     expect(t.getConnectionSnapshot()).toBe("connected")
   })
 
-  it("de-dupes concurrent probes (a button mash fires a single fetch)", () => {
+  it("drops an attempt under way for a new one, so only the last counts", async () => {
     const { t, ws } = connectReady()
-    // A probe that never settles, so the in-flight guard stays set.
-    fetchMock.mockReturnValue(new Promise(() => {}))
+    // One that never settles: a request on a network the phone has left.
+    fetchMock.mockReturnValueOnce(new Promise(() => {}))
+    fetchMock.mockResolvedValue(ok200())
 
     ws.drop()
     t.reconnectNow()
+    const signal = fetchMock.mock.calls[0][1].signal as AbortSignal
+    expect(signal.aborted).toBe(false)
     t.reconnectNow()
+    expect(signal.aborted).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(MockWebSocket.instances).toHaveLength(2)
+  })
 
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+  it("asks a quiet link for a sign of life, and makes a new one without any", async () => {
+    const { t, ws } = connectReady()
+    fetchMock.mockResolvedValue(ok200())
+    const pings = () => ws.sent.filter((f) => f.includes('"ping"')).length
+
+    // The heartbeat: answered, the link stays.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(pings()).toBe(1)
+    ws.onmessage?.({ data: '{"type":"pong"}' })
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(t.getConnectionSnapshot()).toBe("connected")
+
+    // The network changed: asked at once, and given up on soon.
+    t.nudge()
+    expect(pings()).toBe(2)
+    t.nudge()
+    expect(pings()).toBe(2)
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    expect(lastWs()).not.toBe(ws)
+    lastWs().open()
+    lastWs().ready()
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    t.destroy()
+  })
+
+  it("tells what the link is at", async () => {
+    const t = new WebTransport("http://localhost")
+    const seen = vi.fn()
+    t.subscribeConnection(seen)
+    expect(t.getLinkSnapshot()).toMatchObject({
+      state: "connected",
+      everReady: false,
+      opening: false,
+    })
+    t.eventStream()
+    expect(t.getLinkSnapshot()).toMatchObject({ opening: true, trying: true })
+    expect(t.getLinkSnapshot()).toBe(t.getLinkSnapshot())
+    lastWs().open()
+    lastWs().ready()
+    expect(t.getLinkSnapshot()).toEqual({
+      state: "connected",
+      everReady: true,
+      opening: false,
+      trying: false,
+      reason: null,
+    })
+    expect(seen).toHaveBeenCalledTimes(2)
+    t.destroy()
   })
 
   it("aborts a hung probe at the timeout and resumes reconnecting", async () => {
@@ -409,6 +488,75 @@ describe("WebTransport inside the mobile app", () => {
     expect(t.getConnectionSnapshot()).toBe("connected")
     t.destroy()
     expect(nativeEvents.handler).toBeNull()
+  })
+
+  const fromApp = (code: string) =>
+    new Response("", { status: 502, headers: { "x-codeg-native-error": code } })
+
+  it("holds what the page asks as it starts until the computer is reached", async () => {
+    const t = new WebTransport("http://localhost")
+    const unsent = fromApp("host_offline")
+    unsent.headers.set("x-codeg-native-unsent", "1")
+    fetchMock.mockResolvedValueOnce(unsent)
+    fetchMock.mockResolvedValue(new Response('"answer"'))
+    const answer = t.call("get_thing")
+    const settled = vi.fn()
+    void answer.then(settled)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(settled).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    lastWs().open()
+    lastWs().ready()
+    await expect(answer).resolves.toBe("answer")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    // Once it was reached, a failure is the caller's to deal with.
+    fetchMock.mockResolvedValueOnce(fromApp("host_offline"))
+    await expect(t.call("get_thing")).rejects.toMatchObject({
+      code: "network_error",
+    })
+    t.destroy()
+  })
+
+  it("never repeats a request that the computer may have got", async () => {
+    const t = new WebTransport("http://localhost")
+    // The tunnel broke with the request on its way.
+    fetchMock.mockResolvedValueOnce(fromApp("unreachable"))
+    await expect(t.call("do_thing")).rejects.toMatchObject({
+      code: "network_error",
+    })
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await expect(t.call("do_thing")).rejects.toThrow("Failed to fetch")
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    t.destroy()
+  })
+
+  it("says that the computer no longer takes the phone", async () => {
+    const { t } = connectReady()
+    fetchMock.mockResolvedValue(fromApp("revoked"))
+    await expect(t.call("get_thing")).rejects.toThrow("Unauthorized")
+    expect(t.getLinkSnapshot()).toMatchObject({
+      state: "unauthorized",
+      reason: "revoked",
+    })
+    t.destroy()
+  })
+
+  it("asks the app for another way before trying a failed one again", async () => {
+    reopenNativeRoute.mockClear()
+    const { t, ws } = connectReady()
+    fetchMock.mockResolvedValue(fromApp("host_offline"))
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+    // A drop alone does not say the way is gone.
+    expect(reopenNativeRoute).not.toHaveBeenCalled()
+    expect(t.getLinkSnapshot().reason).toBe("host_offline")
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(reopenNativeRoute).toHaveBeenCalledTimes(1)
+    t.retryNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reopenNativeRoute).toHaveBeenCalledTimes(2)
+    t.destroy()
   })
 
   it("leaves a session-expired dialog alone", async () => {
