@@ -6735,12 +6735,12 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             description: "The open source coding agent",
             // OpenCode 2. 2.2.0 (2026-10-27) is the first 2.x release on
             // GitHub, and the ACP registry's `opencode` entry moved to it the
-            // same day. This pin is 2.6.6 (2026-12-20), which the registry
+            // same day. This pin is 2.6.7 (2026-12-22), which the registry
             // entry names too, with the same sha256s; GitHub's "latest" marks
             // it as well (it still marked 1.19.6 when 2.4.3 was pinned). The
             // archives keep the 1.x names and layout, a single `opencode` /
             // `opencode.exe` at the root, and the darwin binaries carry the
-            // Developer ID signature 1.18.34 introduced: 2.6.6's darwin-arm64
+            // Developer ID signature 1.18.34 introduced: 2.6.7's darwin-arm64
             // and darwin-x64 pass `codesign --verify --strict`.
             //
             // codeg no longer runs 1.x (`opencode_launch` refuses it). 2.x
@@ -7324,40 +7324,72 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // Windows Group Policy (`HKLM\SOFTWARE\Policies\opencode`) is a new
             // managed config source, which the gauge's config walk leaves out
             // like MDM preferences.
+            //
+            // 2.6.7 (2026-12-22) follows 2.6.6 directly. Run beside it with
+            // codeg's client capabilities, `initialize` (`protocolVersion: 1`),
+            // the config options, the scripted tool turn and its permission
+            // options, a rejection, Stop, `/compact`, the shell results, the Go
+            // refusal, a Code Mode call and an interrupted one, a refusal, the
+            // credential calls and the stdio MCP servers (codeg-mcp too) match.
+            // One migration (80 in all) only empties the `env_secret` table;
+            // `session/load` reads the other version's database in both
+            // directions. What moved:
+            //   * The models.dev catalog is cached as `models-dev:v10:catalog`,
+            //     in v9's shape, and the older keys are deleted at start
+            //     (measured: a 2.6.7 run leaves only v10), so
+            //     `opencode_context_window` reads v10 first; without it every
+            //     reopened session's gauge falls back to the bundled snapshot.
+            //   * An exhausted provider quota rejects the prompt with -32003 "You
+            //     exceeded your current quota" (`data.errorName:
+            //     "provider.quota"`), where 2.6.6 answered -32603 "Internal
+            //     error: ...". It still ends only the turn
+            //     (`prompt_rejection_is_terminal`).
+            //   * The bridge keeps forwarding a session's events after a turn has
+            //     ended. An automation that fires between turns, a custom slash
+            //     command and `/goal` (a command prompt answers `end_turn` at
+            //     once in both versions) now send their tool calls and reply out
+            //     of turn, where 2.6.6 sent nothing. codeg records them like any
+            //     agent's work between turns.
+            // Read in the source, not run: the `wait` tool and the `env_secrets`
+            // and `idle_compaction` experiments are gone and `identity_status` is
+            // no longer one (codeg writes none of them); a Responses-API model
+            // that declares the `disabled` effort gains a `persistent` variant,
+            // one more value in the effort option; and Code Mode caps a shell
+            // call's output at 1 MiB.
             distribution: AgentDistribution::Binary {
-                version: "2.6.6",
+                version: "2.6.7",
                 cmd: "opencode",
                 args: &["acp"],
                 env: &[],
                 platforms: &[
                     PlatformBinary {
                         platform: "darwin-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-darwin-arm64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "darwin-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-darwin-x64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-x64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "linux-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64.tar.gz",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64.tar.gz",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "linux-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-x64.tar.gz",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64.tar.gz",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "windows-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-windows-arm64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-arm64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "windows-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-windows-x64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-x64.zip",
                         sha256: None,
                     },
                 ],
@@ -11531,9 +11563,28 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // rest runs only in the hub, the V2 face, a relay engine or the
             // desktop-app launcher. Not measured: whether the official CLI
             // starts a forwarded stdio MCP server.
+            //
+            // Bridge 0.118.5, after 0.118.4 (both 2026-12-22), changes nothing in
+            // `package.json` but the version, and a fresh install resolves the
+            // same dependencies. Against the stand-in backend with codeg's env and
+            // capabilities every scenario measured for 0.118.3 gives the same
+            // frames apart from random ids and `tps`, and each version resumes the
+            // sessions the other wrote. One result differs: a backend line that
+            // holds a raw U+2028 or U+2029 is no longer lost. 0.118.3 split the
+            // backend's stdout there as well, so a reply or tool result with
+            // either character never arrived; 0.118.5 splits only at LF
+            // (`backend/ndjson-lines.js`) and logs a line it cannot parse to
+            // stderr.
+            // Read in the source: the provider table, the personal rules and the
+            // release choice are read again when their file is rewritten within
+            // the same second (0.118.4), and a malformed session-alias record no
+            // longer hides the others. `i18n.js`, the runtime choice and the
+            // postinstall are unchanged. The rest runs only in the hub, the V2
+            // face or a relay engine. Not measured: whether the official CLI
+            // starts a forwarded stdio MCP server.
             distribution: AgentDistribution::Npx {
-                version: "0.118.3",
-                package: "zcode-acp-server@0.118.3",
+                version: "0.118.5",
+                package: "zcode-acp-server@0.118.5",
                 cmd: "zcode-acp-server",
                 args: &["server"],
                 env: &[],
@@ -12110,11 +12161,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // inline JSON's quotes on the way to the CLI — and spawns the real
             // CLI directly (see `acp::qoder`). An option `qoder --acp` does
             // not know makes it exit, but each release tried from 1.1.0 to
-            // 1.2.1 (1.1.0, 1.1.30, 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83,
+            // 1.2.3 (1.1.0, 1.1.30, 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83,
             // 1.1.84, 1.1.86, 1.1.87, 1.1.88, 1.1.89, 1.1.91, 1.1.98, 1.1.100,
-            // 1.1.103, 1.1.104, 1.1.105, 1.1.106, 1.1.107, 1.1.112, 1.2.1)
-            // takes the flag, and 1.1.30 and 1.1.64 open sessions with it as
-            // without it.
+            // 1.1.103, 1.1.104, 1.1.105, 1.1.106, 1.1.107, 1.1.112, 1.2.1,
+            // 1.2.3) takes the flag, and 1.1.30 and 1.1.64 open sessions with it
+            // as without it.
             //
             // 1.1.86 follows 1.1.85, which codeg skipped. Both change only the
             // two bundles and the version strings: `postinstall.cjs`, the npm
@@ -12596,6 +12647,26 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // running until Qoder exited. Without a Qoder login no session
             // opens, so no model turn was run live.
             //
+            // 1.2.3 follows 1.2.2, which codeg skipped. Apart from the version
+            // strings, 1.2.2 changes the bundles and `bundle/codemode-worker.mjs`,
+            // and 1.2.3 the bundles and qoder-security (0.9.6 to 0.9.8, whose hook
+            // now has a 60 second timeout and no longer asks about a scan on a
+            // plain push). `postinstall.cjs`, the npm dispatcher, the macOS and
+            // Linux ripgrep binaries, `engines.node` and the dependencies are
+            // unchanged (the Windows `rg.exe` differs only in its signature). In
+            // the bundles the ACP agent has the same members, the `sessionUpdate`
+            // kinds and the environment variable names are the same sets, and the
+            // `mcp__<server>__<tool>` naming, the config-dir resolution, the MCP
+            // description limit, the `ENABLE_AGENT_SESSIONS` and
+            // `EXPOSE_TOKEN_USAGE` gates and the title records read the same.
+            // Launched as codeg launches it, 1.2.3 gives every result listed for
+            // 1.2.1 above, the late MCP server's stop included. The release notes
+            // name only work inside the CLI: `/review` levels, `@` completion,
+            // skill prompts, auto-compaction no longer misfiring in a forked long
+            // session, MCP services held back until sign-in, WebFetch through a
+            // proxy, and TUI fixes. Without a Qoder login no session opens, so no
+            // model turn was run live.
+            //
             // `QODER_EXPOSE_TOKEN_USAGE` turns OFF qoder's own token-count
             // redaction, and without it every qoder session reports zero tokens
             // everywhere codeg can see. The CLI passes each response's usage
@@ -12622,17 +12693,18 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // 1.1.91, `fo` / `ijt` in 1.1.98, `yo` / `Zjt` in 1.1.100, `ko` /
             // `K8t` in 1.1.103, `ko` / `e1t` in 1.1.104, `ko` / `U1t` in
             // 1.1.105, `ko` / `A4t` in 1.1.106, `ko` / `c4t` in 1.1.107,
-            // `no` / `vVt` in 1.1.112 and `No` / `aZt` in 1.2.1 (the minified
-            // names change every build), so grepping the bundle for the full
-            // literal returns nothing — grep the bare suffix instead, the same
-            // trap `parsers::qoder` documents for the config-dir vars.
+            // `no` / `vVt` in 1.1.112, `No` / `aZt` in 1.2.1 and `Fo` / `qKt` in
+            // 1.2.3 (the minified names change every build), so grepping the
+            // bundle for the full literal returns nothing — grep the bare suffix
+            // instead, the same trap `parsers::qoder` documents for the
+            // config-dir vars.
             //
             // Registry env is only the base: `merge_agent_env` lets a per-agent
             // `runtime_env` override it, so a user who wants the redaction back
             // sets `QODER_EXPOSE_TOKEN_USAGE=0` in the agent's env settings.
             distribution: AgentDistribution::Npx {
-                version: "1.2.1",
-                package: "@qoder-ai/qodercli@1.2.1",
+                version: "1.2.3",
+                package: "@qoder-ai/qodercli@1.2.3",
                 cmd: "qoder",
                 // The launch adds `--settings` after these (see 1.1.84 above).
                 args: &["--acp"],
@@ -14465,8 +14537,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Qoder,
-            "1.2.1",
-            "@qoder-ai/qodercli@1.2.1",
+            "1.2.3",
+            "@qoder-ai/qodercli@1.2.3",
             Some("20.9.0"),
         );
         assert_npx_version(
@@ -14475,7 +14547,7 @@ mod tests {
             "command-code@1.100.1",
             Some("22.0.0"),
         );
-        assert_binary_version(AgentType::OpenCode, "2.6.6", "/releases/download/v2.6.6/");
+        assert_binary_version(AgentType::OpenCode, "2.6.7", "/releases/download/v2.6.7/");
         // Hermes rides the community npm bridge (upstream retired its PyPI
         // channel at 0.19.0; see the registry entry). The npm package version
         // tracks the upstream version 1:1, and the pin must stay EXACT — the

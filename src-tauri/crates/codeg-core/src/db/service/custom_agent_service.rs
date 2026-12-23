@@ -436,7 +436,7 @@ mod zcode_legacy_registration_tests {
         );
         match builtin.distribution {
             AgentDistribution::Npx { package, cmd, .. } => {
-                assert_eq!(package, "zcode-acp-server@0.118.3");
+                assert_eq!(package, "zcode-acp-server@0.118.5");
                 assert_eq!(cmd, "zcode-acp-server");
             }
             _ => panic!("builtin launch distribution changed"),

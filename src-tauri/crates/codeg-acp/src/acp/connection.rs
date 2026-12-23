@@ -2316,11 +2316,11 @@ pub(crate) fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.2.1 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.2.3 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
 /// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106,
-/// 1.1.107, 1.1.112, 1.2.1) takes `--settings`, and 1.1.30 and 1.1.64 open
-/// sessions with this one as without it.
+/// 1.1.107, 1.1.112, 1.2.1, 1.2.3) takes `--settings`, and 1.1.30 and 1.1.64
+/// open sessions with this one as without it.
 pub const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -17102,7 +17102,7 @@ const ZCODE_FAILED_TURN_NOTICES: &[(&str, &str, bool)] = &[
 ];
 
 /// The notices `zcode-acp-server` streams as reply chunks of its own besides
-/// the failure ones above (`src/i18n.ts` at 0.118.3, every message there that
+/// the failure ones above (`src/i18n.ts` at 0.118.5, every message there that
 /// is one bracketed line, in each language): retries, recoveries, queued
 /// prompts, sandbox and filesystem-permission hints, sub-agent status lines.
 /// As (start, end), the text around the message's placeholders (the sub-agent
@@ -17789,9 +17789,10 @@ const SESSION_GONE_MARKERS: &[&str] =
 /// `Slash command not supported in ACP integration: …` for a `/mcp` its ACP
 /// surface doesn't implement (issue #797) and keeps the session in its map;
 /// opencode wraps any provider-side turn error (rate limit, quota, invalid
-/// request) into -32603 and its very next prompt ends with `end_turn` (issue
-/// #659). Tearing the agent down for those is pure self-harm — the user waits
-/// out a full respawn for a turn that merely failed.
+/// request) into -32603 (an exhausted quota into -32003 since 2.6.7) and its
+/// very next prompt ends with `end_turn` (issue #659). Tearing the agent down
+/// for those is pure self-harm — the user waits out a full respawn for a turn
+/// that merely failed.
 ///
 /// Only five families stay terminal:
 ///  - `ResourceNotFound` — the agent has no record of the session id codeg
