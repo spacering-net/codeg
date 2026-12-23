@@ -110,12 +110,14 @@ impl RelayConnection {
     async fn open(self: &Arc<Self>, asked_in: Option<u64>) -> Result<Tunnel, RelayError> {
         let asked = Instant::now();
         let mut slot = self.tunnel.lock().await;
-        if let Some(tunnel) = slot.tunnel.as_ref().filter(|t| !t.is_closed()) {
-            return Ok(tunnel.clone());
-        }
+        // Before looking at the tunnel: the one a close just ended may not
+        // say so yet.
         let epoch = self.epoch.load(Ordering::SeqCst);
         if asked_in.is_some_and(|asked_in| asked_in != epoch) {
             return Err(RelayError::TunnelClosed("closed meanwhile".into()));
+        }
+        if let Some(tunnel) = slot.tunnel.as_ref().filter(|t| !t.is_closed()) {
+            return Ok(tunnel.clone());
         }
         if let Some(failed) = slot.failed.as_ref().filter(|f| f.at > asked) {
             return Err(failed.error.clone());
@@ -152,22 +154,24 @@ impl RelayConnection {
     /// stays; after that a new one is made while the old may still answer,
     /// and whichever is first is kept: a dead connection says nothing, and
     /// waiting out its timeout is time the person looks at a page that does
-    /// not work. `true` when it is a new tunnel.
+    /// not work. `true` when it is a new tunnel. None is made past a
+    /// [`Self::close`]: the computer was left then.
     pub async fn verified(self: &Arc<Self>, patience: Duration) -> Result<(Tunnel, bool), RelayError> {
+        let epoch = self.epoch.load(Ordering::SeqCst);
         let Some(old) = self.current() else {
-            return Ok((self.tunnel().await?, true));
+            return Ok((self.open(Some(epoch)).await?, true));
         };
         let answers = old.answers();
         tokio::pin!(answers);
         match tokio::time::timeout(patience, &mut answers).await {
             Ok(true) => return Ok((old.clone(), false)),
             // Closed: nothing to race.
-            Ok(false) => return Ok((self.tunnel().await?, true)),
+            Ok(false) => return Ok((self.open(Some(epoch)).await?, true)),
             Err(_) => {}
         }
         // Not holding the slot: requests go on using the old tunnel until
         // there is a new one.
-        let resume = self.resume_beside(&old);
+        let resume = self.resume_beside(&old, epoch);
         tokio::pin!(resume);
         let mut waiting = true;
         loop {
@@ -184,9 +188,13 @@ impl RelayConnection {
         }
     }
 
-    /// A new tunnel in place of `old`, which closes once it is there.
-    async fn resume_beside(self: &Arc<Self>, old: &Tunnel) -> Result<Tunnel, RelayError> {
-        let epoch = self.epoch.load(Ordering::SeqCst);
+    /// A new tunnel in place of `old`, which closes once it is there; none
+    /// when the connection was closed since `epoch`.
+    async fn resume_beside(
+        self: &Arc<Self>,
+        old: &Tunnel,
+        epoch: u64,
+    ) -> Result<Tunnel, RelayError> {
         let credentials = self.credentials();
         let new = codeg_relay_client::resume(&credentials).await?;
         let mut slot = self.tunnel.lock().await;

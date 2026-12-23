@@ -25,6 +25,13 @@ async fn connected() -> (codeg_relay::LocalRelay, FakeHost, Arc<RelayConnection>
     let (credentials, tunnel) = within("the approval", pairing.wait_approval())
         .await
         .expect("approved");
+    // The Host says it is ready just before it takes a test's commands.
+    within("the Host's end", async {
+        while host.live_tunnels() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
     let connection = RelayConnection::with_tunnel(credentials, tunnel, Arc::new(|_| {}));
     (relay, host, connection)
 }
@@ -113,6 +120,21 @@ async fn a_computer_left_during_the_check_keeps_no_tunnel() {
     tokio::time::sleep(PATIENCE + Duration::from_millis(5)).await;
     connection.close();
     let _ = within("the check", check).await.expect("no panic");
+    assert!(connection.current().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_left_before_its_tunnel_answered_keeps_none() {
+    let (_relay, host, connection) = connected().await;
+    silence(&host).await;
+    let check = tokio::spawn({
+        let connection = connection.clone();
+        async move { connection.verified(Duration::from_secs(5)).await }
+    });
+    // Within the patience: the check hears its tunnel end.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    connection.close();
+    assert!(within("the check", check).await.expect("no panic").is_err());
     assert!(connection.current().is_none());
 }
 
