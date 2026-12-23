@@ -184,6 +184,7 @@
       "sectionDescription": "The spacing between the workspace's panels, such as conversations, files and the terminal.",
       "options": {
         "compact": "Compact",
+        "medium": "Medium",
         "roomy": "Roomy"
       }
     },

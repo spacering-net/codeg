@@ -17,7 +17,7 @@ function renderSection() {
   )
 }
 
-const option = (name: "Compact" | "Roomy") =>
+const option = (name: "Compact" | "Medium" | "Roomy") =>
   screen.getByRole("radio", { name })
 const gapAttr = () => document.documentElement.getAttribute("data-island-gap")
 
@@ -31,9 +31,10 @@ afterEach(() => {
 })
 
 describe("IslandGapSection", () => {
-  it("starts on compact with nothing stored", () => {
+  it("starts on medium with nothing stored", () => {
     renderSection()
-    expect(option("Compact")).toHaveAttribute("aria-checked", "true")
+    expect(option("Medium")).toHaveAttribute("aria-checked", "true")
+    expect(option("Compact")).toHaveAttribute("aria-checked", "false")
     expect(option("Roomy")).toHaveAttribute("aria-checked", "false")
     expect(gapAttr()).toBeNull()
   })
@@ -55,13 +56,17 @@ describe("IslandGapSection", () => {
 
     fireEvent.click(option("Compact"))
     expect(localStorage.getItem(STORAGE_KEY_ISLAND_GAP)).toBe("compact")
+    expect(gapAttr()).toBe("compact")
+
+    fireEvent.click(option("Medium"))
+    expect(localStorage.getItem(STORAGE_KEY_ISLAND_GAP)).toBe("medium")
     expect(gapAttr()).toBeNull()
   })
 
   it("keeps the gap when the pressed option is clicked again", () => {
     renderSection()
-    fireEvent.click(option("Compact"))
-    expect(option("Compact")).toHaveAttribute("aria-checked", "true")
+    fireEvent.click(option("Medium"))
+    expect(option("Medium")).toHaveAttribute("aria-checked", "true")
     expect(localStorage.getItem(STORAGE_KEY_ISLAND_GAP)).toBeNull()
   })
 
@@ -80,7 +85,7 @@ describe("IslandGapSection", () => {
     expect(option("Roomy")).toHaveAttribute("aria-checked", "true")
     expect(gapAttr()).toBe("roomy")
 
-    // An unknown value falls back to compact.
+    // An unknown value falls back to medium.
     act(() => {
       localStorage.setItem(STORAGE_KEY_ISLAND_GAP, "wide")
       window.dispatchEvent(
@@ -90,7 +95,7 @@ describe("IslandGapSection", () => {
         })
       )
     })
-    expect(option("Compact")).toHaveAttribute("aria-checked", "true")
+    expect(option("Medium")).toHaveAttribute("aria-checked", "true")
     expect(gapAttr()).toBeNull()
   })
 })

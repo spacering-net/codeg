@@ -184,6 +184,7 @@
       "sectionDescription": "Der Abstand zwischen den Bereichen des Arbeitsbereichs, etwa Unterhaltungen, Dateien und Terminal.",
       "options": {
         "compact": "Kompakt",
+        "medium": "Mittel",
         "roomy": "Großzügig"
       }
     },

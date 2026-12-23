@@ -6,7 +6,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useIslandGap } from "@/hooks/use-appearance"
 import { ISLAND_GAPS, isIslandGap } from "@/lib/island-gap"
 
-/** The gap between the desktop workspace's islands: compact or roomy. */
+/** The gap between the desktop workspace's islands: compact, medium or roomy. */
 export function IslandGapSection() {
   const t = useTranslations("AppearanceSettings")
   const { islandGap, setIslandGap } = useIslandGap()
@@ -29,7 +29,7 @@ export function IslandGapSection() {
         spacing={0}
         value={islandGap}
         onValueChange={(value) => {
-          // Clicking the pressed item reports "" — a choice of two is never
+          // Clicking the pressed item reports "" — the choice is never
           // empty, so that click keeps the current gap.
           if (isIslandGap(value)) setIslandGap(value)
         }}

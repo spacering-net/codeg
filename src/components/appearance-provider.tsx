@@ -162,7 +162,7 @@ type AppearanceContextValue = {
    * 宽度就结束时，手柄用它把已存的宽度放回 <html>。
    */
   getChatContentWidth: () => number | null
-  /** 工作区岛屿间距，默认紧凑；宽松时 <html> 带 data-island-gap="roomy" */
+  /** 工作区岛屿间距，默认适中；紧凑 / 宽松时 <html> 带 data-island-gap */
   islandGap: IslandGap
   setIslandGap: (gap: IslandGap) => void
   /** 界面字体（普通组件，驱动 --font-sans） */
@@ -346,12 +346,12 @@ function readIslandGap(): IslandGap {
   return isIslandGap(raw) ? raw : DEFAULT_ISLAND_GAP
 }
 
-/** 与 inline 脚本同一约定：只有宽松打属性，紧凑即无属性（globals.css 的 :root 默认）。 */
+/** 与 inline 脚本同一约定：只有紧凑 / 宽松打属性，默认的适中即无属性（globals.css 的 :root）。 */
 function applyIslandGap(gap: IslandGap) {
-  if (gap === "roomy") {
-    document.documentElement.setAttribute("data-island-gap", "roomy")
-  } else {
+  if (gap === DEFAULT_ISLAND_GAP) {
     document.documentElement.removeAttribute("data-island-gap")
+  } else {
+    document.documentElement.setAttribute("data-island-gap", gap)
   }
 }
 
@@ -1159,7 +1159,7 @@ export function AppearanceProvider({
       if (e.key === STORAGE_KEY_CHAT_ANIMATIONS) {
         setChatAnimationsState(readBool(STORAGE_KEY_CHAT_ANIMATIONS, true))
       }
-      // removeItem（newValue 为 null）同样走 readIslandGap，回落到紧凑。
+      // removeItem（newValue 为 null）同样走 readIslandGap，回落到适中。
       if (e.key === STORAGE_KEY_ISLAND_GAP) {
         setIslandGapState(readIslandGap())
       }

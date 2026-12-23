@@ -44,9 +44,9 @@ export const STORAGE_KEY_CHAT_ANIMATIONS = "codeg-chat-animations"
 // （48rem）。需预水合，避免会话首屏先按默认宽度排版再跳变。
 export const STORAGE_KEY_CHAT_CONTENT_WIDTH = "codeg-chat-content-width"
 
-// 工作区岛屿间距（"compact" | "roomy"，见 island-gap.ts）。宽松时给 <html> 打
-// data-island-gap="roomy"，由 globals.css 切换 --island-gap；缺省/非法值即紧凑。
-// 需预水合，避免工作区首屏先按紧凑间距排版再跳变。
+// 工作区岛屿间距（"compact" | "medium" | "roomy"，见 island-gap.ts）。紧凑 / 宽松时给
+// <html> 打 data-island-gap，由 globals.css 切换 --island-gap；缺省/非法值即适中。
+// 需预水合，避免工作区首屏先按适中间距排版再跳变。
 export const STORAGE_KEY_ISLAND_GAP = "codeg-island-gap"
 
 // 字体偏好（界面 / 编辑器 / 终端）。
@@ -184,9 +184,10 @@ const SCRIPT = `
       document.documentElement.style.setProperty("--chat-content-width", (chatWidth / 16) + "rem");
     }
 
-    // 岛屿间距：只认 "roomy"，其余（缺省/"compact"/非法值）都按紧凑，不写属性。
-    if (localStorage.getItem("${STORAGE_KEY_ISLAND_GAP}") === "roomy") {
-      document.documentElement.setAttribute("data-island-gap", "roomy");
+    // 岛屿间距：只认 "compact" / "roomy"，其余（缺省/"medium"/非法值）都按适中，不写属性。
+    var islandGap = localStorage.getItem("${STORAGE_KEY_ISLAND_GAP}");
+    if (islandGap === "compact" || islandGap === "roomy") {
+      document.documentElement.setAttribute("data-island-gap", islandGap);
     }
 
     // 界面字体：预水合写入 --font-sans（普通组件与会话消息区都跟随它）。

@@ -346,14 +346,14 @@ describe("APPEARANCE_INIT_SCRIPT — chat area", () => {
 describe("APPEARANCE_INIT_SCRIPT — island gap", () => {
   const gap = () => document.documentElement.getAttribute("data-island-gap")
 
-  it("marks <html> for a stored roomy gap", () => {
-    localStorage.setItem(STORAGE_KEY_ISLAND_GAP, "roomy")
+  it.each(["compact", "roomy"])("marks <html> for a stored %s gap", (raw) => {
+    localStorage.setItem(STORAGE_KEY_ISLAND_GAP, raw)
     runInitScript()
-    expect(gap()).toBe("roomy")
+    expect(gap()).toBe(raw)
   })
 
-  it.each([null, "compact", "", "wide", "ROOMY"])(
-    "leaves the compact default for a stored %j",
+  it.each([null, "medium", "", "wide", "ROOMY"])(
+    "leaves the medium default for a stored %j",
     (raw) => {
       if (raw !== null) localStorage.setItem(STORAGE_KEY_ISLAND_GAP, raw)
       runInitScript()

@@ -184,6 +184,7 @@
       "sectionDescription": "작업 공간에서 대화, 파일, 터미널 등 패널 사이의 간격입니다.",
       "options": {
         "compact": "촘촘하게",
+        "medium": "보통",
         "roomy": "여유 있게"
       }
     },

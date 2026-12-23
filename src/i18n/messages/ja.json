@@ -184,6 +184,7 @@
       "sectionDescription": "ワークスペース内の会話・ファイル・ターミナルなどのパネル同士の間隔です。",
       "options": {
         "compact": "コンパクト",
+        "medium": "標準",
         "roomy": "ゆったり"
       }
     },

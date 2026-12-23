@@ -5,20 +5,22 @@
  * `<html data-island-gap>`; the sizes here mirror it for the layout's pixel
  * math (the panels share the width the gaps leave them).
  */
-export type IslandGap = "compact" | "roomy"
+export type IslandGap = "compact" | "medium" | "roomy"
 
-export const ISLAND_GAPS: readonly IslandGap[] = ["compact", "roomy"]
+export const ISLAND_GAPS: readonly IslandGap[] = ["compact", "medium", "roomy"]
 
-export const DEFAULT_ISLAND_GAP: IslandGap = "compact"
+/** The default carries no `data-island-gap`: it is the `:root` value. */
+export const DEFAULT_ISLAND_GAP: IslandGap = "medium"
 
 /** Each gap in rem, as `--island-gap` has it. */
 export const ISLAND_GAP_REM: Record<IslandGap, number> = {
-  compact: 0.375,
-  roomy: 0.625,
+  compact: 0.25,
+  medium: 0.375,
+  roomy: 0.5,
 }
 
 export function isIslandGap(value: unknown): value is IslandGap {
-  return value === "compact" || value === "roomy"
+  return value === "compact" || value === "medium" || value === "roomy"
 }
 
 /** The gap in px at an app zoom (a percent; the root font size is

@@ -184,6 +184,7 @@
       "sectionDescription": "工作区里会话、文件、终端等面板之间的间距。",
       "options": {
         "compact": "紧凑",
+        "medium": "适中",
         "roomy": "宽松"
       }
     },

@@ -184,6 +184,7 @@
       "sectionDescription": "El espacio entre los paneles del espacio de trabajo, como las conversaciones, los archivos y el terminal.",
       "options": {
         "compact": "Compacto",
+        "medium": "Medio",
         "roomy": "Amplio"
       }
     },

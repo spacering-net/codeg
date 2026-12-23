@@ -64,7 +64,7 @@ export const RESIZE_HANDLE_CLASS =
  * (`--gap-hover` / `--gap-drag`, globals.css); the gap itself stays canvas,
  * as a line or a tinted strip down it would sit oddly between two rounded
  * islands. The grab area reaches a little into both islands (12px in all),
- * as the gap itself is only 6–10px.
+ * as the gap itself is only 4–8px.
  */
 const RESIZE_GAP_HANDLE_CLASS =
   "resize-gap relative z-20 flex shrink-0 items-center justify-center overflow-visible focus-visible:outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:h-8 before:w-1 before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-4xl before:bg-transparent before:transition-colors before:duration-150 before:ease-out data-[resize-handle-state=hover]:before:bg-[var(--gap-hover)] data-[resize-handle-state=drag]:before:bg-[var(--gap-drag)] focus-visible:before:bg-[var(--gap-drag)] data-[panel-group-direction=vertical]:w-full data-[panel-group-direction=vertical]:before:h-1 data-[panel-group-direction=vertical]:before:w-8 data-[panel-group-direction=vertical]:after:inset-x-0 data-[panel-group-direction=vertical]:after:top-1/2 data-[panel-group-direction=vertical]:after:h-3 data-[panel-group-direction=vertical]:after:w-full data-[panel-group-direction=vertical]:after:-translate-y-1/2 data-[panel-group-direction=vertical]:after:translate-x-0"

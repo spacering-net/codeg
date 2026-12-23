@@ -184,6 +184,7 @@
       "sectionDescription": "工作區裡對話、檔案、終端機等面板之間的間距。",
       "options": {
         "compact": "緊湊",
+        "medium": "適中",
         "roomy": "寬鬆"
       }
     },
