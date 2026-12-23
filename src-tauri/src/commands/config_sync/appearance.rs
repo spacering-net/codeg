@@ -9,6 +9,11 @@
 //! `app_metadata` row ([`APPEARANCE_MIRROR_KEY`]) whenever they change, and the
 //! `appearance` domain carries that row.
 //!
+//! Whose appearance the row is: on a desktop, the desktop app's own windows'
+//! ([`mirror_appearance_core`]); phones and browsers connected to it keep theirs
+//! to themselves. A codeg-server has no window of its own, so every client
+//! contributes the settings changed on it ([`patch_appearance_core`]).
+//!
 //! Applying a snapshot writes the row, but the row is only a mirror: nothing
 //! reads it at launch, and the next mirror write would put this machine's old
 //! values straight back. So the applied values are also handed back to the
@@ -138,6 +143,9 @@ async fn write_mirror<C: sea_orm::ConnectionTrait>(
 /// merge: the mirror is the client's present state, and a key the client no
 /// longer stores (reset to its default) must stop travelling.
 ///
+/// Only for the desktop app's own windows, whose `localStorage` is that
+/// machine's appearance. Everybody else goes through [`patch_appearance_core`].
+///
 /// Skips the write when nothing changed. Every window mirrors on launch, and
 /// the row's `updated_at` churning would be noise at best.
 pub async fn mirror_appearance_core(
@@ -149,6 +157,34 @@ pub async fn mirror_appearance_core(
         return Ok(());
     }
     write_mirror(conn, &values).await
+}
+
+/// Take over only the `changed` keys from a client that is one of several (a
+/// browser or phone on a codeg-server). Its storage holds just what was set on
+/// that device, so a key it lacks means "never set here", not "reset" — unless
+/// it is one of the keys it changed.
+pub async fn patch_appearance_core(
+    conn: &DatabaseConnection,
+    values: AppearanceValues,
+    changed: &[String],
+) -> Result<(), AppCommandError> {
+    // Two clients patching at once must not lose each other's keys.
+    static PATCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _patching = PATCHING.lock().await;
+
+    let mut values = sanitize_values(values);
+    let current = read_mirror(conn).await;
+    let mut patched = current.clone();
+    for key in changed.iter().filter(|key| is_synced_appearance_key(key)) {
+        match values.remove(key) {
+            Some(value) => patched.insert(key.clone(), value),
+            None => patched.remove(key),
+        };
+    }
+    if patched == current {
+        return Ok(());
+    }
+    write_mirror(conn, &patched).await
 }
 
 // ─── the snapshot domain ──────────────────────────────────────────────
@@ -315,6 +351,46 @@ mod tests {
         assert_eq!(
             read_mirror(&db.conn).await,
             values(&[("codeg-theme-color", "red")])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_patch_touches_only_the_changed_keys() {
+        let db = fresh_in_memory_db().await;
+        mirror_appearance_core(
+            &db.conn,
+            values(&[
+                ("codeg-chat-content-width", "900"),
+                ("codeg-custom-css", "body{}"),
+                ("codeg-zoom-level", "90"),
+            ]),
+        )
+        .await
+        .expect("mirror");
+
+        patch_appearance_core(
+            &db.conn,
+            // The zoom is this client's own and did not change; the width was
+            // reset to its default, so the client no longer stores it.
+            values(&[
+                ("codeg-custom-css-enabled", "1"),
+                ("codeg-zoom-level", "100"),
+            ]),
+            &[
+                "codeg-custom-css-enabled".to_string(),
+                "codeg-chat-content-width".to_string(),
+                "someone-elses-key".to_string(),
+            ],
+        )
+        .await
+        .expect("patch");
+        assert_eq!(
+            read_mirror(&db.conn).await,
+            values(&[
+                ("codeg-custom-css", "body{}"),
+                ("codeg-custom-css-enabled", "1"),
+                ("codeg-zoom-level", "90"),
+            ])
         );
     }
 

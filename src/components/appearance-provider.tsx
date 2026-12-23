@@ -265,13 +265,13 @@ function persist(key: string, value: string) {
     return
   }
   // 配置同步：外观偏好随配置快照走，用户改动时镜像到后端（见 lib/appearance-sync）。
-  if (isSyncedAppearanceKey(key)) scheduleAppearanceMirror()
+  if (isSyncedAppearanceKey(key)) scheduleAppearanceMirror([key])
 }
 
 /**
  * 只写本地、不镜像：启动时的缓存修正不是用户的改动。浏览器（服务器模式）只在
- * 用户改动时镜像，若这里也镜像，一个全新浏览器打开即会用它几乎为空的外观整份
- * 替换后端镜像，把别处设好的主题、CSS 等从下一次快照里抹掉。
+ * 用户改动时镜像，若这里也镜像，一个全新浏览器打开即会用它按默认字体算出的值
+ * 改掉别处设好的那一项。
  */
 function persistLocalOnly(key: string, value: string) {
   try {
@@ -651,7 +651,7 @@ export function AppearanceProvider({
     setChatContentWidthState(px)
     commitChatContentWidth(px)
     // commitChatContentWidth 直接写 localStorage、不经 persist，这里补上镜像。
-    scheduleAppearanceMirror()
+    scheduleAppearanceMirror([STORAGE_KEY_CHAT_CONTENT_WIDTH])
   }, [])
 
   const setUiFont = useCallback((id: string, custom = "") => {

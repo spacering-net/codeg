@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
-use crate::commands::config_sync::appearance::{mirror_appearance_core, AppearanceValues};
+use crate::commands::config_sync::appearance::{patch_appearance_core, AppearanceValues};
 use crate::commands::config_sync::local_io::{
     apply_rollback_core, export_content_core, import_bytes_core, list_rollbacks_core,
     peek_import_bytes_core, ConfigExportContent, ConfigImportPreview, ConfigImportResult,
@@ -70,6 +70,10 @@ fn parse_upload_params(body: &[u8]) -> Result<UploadParams, AppCommandError> {
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceParams {
     pub values: AppearanceValues,
+    /// The keys the user changed. Absent from a client older than this field,
+    /// whose values are then all taken — but nothing it lacks is dropped.
+    #[serde(default)]
+    pub changed: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -128,11 +132,24 @@ pub async fn config_sync_upload_now(
     .map(Json)
 }
 
+/// Differs from the desktop command on purpose: an HTTP client's storage is not
+/// this machine's whole appearance, so it never replaces the mirror (#1566).
 pub async fn config_sync_mirror_appearance(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AppearanceParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    mirror_appearance_core(&state.db.conn, params.values)
+    // On a desktop the mirror is the app's own windows' appearance.
+    #[cfg(feature = "tauri-runtime")]
+    if matches!(
+        state.emitter,
+        crate::web::event_bridge::EventEmitter::Tauri(_)
+    ) {
+        return Ok(Json(()));
+    }
+    let changed = params
+        .changed
+        .unwrap_or_else(|| params.values.keys().cloned().collect());
+    patch_appearance_core(&state.db.conn, params.values, &changed)
         .await
         .map(Json)
 }
@@ -216,6 +233,58 @@ mod tests {
         let confirmed = parse_upload_params(br#"{"overwriteRemoteSha256":"abc"}"#).expect("token");
         assert_eq!(confirmed.overwrite_remote_sha256.as_deref(), Some("abc"));
         parse_upload_params(b"{not json").expect_err("garbage is refused, not ignored");
+    }
+
+    /// #1566: a phone or browser with a near-empty storage switches one setting.
+    /// Everything it does not know about has to survive, whether or not it is
+    /// new enough to say which key changed.
+    #[tokio::test]
+    async fn an_http_client_never_replaces_the_appearance_mirror() {
+        use crate::commands::config_sync::appearance::{
+            collect_appearance, mirror_appearance_core,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = Arc::new(AppState::new_for_test(
+            crate::db::test_helpers::fresh_in_memory_db().await,
+            dir.path().to_path_buf(),
+        ));
+        let stored: AppearanceValues = serde_json::from_value(serde_json::json!({
+            "codeg-custom-css": "body{}",
+            "codeg-zoom-level": "90",
+        }))
+        .expect("values");
+        mirror_appearance_core(&state.db.conn, stored)
+            .await
+            .expect("mirror");
+        let app = axum::Router::new()
+            .route("/m", axum::routing::post(config_sync_mirror_appearance))
+            .layer(Extension(state.clone()));
+        let server = axum_test::TestServer::new(app).expect("server");
+
+        let body = serde_json::json!({
+            "values": { "codeg-custom-css-enabled": "1", "codeg-zoom-level": "100" },
+            "changed": ["codeg-custom-css-enabled"],
+        });
+        server.post("/m").json(&body).await.assert_status_ok();
+        assert_eq!(
+            collect_appearance(&state.db.conn).await.expect("collect"),
+            serde_json::json!({
+                "codeg-custom-css": "body{}",
+                "codeg-custom-css-enabled": "1",
+                "codeg-zoom-level": "90",
+            })
+        );
+
+        let older = serde_json::json!({ "values": { "codeg-zoom-level": "100" } });
+        server.post("/m").json(&older).await.assert_status_ok();
+        assert_eq!(
+            collect_appearance(&state.db.conn).await.expect("collect"),
+            serde_json::json!({
+                "codeg-custom-css": "body{}",
+                "codeg-custom-css-enabled": "1",
+                "codeg-zoom-level": "100",
+            })
+        );
     }
 
     /// Over real HTTP: no body and no content type is what an older client
