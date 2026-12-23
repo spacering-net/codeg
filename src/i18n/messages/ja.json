@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "デバイスを追加",
-      "description": "スマートフォンでスキャンするか、別のコンピューターのブラウザーで開くと、そのデバイスからこのコンピューターの Codeg を使えます。",
+      "description": "スマートフォンの Codeg アプリでスキャンするか、別のコンピューターのブラウザーで開くと、そのデバイスからこのコンピューターの Codeg を使えます。",
+      "appTitle": "Codeg アプリをダウンロード",
+      "appDownload": "{platform} 版をダウンロード",
       "tabRelay": "どのネットワークでも · スキャンしてペアリング",
       "tabDirect": "直接アクセス",
       "loading": "読み込み中…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "オンにしたリレーはまだ接続されていません。接続されるとここに QR コードが表示されます。",
       "relaySteps": {
         "scan": {
-          "title": "QR コードをスキャン",
-          "detail": "スマートフォンのカメラでスキャンすると、ブラウザーで Codeg が開きます"
+          "title": "Codeg アプリでスキャン",
+          "detail": "アプリがなくても、カメラでスキャンすればブラウザーで開けます"
         },
         "verify": {
           "title": "数字を確認",
@@ -5072,7 +5074,7 @@
       "relayChooser": "QR コードが経由するリレー",
       "via": "経由: {relay}",
       "directOffTitle": "直接アクセスがオフです",
-      "directOffDetail": "オンにすると、同じネットワーク上のデバイスがブラウザーでこのコンピューターの Codeg を開けます。",
+      "directOffDetail": "オンにすると、同じネットワーク上のデバイスが Codeg アプリまたはブラウザーでこのコンピューターの Codeg を開けます。",
       "turnOn": "オンにする",
       "confirmStartTitle": "Codeg をローカルネットワークに公開しますか？",
       "confirmStartDescription": "直接アクセスは {address} で待ち受けます。同じネットワーク上のどのデバイスも、アクセストークンがあれば Codeg（ターミナルやエージェントを含む）に接続できます。",

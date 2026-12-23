@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "Gerät hinzufügen",
-      "description": "Scanne mit dem Handy oder öffne es im Browser eines anderen Computers, um das Codeg dieses Computers auf dem Gerät zu nutzen.",
+      "description": "Scanne mit der Codeg-App auf dem Handy oder öffne es im Browser eines anderen Computers, um das Codeg dieses Computers auf dem Gerät zu nutzen.",
+      "appTitle": "Codeg-App laden",
+      "appDownload": "Für {platform} laden",
       "tabRelay": "Beliebiges Netzwerk · Zum Koppeln scannen",
       "tabDirect": "Direktzugriff",
       "loading": "Wird geladen…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "Die eingeschalteten Relays sind noch nicht verbunden. Sobald eines verbunden ist, erscheint hier der QR-Code.",
       "relaySteps": {
         "scan": {
-          "title": "QR-Code scannen",
-          "detail": "Mit der Handykamera; Codeg öffnet sich im Browser"
+          "title": "Mit der Codeg-App scannen",
+          "detail": "Ohne App geht es auch mit der Handykamera; Codeg öffnet sich dann im Browser"
         },
         "verify": {
           "title": "Ziffern prüfen",
@@ -5072,7 +5074,7 @@
       "relayChooser": "Relay, über das der QR-Code öffnet",
       "via": "Über {relay}",
       "directOffTitle": "Direktzugriff ist aus",
-      "directOffDetail": "Eingeschaltet können Geräte im selben Netzwerk das Codeg dieses Computers im Browser öffnen.",
+      "directOffDetail": "Eingeschaltet können Geräte im selben Netzwerk das Codeg dieses Computers in der Codeg-App oder im Browser öffnen.",
       "turnOn": "Einschalten",
       "confirmStartTitle": "Codeg für das lokale Netzwerk öffnen?",
       "confirmStartDescription": "Der Direktzugriff lauscht dann auf {address}. Jedes Gerät im selben Netzwerk erreicht Codeg mit dem Zugriffstoken – einschließlich Terminals und Agenten.",

@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "Ajouter un appareil",
-      "description": "Scannez avec votre téléphone, ou ouvrez-le dans le navigateur d’un autre ordinateur, pour utiliser le Codeg de cet ordinateur sur cet appareil.",
+      "description": "Scannez avec l’app Codeg de votre téléphone, ou ouvrez-le dans le navigateur d’un autre ordinateur, pour utiliser le Codeg de cet ordinateur sur cet appareil.",
+      "appTitle": "Télécharger l’app Codeg",
+      "appDownload": "Télécharger pour {platform}",
       "tabRelay": "N’importe quel réseau · Scanner pour associer",
       "tabDirect": "Accès direct",
       "loading": "Chargement…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "Les relais activés ne sont pas encore connectés. Le code QR s’affichera ici dès que l’un d’eux le sera.",
       "relaySteps": {
         "scan": {
-          "title": "Scannez le code QR",
-          "detail": "Avec l’appareil photo du téléphone ; Codeg s’ouvre dans le navigateur"
+          "title": "Scannez avec l’app Codeg",
+          "detail": "Pas encore l’app ? L’appareil photo du téléphone convient aussi et ouvre Codeg dans le navigateur"
         },
         "verify": {
           "title": "Vérifiez les chiffres",
@@ -5072,7 +5074,7 @@
       "relayChooser": "Relais par lequel le code QR s’ouvre",
       "via": "Via {relay}",
       "directOffTitle": "L’accès direct est désactivé",
-      "directOffDetail": "Une fois activé, les appareils du même réseau peuvent ouvrir le Codeg de cet ordinateur dans un navigateur.",
+      "directOffDetail": "Une fois activé, les appareils du même réseau peuvent ouvrir le Codeg de cet ordinateur dans l’app Codeg ou un navigateur.",
       "turnOn": "Activer",
       "confirmStartTitle": "Ouvrir Codeg au réseau local ?",
       "confirmStartDescription": "L’accès direct écoutera sur {address}. Tout appareil du même réseau pourra accéder à Codeg avec le jeton d’accès, y compris à ses terminaux et agents.",

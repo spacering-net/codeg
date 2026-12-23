@@ -11,7 +11,7 @@ interface MarkProps {
 }
 
 /** Apple's mark, filled like a glyph of the surrounding text. */
-function AppleMark(props: MarkProps) {
+export function AppleMark(props: MarkProps) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -27,7 +27,7 @@ function AppleMark(props: MarkProps) {
 }
 
 /** Android's robot head, drawn in the stroke style of the other icons. */
-function AndroidMark(props: MarkProps) {
+export function AndroidMark(props: MarkProps) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"

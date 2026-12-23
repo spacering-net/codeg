@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "Add device",
-      "description": "Scan with your phone, or open it in a browser on another computer, to use this computer's Codeg on that device.",
+      "description": "Scan with the Codeg app on your phone, or open it in a browser on another computer, to use this computer's Codeg on that device.",
+      "appTitle": "Get the Codeg app",
+      "appDownload": "Download for {platform}",
       "tabRelay": "Any network · Scan to pair",
       "tabDirect": "Direct access",
       "loading": "Loading…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "The relays you turned on haven't connected yet. The QR code shows up here once one does.",
       "relaySteps": {
         "scan": {
-          "title": "Scan the QR code",
-          "detail": "Use your phone's camera; Codeg opens in the browser"
+          "title": "Scan with the Codeg app",
+          "detail": "No app yet? Your phone's camera works too and opens Codeg in the browser"
         },
         "verify": {
           "title": "Check the digits",
@@ -5072,7 +5074,7 @@
       "relayChooser": "Relay the QR code opens through",
       "via": "Via {relay}",
       "directOffTitle": "Direct access is off",
-      "directOffDetail": "Once on, devices on the same network can open Codeg on this computer in a browser.",
+      "directOffDetail": "Once on, devices on the same network can open Codeg on this computer in the Codeg app or a browser.",
       "turnOn": "Turn on",
       "confirmStartTitle": "Open Codeg to the local network?",
       "confirmStartDescription": "Direct access will listen on {address}. Any device on the same network can reach Codeg with the access token, including its terminals and agents.",

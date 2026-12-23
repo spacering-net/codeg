@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "Añadir dispositivo",
-      "description": "Escanea con el móvil o ábrelo en el navegador de otro ordenador para usar el Codeg de este ordenador desde ese dispositivo.",
+      "description": "Escanea con la app de Codeg en el móvil, o ábrelo en el navegador de otro ordenador, para usar el Codeg de este ordenador desde ese dispositivo.",
+      "appTitle": "Descarga la app de Codeg",
+      "appDownload": "Descargar para {platform}",
       "tabRelay": "Cualquier red · Escanear para vincular",
       "tabDirect": "Acceso directo",
       "loading": "Cargando…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "Los relays que activaste aún no se han conectado. El código QR aparecerá aquí cuando lo hagan.",
       "relaySteps": {
         "scan": {
-          "title": "Escanea el código QR",
-          "detail": "Con la cámara del móvil; Codeg se abre en el navegador"
+          "title": "Escanea con la app de Codeg",
+          "detail": "¿Sin la app? También sirve la cámara del móvil, que abre Codeg en el navegador"
         },
         "verify": {
           "title": "Comprueba los dígitos",
@@ -5072,7 +5074,7 @@
       "relayChooser": "Relay por el que abre el código QR",
       "via": "Por {relay}",
       "directOffTitle": "El acceso directo está desactivado",
-      "directOffDetail": "Al activarlo, los dispositivos de la misma red pueden abrir el Codeg de este ordenador en un navegador.",
+      "directOffDetail": "Al activarlo, los dispositivos de la misma red pueden abrir el Codeg de este ordenador en la app de Codeg o en un navegador.",
       "turnOn": "Activar",
       "confirmStartTitle": "¿Abrir Codeg a la red local?",
       "confirmStartDescription": "El acceso directo escuchará en {address}. Cualquier dispositivo de la misma red podrá acceder a Codeg con el token de acceso, incluidos sus terminales y agentes.",

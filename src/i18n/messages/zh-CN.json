@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "添加设备",
-      "description": "用手机扫码，或在其他电脑的浏览器打开，就能在那台设备上使用这台电脑上的 Codeg。",
+      "description": "用手机上的 Codeg App 扫码，或在其他电脑的浏览器打开，就能在那台设备上使用这台电脑上的 Codeg。",
+      "appTitle": "下载 Codeg App",
+      "appDownload": "下载 {platform} 版",
       "tabRelay": "任何网络 · 扫码配对",
       "tabDirect": "直接访问",
       "loading": "正在读取…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "已打开的中继还没连上，连上后这里会显示二维码。",
       "relaySteps": {
         "scan": {
-          "title": "扫描二维码",
-          "detail": "用手机相机扫，会在浏览器里打开 Codeg"
+          "title": "用 Codeg App 扫码",
+          "detail": "没装 App 时，也可以用手机相机扫，在浏览器里打开"
         },
         "verify": {
           "title": "核对数字",
@@ -5072,7 +5074,7 @@
       "relayChooser": "二维码经由的中继",
       "via": "经 {relay}",
       "directOffTitle": "直接访问没有开启",
-      "directOffDetail": "开启后，同一网络中的设备可以用浏览器打开这台电脑上的 Codeg。",
+      "directOffDetail": "开启后，同一网络中的设备可以用 Codeg App 或浏览器打开这台电脑上的 Codeg。",
       "turnOn": "开启",
       "confirmStartTitle": "向局域网开放 Codeg？",
       "confirmStartDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",

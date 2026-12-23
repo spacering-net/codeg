@@ -27,6 +27,9 @@
  *   direct-access browser shares stay available under "Add manually".
  *
  * A tab whose method is off says why, with a way to turn it on.
+ *
+ * Under the code, where to get the Codeg app for a phone: either code is best
+ * scanned with it (a relay's also opens in the browser from the camera).
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
@@ -37,6 +40,7 @@ import {
   Info,
   KeyRound,
   RefreshCw,
+  Smartphone,
   TriangleAlert,
   Wifi,
 } from "lucide-react"
@@ -89,7 +93,7 @@ import {
   startRelayPairing,
 } from "@/lib/remote-access/api"
 import { sharedTokenOf } from "@/lib/remote-access/direct-token"
-import { subscribe } from "@/lib/platform"
+import { openUrl, subscribe } from "@/lib/platform"
 import { ensureDeviceToken } from "@/lib/transport/web-auth"
 import {
   DIRECT_APPROVAL_REQUESTED_EVENT,
@@ -123,6 +127,7 @@ import {
   useInlineApprovalSurface,
   type PendingApproval,
 } from "./approval-queue"
+import { AndroidMark, AppleMark } from "./device-kind-icon"
 import {
   formatCountdown,
   openRemoteAccessSettings,
@@ -277,6 +282,55 @@ function Stepper({ steps, current }: { steps: Step[]; current: number }) {
         )
       })}
     </ol>
+  )
+}
+
+/** Where the Codeg app is downloaded, as `sites/codeg-app`'s add page links
+ *  it. Android's APKs are on the repository's releases, among the desktop's:
+ *  the search lists the app's own, newest first. It matches whole words of
+ *  the tag (`mobile-v` finds nothing), so 3.0 needs `mobile-v3` here. */
+const APP_DOWNLOADS = [
+  {
+    platform: "iPhone / iPad",
+    url: "https://apps.apple.com/app/codeg-client/id6785199071",
+    Icon: AppleMark,
+  },
+  {
+    platform: "Android",
+    url: "https://github.com/spacering-net/codeg/releases?q=mobile-v2&expanded=true",
+    Icon: AndroidMark,
+  },
+]
+
+/** The Codeg app for phones, with a download button for each system: under
+ *  the code (or what stands in for it) on either tab. */
+function AppDownloads() {
+  const t = useTranslations("RemoteAccess.connect")
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5 rounded-lg bg-muted px-3.5 py-2.5">
+      <Smartphone
+        className="size-[18px] shrink-0 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <p className="min-w-[140px] flex-1 text-[13px] font-semibold">
+        {t("appTitle")}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {APP_DOWNLOADS.map(({ platform, url, Icon }) => (
+          <Button
+            key={platform}
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={t("appDownload", { platform })}
+            onClick={() => void openUrl(url)}
+          >
+            <Icon />
+            {platform}
+          </Button>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -551,6 +605,7 @@ function RelayTabBody({
         <DevicePane left={<QrPlaceholder />}>
           <Stepper steps={steps} current={0} />
         </DevicePane>
+        <AppDownloads />
         <DialogFooterBar>
           <span className="text-xs text-muted-foreground">{t("loading")}</span>
         </DialogFooterBar>
@@ -568,30 +623,37 @@ function RelayTabBody({
       detail = t("relayNoneOnlineDetail")
     }
     return (
-      <Unavailable icon={<SrnRingIcon />} title={title} detail={detail}>
-        <SettingsButton />
-      </Unavailable>
+      <>
+        <Unavailable icon={<SrnRingIcon />} title={title} detail={detail}>
+          <SettingsButton />
+        </Unavailable>
+        <AppDownloads />
+      </>
     )
   }
 
   if (!pairing) {
     return error ? (
-      <Unavailable title={t("pairingFailed", { message: error })}>
-        <Button
-          type="button"
-          size="sm"
-          disabled={busy}
-          onClick={() => void regenerate()}
-        >
-          <RefreshCw />
-          {t("retry")}
-        </Button>
-      </Unavailable>
+      <>
+        <Unavailable title={t("pairingFailed", { message: error })}>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={() => void regenerate()}
+          >
+            <RefreshCw />
+            {t("retry")}
+          </Button>
+        </Unavailable>
+        <AppDownloads />
+      </>
     ) : (
       <>
         <DevicePane left={<QrPlaceholder />}>
           <Stepper steps={steps} current={0} />
         </DevicePane>
+        <AppDownloads />
         <DialogFooterBar>
           <span className="text-xs text-muted-foreground">
             {t("generating")}
@@ -668,6 +730,7 @@ function RelayTabBody({
       >
         <Stepper steps={steps} current={0} />
       </DevicePane>
+      <AppDownloads />
       <DialogFooterBar>
         {footStatus}
         <span className="grow" />
@@ -808,6 +871,7 @@ function DirectOff({ web }: { web: LocalWebServer }) {
           {error}
         </p>
       )}
+      <AppDownloads />
       <AlertDialog
         open={pending !== null}
         onOpenChange={(next) => {
@@ -1183,6 +1247,7 @@ function DirectTabBody({
             ]}
           />
         </DevicePane>
+        <AppDownloads />
         <DialogFooterBar>
           {footStatus}
           <span className="grow" />
@@ -1245,6 +1310,7 @@ function DirectTabBody({
           ]}
         />
       </DevicePane>
+      <AppDownloads />
       <DialogFooterBar>
         <Button
           type="button"

@@ -5030,7 +5030,9 @@
     "spaceRing": "SpaceRing",
     "connect": {
       "title": "新增裝置",
-      "description": "用手機掃碼，或在其他電腦的瀏覽器開啟，就能在那台裝置上使用這台電腦上的 Codeg。",
+      "description": "用手機上的 Codeg App 掃碼，或在其他電腦的瀏覽器開啟，就能在那台裝置上使用這台電腦上的 Codeg。",
+      "appTitle": "下載 Codeg App",
+      "appDownload": "下載 {platform} 版",
       "tabRelay": "任何網路 · 掃碼配對",
       "tabDirect": "直接存取",
       "loading": "正在讀取…",
@@ -5054,8 +5056,8 @@
       "relayNoneOnlineDetail": "已開啟的中繼還沒連上，連上後這裡會顯示 QR 碼。",
       "relaySteps": {
         "scan": {
-          "title": "掃描 QR 碼",
-          "detail": "用手機相機掃，會在瀏覽器裡開啟 Codeg"
+          "title": "用 Codeg App 掃碼",
+          "detail": "沒裝 App 時，也可以用手機相機掃，在瀏覽器裡開啟"
         },
         "verify": {
           "title": "核對數字",
@@ -5072,7 +5074,7 @@
       "relayChooser": "QR 碼經由的中繼",
       "via": "經 {relay}",
       "directOffTitle": "直接存取沒有開啟",
-      "directOffDetail": "開啟後，同一網路中的裝置可以用瀏覽器開啟這台電腦上的 Codeg。",
+      "directOffDetail": "開啟後，同一網路中的裝置可以用 Codeg App 或瀏覽器開啟這台電腦上的 Codeg。",
       "turnOn": "開啟",
       "confirmStartTitle": "向區域網路開放 Codeg？",
       "confirmStartDescription": "直接存取將監聽 {address}。同一網路中的任何裝置都能憑存取權杖連上 Codeg，包括其中的終端機和代理。",
