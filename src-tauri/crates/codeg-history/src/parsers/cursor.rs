@@ -10,15 +10,47 @@ use crate::models::{
     AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
 };
 use crate::parsers::{
-    backfill_turn_durations, compute_session_stats, folder_name_from_path,
-    merge_context_window_stats, relocate_orphaned_tool_results, structurize_read_tool_output,
-    title_from_user_text, truncate_str, AgentEnv, AgentParser, ParseError,
+    compute_session_stats, folder_name_from_path, merge_context_window_stats, message_turn_count,
+    relocate_orphaned_tool_results, structurize_read_tool_output, title_from_user_text,
+    truncate_str, visible_user_text_without_internal_frames, AgentEnv, AgentParser, ParseError,
 };
 
 /// Caps mirroring the Grok parser: bound a single tool output / input preview
 /// so one noisy command can't bloat a conversation detail payload.
 const CURSOR_TOOL_OUTPUT_CAP: usize = 100_000;
 const CURSOR_TOOL_INPUT_CAP: usize = 8_000;
+
+/// `agent.v1.SimulatedMsgReason` value for background task completion wake-ups
+/// (`cursor-agent` 2026.12.15-99da7c2). Other simulated reasons (such as
+/// `PLAN_EXECUTION = 1`, IDE quick actions, or unknown future values) stay
+/// conservatively visible until audited against real stores.
+const SIMULATED_REASON_BACKGROUND_TASK_COMPLETION: u64 = 3;
+
+/// `agent.v1.TurnRunStatus` terminal variants (`2 = COMPLETED`, `3 = FAILED`,
+/// `4 = INTERRUPTED`). Non-terminal runs (`0 = UNSPECIFIED`, `1 = RUNNING`)
+/// only supply a start timestamp, never a finished duration.
+const TURN_RUN_STATUS_COMPLETED: u64 = 2;
+const TURN_RUN_STATUS_FAILED: u64 = 3;
+const TURN_RUN_STATUS_INTERRUPTED: u64 = 4;
+
+/// Allowed flush skew between ACP `end_turn` (which closes codeg's timing
+/// journal entry) and Cursor's asynchronous `TurnRunRecord.finished_at_ms`
+/// write to `store.db` (measured ~182 ms on real sessions). Only applied when
+/// a turn's start is already proven inside the journal window.
+const RUN_RECORD_END_SLOP_MS: u64 = 1_000;
+
+/// How far Cursor's message/step/run stamps may sit outside the journal window
+/// of the prompt they belong to. The CLI never writes those stamps itself (they
+/// arrive in the server's blobs), while the journal is stamped by this
+/// machine's clock, so an ordinary turn on a machine whose clock is a second or
+/// two off falls slightly outside its own window. The check only has to tell a
+/// turn from an OLDER identical prompt, which this margin does not blur.
+///
+/// Background continuations are placed by their raw stamps, since a skew cannot
+/// be told from network latency. A skewed clock can therefore move a split
+/// between two replies of one request (their sum stays exact), or count one
+/// that ran in the request's last moments on top of it, by at most the skew.
+const SERVER_CLOCK_SKEW_MS: u64 = 5_000;
 
 /// Resolve Cursor's config home, mirroring the CLI's own chain:
 /// `CURSOR_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cursor`, else `~/.cursor`.
@@ -97,8 +129,8 @@ pub struct CursorParser {
     chats_dir: PathBuf,
     acp_sessions_dir: PathBuf,
     /// Root of codeg's own per-turn timing journal (`crate::turn_timings`) —
-    /// the fallback clock for turns whose store yields none (thinking+text
-    /// only; the ACP store has no message timestamps).
+    /// overlays full prompt → `end_turn` wall spans on ACP turns whose store
+    /// lacks root `turn_timings` or complete native run spans.
     turn_timings_root: PathBuf,
 }
 
@@ -156,17 +188,24 @@ impl CursorParser {
         if state.turn_blob_ids.is_empty() {
             return None;
         }
+        let header = scan_turn_headers(&conn, &state);
+        if header.message_count == 0 {
+            return None;
+        }
         let sidecar = read_sidecar_meta(chat_dir);
         let title = meta
             .name
             .clone()
             .or_else(|| sidecar.title.clone())
-            .or_else(|| {
-                first_user_text(&conn, &state)
-                    .as_deref()
-                    .map(title_from_user_text)
-            });
-        Some(summary_from(chat_id, &meta, &state, &sidecar, title))
+            .or_else(|| header.first_user_text.as_deref().map(title_from_user_text));
+        Some(summary_from(
+            chat_id,
+            &meta,
+            &state,
+            &sidecar,
+            title,
+            header.message_count,
+        ))
     }
 
     fn build_detail(&self, chat_dir: &Path, chat_id: &str) -> Option<ConversationDetail> {
@@ -179,27 +218,30 @@ impl CursorParser {
             .map(|bytes| decode_state(&bytes))
             .unwrap_or_default();
 
-        let (mut turns, store_clocked) = build_turns(&conn, &state, &meta);
+        let BuiltTurns { mut turns, sources } = build_turns(&conn, &state, &meta);
         // Overlay codeg's own turn-span journal — recorded live by the ACP
-        // connection layer. It fills turns the store left clockless (tool-free
-        // turns) and replaces tool-span fallback clocks, which only cover the
-        // tools, not the whole turn. CLI-native chats simply have no journal
-        // file (empty vec, no-op).
+        // connection layer. It fills turns the store left without a full span
+        // and upgrades partial tool/step fallback clocks to the observed
+        // prompt → `end_turn` wall span (partitioned across any in-request
+        // background continuations so durations never double-count). CLI-native
+        // chats simply have no journal file (empty vec, no-op).
+        //
+        // Deliberately NO unbounded `backfill_turn_durations(&mut turns, &[])`
+        // after this: Cursor carries per-message and per-step clocks (and
+        // background continuations can arrive minutes after a prompt ended), so
+        // tiling gaps across unrelated turns would turn idle time into fake
+        // reply duration and undo journal deduplication.
         apply_turn_timing_journal(
             &mut turns,
+            &sources,
             &crate::turn_timings::read_turn_timings_in(
                 &self.turn_timings_root,
                 crate::turn_timings::CURSOR_JOURNAL_AGENT,
                 chat_id,
             ),
-            &store_clocked,
         );
         relocate_orphaned_tool_results(&mut turns);
         structurize_read_tool_output(&mut turns);
-        // Cursor's own `turn_timings` win; this only reaches turns the store
-        // never timed (and in a store with no clock at all it changes nothing —
-        // those turns share one synthetic timestamp, so every span is zero).
-        backfill_turn_durations(&mut turns, &[]);
 
         // Cursor records only a session-level context meter (token_details);
         // pair it with the turns' aggregate stats so the status bar shows the
@@ -210,20 +252,27 @@ impl CursorParser {
             state.max_tokens,
         );
 
-        let title = turns
+        let title = sources
             .iter()
-            .find(|t| matches!(t.role, TurnRole::User))
-            .and_then(|t| {
-                t.blocks.iter().find_map(|b| match b {
-                    ContentBlock::Text { text } if !text.trim().is_empty() => {
-                        Some(title_from_user_text(text))
-                    }
+            .filter(|s| !s.is_simulated)
+            .filter_map(|s| s.user_idx)
+            .find_map(|u_idx| {
+                turns[u_idx].blocks.iter().find_map(|b| match b {
+                    ContentBlock::Text { text } => visible_user_text_without_internal_frames(text)
+                        .map(|clean| title_from_user_text(&clean)),
                     _ => None,
                 })
             });
         let sidecar = read_sidecar_meta(chat_dir);
         let title = meta.name.clone().or_else(|| sidecar.title.clone()).or(title);
-        let summary = summary_from(chat_id, &meta, &state, &sidecar, title);
+        let summary = summary_from(
+            chat_id,
+            &meta,
+            &state,
+            &sidecar,
+            title,
+            message_turn_count(&turns),
+        );
 
         Some(ConversationDetail {
             summary,
@@ -304,6 +353,7 @@ fn summary_from(
     state: &DecodedState,
     sidecar: &SidecarMeta,
     title: Option<String>,
+    message_count: u32,
 ) -> ConversationSummary {
     // The sidecar cwd is authoritative for ACP sessions: their stores are
     // keyed by session uuid (no md5(cwd) bucket), and the workspace refs
@@ -329,8 +379,7 @@ fn summary_from(
         title,
         started_at,
         ended_at,
-        // user + assistant per agent turn (approximation before full decode).
-        message_count: (state.turn_blob_ids.len() as u32).saturating_mul(2),
+        message_count,
         model: meta.last_used_model.clone(),
         git_branch: state.git_branch.clone(),
         parent_id: None,
@@ -343,14 +392,137 @@ fn ms_to_utc(ms: u64) -> Option<DateTime<Utc>> {
     Utc.timestamp_millis_opt(i64::try_from(ms).ok()?).single()
 }
 
-/// First user prompt text, for the title fallback (decodes only turn 0).
-fn first_user_text(conn: &Connection, state: &DecodedState) -> Option<String> {
-    let turn_bytes = read_blob(conn, state.turn_blob_ids.first()?)?;
-    let agent_turn = wire::first_message(&turn_bytes, 1)?;
-    let user_ref = wire::first_bytes(&agent_turn, 1)?;
-    let msg = read_user_message(conn, &user_ref);
-    let text = decode_user_text(conn, &msg)?;
-    (!text.trim().is_empty()).then_some(text)
+/// Lightweight summary of a session's turn headers: visible message count plus
+/// the first real user prompt's text for the title fallback. Mirrors
+/// [`build_turns`]'s visibility rules without decoding tool payloads or
+/// base64-encoding images, and stops probing a turn's steps as soon as one
+/// renderable step is found.
+struct TurnHeaderSummary {
+    message_count: u32,
+    first_user_text: Option<String>,
+}
+
+fn scan_turn_headers(conn: &Connection, state: &DecodedState) -> TurnHeaderSummary {
+    let mut message_count = 0u32;
+    let mut first_user_text: Option<String> = None;
+
+    for turn_id in &state.turn_blob_ids {
+        let Some(turn_bytes) = read_blob(conn, turn_id) else {
+            continue;
+        };
+        if let Some(agent_turn) = wire::first_message(&turn_bytes, 1) {
+            if let Some(user_ref) = wire::first_bytes(&agent_turn, 1) {
+                let msg = read_user_message(conn, &user_ref);
+                let user_meta = decode_user_meta(&msg);
+                if classify_user_message(&user_meta) == CursorTurnKind::UserPrompt {
+                    let visible_text = decode_user_text(conn, &msg)
+                        .as_deref()
+                        .and_then(visible_user_text_without_internal_frames);
+                    if let Some(clean) = visible_text {
+                        message_count += 1;
+                        if user_meta.is_simulated_msg != Some(true) && first_user_text.is_none() {
+                            first_user_text = Some(clean);
+                        }
+                    } else if has_user_images(conn, &msg) {
+                        message_count += 1;
+                    }
+                }
+            }
+            if agent_turn_has_visible_steps(conn, &agent_turn) {
+                message_count += 1;
+            }
+        } else if let Some(shell_turn) = wire::first_message(&turn_bytes, 2) {
+            let command = wire::first_bytes(&shell_turn, 1)
+                .and_then(|id| {
+                    let msg = read_blob(conn, &id).unwrap_or(id);
+                    wire::first_str(&msg, 1)
+                })
+                .unwrap_or_default();
+            if !command.trim().is_empty() {
+                message_count += 2;
+                if first_user_text.is_none() {
+                    first_user_text = Some(format!("! {command}"));
+                }
+            }
+        }
+    }
+
+    TurnHeaderSummary {
+        message_count,
+        first_user_text,
+    }
+}
+
+fn blob_is_non_empty(conn: &Connection, id: &[u8]) -> bool {
+    conn.query_row(
+        "SELECT length(data) FROM blobs WHERE id = ?1 AND typeof(data) = 'blob'",
+        [hex_encode(id)],
+        |row| row.get::<_, i64>(0),
+    )
+    .is_ok_and(|len| len > 0)
+}
+
+/// Lightweight mirror of [`decode_user_images`] for list summaries: checks
+/// whether any image attachment resolves to a non-empty blob without reading
+/// or base64-encoding the image bytes.
+fn has_user_images(conn: &Connection, msg: &[u8]) -> bool {
+    for (no, val) in wire::Fields::new(msg) {
+        if no != 3 {
+            continue;
+        }
+        let Some(attachment) = val.bytes() else {
+            continue;
+        };
+        let Some(image) = wire::first_message(attachment, 1) else {
+            continue;
+        };
+        if wire::first_str(&image, 7)
+            .filter(|m| m.starts_with("image/"))
+            .is_none()
+        {
+            continue;
+        }
+        if wire::first_bytes(&image, 1).is_some_and(|id| blob_is_non_empty(conn, &id)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when `agent_turn` holds at least one step [`decode_step`] would project
+/// into a visible `ContentBlock`. Stops at the first hit so listing does not
+/// walk hundreds of steps per turn.
+fn agent_turn_has_visible_steps(conn: &Connection, agent_turn: &[u8]) -> bool {
+    for (no, val) in wire::Fields::new(agent_turn) {
+        if no != 2 {
+            continue;
+        }
+        let Some(step_ref) = val.bytes() else {
+            continue;
+        };
+        let step = read_blob(conn, step_ref).unwrap_or_else(|| step_ref.to_vec());
+        if step_has_visible_content(&step) {
+            return true;
+        }
+    }
+    false
+}
+
+fn step_has_visible_content(step: &[u8]) -> bool {
+    for (no, val) in wire::Fields::new(step) {
+        let Some(body) = val.bytes() else { continue };
+        let visible = match no {
+            1 | 3 => wire::first_str(body, 1).is_some_and(|t| !t.is_empty()),
+            2 => wire::Fields::new(body).any(|(fno, v)| {
+                fno != 57 && tool_name_for_field(fno).is_some() && v.bytes().is_some()
+            }),
+            _ => false,
+        };
+        if visible {
+            return true;
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -914,21 +1086,255 @@ fn decode_user_images(conn: &Connection, msg: &[u8]) -> Vec<ContentBlock> {
     out
 }
 
-/// Build codeg turns from the DAG: one User + one Assistant `MessageTurn` per
-/// `AgentConversationTurnStructure`; `!`-shell turns render as a user command
-/// turn plus an assistant turn holding the terminal card.
+/// Structured metadata extracted from `agent.v1.UserMessage` for turn
+/// classification and arrival timestamping.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct UserMessageMeta {
+    /// Field 5 (`is_simulated_msg`): set when Cursor synthesized the turn on
+    /// the user's behalf (background task completions, IDE actions, etc.).
+    is_simulated_msg: Option<bool>,
+    /// Field 9 (`simulated_msg_reason`): `agent.v1.SimulatedMsgReason`.
+    simulated_msg_reason: Option<u64>,
+    /// Field 25 (`started_at_ms`), falling back to field 1003
+    /// (`started_at_us / 1000`). Locates when the prompt or simulated
+    /// notification was recorded — never used as execution duration (in real
+    /// stores `f25 == f26`).
+    started_at_ms: Option<u64>,
+}
+
+fn decode_user_meta(msg: &[u8]) -> UserMessageMeta {
+    let mut meta = UserMessageMeta::default();
+    let mut started_at_us_ms: Option<u64> = None;
+    for (no, val) in wire::Fields::new(msg) {
+        match no {
+            5 => meta.is_simulated_msg = val.u64().map(|v| v != 0),
+            9 => meta.simulated_msg_reason = val.u64(),
+            25 => meta.started_at_ms = val.u64().filter(|&ms| ms > 0),
+            1003 => {
+                started_at_us_ms = val.u64().filter(|&us| us >= 1_000).map(|us| us / 1_000);
+            }
+            _ => {}
+        }
+    }
+    meta.started_at_ms = meta.started_at_ms.or(started_at_us_ms);
+    meta
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorTurnKind {
+    UserPrompt,
+    BackgroundCompletion,
+    ShellCommand,
+}
+
+/// Classify a `UserMessage` strictly from protobuf provenance fields.
 ///
-/// The second return value indexes the assistant turns whose clock came from
-/// the STORE's own root `turn_timings` (IDE-written chats). Those clocks are
-/// authoritative; everything else — tool-span fallback or no clock at all —
-/// may be upgraded by codeg's turn-span journal downstream.
-fn build_turns(
-    conn: &Connection,
-    state: &DecodedState,
-    meta: &ChatMeta,
-) -> (Vec<MessageTurn>, HashSet<usize>) {
+/// Only `is_simulated_msg == true` paired with `BACKGROUND_TASK_COMPLETION (3)`
+/// is hidden from the user-message lane: real user prompts that happen to paste
+/// `<system_notification>` XML keep `is_simulated_msg != true`, and IDE-driven
+/// simulated prompts or unknown future enum values degrade conservatively to
+/// visible rather than silently dropping user actions.
+fn classify_user_message(meta: &UserMessageMeta) -> CursorTurnKind {
+    if meta.is_simulated_msg == Some(true)
+        && meta.simulated_msg_reason == Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION)
+    {
+        CursorTurnKind::BackgroundCompletion
+    } else {
+        CursorTurnKind::UserPrompt
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TimeSpan {
+    start_ms: u64,
+    end_ms: u64,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnRunClock {
+    started_at_ms: Option<u64>,
+    span: Option<TimeSpan>,
+}
+
+/// Decode `AgentConversationTurnStructure.run` (field 17, `TurnRunRecord`):
+/// `{ 2: status, 3: started_at_ms, 4: finished_at_ms }`.
+fn decode_turn_run(agent_turn: &[u8]) -> TurnRunClock {
+    let Some(run) = wire::first_message(agent_turn, 17) else {
+        return TurnRunClock::default();
+    };
+    let mut status: Option<u64> = None;
+    let mut started_at_ms: Option<u64> = None;
+    let mut finished_at_ms: Option<u64> = None;
+    for (no, val) in wire::Fields::new(&run) {
+        match no {
+            2 => status = val.u64(),
+            3 => started_at_ms = val.u64().filter(|&ms| ms > 0),
+            4 => finished_at_ms = val.u64().filter(|&ms| ms > 0),
+            _ => {}
+        }
+    }
+    let terminal = matches!(
+        status,
+        Some(
+            TURN_RUN_STATUS_COMPLETED | TURN_RUN_STATUS_FAILED | TURN_RUN_STATUS_INTERRUPTED
+        )
+    );
+    let span = match (terminal, started_at_ms, finished_at_ms) {
+        (true, Some(start_ms), Some(end_ms)) if end_ms >= start_ms => {
+            Some(TimeSpan { start_ms, end_ms })
+        }
+        _ => None,
+    };
+    TurnRunClock {
+        started_at_ms,
+        span,
+    }
+}
+
+/// Wall-clock stamps folded across one native turn's steps (`ToolCall` f59/f60,
+/// `AssistantMessage` f2/f3, `ThinkingMessage` f3/f4).
+///
+/// Tracks the earliest timestamp, latest step start, latest step end, and
+/// whether any individual step had inverted timestamps (`end < start`), so:
+/// - a lone `AssistantMessage.started_at_ms` without `completed_at_ms` never
+///   invents a completion time or 0 ms duration;
+/// - a start-only step after a completed one (Cursor often leaves the closing
+///   message's `completed_at_ms` unset) extends the span to its start: the turn
+///   was still running then, so the span is a lower bound that neither ends
+///   early nor hides a post-window start;
+/// - an inverted step (`start > end`) cannot poison `min_ms` or sneak past
+///   journal containment checks.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct StepClock {
+    min_ms: Option<u64>,
+    max_start_ms: Option<u64>,
+    max_end_ms: Option<u64>,
+    has_inverted_step: bool,
+}
+
+impl StepClock {
+    fn note_step(&mut self, start_ms: Option<u64>, end_ms: Option<u64>) {
+        let start_ms = start_ms.filter(|&ms| ms > 0);
+        let end_ms = end_ms.filter(|&ms| ms > 0);
+        if start_ms.zip(end_ms).is_some_and(|(s, e)| e < s) {
+            self.has_inverted_step = true;
+            return;
+        }
+        if let Some(s) = start_ms {
+            self.min_ms = Some(self.min_ms.map_or(s, |lo| lo.min(s)));
+            self.max_start_ms = Some(self.max_start_ms.map_or(s, |hi| hi.max(s)));
+        }
+        if let Some(e) = end_ms {
+            self.min_ms = Some(self.min_ms.map_or(e, |lo| lo.min(e)));
+            self.max_end_ms = Some(self.max_end_ms.map_or(e, |hi| hi.max(e)));
+        }
+    }
+
+    fn start_ms(&self) -> Option<u64> {
+        (!self.has_inverted_step).then_some(self.min_ms).flatten()
+    }
+
+    fn latest_activity_ms(&self) -> Option<u64> {
+        if self.has_inverted_step {
+            return None;
+        }
+        match (self.max_start_ms, self.max_end_ms) {
+            (Some(s), Some(e)) => Some(s.max(e)),
+            (Some(s), None) => Some(s),
+            (None, Some(e)) => Some(e),
+            (None, None) => None,
+        }
+    }
+
+    /// Latest activity of a turn with at least one completed step.
+    fn end_ms(&self) -> Option<u64> {
+        self.max_end_ms.and_then(|_| self.latest_activity_ms())
+    }
+
+    fn duration_ms(&self) -> Option<u64> {
+        match (self.start_ms(), self.end_ms()) {
+            (Some(lo), Some(hi)) if hi > lo => Some(hi - lo),
+            _ => None,
+        }
+    }
+}
+
+/// Parser-internal provenance for one native DAG turn, keeping Cursor's native
+/// turn boundary distinct from Codeg's projected `turns` slice so
+/// [`apply_turn_timing_journal`] never conflates an omitted user message or a
+/// follow-up continuation with the preceding prompt's own assistant turn.
+struct CursorTurnSource {
+    kind: CursorTurnKind,
+    /// Whether `UserMessage.is_simulated_msg == Some(true)` (true for both
+    /// hidden background notifications and visible simulated IDE actions, so
+    /// title selection and journal pairing stay decoupled from bubble display).
+    is_simulated: bool,
+    user_idx: Option<usize>,
+    assistant_idx: Option<usize>,
+    root_clocked: bool,
+    message_started_ms: Option<u64>,
+    run_clock: TurnRunClock,
+    step_clock: StepClock,
+}
+
+impl CursorTurnSource {
+    /// Native start of actual assistant execution (terminal run span start,
+    /// else step clock start, else non-terminal run start). Kept separate from
+    /// `message_started_ms` (notification arrival) so an in-window arrival
+    /// cannot mask execution that started after a journal closed.
+    fn execution_start_ms(&self) -> Option<u64> {
+        self.run_clock
+            .span
+            .map(|s| s.start_ms)
+            .or_else(|| self.step_clock.start_ms())
+            .or(self.run_clock.started_at_ms)
+    }
+
+    /// Earliest known execution timestamp across `TurnRunRecord` and valid
+    /// step clocks so a terminal run start cannot hide an earlier step.
+    fn earliest_exec_ms(&self) -> Option<u64> {
+        match (self.execution_start_ms(), self.step_clock.start_ms()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Latest known execution start timestamp across `TurnRunRecord` and valid
+    /// step clocks.
+    fn latest_exec_start_ms(&self) -> Option<u64> {
+        let step_max = (!self.step_clock.has_inverted_step)
+            .then_some(self.step_clock.max_start_ms)
+            .flatten();
+        match (self.execution_start_ms(), step_max) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Reliable native completion timestamp for this turn, when present.
+    fn native_end_ms(&self) -> Option<u64> {
+        self.run_clock
+            .span
+            .map(|s| s.end_ms)
+            .or_else(|| self.step_clock.end_ms())
+    }
+}
+
+struct BuiltTurns {
+    turns: Vec<MessageTurn>,
+    sources: Vec<CursorTurnSource>,
+}
+
+/// Build codeg turns from the DAG: one User + one Assistant `MessageTurn` per
+/// normal `AgentConversationTurnStructure`; background-task completion turns
+/// (`is_simulated_msg == true && simulated_msg_reason == 3`) omit the simulated
+/// user prompt and emit only their Assistant `MessageTurn` when they carry
+/// visible steps; `!`-shell turns render as a user command turn plus an
+/// assistant turn holding the terminal card.
+fn build_turns(conn: &Connection, state: &DecodedState, meta: &ChatMeta) -> BuiltTurns {
     let mut turns: Vec<MessageTurn> = Vec::new();
-    let mut store_clocked: HashSet<usize> = HashSet::new();
+    let mut sources: Vec<CursorTurnSource> = Vec::new();
+    let mut logged_simulated_reasons: HashSet<u64> = HashSet::new();
 
     for (i, turn_id) in state.turn_blob_ids.iter().enumerate() {
         let Some(turn_bytes) = read_blob(conn, turn_id) else {
@@ -937,90 +1343,166 @@ fn build_turns(
         let timing = state.timings.get(i);
         let root_ts_ms = timing.and_then(|t| t.timestamp_ms);
         let root_duration_ms = timing.and_then(|t| t.duration_ms).filter(|d| *d > 0);
-        let store_clock = root_ts_ms.is_some() || root_duration_ms.is_some();
-        let ts = root_ts_ms
+        let root_clocked = root_ts_ms.is_some() || root_duration_ms.is_some();
+        let fallback_ts = root_ts_ms
             .and_then(ms_to_utc)
             .or_else(|| meta.created_at_ms.and_then(ms_to_utc))
             .unwrap_or_else(Utc::now);
-        let completed_at = timing
+        let root_completed_at = timing
             .and_then(|t| Some(t.timestamp_ms? + t.duration_ms.unwrap_or(0)))
             .and_then(ms_to_utc);
-        let duration_ms = root_duration_ms;
 
         if let Some(agent_turn) = wire::first_message(&turn_bytes, 1) {
-            // One pass over the steps: decode blocks and (only when the root
-            // carries no timing for this turn) fold the tool-call clock span,
-            // without retaining every raw step payload.
-            let want_span = !store_clock;
-            let mut span: Option<(u64, u64)> = None;
+            let user_msg_bytes = wire::first_bytes(&agent_turn, 1)
+                .map(|user_ref| read_user_message(conn, &user_ref));
+            let user_meta = user_msg_bytes
+                .as_deref()
+                .map(decode_user_meta)
+                .unwrap_or_default();
+            let kind = classify_user_message(&user_meta);
+            if let Some(reason) = (user_meta.is_simulated_msg == Some(true)
+                && kind == CursorTurnKind::UserPrompt)
+                .then_some(user_meta.simulated_msg_reason)
+                .flatten()
+                .filter(|&r| r != 0 && logged_simulated_reasons.insert(r))
+            {
+                tracing::debug!(
+                    target: "codeg_lib::parsers::cursor",
+                    reason,
+                    "keeping simulated Cursor user message with non-hidden reason"
+                );
+            }
+
+            let run_clock = if root_clocked {
+                TurnRunClock::default()
+            } else {
+                decode_turn_run(&agent_turn)
+            };
+
+            // One pass over the steps: decode blocks and (when the root carries
+            // no timing for this turn) fold native step clocks without
+            // retaining every raw step payload.
+            let want_clock = !root_clocked;
+            let mut step_clock = StepClock::default();
             let mut blocks: Vec<ContentBlock> = Vec::new();
+            let mut step_idx = 0usize;
             for (no, val) in wire::Fields::new(&agent_turn) {
                 if no != 2 {
                     continue;
                 }
                 let Some(step_ref) = val.bytes() else { continue };
                 let step = read_blob(conn, step_ref).unwrap_or_else(|| step_ref.to_vec());
-                if want_span {
-                    fold_tool_span(&step, &mut span);
+                if want_clock {
+                    fold_step_clock(&step, &mut step_clock);
                 }
-                decode_step(conn, &step, state, &mut blocks);
+                decode_step(conn, &step, state, i, step_idx, &mut blocks);
+                step_idx += 1;
             }
-            // ACP-written stores carry no root `turn_timings`; the span of
-            // the turn's own tool calls is the fallback clock. Thinking and
-            // text steps carry no clock at all, so a tool-free turn stays
-            // clockless rather than borrowing a wrong timestamp.
-            let ts = span.and_then(|(lo, _)| ms_to_utc(lo)).unwrap_or(ts);
-            let completed_at =
-                completed_at.or_else(|| span.and_then(|(_, hi)| ms_to_utc(hi)));
-            let duration_ms = duration_ms
-                .or_else(|| span.and_then(|(lo, hi)| (hi > lo).then_some(hi - lo)));
 
-            // --- user prompt (text + attached images) ---
-            if let Some(user_ref) = wire::first_bytes(&agent_turn, 1) {
-                let msg = read_user_message(conn, &user_ref);
-                let mut user_blocks: Vec<ContentBlock> = Vec::new();
-                if let Some(text) = decode_user_text(conn, &msg) {
-                    if !text.trim().is_empty() {
-                        user_blocks.push(ContentBlock::Text { text });
+            // Compute timestamps without mixing unrelated clock sources:
+            // store-native root timing > terminal `TurnRunRecord` > step clock
+            // (keeping start/end from the same source so a non-terminal run
+            // start cannot invert against an earlier step end) > non-terminal
+            // run start > `UserMessage.f25` arrival stamp > `createdAt`.
+            // When `UserMessage` carries no arrival stamp, user and assistant
+            // share the same execution-start precedence so `user.timestamp`
+            // never falls after `assistant.timestamp`.
+            let exec_start_ms = run_clock
+                .span
+                .map(|s| s.start_ms)
+                .or_else(|| step_clock.start_ms())
+                .or(run_clock.started_at_ms);
+            let user_ts = if root_clocked {
+                fallback_ts
+            } else {
+                user_meta
+                    .started_at_ms
+                    .or(exec_start_ms)
+                    .and_then(ms_to_utc)
+                    .unwrap_or(fallback_ts)
+            };
+            let (assistant_ts, completed_at, duration_ms) = if root_clocked {
+                (fallback_ts, root_completed_at, root_duration_ms)
+            } else if let Some(run) = run_clock.span {
+                (
+                    ms_to_utc(run.start_ms).unwrap_or(fallback_ts),
+                    ms_to_utc(run.end_ms),
+                    (run.end_ms > run.start_ms).then_some(run.end_ms - run.start_ms),
+                )
+            } else if let Some(step_start) = step_clock.start_ms() {
+                (
+                    ms_to_utc(step_start).unwrap_or(fallback_ts),
+                    step_clock.end_ms().and_then(ms_to_utc),
+                    step_clock.duration_ms(),
+                )
+            } else {
+                let ts = run_clock
+                    .started_at_ms
+                    .or(user_meta.started_at_ms)
+                    .and_then(ms_to_utc)
+                    .unwrap_or(fallback_ts);
+                (ts, None, None)
+            };
+
+            let mut user_idx = None;
+            if kind == CursorTurnKind::UserPrompt {
+                if let Some(msg) = user_msg_bytes.as_deref() {
+                    let mut user_blocks: Vec<ContentBlock> = Vec::new();
+                    if let Some(text) = decode_user_text(conn, msg) {
+                        if !text.trim().is_empty() {
+                            user_blocks.push(ContentBlock::Text { text });
+                        }
+                    }
+                    // Text first, then attachments — matching the composer's
+                    // send order. An image-only prompt still produces the turn.
+                    user_blocks.extend(decode_user_images(conn, msg));
+                    if !user_blocks.is_empty() {
+                        user_idx = Some(turns.len());
+                        turns.push(MessageTurn {
+                            send_id: None,
+                            extension_appended: Vec::new(),
+                            id: String::new(),
+                            role: TurnRole::User,
+                            blocks: user_blocks,
+                            timestamp: user_ts,
+                            usage: None,
+                            duration_ms: None,
+                            model: None,
+                            completed_at: None,
+                            agent_message_id: None,
+                        });
                     }
                 }
-                // Text first, then attachments — matching the composer's
-                // send order. An image-only prompt still produces the turn.
-                user_blocks.extend(decode_user_images(conn, &msg));
-                if !user_blocks.is_empty() {
-                    turns.push(MessageTurn {
-                        send_id: None,
-                        extension_appended: Vec::new(),
-                        id: String::new(),
-                        role: TurnRole::User,
-                        blocks: user_blocks,
-                        timestamp: ts,
-                        usage: None,
-                        duration_ms: None,
-                        model: None,
-                        completed_at: None,
-                    agent_message_id: None,
-                    });
-                }
             }
+
+            let mut assistant_idx = None;
             if !blocks.is_empty() {
-                if store_clock {
-                    store_clocked.insert(turns.len());
-                }
+                assistant_idx = Some(turns.len());
                 turns.push(MessageTurn {
                     send_id: None,
                     extension_appended: Vec::new(),
                     id: String::new(),
                     role: TurnRole::Assistant,
                     blocks,
-                    timestamp: ts,
+                    timestamp: assistant_ts,
                     usage: None,
                     duration_ms,
                     model: meta.last_used_model.clone(),
                     completed_at,
-                agent_message_id: None,
+                    agent_message_id: None,
                 });
             }
+
+            sources.push(CursorTurnSource {
+                kind,
+                is_simulated: user_meta.is_simulated_msg == Some(true),
+                user_idx,
+                assistant_idx,
+                root_clocked,
+                message_started_ms: user_meta.started_at_ms,
+                run_clock,
+                step_clock,
+            });
         } else if let Some(shell_turn) = wire::first_message(&turn_bytes, 2) {
             // --- user-typed `!` shell command ---
             let command = wire::first_bytes(&shell_turn, 1)
@@ -1042,6 +1524,7 @@ fn build_turns(
             if command.trim().is_empty() {
                 continue;
             }
+            let user_idx = turns.len();
             turns.push(MessageTurn {
                 send_id: None,
                 extension_appended: Vec::new(),
@@ -1050,12 +1533,12 @@ fn build_turns(
                 blocks: vec![ContentBlock::Text {
                     text: format!("! {command}"),
                 }],
-                timestamp: ts,
+                timestamp: fallback_ts,
                 usage: None,
                 duration_ms: None,
                 model: None,
                 completed_at: None,
-            agent_message_id: None,
+                agent_message_id: None,
             });
             let tool_id = format!("cursor-shell-{i}");
             // proto3 leaves a zero exit code off the wire, so a present result
@@ -1064,9 +1547,7 @@ fn build_turns(
                 Some((preview, code)) => (preview, Some(i64::from(code))),
                 None => (None, None),
             };
-            if store_clock {
-                store_clocked.insert(turns.len());
-            }
+            let assistant_idx = turns.len();
             turns.push(MessageTurn {
                 send_id: None,
                 extension_appended: Vec::new(),
@@ -1091,12 +1572,22 @@ fn build_turns(
                         exit_code,
                     },
                 ],
-                timestamp: ts,
+                timestamp: fallback_ts,
                 usage: None,
-                duration_ms,
+                duration_ms: root_duration_ms,
                 model: None,
-                completed_at,
-            agent_message_id: None,
+                completed_at: root_completed_at,
+                agent_message_id: None,
+            });
+            sources.push(CursorTurnSource {
+                kind: CursorTurnKind::ShellCommand,
+                is_simulated: false,
+                user_idx: Some(user_idx),
+                assistant_idx: Some(assistant_idx),
+                root_clocked,
+                message_started_ms: None,
+                run_clock: TurnRunClock::default(),
+                step_clock: StepClock::default(),
             });
         }
     }
@@ -1104,30 +1595,28 @@ fn build_turns(
     for (i, turn) in turns.iter_mut().enumerate() {
         turn.id = format!("cursor-turn-{i}");
     }
-    (turns, store_clocked)
+    BuiltTurns { turns, sources }
 }
 
 /// Merge codeg's own turn-span journal (`crate::turn_timings`) onto the
-/// store's turns: it fills turns the store left clockless (thinking+text-only
-/// turns have neither root `turn_timings` nor tool `f59`/`f60` stamps) AND
-/// replaces tool-span fallback clocks — the tool span only covers
-/// first-tool-start → last-tool-end (often a sub-second slice of a long
-/// turn), while a matched journal line measured the full prompt → `end_turn`
-/// wall span at the connection. Replacement additionally requires the line
-/// to BRACKET the existing tool span (see the containment guard below), so
-/// a stale line misattributed across identical prompts can only ever reach
-/// turns that had no clock to lose.
+/// store's turns: it fills turns the store left without a full span AND
+/// upgrades partial step/tool fallback clocks to the observed prompt →
+/// `end_turn` wall span at the connection (partitioning one request's span
+/// across any in-request background continuations so durations never
+/// double-count). Replacement additionally requires the line to BRACKET the
+/// existing fallback clock (see [`journal_brackets_assistant`]), so a stale
+/// line misattributed across identical prompts cannot overwrite a newer clock.
 ///
-/// Alignment is tail-anchored and hash-verified: walk the user turns and the
-/// journal both **backwards**, pairing while `prompt_hash(user text)` matches
-/// the journal line, and STOP at the first mismatch. The tail anchor is what
-/// makes the dominant divergence safe — turns recorded before the journal
-/// feature existed all sit at the FRONT of a session, so the recorded tail
-/// still aligns; a mid-walk confusion (a crash gap, a turn codeg never saw)
-/// stops the walk instead of scanning, which could misassign spans between
-/// identical prompts. STORE-native clocks (root `turn_timings`, indexed by
-/// `store_clocked` — IDE-written chats) always win: the journal only
-/// corroborates those pairs.
+/// Alignment is tail-anchored and hash-verified: walk the real user turns and
+/// the journal both **backwards**, pairing while `prompt_hash(user text)`
+/// matches the journal line, and STOP at the first mismatch. The tail anchor
+/// is what makes the dominant divergence safe — turns recorded before the
+/// journal feature existed all sit at the FRONT of a session, so the recorded
+/// tail still aligns; a mid-walk confusion (a crash gap, a turn codeg never
+/// saw) stops the walk instead of scanning, which could misassign spans
+/// between identical prompts. STORE-native clocks (root `turn_timings`,
+/// tracked by `CursorTurnSource::root_clocked` — IDE-written chats) always
+/// win: the journal only corroborates those pairs.
 ///
 /// Identical-prompt runs get an extra equality guard (Codex review): a line
 /// can exist for a turn the store never kept (see the count guard below for
@@ -1185,10 +1674,189 @@ fn user_prompt_hashes(text: &str) -> Vec<String> {
     hashes
 }
 
+/// Whether a matched journal entry brackets an assistant turn's existing
+/// fallback clock (catching stale lines that ended before the turn ran). The
+/// prompt's own reply is allowed [`SERVER_CLOCK_SKEW_MS`] on both sides; a
+/// background continuation, which may truly have run after the request closed,
+/// gets none. A terminal `TurnRunRecord` additionally tolerates
+/// [`RUN_RECORD_END_SLOP_MS`] at the tail because Cursor can flush
+/// `TurnRunRecord.finished_at_ms` slightly after resolving ACP `end_turn`,
+/// provided the run's start itself lies inside the window.
+fn journal_brackets_assistant(
+    source: &CursorTurnSource,
+    turn: &MessageTurn,
+    entry: &crate::turn_timings::TurnTiming,
+) -> bool {
+    let skew_ms = match source.kind {
+        CursorTurnKind::UserPrompt => SERVER_CLOCK_SKEW_MS,
+        CursorTurnKind::BackgroundCompletion | CursorTurnKind::ShellCommand => 0,
+    };
+    let j_start = entry.started_at_ms.saturating_sub(skew_ms);
+    let j_end = entry.ended_at_ms.saturating_add(skew_ms);
+    if source.step_clock.has_inverted_step {
+        return false;
+    }
+    if source
+        .message_started_ms
+        .is_some_and(|arrival| !(j_start..=j_end).contains(&arrival))
+    {
+        return false;
+    }
+    if source
+        .step_clock
+        .start_ms()
+        .is_some_and(|s| !(j_start..=j_end).contains(&s))
+    {
+        return false;
+    }
+    if source
+        .step_clock
+        .latest_activity_ms()
+        .is_some_and(|ms| !(j_start..=j_end).contains(&ms))
+    {
+        return false;
+    }
+    if turn.duration_ms.is_none() && turn.completed_at.is_none() {
+        // Validate actual execution start (`run`/`step`) when present so an
+        // in-window arrival cannot mask execution that started outside the
+        // journal window.
+        if source
+            .execution_start_ms()
+            .is_some_and(|exec_start| !(j_start..=j_end).contains(&exec_start))
+        {
+            return false;
+        }
+        return true;
+    }
+    // A degenerate zero-span journal entry must never erase an existing
+    // fallback duration or completion timestamp.
+    if entry.ended_at_ms <= entry.started_at_ms {
+        return false;
+    }
+    let fallback_start = turn.timestamp.timestamp_millis();
+    let fallback_end = turn
+        .completed_at
+        .map(|c| c.timestamp_millis())
+        .unwrap_or(fallback_start);
+    if fallback_start > fallback_end {
+        return false;
+    }
+    let j_start_i = j_start as i64;
+    let j_end_i = j_end as i64;
+    if j_start_i <= fallback_start && fallback_end <= j_end_i {
+        return true;
+    }
+    source.run_clock.span.is_some()
+        && (j_start_i..=j_end_i).contains(&fallback_start)
+        && fallback_end <= j_end_i.saturating_add(RUN_RECORD_END_SLOP_MS as i64)
+}
+
+enum ContinuationWindowFit {
+    /// Provably executed inside `[entry.started_at_ms, entry.ended_at_ms]`;
+    /// carries the split boundary inside that interval.
+    InWindow(u64),
+    /// Provably started AFTER `entry.ended_at_ms` (independent late
+    /// continuation that keeps its own native clock).
+    AfterWindow,
+    /// Ambiguous, clockless, root-clocked, inverted, started before
+    /// `entry.started_at_ms`, or partially overlapped past the allowed window
+    /// end. Aborts whole-round journal allocation so the full journal span is
+    /// never awarded to a prefix while another in-window assistant retains its
+    /// own duration.
+    Conflict,
+}
+
+fn classify_continuation_against_journal(
+    cont: &CursorTurnSource,
+    entry: &crate::turn_timings::TurnTiming,
+) -> ContinuationWindowFit {
+    if cont.kind != CursorTurnKind::BackgroundCompletion
+        || cont.root_clocked
+        || cont.step_clock.has_inverted_step
+    {
+        return ContinuationWindowFit::Conflict;
+    }
+    let j_start = entry.started_at_ms;
+    let j_end = entry.ended_at_ms;
+    let arrival = cont.message_started_ms;
+    let exec_start = cont.execution_start_ms();
+    let native_end = cont.native_end_ms();
+
+    if arrival.is_none() && exec_start.is_none() {
+        return ContinuationWindowFit::Conflict;
+    }
+
+    // Execution start is authoritative over notification arrival: if execution
+    // itself started after `j_end` (even if `f25` arrived just before `j_end`),
+    // or if no execution start exists and `f25 > j_end`, this continuation ran
+    // after the journaled request closed — unless a step on this same turn ran
+    // at or before `j_end`, in which case it straddles the boundary.
+    if exec_start.or(arrival).is_some_and(|start| start > j_end) {
+        if cont.step_clock.start_ms().is_some_and(|s| s <= j_end) {
+            return ContinuationWindowFit::Conflict;
+        }
+        return ContinuationWindowFit::AfterWindow;
+    }
+
+    if j_end <= j_start {
+        return ContinuationWindowFit::Conflict;
+    }
+    if arrival.is_some_and(|a| !(j_start..=j_end).contains(&a)) {
+        return ContinuationWindowFit::Conflict;
+    }
+    if exec_start.is_some_and(|es| !(j_start..=j_end).contains(&es)) {
+        return ContinuationWindowFit::Conflict;
+    }
+    if cont
+        .step_clock
+        .start_ms()
+        .is_some_and(|s| !(j_start..=j_end).contains(&s))
+    {
+        return ContinuationWindowFit::Conflict;
+    }
+    if cont
+        .step_clock
+        .latest_activity_ms()
+        .is_some_and(|ms| !(j_start..=j_end).contains(&ms))
+    {
+        return ContinuationWindowFit::Conflict;
+    }
+
+    let max_end_allowed = if cont.run_clock.span.is_some() {
+        j_end.saturating_add(RUN_RECORD_END_SLOP_MS)
+    } else {
+        j_end
+    };
+    if native_end.is_some_and(|end| end > max_end_allowed) {
+        return ContinuationWindowFit::Conflict;
+    }
+    if exec_start
+        .zip(native_end)
+        .is_some_and(|(es, end)| end < es)
+    {
+        return ContinuationWindowFit::Conflict;
+    }
+
+    let split_ms = match (arrival, exec_start) {
+        (Some(a), Some(e)) => a.min(e),
+        (Some(a), None) => a,
+        (None, Some(e)) => e,
+        (None, None) => return ContinuationWindowFit::Conflict,
+    };
+    ContinuationWindowFit::InWindow(split_ms)
+}
+
+#[derive(Clone, Copy)]
+struct JournalMember {
+    src_idx: usize,
+    assistant_idx: usize,
+    split_ms: Option<u64>,
+}
+
 fn apply_turn_timing_journal(
     turns: &mut [MessageTurn],
+    sources: &[CursorTurnSource],
     journal: &[crate::turn_timings::TurnTiming],
-    store_clocked: &HashSet<usize>,
 ) {
     if journal.is_empty() {
         return;
@@ -1215,12 +1883,19 @@ fn apply_turn_timing_journal(
         trusted_start -= 1;
     }
     let journal = &journal[trusted_start..];
-    // (user turn index, following assistant turn index if adjacent)
-    let user_indices: Vec<usize> = turns
+
+    // Pair only against non-simulated native turns that projected a real
+    // `TurnRole::User` (background completions have `user_idx == None`, and
+    // simulated IDE actions were never sent by codeg's ACP prompt loop).
+    let user_sources: Vec<(usize, usize)> = sources
         .iter()
         .enumerate()
-        .filter(|(_, t)| matches!(t.role, TurnRole::User))
-        .map(|(i, _)| i)
+        .filter_map(|(src_idx, s)| {
+            (!s.is_simulated)
+                .then_some(s.user_idx)
+                .flatten()
+                .map(|u_idx| (src_idx, u_idx))
+        })
         .collect();
     // Count guard (Codex review R4-2): the writer journals only cleanly
     // completed turns, which Cursor persists in all but the failure case
@@ -1231,7 +1906,7 @@ fn apply_turn_timing_journal(
     // foreign file), and a phantom at the tail would hash-pair with an older
     // same-text turn even across non-contiguous positions. Nothing is
     // salvageable then.
-    if journal.len() > user_indices.len() {
+    if journal.len() > user_sources.len() {
         return;
     }
     let user_hash = |turns: &[MessageTurn], user_idx: usize| -> Vec<String> {
@@ -1246,7 +1921,7 @@ fn apply_turn_timing_journal(
         user_prompt_hashes(&text)
     };
     let mut j = journal.len();
-    for (pos, &user_idx) in user_indices.iter().enumerate().rev() {
+    for (pos, &(src_idx, user_idx)) in user_sources.iter().enumerate().rev() {
         if j == 0 {
             break;
         }
@@ -1263,81 +1938,227 @@ fn apply_turn_timing_journal(
             .rev()
             .take_while(|e| e.prompt_sha == entry.prompt_sha)
             .count();
-        let store_run = user_indices[..=pos]
+        let store_run = user_sources[..=pos]
             .iter()
             .rev()
-            .take_while(|&&u| user_hash(turns, u).contains(&entry.prompt_sha))
+            .take_while(|&&(_, u)| user_hash(turns, u).contains(&entry.prompt_sha))
             .count();
         if (journal_run > 1 || store_run > 1) && journal_run != store_run {
             break;
         }
         j -= 1;
-        let started = ms_to_utc(entry.started_at_ms);
-        let assistant_idx = (user_idx + 1 < turns.len()
-            && matches!(turns[user_idx + 1].role, TurnRole::Assistant))
-        .then_some(user_idx + 1);
-        if assistant_idx.map(|a| store_clocked.contains(&a)).unwrap_or(false) {
+
+        let primary = &sources[src_idx];
+        if primary.root_clocked {
             continue; // store-native root timing present — journal only corroborates
         }
-        let Some(a) = assistant_idx else { continue };
-        // A tool-span fallback clock is a subset of the turn; the matched
-        // journal line replaces it with the full prompt→end_turn span — but
-        // only when the line BRACKETS the span. For a line that truly
-        // measured this turn, containment is structural: the connection
-        // stamps the start before the prompt reaches the agent (so before
-        // any tool runs) and the end when `TurnComplete` arrives (after the
-        // last tool finished), all on one machine's clock. A line
-        // misattributed across identical prompts (the documented
-        // missing-suffix residual) belongs to an OLDER turn, which ended
-        // before this turn's tools started — it fails the check and the tool
-        // span, though partial, stays as the safer clock. The check also
-        // subsumes degenerate zero-span lines (they can't bracket a real
-        // span and have no duration to offer).
-        if turns[a].duration_ms.is_some() || turns[a].completed_at.is_some() {
-            let fallback_start = turns[a].timestamp.timestamp_millis();
-            let fallback_end = turns[a]
-                .completed_at
-                .map(|c| c.timestamp_millis())
-                .unwrap_or(fallback_start);
-            let brackets = (entry.started_at_ms as i64) <= fallback_start
-                && (entry.ended_at_ms as i64) >= fallback_end;
-            if !brackets {
-                continue;
+
+        // Stop at the next visible user turn of ANY kind (including a visible
+        // simulated IDE turn), so continuation discovery never crosses a user
+        // turn boundary.
+        let round_end = sources[src_idx + 1..]
+            .iter()
+            .position(|s| s.user_idx.is_some())
+            .map(|offset| src_idx + 1 + offset)
+            .unwrap_or(sources.len());
+
+        // Phase 1: classify EVERY continuation in this round BEFORE mutating
+        // any turn. Independent post-window continuations keep their native
+        // clocks; any conflict (out-of-order in-window continuation, partial
+        // overlap past the window end, clockless continuation, or an in-window
+        // turn appearing after a post-window turn) aborts journal allocation
+        // for the entire round so we never double-count by handing the full
+        // journal span to an incomplete prefix.
+        let mut members: Vec<JournalMember> = Vec::new();
+        if let Some(a0) = primary.assistant_idx {
+            members.push(JournalMember {
+                src_idx,
+                assistant_idx: a0,
+                split_ms: None,
+            });
+        }
+        let mut prev_split: Option<u64> = None;
+        let mut prev_exec_start: Option<u64> = primary
+            .assistant_idx
+            .and_then(|_| primary.latest_exec_start_ms());
+        let mut saw_after_window = false;
+        let mut round_conflict = false;
+        for (offset, cont) in sources[src_idx + 1..round_end].iter().enumerate() {
+            let c_src_idx = src_idx + 1 + offset;
+            if cont.kind != CursorTurnKind::BackgroundCompletion {
+                round_conflict = true;
+                break;
+            }
+            let Some(ca) = cont.assistant_idx else {
+                continue; // zero-step notification carries no assistant turn
+            };
+            match classify_continuation_against_journal(cont, entry) {
+                ContinuationWindowFit::InWindow(split_ms) => {
+                    if saw_after_window || prev_split.is_some_and(|prev| split_ms < prev) {
+                        round_conflict = true;
+                        break;
+                    }
+                    if cont
+                        .earliest_exec_ms()
+                        .is_some_and(|lo| prev_exec_start.is_some_and(|prev| lo < prev))
+                    {
+                        round_conflict = true;
+                        break;
+                    }
+                    if let Some(hi) = cont.latest_exec_start_ms() {
+                        prev_exec_start = Some(prev_exec_start.map_or(hi, |prev| prev.max(hi)));
+                    }
+                    prev_split = Some(split_ms);
+                    members.push(JournalMember {
+                        src_idx: c_src_idx,
+                        assistant_idx: ca,
+                        split_ms: Some(split_ms),
+                    });
+                }
+                ContinuationWindowFit::AfterWindow => {
+                    saw_after_window = true;
+                }
+                ContinuationWindowFit::Conflict => {
+                    round_conflict = true;
+                    break;
+                }
             }
         }
-        let journal_span_ms = (entry.ended_at_ms > entry.started_at_ms)
-            .then(|| entry.ended_at_ms - entry.started_at_ms);
-        turns[a].completed_at = ms_to_utc(entry.ended_at_ms);
-        turns[a].duration_ms = journal_span_ms;
-        // The turn's fallback timestamp (session createdAt or first tool
-        // start) upgrades to the observed send time on both siblings.
+
+        if round_conflict || members.is_empty() {
+            continue;
+        }
+
+        // Phase 2: validate bracketing and write partitioned durations.
+        let started = ms_to_utc(entry.started_at_ms);
+        if members.len() == 1 {
+            let member = members[0];
+            if !journal_brackets_assistant(
+                &sources[member.src_idx],
+                &turns[member.assistant_idx],
+                entry,
+            ) {
+                continue;
+            }
+            let journal_span_ms = (entry.ended_at_ms > entry.started_at_ms)
+                .then(|| entry.ended_at_ms - entry.started_at_ms);
+            turns[member.assistant_idx].completed_at = ms_to_utc(entry.ended_at_ms);
+            turns[member.assistant_idx].duration_ms = journal_span_ms;
+            if let Some(start) = started {
+                turns[user_idx].timestamp = start;
+                if member.src_idx == src_idx {
+                    turns[member.assistant_idx].timestamp = start;
+                }
+            }
+            continue;
+        }
+
+        // Multiple assistant turns ran inside one ACP `session/prompt` (e.g.
+        // initial reply + in-request `backgroundTaskCompletionAction` follow-up).
+        // Partition the journal span at each continuation's split boundary so
+        // `sum(duration_ms) == entry.ended_at_ms - entry.started_at_ms` —
+        // matching `compute_session_stats` and frontend
+        // `mergeConsecutiveAssistantTurns` (`message-list-view.tsx`), which sum
+        // consecutive assistant durations.
+        if entry.ended_at_ms <= entry.started_at_ms {
+            continue;
+        }
+        let first = members[0];
+        if !journal_brackets_assistant(
+            &sources[first.src_idx],
+            &turns[first.assistant_idx],
+            entry,
+        ) {
+            continue;
+        }
+
+        let mut bounds: Vec<u64> = Vec::with_capacity(members.len() + 1);
+        let mut prev_bound = entry.started_at_ms;
+        bounds.push(prev_bound);
+        for member in &members[1..] {
+            let split = member
+                .split_ms
+                .unwrap_or(prev_bound)
+                .clamp(prev_bound, entry.ended_at_ms);
+            bounds.push(split);
+            prev_bound = split;
+        }
+        bounds.push(entry.ended_at_ms);
+
+        // Reject the whole round if any member's actual execution timestamps
+        // (earliest or latest start across run and step clocks) fall outside
+        // its proposed partition segment.
+        let segment_conflict = members.iter().enumerate().any(|(r, member)| {
+            // Only the request's own start is a local stamp; the inner bounds
+            // come from the same server clock as the members they separate.
+            let seg_start = if member.src_idx == src_idx {
+                bounds[r].saturating_sub(SERVER_CLOCK_SKEW_MS)
+            } else {
+                bounds[r]
+            };
+            let seg_end = bounds[r + 1];
+            let src = &sources[member.src_idx];
+            src.earliest_exec_ms()
+                .is_some_and(|lo| !(seg_start..=seg_end).contains(&lo))
+                || src
+                    .latest_exec_start_ms()
+                    .is_some_and(|hi| !(seg_start..=seg_end).contains(&hi))
+        });
+        if segment_conflict {
+            continue;
+        }
+
         if let Some(start) = started {
             turns[user_idx].timestamp = start;
-            turns[a].timestamp = start;
+        }
+        for (r, member) in members.iter().enumerate() {
+            let seg_start = bounds[r];
+            let seg_end = bounds[r + 1];
+            let turn_ts_ms = if r == 0 && member.src_idx != src_idx {
+                member.split_ms.unwrap_or(seg_start)
+            } else {
+                seg_start
+            };
+            if let Some(ts) = ms_to_utc(turn_ts_ms) {
+                turns[member.assistant_idx].timestamp = ts;
+            }
+            turns[member.assistant_idx].duration_ms =
+                (seg_end > seg_start).then_some(seg_end - seg_start);
+            turns[member.assistant_idx].completed_at = if r + 1 == members.len() {
+                ms_to_utc(entry.ended_at_ms)
+            } else {
+                sources[member.src_idx]
+                    .native_end_ms()
+                    .filter(|&end| (turn_ts_ms..=seg_end).contains(&end))
+                    .and_then(ms_to_utc)
+            };
         }
     }
 }
 
-/// Fold one step's tool-call wall-clock stamps into a min/max span:
-/// `ToolCall.started_at_ms` (field 59) / `ended_at_ms` (field 60). A
-/// failed-fast call may carry only the end stamp, so both fields fold into
-/// the same span. Non-tool steps contribute nothing.
-fn fold_tool_span(step: &[u8], span: &mut Option<(u64, u64)>) {
-    // ConversationStep oneof field 2 = tool_call.
-    let Some(tool_call) = wire::first_message(step, 2) else {
-        return;
-    };
-    for (no, val) in wire::Fields::new(&tool_call) {
-        if no != 59 && no != 60 {
-            continue;
-        }
-        let Some(ms) = val.u64().filter(|ms| *ms > 0) else {
-            continue;
+/// Fold one step's wall-clock stamps into `clock`:
+/// - `AssistantMessage` (step field 1): `started_at_ms` (2) / `completed_at_ms` (3)
+/// - `ToolCall` (step field 2): `started_at_ms` (59) / `ended_at_ms` (60)
+/// - `ThinkingMessage` (step field 3): `started_at_ms` (3) / `completed_at_ms` (4)
+fn fold_step_clock(step: &[u8], clock: &mut StepClock) {
+    for (no, val) in wire::Fields::new(step) {
+        let Some(body) = val.bytes() else { continue };
+        let (start_field, end_field) = match no {
+            1 => (2, 3),
+            2 => (59, 60),
+            3 => (3, 4),
+            _ => continue,
         };
-        *span = Some(match *span {
-            Some((lo, hi)) => (lo.min(ms), hi.max(ms)),
-            None => (ms, ms),
-        });
+        let mut start_ms = None;
+        let mut end_ms = None;
+        for (fno, fval) in wire::Fields::new(body) {
+            if fno == start_field {
+                start_ms = fval.u64();
+            } else if fno == end_field {
+                end_ms = fval.u64();
+            }
+        }
+        clock.note_step(start_ms, end_ms);
     }
 }
 
@@ -1346,6 +2167,8 @@ fn decode_step(
     conn: &Connection,
     step: &[u8],
     state: &DecodedState,
+    native_turn_idx: usize,
+    step_idx: usize,
     blocks: &mut Vec<ContentBlock>,
 ) {
     for (no, val) in wire::Fields::new(step) {
@@ -1362,7 +2185,7 @@ fn decode_step(
                 }
             }
             // tool_call { oneof … }
-            2 => decode_tool_call(conn, body, state, blocks),
+            2 => decode_tool_call(conn, body, state, native_turn_idx, step_idx, blocks),
             // thinking_message { 1: text }
             3 => {
                 if let Some(text) = wire::first_str(body, 1).filter(|t| !t.is_empty()) {
@@ -1492,6 +2315,8 @@ fn decode_tool_call(
     conn: &Connection,
     body: &[u8],
     state: &DecodedState,
+    native_turn_idx: usize,
+    step_idx: usize,
     blocks: &mut Vec<ContentBlock>,
 ) {
     let mut tool: Option<DecodedTool> = None;
@@ -1513,7 +2338,7 @@ fn decode_tool_call(
     let Some(tool) = tool else { return };
     let id = tool_call_id
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("cursor-tool-{}", blocks.len()));
+        .unwrap_or_else(|| format!("cursor-tool-{native_turn_idx}-{step_idx}-{}", blocks.len()));
     blocks.push(ContentBlock::ToolUse {
         tool_use_id: Some(id.clone()),
         tool_name: tool.name,
@@ -2852,9 +3677,9 @@ mod tests {
         assert!(assistant.usage.is_none());
     }
 
-    /// Builds one tool-free `[user text → assistant text]` DAG turn and
-    /// returns its blob id. No tool steps → no `f59`/`f60` → natively
-    /// clockless (the case codeg's timing journal exists for).
+    /// Builds one legacy clockless `[user text → assistant text]` DAG turn and
+    /// returns its blob id (no `f25`, no `TurnRunRecord`, no step timestamps —
+    /// the older-store shape codeg's timing journal fills from scratch).
     fn put_text_only_turn(store: &mut StoreBuilder, user_text: &str, reply: &str) -> Vec<u8> {
         let mut user_msg = Vec::new();
         field_str(1, user_text, &mut user_msg);
@@ -2872,11 +3697,10 @@ mod tests {
         store.put_blob(&turn)
     }
 
-    /// Tool-free turns have no clock anywhere in the store (no root
-    /// `turn_timings`, no tool stamps, no message timestamps — verified on
-    /// real ACP sessions). codeg's own turn-span journal fills them, and the
-    /// alignment is tail-anchored: a leading turn recorded before the journal
-    /// feature existed stays honestly clockless.
+    /// Legacy clockless turns (no root `turn_timings`, no run record, no step
+    /// stamps, no `UserMessage.f25`) are filled by codeg's own turn-span
+    /// journal, and alignment is tail-anchored: a leading turn recorded before
+    /// the journal feature existed stays honestly clockless.
     #[test]
     fn fills_tool_free_turn_clock_from_timing_journal() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3971,7 +4795,7 @@ mod tests {
             field_bytes(no, &call, &mut tool);
             field_str(57, &format!("tc-{no}"), &mut tool);
             let mut blocks = Vec::new();
-            decode_tool_call(&conn, &tool, &state, &mut blocks);
+            decode_tool_call(&conn, &tool, &state, 0, 0, &mut blocks);
             match &blocks[..] {
                 [ContentBlock::ToolUse {
                     tool_use_id,
@@ -3983,6 +4807,2105 @@ mod tests {
                 }
                 other => panic!("ToolCall field {no} decoded to {other:?}"),
             }
+        }
+    }
+
+    // -- background task completion & timing invariants ---------------------
+
+    const SAMPLE_BG_NOTIFICATION_XML: &str = concat!(
+        "<timestamp>Wednesday, Dec 23, 2026, 11:55 AM (UTC+8)</timestamp>\n",
+        "<system_notification>\n",
+        "The following task has finished. If you were already aware, ignore this notification and do not restate prior responses.\n\n",
+        "<task>\n",
+        "kind: shell\n",
+        "status: success\n",
+        "task_id: 658735\n",
+        "title: Retest command\n",
+        "tool_call_id: toolu_018MMHnrH7c7bKYLq1gnRgya\n",
+        "</task>\n",
+        "</system_notification>",
+    );
+
+    fn encode_user_msg_with_meta(
+        text: &str,
+        is_simulated: Option<bool>,
+        reason: Option<u64>,
+        started_at_ms: Option<u64>,
+    ) -> Vec<u8> {
+        let mut msg = Vec::new();
+        if !text.is_empty() {
+            field_str(1, text, &mut msg);
+        }
+        if let Some(sim) = is_simulated {
+            field_varint(5, u64::from(sim), &mut msg);
+        }
+        if let Some(r) = reason {
+            field_varint(9, r, &mut msg);
+        }
+        if let Some(ms) = started_at_ms {
+            field_varint(25, ms, &mut msg);
+            // Mirrors real Cursor stores where f25 == f26 (arrival timestamp).
+            field_varint(26, ms, &mut msg);
+        }
+        msg
+    }
+
+    fn encode_turn_run(status: u64, started_at_ms: u64, finished_at_ms: Option<u64>) -> Vec<u8> {
+        let mut run = Vec::new();
+        field_varint(2, status, &mut run);
+        field_varint(3, started_at_ms, &mut run);
+        if let Some(end) = finished_at_ms {
+            field_varint(4, end, &mut run);
+        }
+        run
+    }
+
+    fn put_agent_turn(
+        store: &mut StoreBuilder,
+        user_msg: &[u8],
+        step_ids: &[Vec<u8>],
+        run_record: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let user_id = store.put_blob(user_msg);
+        let mut agent_turn = Vec::new();
+        field_bytes(1, &user_id, &mut agent_turn);
+        for id in step_ids {
+            field_bytes(2, id, &mut agent_turn);
+        }
+        if let Some(run) = run_record {
+            field_bytes(17, run, &mut agent_turn);
+        }
+        let mut turn = Vec::new();
+        field_bytes(1, &agent_turn, &mut turn);
+        store.put_blob(&turn)
+    }
+
+    fn put_text_step(
+        store: &mut StoreBuilder,
+        text: &str,
+        started_at_ms: Option<u64>,
+        completed_at_ms: Option<u64>,
+    ) -> Vec<u8> {
+        let mut assistant = Vec::new();
+        field_str(1, text, &mut assistant);
+        if let Some(ms) = started_at_ms {
+            field_varint(2, ms, &mut assistant);
+        }
+        if let Some(ms) = completed_at_ms {
+            field_varint(3, ms, &mut assistant);
+        }
+        let mut step = Vec::new();
+        field_bytes(1, &assistant, &mut step);
+        store.put_blob(&step)
+    }
+
+    fn put_thinking_step(
+        store: &mut StoreBuilder,
+        text: &str,
+        started_at_ms: Option<u64>,
+        completed_at_ms: Option<u64>,
+    ) -> Vec<u8> {
+        let mut thinking = Vec::new();
+        field_str(1, text, &mut thinking);
+        if let Some(ms) = started_at_ms {
+            field_varint(3, ms, &mut thinking);
+        }
+        if let Some(ms) = completed_at_ms {
+            field_varint(4, ms, &mut thinking);
+        }
+        let mut step = Vec::new();
+        field_bytes(3, &thinking, &mut step);
+        store.put_blob(&step)
+    }
+
+    fn put_shell_step(
+        store: &mut StoreBuilder,
+        tool_call_id: Option<&str>,
+        command: &str,
+        started_at_ms: Option<u64>,
+        ended_at_ms: Option<u64>,
+    ) -> Vec<u8> {
+        let mut shell_args = Vec::new();
+        field_str(1, command, &mut shell_args);
+        let mut shell_call = Vec::new();
+        field_bytes(1, &shell_args, &mut shell_call);
+        let mut tool = Vec::new();
+        field_bytes(1, &shell_call, &mut tool);
+        if let Some(id) = tool_call_id {
+            field_str(57, id, &mut tool);
+        }
+        if let Some(ms) = started_at_ms {
+            field_varint(59, ms, &mut tool);
+        }
+        if let Some(ms) = ended_at_ms {
+            field_varint(60, ms, &mut tool);
+        }
+        let mut step = Vec::new();
+        field_bytes(2, &tool, &mut step);
+        store.put_blob(&step)
+    }
+
+    /// Ten consecutive zero-step background-task completion notifications
+    /// (`is_simulated_msg = true, reason = 3, steps = []`) must produce zero
+    /// user or assistant turns, and `list_conversations` must agree with
+    /// `get_conversation` on both title and message_count.
+    #[test]
+    fn background_completion_zero_steps_are_hidden_and_counted_consistently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-bg-empty-10");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let u0 = encode_user_msg_with_meta("运行复测", None, None, Some(1_784_000_010_000));
+        let a0 = put_text_step(&mut store, "已启动复测。", None, None);
+        let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        for k in 0..10_u64 {
+            let sim = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_100_000 + k * 1_000),
+            );
+            let tk = put_agent_turn(&mut store, &sim, &[], None);
+            field_bytes(8, &tk, &mut state);
+        }
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-bg-empty-10",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let list = parser.list_conversations().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].message_count, 2);
+        assert_eq!(list[0].title.as_deref(), Some("运行复测"));
+
+        let detail = parser.get_conversation("acp-bg-empty-10").unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        assert_eq!(detail.summary.message_count, 2);
+        assert_eq!(detail.summary.title.as_deref(), Some("运行复测"));
+        assert!(matches!(detail.turns[0].role, TurnRole::User));
+        assert!(matches!(detail.turns[1].role, TurnRole::Assistant));
+    }
+
+    /// A chat holding ONLY zero-step background notifications has no visible
+    /// turns and must not clutter the sidebar list.
+    #[test]
+    fn chat_with_only_empty_background_notifications_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-bg-only");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let sim = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_100_000),
+        );
+        let t0 = put_agent_turn(&mut store, &sim, &[], None);
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-bg-only",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        assert!(parser.list_conversations().unwrap().is_empty());
+    }
+
+    /// Background continuations with steps emit only `TurnRole::Assistant`
+    /// (preserving prose, thinking, and tool calls), never fall back to session
+    /// `createdAt` when `f25` or `TurnRunRecord` is present, never invent 0 ms
+    /// duration from `f25 == f26`, and skip leading notifications for titles.
+    #[test]
+    fn background_continuation_steps_preserve_clocks_and_skip_leading_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-bg-steps");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        // Leading turn 0: background notification with prose reply (no real user prompt yet).
+        let sim0 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_005_000),
+        );
+        let s0_text = put_text_step(&mut store, "先前的后台任务完成。", None, None);
+        let t0 = put_agent_turn(&mut store, &sim0, &[s0_text], None);
+
+        // Turn 1: real user prompt.
+        let u1 = encode_user_msg_with_meta("真正的首条提问", None, None, Some(1_784_000_010_000));
+        let s1_text = put_text_step(&mut store, "正在执行。", None, None);
+        let t1 = put_agent_turn(&mut store, &u1, &[s1_text], None);
+
+        // Turn 2: background continuation with terminal `TurnRunRecord` + thinking + tool + text.
+        let sim2 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_050_000),
+        );
+        let s2_think = put_thinking_step(&mut store, "检查退出码", None, None);
+        let s2_tool = put_shell_step(&mut store, Some("tc-cleanup"), "rm -f tmp.log", None, None);
+        let s2_text = put_text_step(&mut store, "清理完毕。", None, None);
+        let run2 = encode_turn_run(
+            TURN_RUN_STATUS_COMPLETED,
+            1_784_000_050_100,
+            Some(1_784_000_053_122),
+        );
+        let t2 = put_agent_turn(&mut store, &sim2, &[s2_think, s2_tool, s2_text], Some(&run2));
+
+        // Turn 3: non-terminal `TurnRunRecord` (RUNNING = 1) must supply timestamp only,
+        // never a finished duration or completion time.
+        let sim3 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_060_000),
+        );
+        let s3_text = put_text_step(&mut store, "仍在整理…", None, None);
+        let run3 = encode_turn_run(1, 1_784_000_060_200, Some(1_784_000_065_000));
+        let t3 = put_agent_turn(&mut store, &sim3, &[s3_text], Some(&run3));
+
+        let mut state = Vec::new();
+        for t in [&t0, &t1, &t2, &t3] {
+            field_bytes(8, t, &mut state);
+        }
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-bg-steps",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let list = parser.list_conversations().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title.as_deref(), Some("真正的首条提问"));
+        assert_eq!(list[0].message_count, 5);
+
+        let detail = parser.get_conversation("acp-bg-steps").unwrap();
+        assert_eq!(detail.summary.title.as_deref(), Some("真正的首条提问"));
+        assert_eq!(detail.summary.message_count, 5);
+        assert_eq!(detail.turns.len(), 5);
+
+        // Turn 0: Assistant only, anchored to f25 (NOT createdAt), no fake 0ms duration.
+        assert!(matches!(detail.turns[0].role, TurnRole::Assistant));
+        assert_eq!(detail.turns[0].timestamp.timestamp_millis(), 1_784_000_005_000);
+        assert!(detail.turns[0].duration_ms.is_none());
+        assert!(detail.turns[0].completed_at.is_none());
+
+        // Turn 1: Real User + Assistant.
+        assert!(matches!(detail.turns[1].role, TurnRole::User));
+        assert!(matches!(detail.turns[2].role, TurnRole::Assistant));
+
+        // Turn 2: Assistant only with thinking + tool + text and TurnRunRecord duration.
+        assert!(matches!(detail.turns[3].role, TurnRole::Assistant));
+        assert_eq!(detail.turns[3].duration_ms, Some(3_022));
+        assert_eq!(
+            detail.turns[3].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_053_122)
+        );
+        assert!(detail.turns[3].blocks.iter().any(|b| matches!(b, ContentBlock::Thinking { .. })));
+        assert!(detail.turns[3].blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { tool_use_id: Some(id), .. } if id == "tc-cleanup")));
+        assert!(detail.turns[3].blocks.iter().any(|b| matches!(b, ContentBlock::Text { text } if text == "清理完毕。")));
+
+        // Turn 3: non-terminal run keeps start anchor without claiming completion.
+        assert!(matches!(detail.turns[4].role, TurnRole::Assistant));
+        assert_eq!(detail.turns[4].timestamp.timestamp_millis(), 1_784_000_060_200);
+        assert!(detail.turns[4].duration_ms.is_none());
+        assert!(detail.turns[4].completed_at.is_none());
+    }
+
+    /// Strict provenance guard: human-pasted `<system_notification>` XML, IDE
+    /// simulated actions (`PLAN_EXECUTION`, `DIFF_TAB_COMMIT`), unknown future
+    /// reasons, and simulated messages missing a reason all stay visible.
+    #[test]
+    fn human_pasted_xml_and_non_background_simulated_messages_stay_visible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-keep-visible");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let cases = [
+            // Human pasted the exact notification XML while debugging.
+            (SAMPLE_BG_NOTIFICATION_XML, None, None),
+            (SAMPLE_BG_NOTIFICATION_XML, Some(false), Some(3)),
+            // PLAN_EXECUTION (1) and DIFF_TAB_COMMIT (4).
+            ("Execute the plan", Some(true), Some(1)),
+            ("Commit my staged changes", Some(true), Some(4)),
+            // Unknown future reason (999) and missing reason (malformed/unspecified).
+            ("Future simulated action", Some(true), Some(999)),
+            ("Missing reason simulated", Some(true), None),
+        ];
+
+        let mut state = Vec::new();
+        for (text, sim, reason) in cases {
+            let u = encode_user_msg_with_meta(text, sim, reason, None);
+            let a = put_text_step(&mut store, "收到。", None, None);
+            let t = put_agent_turn(&mut store, &u, &[a], None);
+            field_bytes(8, &t, &mut state);
+        }
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-keep-visible",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-keep-visible").unwrap();
+        let user_turns: Vec<&MessageTurn> = detail
+            .turns
+            .iter()
+            .filter(|t| matches!(t.role, TurnRole::User))
+            .collect();
+        assert_eq!(user_turns.len(), cases.len());
+        assert!(matches!(
+            &user_turns[0].blocks[0],
+            ContentBlock::Text { text } if text == SAMPLE_BG_NOTIFICATION_XML
+        ));
+    }
+
+    /// One ACP `session/prompt` journal covering `[A0, Sim(steps=0), A1, A2]`
+    /// must partition the wall span across `[A0, A1, A2]` so their durations
+    /// sum to the exact journal span (zero double-counting), timestamps stay
+    /// monotonic, and ~182 ms `TurnRunRecord` flush skew still settles cleanly.
+    #[test]
+    fn in_request_background_continuations_partition_journal_without_double_counting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-journal-bg-1");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        // Primary turn: prompt at 100s, shell tool 102s..132s.
+        let u0 = encode_user_msg_with_meta("运行长命令", None, None, Some(1_784_000_100_000));
+        let s0_tool = put_shell_step(
+            &mut store,
+            Some("tc-bg-0"),
+            "long-retest",
+            Some(1_784_000_102_000),
+            Some(1_784_000_132_000),
+        );
+        let s0_text = put_text_step(&mut store, "已转入后台。", None, None);
+        let t0 = put_agent_turn(&mut store, &u0, &[s0_tool, s0_text], None);
+
+        // Zero-step background notification in between.
+        let sim_empty = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_180_000),
+        );
+        let t_empty = put_agent_turn(&mut store, &sim_empty, &[], None);
+
+        // First continuation inside the same prompt: 200s, tool 201s..206s.
+        let sim1 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_200_000),
+        );
+        let s1_tool = put_shell_step(
+            &mut store,
+            Some("tc-bg-1"),
+            "check-log",
+            Some(1_784_000_201_000),
+            Some(1_784_000_206_000),
+        );
+        let s1_text = put_text_step(&mut store, "正在校验结果。", None, None);
+        let t1 = put_agent_turn(&mut store, &sim1, &[s1_tool, s1_text], None);
+
+        // Second continuation inside the same prompt: 220s, TurnRunRecord finishes
+        // 182 ms after ACP `end_turn` (observed real flush skew).
+        let sim2 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_220_000),
+        );
+        let s2_text = put_text_step(&mut store, "全部通过。", None, None);
+        let run2 = encode_turn_run(
+            TURN_RUN_STATUS_COMPLETED,
+            1_784_000_220_000,
+            Some(1_784_000_225_182),
+        );
+        let t2 = put_agent_turn(&mut store, &sim2, &[s2_text], Some(&run2));
+
+        let mut state = Vec::new();
+        for t in [&t0, &t_empty, &t1, &t2] {
+            field_bytes(8, t, &mut state);
+        }
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-journal-bg-1",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        // Single journal line covering 100s..225s (125_000 ms).
+        crate::turn_timings::append_turn_timing_in(
+            &tmp.path().join("turn-timings"),
+            crate::turn_timings::CURSOR_JOURNAL_AGENT,
+            "acp-journal-bg-1",
+            &crate::turn_timings::TurnTiming {
+                v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                ord: 1,
+                conn: "conn-1".into(),
+                prompt_sha: crate::turn_timings::prompt_hash("运行长命令"),
+                started_at_ms: 1_784_000_100_000,
+                ended_at_ms: 1_784_000_225_000,
+            },
+        );
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-journal-bg-1").unwrap();
+        assert_eq!(detail.turns.len(), 4);
+        assert!(matches!(detail.turns[0].role, TurnRole::User));
+        assert!(matches!(detail.turns[1].role, TurnRole::Assistant));
+        assert!(matches!(detail.turns[2].role, TurnRole::Assistant));
+        assert!(matches!(detail.turns[3].role, TurnRole::Assistant));
+
+        // Exact non-overlapping partition: 100_000 + 20_000 + 5_000 == 125_000.
+        assert_eq!(detail.turns[1].duration_ms, Some(100_000));
+        assert_eq!(detail.turns[2].duration_ms, Some(20_000));
+        assert_eq!(detail.turns[3].duration_ms, Some(5_000));
+        assert_eq!(
+            detail.session_stats.as_ref().map(|s| s.total_duration_ms),
+            Some(125_000)
+        );
+
+        // Monotonic timestamps and completion times (no inversion).
+        assert_eq!(detail.turns[0].timestamp.timestamp_millis(), 1_784_000_100_000);
+        assert_eq!(detail.turns[1].timestamp.timestamp_millis(), 1_784_000_100_000);
+        assert_eq!(
+            detail.turns[1].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_132_000)
+        );
+        assert_eq!(detail.turns[2].timestamp.timestamp_millis(), 1_784_000_200_000);
+        assert_eq!(
+            detail.turns[2].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_206_000)
+        );
+        assert_eq!(detail.turns[3].timestamp.timestamp_millis(), 1_784_000_220_000);
+        assert_eq!(
+            detail.turns[3].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_225_000)
+        );
+    }
+
+    /// A background continuation that arrives an hour AFTER the user prompt's
+    /// journal ended must keep its own execution duration (5 s) and never absorb
+    /// the 1-hour idle gap (verifying unbounded `backfill_turn_durations` stays off).
+    #[test]
+    fn independent_late_continuation_excludes_idle_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-bg-late");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let u0 = encode_user_msg_with_meta("启动后台", None, None, Some(1_784_000_100_000));
+        let s0 = put_text_step(&mut store, "已启动。", None, None);
+        let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+        let sim1 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_003_710_000),
+        );
+        let s1 = put_text_step(&mut store, "一小时后后台完成。", None, None);
+        let run1 = encode_turn_run(
+            TURN_RUN_STATUS_COMPLETED,
+            1_784_003_710_000,
+            Some(1_784_003_715_000),
+        );
+        let t1 = put_agent_turn(&mut store, &sim1, &[s1], Some(&run1));
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        field_bytes(8, &t1, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-bg-late",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        crate::turn_timings::append_turn_timing_in(
+            &tmp.path().join("turn-timings"),
+            crate::turn_timings::CURSOR_JOURNAL_AGENT,
+            "acp-bg-late",
+            &crate::turn_timings::TurnTiming {
+                v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                ord: 1,
+                conn: "conn-1".into(),
+                prompt_sha: crate::turn_timings::prompt_hash("启动后台"),
+                started_at_ms: 1_784_000_100_000,
+                ended_at_ms: 1_784_000_110_000,
+            },
+        );
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-bg-late").unwrap();
+        assert_eq!(detail.turns.len(), 3);
+        assert_eq!(detail.turns[1].duration_ms, Some(10_000));
+        assert_eq!(detail.turns[2].duration_ms, Some(5_000));
+        assert_eq!(
+            detail.turns[2].timestamp.timestamp_millis(),
+            1_784_003_710_000
+        );
+        assert_eq!(
+            detail.session_stats.as_ref().map(|s| s.total_duration_ms),
+            Some(15_000)
+        );
+    }
+
+    /// When a user turn produced no reply of its own and a simulated
+    /// continuation arrives AFTER that prompt's journal ended, the journal must
+    /// NOT misbind to the later continuation just because it sits at `user_idx + 1`.
+    #[test]
+    fn prompt_without_reply_does_not_misbind_later_continuation_to_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-bg-empty-primary");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        // U0 has NO assistant steps.
+        let u0 = encode_user_msg_with_meta("空回合", None, None, Some(1_784_000_100_000));
+        let t0 = put_agent_turn(&mut store, &u0, &[], None);
+
+        // Sim1 arrives much later (200s..204s), after U0's journal (100s..102s).
+        let sim1 = encode_user_msg_with_meta(
+            SAMPLE_BG_NOTIFICATION_XML,
+            Some(true),
+            Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+            Some(1_784_000_200_000),
+        );
+        let s1 = put_text_step(&mut store, "后台完成。", None, None);
+        let run1 = encode_turn_run(
+            TURN_RUN_STATUS_COMPLETED,
+            1_784_000_200_000,
+            Some(1_784_000_204_000),
+        );
+        let t1 = put_agent_turn(&mut store, &sim1, &[s1], Some(&run1));
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        field_bytes(8, &t1, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-bg-empty-primary",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        crate::turn_timings::append_turn_timing_in(
+            &tmp.path().join("turn-timings"),
+            crate::turn_timings::CURSOR_JOURNAL_AGENT,
+            "acp-bg-empty-primary",
+            &crate::turn_timings::TurnTiming {
+                v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                ord: 1,
+                conn: "conn-1".into(),
+                prompt_sha: crate::turn_timings::prompt_hash("空回合"),
+                started_at_ms: 1_784_000_100_000,
+                ended_at_ms: 1_784_000_102_000,
+            },
+        );
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-bg-empty-primary").unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        assert!(matches!(detail.turns[0].role, TurnRole::User));
+        assert!(matches!(detail.turns[1].role, TurnRole::Assistant));
+        assert_eq!(detail.turns[1].duration_ms, Some(4_000));
+        assert_eq!(
+            detail.turns[1].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_204_000)
+        );
+    }
+
+    /// Native step timestamps on `ThinkingMessage` (f3/f4) and
+    /// `AssistantMessage` (f2/f3) anchor tool-free turns without falling back
+    /// to `createdAt`, and a lone `started_at_ms` never invents `completed_at`.
+    #[test]
+    fn step_clocks_on_thinking_and_assistant_messages_anchor_without_fake_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-step-clocks");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        // Turn 0: thinking 110s..112s + text started at 112s (no completed_at).
+        let u0 = encode_user_msg_with_meta("思考一下", None, None, None);
+        let s0_think = put_thinking_step(
+            &mut store,
+            "分析中",
+            Some(1_784_000_110_000),
+            Some(1_784_000_112_000),
+        );
+        let s0_text = put_text_step(&mut store, "结论如下。", Some(1_784_000_112_000), None);
+        let t0 = put_agent_turn(&mut store, &u0, &[s0_think, s0_text], None);
+
+        // Turn 1: text with only started_at_ms = 120s (no completed_at).
+        let u1 = encode_user_msg_with_meta("只回复一句", None, None, None);
+        let s1_text = put_text_step(&mut store, "好的。", Some(1_784_000_120_000), None);
+        let t1 = put_agent_turn(&mut store, &u1, &[s1_text], None);
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        field_bytes(8, &t1, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-step-clocks",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-step-clocks").unwrap();
+        assert_eq!(detail.turns.len(), 4);
+
+        assert_eq!(detail.turns[1].timestamp.timestamp_millis(), 1_784_000_110_000);
+        assert_eq!(
+            detail.turns[1].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_112_000)
+        );
+        assert_eq!(detail.turns[1].duration_ms, Some(2_000));
+
+        assert_eq!(detail.turns[3].timestamp.timestamp_millis(), 1_784_000_120_000);
+        assert!(detail.turns[3].completed_at.is_none());
+        assert!(detail.turns[3].duration_ms.is_none());
+    }
+
+    /// The step shape of a real 2026.12 turn: the closing message starts 1 ms
+    /// after the last completed step and carries no `completed_at_ms`. Without
+    /// a journal line the turn still keeps a duration, up to that last start.
+    #[test]
+    fn start_only_closing_message_keeps_the_turn_duration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-open-tail");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let u0 = encode_user_msg_with_meta("跑测试", None, None, Some(1_784_000_001_169));
+        let tool = put_shell_step(
+            &mut store,
+            Some("tc-open"),
+            "pnpm test",
+            Some(1_784_000_017_000),
+            Some(1_784_000_055_095),
+        );
+        let think = put_thinking_step(
+            &mut store,
+            "收尾",
+            Some(1_784_000_067_428),
+            Some(1_784_000_067_429),
+        );
+        let text = put_text_step(&mut store, "通过。", Some(1_784_000_067_430), None);
+        let t0 = put_agent_turn(&mut store, &u0, &[tool, think, text], None);
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-open-tail",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-open-tail").unwrap();
+        assert_eq!(detail.turns[1].duration_ms, Some(50_430));
+        assert_eq!(
+            detail.turns[1].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_067_430)
+        );
+    }
+
+    /// Cursor's stamps come from its server, the journal's from this machine: a
+    /// local clock 1.5 s fast (or slow) puts an ordinary turn's stamps just
+    /// outside its own journal window, and the turn must still get the span —
+    /// alone, and split with an in-request background continuation. An older
+    /// line, further away than any plausible skew, is still refused.
+    #[test]
+    fn local_clock_skew_does_not_cost_a_turn_its_journal_span() {
+        // Server stamps: prompt 100s, reply 101s..110s.
+        let journal_with = |name: &str, continuation: bool, started: u64, ended: u64| {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join(name);
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+            let u0 = encode_user_msg_with_meta("问题", None, None, Some(1_784_000_100_000));
+            let s0 = put_text_step(
+                &mut store,
+                "回答",
+                Some(1_784_000_101_000),
+                Some(1_784_000_110_000),
+            );
+            let mut state = Vec::new();
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+            field_bytes(8, &t0, &mut state);
+            if continuation {
+                let sim = encode_user_msg_with_meta(
+                    SAMPLE_BG_NOTIFICATION_XML,
+                    Some(true),
+                    Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                    Some(1_784_000_120_000),
+                );
+                let s1 = put_text_step(
+                    &mut store,
+                    "后台完成",
+                    Some(1_784_000_121_000),
+                    Some(1_784_000_125_000),
+                );
+                let t1 = put_agent_turn(&mut store, &sim, &[s1], None);
+                field_bytes(8, &t1, &mut state);
+            }
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": name,
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                name,
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("问题"),
+                    started_at_ms: started,
+                    ended_at_ms: ended,
+                },
+            );
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation(name).unwrap();
+            detail
+                .turns
+                .iter()
+                .filter(|t| matches!(t.role, TurnRole::Assistant))
+                .map(|t| t.duration_ms)
+                .collect::<Vec<_>>()
+        };
+
+        // True span 99.5s..110.2s, stamped by a fast, then a slow clock.
+        assert_eq!(
+            journal_with("acp-fast", false, 1_784_000_101_500, 1_784_000_111_700),
+            [Some(10_200)]
+        );
+        assert_eq!(
+            journal_with("acp-slow", false, 1_784_000_098_000, 1_784_000_108_700),
+            [Some(10_700)]
+        );
+        // Fast clock over 101.5s..126.7s: split at the continuation's arrival.
+        assert_eq!(
+            journal_with("acp-fast-bg", true, 1_784_000_101_500, 1_784_000_126_700),
+            [Some(18_500), Some(6_700)]
+        );
+        // An older identical prompt's line keeps losing to the turn's own clock.
+        assert_eq!(
+            journal_with("acp-stale", false, 1_784_000_080_000, 1_784_000_090_000),
+            [Some(9_000)]
+        );
+    }
+
+    /// An image-only first user prompt still counts as a user turn while both
+    /// `list_conversations` and `get_conversation` advance to the next text
+    /// prompt for the fallback title; fallback tool IDs across turns never collide.
+    #[test]
+    fn image_only_head_title_parity_and_unique_fallback_tool_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-img-head");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let png_id = store.put_blob(b"\x89PNG\r\n\x1a\nimg");
+        let mut img = Vec::new();
+        field_bytes(1, &png_id, &mut img);
+        field_str(7, "image/png", &mut img);
+        let mut att = Vec::new();
+        field_bytes(1, &img, &mut att);
+        let mut u0 = Vec::new();
+        field_bytes(3, &att, &mut u0);
+        // Tool call without field 57 (fallback ID) in turn 0.
+        let s0 = put_shell_step(&mut store, None, "echo first", None, None);
+        let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+        // Turn 1: text prompt + another tool call without field 57.
+        let u1 = encode_user_msg_with_meta("看看这张报错图", None, None, None);
+        let s1 = put_shell_step(&mut store, None, "echo second", None, None);
+        let t1 = put_agent_turn(&mut store, &u1, &[s1], None);
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        field_bytes(8, &t1, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-img-head",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let list = parser.list_conversations().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].message_count, 4);
+        assert_eq!(list[0].title.as_deref(), Some("看看这张报错图"));
+
+        let detail = parser.get_conversation("acp-img-head").unwrap();
+        assert_eq!(detail.summary.message_count, 4);
+        assert_eq!(detail.summary.title.as_deref(), Some("看看这张报错图"));
+
+        let id0 = detail.turns[1].blocks.iter().find_map(|b| match b {
+            ContentBlock::ToolUse { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        });
+        let id0_res = detail.turns[1].blocks.iter().find_map(|b| match b {
+            ContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        });
+        let id1 = detail.turns[3].blocks.iter().find_map(|b| match b {
+            ContentBlock::ToolUse { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        });
+        let id1_res = detail.turns[3].blocks.iter().find_map(|b| match b {
+            ContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        });
+        assert!(
+            id0.is_some() && id1.is_some() && id0 != id1,
+            "fallback tool ids must not collide across turns: {id0:?} vs {id1:?}"
+        );
+        assert_eq!(id0, id0_res, "ToolUse and ToolResult in turn 0 must share fallback ID");
+        assert_eq!(id1, id1_res, "ToolUse and ToolResult in turn 1 must share fallback ID");
+    }
+
+    /// Codex review B1 (single-member & multi-member): notification arrival
+    /// `f25` inside the journal window must NOT mask an execution start
+    /// (`AssistantMessage.f2` or `TurnRunRecord.started_at_ms`) that occurred
+    /// AFTER `entry.ended_at_ms` — otherwise the post-window continuation gets
+    /// misbound to the journal and can even invert `timestamp > completed_at`.
+    #[test]
+    fn in_window_arrival_never_masks_post_window_execution_start() {
+        // Case 1 (single-member): U0 has no reply; Sim1 arrived at 9_900 ms
+        // (inside [1_000..10_000]) but its AssistantMessage started at 10_100 ms.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-b1-single");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("触发后台", None, None, Some(1_784_000_001_000));
+            let t0 = put_agent_turn(&mut store, &u0, &[], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_009_900),
+            );
+            let s1 = put_text_step(&mut store, "窗外启动的续跑。", Some(1_784_000_010_100), None);
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-b1-single",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-b1-single",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("触发后台"),
+                    started_at_ms: 1_784_000_001_000,
+                    ended_at_ms: 1_784_000_010_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-b1-single").unwrap();
+            assert_eq!(detail.turns.len(), 2);
+            let a1 = &detail.turns[1];
+            assert_eq!(a1.timestamp.timestamp_millis(), 1_784_000_010_100);
+            assert!(a1.completed_at.is_none(), "must not invert completed_at < timestamp");
+            assert!(a1.duration_ms.is_none(), "must not steal primary request duration");
+        }
+
+        // Case 2 (multi-member): U0 has A0; Sim1 arrived at 9_900 ms, actual
+        // TurnRunRecord ran [10_100..10_182] (after journal closed at 10_000).
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-b1-multi");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("触发后台", None, None, Some(1_784_000_001_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-b1"),
+                "cmd",
+                Some(1_784_000_002_000),
+                Some(1_784_000_005_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_009_900),
+            );
+            let s1 = put_text_step(&mut store, "窗外 run。", None, None);
+            let run1 = encode_turn_run(
+                TURN_RUN_STATUS_COMPLETED,
+                1_784_000_010_100,
+                Some(1_784_000_010_182),
+            );
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], Some(&run1));
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-b1-multi",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-b1-multi",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("触发后台"),
+                    started_at_ms: 1_784_000_001_000,
+                    ended_at_ms: 1_784_000_010_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-b1-multi").unwrap();
+            assert_eq!(detail.turns.len(), 3);
+            assert_eq!(detail.turns[1].duration_ms, Some(9_000));
+            assert_eq!(detail.turns[2].timestamp.timestamp_millis(), 1_784_000_010_100);
+            assert_eq!(detail.turns[2].duration_ms, Some(82));
+        }
+    }
+
+    /// Codex review B2: out-of-order continuations, partially overlapping ends,
+    /// or clockless middle continuations must abort whole-round journal
+    /// allocation rather than handing the entire journal span to a prefix and
+    /// double-counting; equal-start continuations partition cleanly.
+    #[test]
+    fn conflicting_continuations_abort_whole_round_journal_and_equal_starts_partition() {
+        // Out-of-order: A0 [102..132], A1 [220..224], A2 [200..206], journal [100..225].
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-b2-ooo");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("构建", None, None, Some(1_784_000_100_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-0"),
+                "build",
+                Some(1_784_000_102_000),
+                Some(1_784_000_132_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_220_000),
+            );
+            let s1 = put_shell_step(
+                &mut store,
+                Some("tc-1"),
+                "late",
+                Some(1_784_000_220_000),
+                Some(1_784_000_224_000),
+            );
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], None);
+
+            let sim2 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_200_000),
+            );
+            let s2 = put_shell_step(
+                &mut store,
+                Some("tc-2"),
+                "earlier",
+                Some(1_784_000_200_000),
+                Some(1_784_000_206_000),
+            );
+            let t2 = put_agent_turn(&mut store, &sim2, &[s2], None);
+
+            let mut state = Vec::new();
+            for t in [&t0, &t1, &t2] {
+                field_bytes(8, t, &mut state);
+            }
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-b2-ooo",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-b2-ooo",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("构建"),
+                    started_at_ms: 1_784_000_100_000,
+                    ended_at_ms: 1_784_000_225_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-b2-ooo").unwrap();
+            assert_eq!(detail.turns.len(), 4);
+            // Whole round aborted → native clocks kept (30s + 4s + 6s = 40s, no 131s double-count).
+            assert_eq!(detail.turns[1].duration_ms, Some(30_000));
+            assert_eq!(detail.turns[2].duration_ms, Some(4_000));
+            assert_eq!(detail.turns[3].duration_ms, Some(6_000));
+            assert_eq!(
+                detail.session_stats.as_ref().map(|s| s.total_duration_ms),
+                Some(40_000)
+            );
+        }
+
+        // Partial overlap (step end past journal end) & clockless continuation both abort.
+        for (name, cont_step_start, cont_step_end, cont_f25) in [
+            (
+                "acp-b2-overlap",
+                Some(1_784_000_220_000),
+                Some(1_784_000_235_000),
+                Some(1_784_000_220_000),
+            ),
+            ("acp-b2-clockless", None, None, None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join(name);
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("构建", None, None, Some(1_784_000_100_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-0"),
+                "build",
+                Some(1_784_000_102_000),
+                Some(1_784_000_132_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                cont_f25,
+            );
+            let s1 = put_text_step(&mut store, "续跑", cont_step_start, cont_step_end);
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": name,
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                name,
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("构建"),
+                    started_at_ms: 1_784_000_100_000,
+                    ended_at_ms: 1_784_000_225_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation(name).unwrap();
+            assert_eq!(detail.turns[1].duration_ms, Some(30_000), "{name} must keep native A0");
+        }
+
+        // Equal-start continuations (both at 200s inside [100..225]) partition without error.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-b2-eq");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("构建", None, None, Some(1_784_000_100_000));
+            let s0 = put_text_step(&mut store, "已转后台", None, None);
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_200_000),
+            );
+            let s1 = put_text_step(&mut store, "续跑1", None, None);
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], None);
+
+            let sim2 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_200_000),
+            );
+            let s2 = put_text_step(&mut store, "续跑2", None, None);
+            let t2 = put_agent_turn(&mut store, &sim2, &[s2], None);
+
+            let mut state = Vec::new();
+            for t in [&t0, &t1, &t2] {
+                field_bytes(8, t, &mut state);
+            }
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-b2-eq",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-b2-eq",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("构建"),
+                    started_at_ms: 1_784_000_100_000,
+                    ended_at_ms: 1_784_000_225_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-b2-eq").unwrap();
+            assert_eq!(detail.turns[1].duration_ms, Some(100_000));
+            assert_eq!(detail.turns[2].duration_ms, None);
+            assert_eq!(detail.turns[3].duration_ms, Some(25_000));
+            assert_eq!(
+                detail.session_stats.as_ref().map(|s| s.total_duration_ms),
+                Some(125_000)
+            );
+        }
+    }
+
+    /// Codex review M1: non-terminal `RUNNING` run start (200s) must not mix
+    /// with an earlier step span (110s..112s) to create `timestamp > completed_at`,
+    /// and a degenerate zero-span journal `[150, 150]` must not erase the 2 s duration.
+    #[test]
+    fn non_terminal_run_never_mixes_with_step_clock_or_yields_to_zero_span_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-m1-mix");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let u0 = encode_user_msg_with_meta("测试混用", None, None, None);
+        let s0 = put_text_step(
+            &mut store,
+            "回复正文",
+            Some(1_784_000_110_000),
+            Some(1_784_000_112_000),
+        );
+        let running = encode_turn_run(1, 1_784_000_200_000, None);
+        let t0 = put_agent_turn(&mut store, &u0, &[s0], Some(&running));
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-m1-mix",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        crate::turn_timings::append_turn_timing_in(
+            &tmp.path().join("turn-timings"),
+            crate::turn_timings::CURSOR_JOURNAL_AGENT,
+            "acp-m1-mix",
+            &crate::turn_timings::TurnTiming {
+                v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                ord: 1,
+                conn: "conn-1".into(),
+                prompt_sha: crate::turn_timings::prompt_hash("测试混用"),
+                started_at_ms: 1_784_000_150_000,
+                ended_at_ms: 1_784_000_150_000,
+            },
+        );
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-m1-mix").unwrap();
+        let a0 = &detail.turns[1];
+        assert_eq!(a0.timestamp.timestamp_millis(), 1_784_000_110_000);
+        assert_eq!(
+            a0.completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_112_000)
+        );
+        assert_eq!(a0.duration_ms, Some(2_000));
+    }
+
+    /// Codex review M2: under the production `sanitized(CursorParser)` wrapper,
+    /// leading internal-frame-only prompts (and image + internal-frame prompts)
+    /// must agree between `list_conversations` and `get_conversation` on both
+    /// `message_count` and fallback `title`.
+    #[test]
+    fn sanitized_summary_and_detail_agree_with_internal_frame_only_leading_turns() {
+        use crate::acp::agent_mentions::render_assistant_brief;
+
+        let brief_only = render_assistant_brief("Reviewer", "Check diffs carefully.").unwrap();
+
+        // Case 1: U0 is frame-only (no image) → dropped by RouteSanitized; U1 is real prompt.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-m2-frame");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta(&brief_only, None, None, None);
+            let a0 = put_text_step(&mut store, "收到指示。", None, None);
+            let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+
+            let u1 = encode_user_msg_with_meta("真正的提问", None, None, None);
+            let a1 = put_text_step(&mut store, "回答。", None, None);
+            let t1 = put_agent_turn(&mut store, &u1, &[a1], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-m2-frame",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            let parser = crate::parsers::sanitized(CursorParser::with_base_dir(
+                tmp.path().join("chats"),
+            ));
+            let list = parser.list_conversations().unwrap();
+            let detail = parser.get_conversation("acp-m2-frame").unwrap();
+            assert_eq!(list[0].message_count, 3);
+            assert_eq!(detail.summary.message_count, 3);
+            assert_eq!(detail.turns.len(), 3);
+            assert_eq!(list[0].title.as_deref(), Some("真正的提问"));
+            assert_eq!(detail.summary.title.as_deref(), Some("真正的提问"));
+        }
+
+        // Case 2: U0 is image + frame-only → kept for image (count=4), title advances to U1.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-m2-img-frame");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let png_id = store.put_blob(b"\x89PNG\r\n\x1a\nimg");
+            let mut img = Vec::new();
+            field_bytes(1, &png_id, &mut img);
+            field_str(7, "image/png", &mut img);
+            let mut att = Vec::new();
+            field_bytes(1, &img, &mut att);
+            let mut u0 = encode_user_msg_with_meta(&brief_only, None, None, None);
+            field_bytes(3, &att, &mut u0);
+            let a0 = put_text_step(&mut store, "已看图。", None, None);
+            let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+
+            let u1 = encode_user_msg_with_meta("继续分析", None, None, None);
+            let a1 = put_text_step(&mut store, "好的。", None, None);
+            let t1 = put_agent_turn(&mut store, &u1, &[a1], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-m2-img-frame",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            let parser = crate::parsers::sanitized(CursorParser::with_base_dir(
+                tmp.path().join("chats"),
+            ));
+            let list = parser.list_conversations().unwrap();
+            let detail = parser.get_conversation("acp-m2-img-frame").unwrap();
+            assert_eq!(list[0].message_count, 4);
+            assert_eq!(detail.summary.message_count, 4);
+            assert_eq!(detail.turns.len(), 4);
+            assert_eq!(list[0].title.as_deref(), Some("继续分析"));
+            assert_eq!(detail.summary.title.as_deref(), Some("继续分析"));
+        }
+    }
+
+    /// Codex review m1, m2, m3:
+    /// - Visible non-background simulated turns (e.g. `PLAN_EXECUTION`) stay
+    ///   rendered as bubbles yet are skipped for title selection and journal slots;
+    /// - Corrupted non-BLOB and empty-BLOB image rows never overcount in summary;
+    /// - `f1003` microseconds fallback, `f25` precedence over `f1003`, missing
+    ///   `f5` with `f9=3` stays visible, non-XML with `f5=true, f9=3` hides,
+    ///   and `FAILED`/`INTERRUPTED`/reversed `TurnRunRecord` decode cleanly.
+    #[test]
+    fn simulated_title_exclusion_corrupted_images_and_clock_field_edge_cases() {
+        // m1: PLAN_EXECUTION visible as bubble, skipped for title & journal.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-m1-sim-title");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("Execute the plan", Some(true), Some(1), None);
+            let a0 = put_text_step(&mut store, "按计划执行中。", None, None);
+            let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+
+            let u1 = encode_user_msg_with_meta("真实用户问题", None, None, None);
+            let a1 = put_text_step(&mut store, "解答。", None, None);
+            let t1 = put_agent_turn(&mut store, &u1, &[a1], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-m1-sim-title",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let list = parser.list_conversations().unwrap();
+            let detail = parser.get_conversation("acp-m1-sim-title").unwrap();
+            assert_eq!(list[0].title.as_deref(), Some("真实用户问题"));
+            assert_eq!(detail.summary.title.as_deref(), Some("真实用户问题"));
+            assert_eq!(detail.turns.len(), 4, "PLAN_EXECUTION bubble remains visible");
+        }
+
+        // m2: Non-BLOB SQLite cell (integer 1234) and empty BLOB must not count as images.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-m2-bad-img");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let int_blob_id = [0xaa, 0x01];
+            store
+                .conn
+                .execute(
+                    "INSERT INTO blobs (id, data) VALUES (?1, 1234)",
+                    [hex_encode(&int_blob_id)],
+                )
+                .unwrap();
+            let empty_blob_id = store.put_blob(&[]);
+
+            let mk_att = |id: &[u8]| {
+                let mut img = Vec::new();
+                field_bytes(1, id, &mut img);
+                field_str(7, "image/png", &mut img);
+                let mut att = Vec::new();
+                field_bytes(1, &img, &mut att);
+                att
+            };
+            let mut u0 = Vec::new();
+            field_bytes(3, &mk_att(&int_blob_id), &mut u0);
+            field_bytes(3, &mk_att(&empty_blob_id), &mut u0);
+            let a0 = put_text_step(&mut store, "没有有效图片。", None, None);
+            let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-m2-bad-img",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let list = parser.list_conversations().unwrap();
+            let detail = parser.get_conversation("acp-m2-bad-img").unwrap();
+            assert_eq!(list[0].message_count, 1);
+            assert_eq!(detail.summary.message_count, 1);
+            assert_eq!(detail.turns.len(), 1);
+        }
+
+        // m3: f1003 microsecond conversion, f25 precedence, missing f5 with f9=3,
+        // non-XML with f5=true & f9=3, FAILED/INTERRUPTED/reversed TurnRunRecord.
+        {
+            let mut only_us = Vec::new();
+            field_varint(1003, 1_784_000_123_456_789, &mut only_us);
+            assert_eq!(
+                decode_user_meta(&only_us).started_at_ms,
+                Some(1_784_000_123_456)
+            );
+
+            let mut both_ms_and_us = Vec::new();
+            field_varint(25, 1_784_000_999_000, &mut both_ms_and_us);
+            field_varint(1003, 1_784_000_111_000_000, &mut both_ms_and_us);
+            assert_eq!(
+                decode_user_meta(&both_ms_and_us).started_at_ms,
+                Some(1_784_000_999_000)
+            );
+
+            // Missing f5 with f9=3 stays visible; plain prose with f5=true & f9=3 hides.
+            let missing_f5 = encode_user_msg_with_meta("plain", None, Some(3), None);
+            assert_eq!(
+                classify_user_message(&decode_user_meta(&missing_f5)),
+                CursorTurnKind::UserPrompt
+            );
+            let non_xml_bg = encode_user_msg_with_meta(
+                "not xml at all",
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                None,
+            );
+            assert_eq!(
+                classify_user_message(&decode_user_meta(&non_xml_bg)),
+                CursorTurnKind::BackgroundCompletion
+            );
+
+            // TurnRunRecord: FAILED (3), INTERRUPTED (4), and reversed span.
+            let wrap_run = |run: &[u8]| {
+                let mut turn = Vec::new();
+                field_bytes(17, run, &mut turn);
+                decode_turn_run(&turn)
+            };
+            let failed = wrap_run(&encode_turn_run(
+                TURN_RUN_STATUS_FAILED,
+                1_784_000_010_000,
+                Some(1_784_000_012_500),
+            ));
+            assert_eq!(
+                failed.span,
+                Some(TimeSpan {
+                    start_ms: 1_784_000_010_000,
+                    end_ms: 1_784_000_012_500,
+                })
+            );
+            let interrupted = wrap_run(&encode_turn_run(
+                TURN_RUN_STATUS_INTERRUPTED,
+                1_784_000_020_000,
+                Some(1_784_000_021_000),
+            ));
+            assert_eq!(
+                interrupted.span,
+                Some(TimeSpan {
+                    start_ms: 1_784_000_020_000,
+                    end_ms: 1_784_000_021_000,
+                })
+            );
+            let reversed = wrap_run(&encode_turn_run(
+                TURN_RUN_STATUS_COMPLETED,
+                1_784_000_030_000,
+                Some(1_784_000_025_000),
+            ));
+            assert_eq!(reversed.started_at_ms, Some(1_784_000_030_000));
+            assert!(reversed.span.is_none(), "reversed run must not yield a span");
+        }
+    }
+
+    /// Codex Round-2 Major 1 (B1 residual): a later start-only step after
+    /// `entry.ended_at_ms` (single-member or multi-member) and a single
+    /// inverted step (`start > end`) must NOT inherit the journal span.
+    #[test]
+    fn cross_window_start_only_and_inverted_steps_never_inherit_journal() {
+        // Case 1 (single-member): U0 has no reply; continuation arrived at 9_000,
+        // Thinking ran [9_200..9_500], AssistantMessage started at 10_100 (no end),
+        // journal [1_000..10_000].
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r2-m1-single");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("触发", None, None, Some(1_784_000_001_000));
+            let t0 = put_agent_turn(&mut store, &u0, &[], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_009_000),
+            );
+            let s1_think = put_thinking_step(
+                &mut store,
+                "先分析",
+                Some(1_784_000_009_200),
+                Some(1_784_000_009_500),
+            );
+            let s1_text = put_text_step(&mut store, "窗外输出", Some(1_784_000_010_100), None);
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1_think, s1_text], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r2-m1-single",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-r2-m1-single",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("触发"),
+                    started_at_ms: 1_784_000_001_000,
+                    ended_at_ms: 1_784_000_010_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r2-m1-single").unwrap();
+            assert_eq!(detail.turns.len(), 2);
+            let a1 = &detail.turns[1];
+            // Its own step clock, not the 9_000 ms journal span.
+            assert_eq!(a1.timestamp.timestamp_millis(), 1_784_000_009_200);
+            assert_eq!(
+                a1.completed_at.map(|t| t.timestamp_millis()),
+                Some(1_784_000_010_100)
+            );
+            assert_eq!(a1.duration_ms, Some(900));
+        }
+
+        // Case 2 (multi-member): primary A0 [2_000..5_000] + cross-window continuation
+        // must abort the whole round so A0 keeps native 3_000 ms (no full 9_000 ms).
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r2-m1-multi");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("触发", None, None, Some(1_784_000_001_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-r2"),
+                "cmd",
+                Some(1_784_000_002_000),
+                Some(1_784_000_005_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_009_000),
+            );
+            let s1_think = put_thinking_step(
+                &mut store,
+                "分析",
+                Some(1_784_000_009_200),
+                Some(1_784_000_009_500),
+            );
+            let s1_text = put_text_step(&mut store, "窗外正文", Some(1_784_000_010_100), None);
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1_think, s1_text], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r2-m1-multi",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-r2-m1-multi",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("触发"),
+                    started_at_ms: 1_784_000_001_000,
+                    ended_at_ms: 1_784_000_010_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r2-m1-multi").unwrap();
+            assert_eq!(detail.turns.len(), 3);
+            assert_eq!(detail.turns[1].duration_ms, Some(3_000));
+            assert_eq!(detail.turns[2].duration_ms, Some(900));
+        }
+
+        // Case 3 (inverted step): f2 = 10_100, f3 = 9_950 with f25 = 9_000, journal [1_000..10_000].
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r2-m1-inv");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("触发", None, None, Some(1_784_000_001_000));
+            let t0 = put_agent_turn(&mut store, &u0, &[], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_009_000),
+            );
+            let s1_inv = put_text_step(
+                &mut store,
+                "反向时间步",
+                Some(1_784_000_010_100),
+                Some(1_784_000_009_950),
+            );
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1_inv], None);
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r2-m1-inv",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-r2-m1-inv",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("触发"),
+                    started_at_ms: 1_784_000_001_000,
+                    ended_at_ms: 1_784_000_010_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r2-m1-inv").unwrap();
+            assert_eq!(detail.turns.len(), 2);
+            assert!(detail.turns[1].duration_ms.is_none());
+            assert!(detail.turns[1].completed_at.is_none());
+        }
+    }
+
+    /// Codex Round-2 Major 2 (B2 residual): monotonic arrival timestamps
+    /// (`f25 = 190s`, then `200s`) must NOT mask reversed actual execution
+    /// starts (`220s`, then `200s`) or a segment that ends before a member
+    /// actually began executing — both abort whole-round journal allocation.
+    #[test]
+    fn arrival_order_never_masks_reversed_execution_or_out_of_segment_start() {
+        for (name, a2_start, a2_end, expected_total) in [
+            // Reversed execution: A1 [220..224], A2 [200..206] with f25 190 < 200.
+            (
+                "acp-r2-m2-rev",
+                1_784_000_200_000_u64,
+                1_784_000_206_000_u64,
+                40_000_u64,
+            ),
+            // Monotonic execution [220..224] -> [221..224], but A1's segment
+            // [190..200] would close before A1 started at 220.
+            (
+                "acp-r2-m2-seg",
+                1_784_000_221_000_u64,
+                1_784_000_224_000_u64,
+                37_000_u64,
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join(name);
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("构建", None, None, Some(1_784_000_100_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-0"),
+                "build",
+                Some(1_784_000_102_000),
+                Some(1_784_000_132_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_190_000),
+            );
+            let s1 = put_shell_step(
+                &mut store,
+                Some("tc-1"),
+                "late-exec",
+                Some(1_784_000_220_000),
+                Some(1_784_000_224_000),
+            );
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], None);
+
+            let sim2 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_200_000),
+            );
+            let s2 = put_shell_step(&mut store, Some("tc-2"), "next", Some(a2_start), Some(a2_end));
+            let t2 = put_agent_turn(&mut store, &sim2, &[s2], None);
+
+            let mut state = Vec::new();
+            for t in [&t0, &t1, &t2] {
+                field_bytes(8, t, &mut state);
+            }
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": name,
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                name,
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("构建"),
+                    started_at_ms: 1_784_000_100_000,
+                    ended_at_ms: 1_784_000_225_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation(name).unwrap();
+            assert_eq!(detail.turns.len(), 4);
+            assert_eq!(detail.turns[1].duration_ms, Some(30_000), "{name} A0");
+            assert_eq!(detail.turns[2].duration_ms, Some(4_000), "{name} A1");
+            assert_eq!(
+                detail.turns[3].duration_ms,
+                Some(a2_end - a2_start),
+                "{name} A2"
+            );
+            assert_eq!(
+                detail.session_stats.as_ref().map(|s| s.total_duration_ms),
+                Some(expected_total),
+                "{name} total"
+            );
+        }
+    }
+
+    /// Codex Round-2 Minor 1 & Minor 2:
+    /// - Without `f25`/`f1003` or journal, a terminal `TurnRunRecord` [100..110]
+    ///   with a later step [105..108] keeps `user.timestamp <= assistant.timestamp`.
+    /// - A visible simulated turn (`PLAN_EXECUTION`) between two real user
+    ///   prompts does NOT consume a timing-journal slot.
+    #[test]
+    fn user_timestamp_matches_run_clock_and_simulated_turn_skips_journal_slot() {
+        // Minor 1: terminal run [100..110] + step [105..108], no f25.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r2-minor1");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("无到达戳", None, None, None);
+            let s0 = put_text_step(
+                &mut store,
+                "回复",
+                Some(1_784_000_105_000),
+                Some(1_784_000_108_000),
+            );
+            let run0 = encode_turn_run(
+                TURN_RUN_STATUS_COMPLETED,
+                1_784_000_100_000,
+                Some(1_784_000_110_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], Some(&run0));
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r2-minor1",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r2-minor1").unwrap();
+            assert_eq!(detail.turns[0].timestamp.timestamp_millis(), 1_784_000_100_000);
+            assert_eq!(detail.turns[1].timestamp.timestamp_millis(), 1_784_000_100_000);
+            assert_eq!(detail.turns[1].duration_ms, Some(10_000));
+        }
+
+        // Minor 2: Real U0 -> Simulated PLAN_EXECUTION -> Real U1 with 2 journal lines.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r2-minor2");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("第一题", None, None, None);
+            let a0 = put_text_step(&mut store, "答一", None, None);
+            let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+
+            let sim = encode_user_msg_with_meta("Execute the plan", Some(true), Some(1), None);
+            let a_sim = put_text_step(&mut store, "执行计划", None, None);
+            let t_sim = put_agent_turn(&mut store, &sim, &[a_sim], None);
+
+            let u1 = encode_user_msg_with_meta("第二题", None, None, None);
+            let a1 = put_text_step(&mut store, "答二", None, None);
+            let t1 = put_agent_turn(&mut store, &u1, &[a1], None);
+
+            let mut state = Vec::new();
+            for t in [&t0, &t_sim, &t1] {
+                field_bytes(8, t, &mut state);
+            }
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r2-minor2",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            let timings_root = tmp.path().join("turn-timings");
+            for (ord, prompt, start, end) in [
+                (1_u64, "第一题", 1_784_000_100_000_u64, 1_784_000_110_000_u64),
+                (2_u64, "第二题", 1_784_000_200_000_u64, 1_784_000_225_000_u64),
+            ] {
+                crate::turn_timings::append_turn_timing_in(
+                    &timings_root,
+                    crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                    "acp-r2-minor2",
+                    &crate::turn_timings::TurnTiming {
+                        v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                        ord,
+                        conn: "conn-1".into(),
+                        prompt_sha: crate::turn_timings::prompt_hash(prompt),
+                        started_at_ms: start,
+                        ended_at_ms: end,
+                    },
+                );
+            }
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r2-minor2").unwrap();
+            assert_eq!(detail.turns.len(), 6);
+            assert_eq!(detail.turns[1].duration_ms, Some(10_000), "U0 gets ord 1");
+            assert_eq!(
+                detail.turns[3].duration_ms, None,
+                "simulated PLAN_EXECUTION must not consume a journal slot"
+            );
+            assert_eq!(detail.turns[5].duration_ms, Some(25_000), "U1 gets ord 2");
+        }
+    }
+
+    /// Codex Round-3 mixed-clock residuals:
+    /// 1) A post-window terminal `TurnRunRecord` paired with an in-window step
+    ///    on the same continuation straddles `j_end` and must abort whole-round
+    ///    journal allocation rather than returning `AfterWindow`.
+    /// 2) A terminal `TurnRunRecord` starting inside `[seg_start, seg_end]`
+    ///    must not mask an earlier step whose start lies before `seg_start`.
+    #[test]
+    fn mixed_run_and_step_clocks_catch_straddling_and_earlier_step_conflicts() {
+        // Case 1: Journal [1_000..10_000], A0 [2_000..5_000], continuation has
+        // in-window step [9_500..9_600] + post-window terminal run [10_100..10_182].
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r3-straddle");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("触发", None, None, Some(1_784_000_001_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-r3-0"),
+                "cmd",
+                Some(1_784_000_002_000),
+                Some(1_784_000_005_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_009_000),
+            );
+            let s1 = put_thinking_step(
+                &mut store,
+                "窗内步骤",
+                Some(1_784_000_009_500),
+                Some(1_784_000_009_600),
+            );
+            let run1 = encode_turn_run(
+                TURN_RUN_STATUS_COMPLETED,
+                1_784_000_010_100,
+                Some(1_784_000_010_182),
+            );
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1], Some(&run1));
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r3-straddle",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-r3-straddle",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("触发"),
+                    started_at_ms: 1_784_000_001_000,
+                    ended_at_ms: 1_784_000_010_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r3-straddle").unwrap();
+            assert_eq!(detail.turns.len(), 3);
+            assert_eq!(
+                detail.turns[1].duration_ms,
+                Some(3_000),
+                "primary must not inherit full 9s journal when continuation straddles j_end"
+            );
+            assert_eq!(detail.turns[2].duration_ms, Some(82));
+        }
+
+        // Case 2: Journal [100..225], A0 [102..132], A1 has f25 = 200,
+        // run [205..222], and steps [190..191] + [208..213] → step 190 falls
+        // before A1's segment [200..225], aborting whole-round journal split.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join("acp-r3-early-step");
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+            let u0 = encode_user_msg_with_meta("构建", None, None, Some(1_784_000_100_000));
+            let s0 = put_shell_step(
+                &mut store,
+                Some("tc-r3-a0"),
+                "build",
+                Some(1_784_000_102_000),
+                Some(1_784_000_132_000),
+            );
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+
+            let sim1 = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_200_000),
+            );
+            let s1_early = put_thinking_step(
+                &mut store,
+                "越段早步",
+                Some(1_784_000_190_000),
+                Some(1_784_000_191_000),
+            );
+            let s1_late = put_text_step(
+                &mut store,
+                "回复",
+                Some(1_784_000_208_000),
+                Some(1_784_000_213_000),
+            );
+            let run1 = encode_turn_run(
+                TURN_RUN_STATUS_COMPLETED,
+                1_784_000_205_000,
+                Some(1_784_000_222_000),
+            );
+            let t1 = put_agent_turn(&mut store, &sim1, &[s1_early, s1_late], Some(&run1));
+
+            let mut state = Vec::new();
+            field_bytes(8, &t0, &mut state);
+            field_bytes(8, &t1, &mut state);
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": "acp-r3-early-step",
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                "acp-r3-early-step",
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("构建"),
+                    started_at_ms: 1_784_000_100_000,
+                    ended_at_ms: 1_784_000_225_000,
+                },
+            );
+
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation("acp-r3-early-step").unwrap();
+            assert_eq!(detail.turns.len(), 3);
+            assert_eq!(detail.turns[1].duration_ms, Some(30_000));
+            assert_eq!(detail.turns[2].duration_ms, Some(17_000));
+            assert_eq!(
+                detail.session_stats.as_ref().map(|s| s.total_duration_ms),
+                Some(47_000)
+            );
         }
     }
 }

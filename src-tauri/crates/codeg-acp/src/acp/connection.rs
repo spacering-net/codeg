@@ -18872,9 +18872,10 @@ async fn run_conversation_loop(
                     s.asserted_config_values.clear();
                     crate::acp::ext_launch::take_pending_instructions(&mut s)
                 };
-                // Cursor's ACP store carries no per-turn timestamps at all
-                // (see `crate::turn_timings`), so codeg journals its own
-                // observation of the turn span: hash + ordinal here (before
+                // Cursor's ACP store omits root `turn_timings` (and older or
+                // run-record-free turns lack a complete prompt → `end_turn`
+                // wall span — see `crate::turn_timings`), so codeg journals its
+                // own observation of the turn span: hash + ordinal here (before
                 // the blocks are consumed), the send stamp after the
                 // `UserMessage` broadcast below, the append at TurnComplete.
                 // The hash of the outgoing text blocks is what the history

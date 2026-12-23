@@ -205,7 +205,10 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { reportTabQueuedWork } from "@/lib/tab-queued-work"
-import { useConversationExport } from "./use-conversation-export"
+import {
+  hasExportableTranscript,
+  useConversationExport,
+} from "./use-conversation-export"
 import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
@@ -3626,19 +3629,12 @@ export function ConversationDetailPanel() {
   }, [activeTabId, closeTab])
 
   // Narrow reactive reads for the ACTIVE conversation only — a background
-  // conversation's streaming token no longer re-renders this panel. `canExport`
-  // keys on the tab's persisted `conversationId`; the session-details
-  // resolution keys on `runtimeConversationId ?? conversationId` (a brand-new
-  // conversation streams under a virtual runtime id whose live stats differ), so
-  // the two are subscribed SEPARATELY — collapsing them to one lookup would
-  // diverge during the virtual→persisted reconciliation window.
+  // conversation's streaming token no longer re-renders this panel. An export
+  // needs the persisted row, but the session behind it is keyed by
+  // `runtimeConversationId ?? conversationId`, as for the session details: a
+  // brand-new conversation keeps its virtual runtime id.
   const activeExportConversationId =
     activeConversationTab?.conversationId ?? null
-  const canExport = useConversationRuntimeStore(
-    (s) =>
-      activeExportConversationId != null &&
-      s.byConversationId.get(activeExportConversationId)?.detail != null
-  )
 
   // Resolve the active conversation's summary + live token usage the same way
   // the tab view renders them — a new conversation streams under a virtual
@@ -3648,6 +3644,12 @@ export function ConversationDetailPanel() {
     activeConversationTab?.runtimeConversationId ??
     activeConversationTab?.conversationId ??
     null
+  const canExport = useConversationRuntimeStore(
+    (s) =>
+      activeExportConversationId != null &&
+      activeRuntimeId != null &&
+      hasExportableTranscript(s.byConversationId.get(activeRuntimeId))
+  )
   // A persistent metadata consumer's previous hook snapshot can outlive a
   // removed session. Select its display values before React keeps that snapshot.
   const activeRuntimeDetails = useConversationRuntimeStore(
@@ -3671,7 +3673,7 @@ export function ConversationDetailPanel() {
     exportMarkdown: handleExportMarkdown,
     exportHtml: handleExportHtml,
     exportImage: handleExportImage,
-  } = useConversationExport(activeConversationTab?.conversationId ?? null)
+  } = useConversationExport(activeExportConversationId, activeRuntimeId)
 
   // Ensure no-tab state is immediately bridged to a real new-conversation tab.
   useEffect(() => {

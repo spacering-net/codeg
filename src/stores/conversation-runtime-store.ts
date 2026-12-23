@@ -4478,6 +4478,64 @@ function holdsUnseenTurnReply(
   return false
 }
 
+/** The text of the replies in `turns`, whitespace aside: a parser may trim it
+ *  or split it into blocks elsewhere than the stream did. */
+function replyText(turns: readonly MessageTurn[]): string {
+  return turns
+    .filter((t) => t.role === "assistant")
+    .flatMap((t) => t.blocks)
+    .map((b) => (b.type === "text" ? b.text : ""))
+    .join("")
+    .replace(/\s+/g, "")
+}
+
+/**
+ * The turns of a conversation whose whole transcript was just read (`detail`,
+ * not a window), for a consumer that takes it as complete, such as an export.
+ *
+ * The agent can still be writing a reply this session already shows (see
+ * `TURN_METADATA_SYNC_DELAYS_MS`), and some never write one at all. While the
+ * read is missing the newest reply, this session's own turns stand in for
+ * their part of it. That needs a proven place to put them: where the batch
+ * starts must be known and the history before it unchanged. Out-of-turn
+ * replies are not among those turns, so with any about (shown, or dropped
+ * unrendered) the read stays as it is.
+ */
+export function wholeTranscriptTurns(
+  detail: DbConversationDetail,
+  session: ConversationRuntimeSession
+): MessageTurn[] {
+  const { localTurns, batchBoundaryIndex, batchBoundaryPrefixHash } = session
+  if (
+    localTurns.length === 0 ||
+    batchBoundaryIndex === null ||
+    batchBoundaryPrefixHash === null ||
+    session.backgroundTurns.length > 0 ||
+    session.pendingOutOfTurnContent
+  ) {
+    return detail.turns
+  }
+  const newestReply = [...localTurns]
+    .reverse()
+    .find((t) => t.role === "assistant")
+  const closing = newestReply?.blocks.filter((b) => b.type === "text").slice(-1)
+  const closingText =
+    newestReply && closing
+      ? replyText([{ ...newestReply, blocks: closing }])
+      : ""
+  if (
+    holdsUnseenTurnReply(detail, batchBoundaryIndex, localTurns) &&
+    replyText(detail.turns.slice(batchBoundaryIndex)).includes(closingText)
+  ) {
+    return detail.turns
+  }
+  const history = detail.turns.slice(0, batchBoundaryIndex)
+  return extendPrefixFingerprint(FNV_SEED_HEX, history) ===
+    batchBoundaryPrefixHash
+    ? [...history, ...localTurns]
+    : detail.turns
+}
+
 function holdsExactlyTurns(
   turns: MessageTurn[],
   ids: ReadonlySet<string>
