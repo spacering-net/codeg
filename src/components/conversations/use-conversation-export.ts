@@ -14,6 +14,7 @@ import { isWindowedDetail } from "@/lib/turn-window"
 import { useExportLabels } from "@/lib/use-export-labels"
 import {
   getRuntimeSession,
+  wholeTranscriptTurns,
   type ConversationRuntimeSession,
 } from "@/stores/conversation-runtime-store"
 
@@ -46,25 +47,34 @@ export function useConversationExport(
 
   const getExportData = useCallback(async () => {
     if (!conversationId) return null
-    const session = getRuntimeSession(runtimeConversationId ?? conversationId)
+    const sessionId = runtimeConversationId ?? conversationId
+    const session = getRuntimeSession(sessionId)
     if (!session || !hasExportableTranscript(session)) return null
     let detail = session.detail
+    let turns = detail?.turns ?? []
     // The loaded detail may be a tail WINDOW (paginated loading), or lack the
-    // turns completed since it was loaded; an export must cover the whole
-    // transcript, so fetch the legacy full response on demand. The window is
-    // full when it starts at offset 0.
+    // turns completed since it was loaded, the agent's out-of-turn ones
+    // included; an export must cover the whole transcript, so fetch the legacy
+    // full response on demand. The window is full when it starts at offset 0.
     if (
       !detail ||
       session.localTurns.length > 0 ||
+      session.backgroundTurns.length > 0 ||
+      session.pendingOutOfTurnContent ||
       (isWindowedDetail(detail) && detail.turns_offset > 0)
     ) {
       detail = await getFolderConversation(
         session.dbConversationId ?? conversationId
       )
+      // Against the session as it is now: a turn may have completed meanwhile.
+      turns = wholeTranscriptTurns(
+        detail,
+        getRuntimeSession(sessionId) ?? session
+      )
     }
     return {
       summary: detail.summary,
-      turns: detail.turns,
+      turns,
       sessionStats: detail.session_stats,
       labels: exportLabels,
     }
