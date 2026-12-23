@@ -3,7 +3,7 @@ name = "codeg-mobile"
 # The mobile app is released on its own (`mobile-v*` tags): it opens each
 # computer's own `/mobile` page, so it does not follow the product version.
 # Keep in step with `tauri.conf.json`.
-version = "2.1.0"
+version = "2.1.1"
 edition.workspace = true
 authors.workspace = true
 publish = false
