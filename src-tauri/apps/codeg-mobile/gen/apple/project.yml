@@ -75,6 +75,9 @@ targets:
         RUST_LOG: info
     settings:
       base:
+        # The Tauri CLI writes APPLE_DEVELOPMENT_TEAM over this before a build,
+        # quoted; the project file keeps the quotes so that it stays unchanged.
+        DEVELOPMENT_TEAM: 9L8S788XMV
         ENABLE_BITCODE: false
         ARCHS: [arm64]
         VALID_ARCHS: arm64 
@@ -134,8 +137,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.codeg.ios.NotificationService
         INFOPLIST_FILE: NotificationService/Info.plist
         CODE_SIGN_IDENTITY: iPhone Developer
-        # The Tauri CLI sets the app's team (APPLE_DEVELOPMENT_TEAM) but not
-        # an extension's; the keychain group above names the same team.
+        # The Tauri CLI does not set an extension's team; the keychain group
+        # above names the same one.
         DEVELOPMENT_TEAM: 9L8S788XMV
         ARCHS: [arm64]
         TARGETED_DEVICE_FAMILY: "1,2"
