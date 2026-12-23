@@ -8445,7 +8445,7 @@ fn build_grok_set_model_params(
 /// has no typed request for. Always opts into the 0.64.0
 /// `promptRequired` idle contract; codeg only enables native steering for
 /// adapters proven to honor it AND to keep the owning prompt in flight across
-/// the steered work (claude-agent-acp 0.65.0 / #958, codex-acp 2.4.0 / #593 —
+/// the steered work (claude-agent-acp 0.65.0 / #958, codex-acp 2.4.0 / #593, … —
 /// see [`synthesize_native_steering`] and
 /// `registry::steering_prompt_required_min_version`), but the caller still
 /// handles every outcome in case the proof was wrong.
@@ -9840,8 +9840,9 @@ fn build_client_capabilities(
         );
     }
     // Kimi Code reads `session.notices` alone of `clientCapabilities.session`
-    // (2.9.0, `AcpSession`'s `notices` flag), and uses it for one thing: a
-    // model request it is about to retry. With it, each retry is a `warning`
+    // (2.9.0, `AcpSession`'s `notices` flag), and uses it for a model request
+    // it is about to retry (from 2.11.0 also to say that its experimental
+    // `auto_review` is unavailable). With it, each retry is a `warning`
     // notice, which `kimi_retry_event` turns into the retry banner; without
     // it, the same text is a reply chunk ("Model request failed; retrying
     // (attempt N) · in 1s · rate_limit · 429 · …"), spliced into the live reply
@@ -22334,10 +22335,12 @@ fn opencode_retry_event(
 /// ([`AcpEvent::TurnRetrying`]), or `None` for any other notice.
 ///
 /// Kimi (2.9.0) sends one `warning` notice per model request it is about to
-/// retry, and nothing else as a notice (`retryingToSessionUpdate` in its
-/// `acp-server/src/events-map.ts`). As toasts they would stack one per
-/// attempt, since each title names its attempt; the banner is where every
-/// other agent's retry goes, and it clears itself when the step streams again.
+/// retry (`retryingToSessionUpdate` in its `acp-server/src/events-map.ts`).
+/// Its only other notice, "Tool approval review unavailable" (2.11.0, with
+/// the experimental `auto_review` on), stays a toast. Retries as toasts would
+/// stack one per attempt, since each title names its attempt; the banner is
+/// where every other agent's retry goes, and it clears itself when the step
+/// streams again.
 /// The notice is built from structured fields, which are recovered here:
 ///
 /// - title `Model request failed; retrying (attempt N)`, `N` being Kimi's
@@ -26227,8 +26230,9 @@ fn resolve_rewritten_title(
 /// to reconnect ("MCP connection lost — reconnecting…", which 2.5.2 sends on
 /// every call to a tool whose server came back with a changed definition),
 /// from an MCP server's `authenticate` tool (the URL to open, then
-/// "Authorized — reconnecting <server>…"), and from the background-task wait
-/// (behind Kimi's `wait_for` flag).
+/// "Authorized — reconnecting <server>…"), and from a `TaskOutput` call that
+/// waits for a background task ("Waiting 5s / 20s · 1 background task still
+/// running", once a second; 2.11.0, before it `WaitFor` behind a flag).
 fn kimi_status_frame(
     agent_type: AgentType,
     fields: &agent_client_protocol::schema::v1::ToolCallUpdateFields,
@@ -38697,6 +38701,30 @@ mod tests {
             AgentType::Pi,
             Some(&advertised),
             None
+        ));
+        // Kimi Code ships steering in 2.11.0. Its canaries advertise it too,
+        // but are prereleases of the floor.
+        for (version, native) in [
+            ("2.11.0", true),
+            ("2.11.1", true),
+            ("2.10.2", false),
+            ("2.11.0-canary.20261223020331-93c9c80", false),
+        ] {
+            assert_eq!(
+                synthesize_native_steering(
+                    AgentType::KimiCode,
+                    Some(&advertised),
+                    Some(&Implementation::new("Kimi Code CLI", version)),
+                ),
+                native,
+                "kimi {version}"
+            );
+        }
+        // What 2.10.2 really sends: no `_meta` at all.
+        assert!(!synthesize_native_steering(
+            AgentType::KimiCode,
+            None,
+            Some(&Implementation::new("Kimi Code CLI", "2.10.2"))
         ));
         // Runtime proof gate: 0.64.1 advertises steering identically but still
         // settles the owning prompt on a mid-generation `injected` (#934, fixed

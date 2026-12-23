@@ -657,6 +657,29 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
         // finished. codeg does not ask pi its version on connect (see
         // `pi_launch_preflight`), so on such a pi this stays a warning.
         AgentType::Pi => Some("0.0.36"),
+        // Kimi Code 2.11.0 adds `_session/steering` (#6483, advertised as
+        // `_meta.steering.supported`); 2.10.2 advertises nothing and answers
+        // the method with -32601. The contract comes without an opt-in: with
+        // no prompt of the client's running it answers
+        // `{outcome:"promptRequired", reason:"noRunningTurn"}` and starts
+        // nothing, which covers a turn Kimi started itself (a background
+        // task's notification) and a prompt already cancelled.
+        //
+        // Measured over stdio with codeg's params against a scripted
+        // chat-completions server on the 2.11.0 release. A steer is answered
+        // `injected` within a few ms, images and embedded resources included.
+        // It cuts a streaming reply at once, ends a blocking `TaskOutput`
+        // wait early and waits for any other running tool call; Kimi runs it
+        // as a turn of its own, and `session/prompt` answers once, after that
+        // turn. Of 180 steers sent around a turn's end, 18 were `injected`
+        // and all were answered before the prompt settled; the rest were
+        // `promptRequired`, and no reply followed the prompt. A steer sent
+        // right behind the prompt joins its first model request.
+        //
+        // `session/cancel` drops a note Kimi has not taken yet, as on pi. An
+        // open approval, question or plan card does not lose one, whatever
+        // the answer (see `steering_waits_out_open_permission`).
+        AgentType::KimiCode => Some("2.11.0"),
         _ => None,
     }
 }
@@ -681,7 +704,9 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
 /// Only codex is known to drop an injected note this way, so only codex waits.
 /// deepseek-acp 0.14.0's approval cards offer only allow / reject once, and a
 /// rejection does not end the turn, so a note injected under one is consumed
-/// at the next step like any other.
+/// at the next step like any other. Neither does any answer to a Kimi Code
+/// card (approval, question or plan review, dismissed ones included) end the
+/// prompt before the note is taken.
 pub fn steering_waits_out_open_permission(agent_type: AgentType) -> bool {
     matches!(agent_type, AgentType::Codex)
 }
@@ -9730,9 +9755,46 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // not run; no lock module changed. An approved plan review still
             // settles `ExitPlanMode` `completed` and a dismissed one `failed`,
             // so the workaround stays.
+            //
+            // 2.11.0 passes the mandated check (`acpMcpServersToConfigRecord`
+            // unchanged and still serving `newSession`, `loadSession` and
+            // `resumeSession`; neither `acpMcpServersToConfigs` nor "does not
+            // declare a runtime identity" in the bundle). `engines.node`, the
+            // bin and the optional dependency are unchanged; the postinstall
+            // acts on global installs only. What reaches codeg:
+            //
+            // - `initialize` advertises `_meta.steering.supported`, and
+            //   `_session/steering` works (#6483): live feedback is steered
+            //   natively. See `steering_prompt_required_min_version`.
+            // - Message, thought and user chunks carry a `messageId`, which
+            //   codeg reads for Codex and OpenCode only.
+            // - `WaitFor` is deprecated and its experimental flag gone.
+            //   `TaskOutput` takes a `timeout` instead, on by default, and a
+            //   waiting call retitles itself every second ("Waiting 5s / 20s ·
+            //   1 background task still running"): the title-only frame
+            //   `kimi_status_frame` reads.
+            // - A second notice exists, "Tool approval review unavailable",
+            //   sent only with the experimental `auto_review` on. It is not a
+            //   retry, so it shows as an ordinary toast.
+            // - Near the window, the compaction 2.10.2 announced no longer
+            //   streams "Compaction is blocked by the current turn; …".
+            // - A prompt sent while MCP servers still start is no longer
+            //   refused as busy (#6738), and a background Bash has no default
+            //   10-minute limit (#6466).
+            // - A command whose output outgrows the client terminal's buffer
+            //   gets "[ACP terminal snapshot boundary: output may be missing
+            //   or repeated.]" in its result (read in the bundle, not run).
+            //
+            // A live A/B against 2.10.2 differed in nothing else codeg reads:
+            // text, image, Bash, MCP (slow, late and on resume), question,
+            // plan, sub-agent, fork, hook, background task, invalid arguments,
+            // provider errors, mid-turn switch and early Stop. The
+            // `wire.jsonl` protocol (1.5), record types and index keys are
+            // unchanged, and 2.11.0 loads and resumes a session 2.10.2 wrote
+            // with the same replay. The session-lock probes were not run.
             distribution: AgentDistribution::Npx {
-                version: "2.10.2",
-                package: "@moonshot-ai/kimi-code@2.10.2",
+                version: "2.11.0",
+                package: "@moonshot-ai/kimi-code@2.11.0",
                 cmd: "kimi",
                 args: &["acp"],
                 env: &[],
@@ -14411,7 +14473,7 @@ mod tests {
     }
 
     #[test]
-    fn steering_prompt_required_min_version_gates_claude_codex_deepseek_and_pi() {
+    fn steering_prompt_required_min_version_gates_the_agents_that_honor_it() {
         // The native-steering policy bit: only an adapter that honors the
         // `promptRequired` opt-in AND keeps the owning prompt in flight across
         // a steered turn gets a minimum version. The floor is the release that
@@ -14440,6 +14502,11 @@ mod tests {
             steering_prompt_required_min_version(AgentType::Pi),
             Some("0.0.36")
         );
+        // Kimi Code ships steering, `promptRequired` included, in 2.11.0.
+        assert_eq!(
+            steering_prompt_required_min_version(AgentType::KimiCode),
+            Some("2.11.0")
+        );
         for agent in [
             AgentType::Gemini,
             AgentType::OpenClaw,
@@ -14461,6 +14528,7 @@ mod tests {
             AgentType::ClaudeCode,
             AgentType::DeepSeek,
             AgentType::Pi,
+            AgentType::KimiCode,
             AgentType::Gemini,
             AgentType::Grok,
             AgentType::Custom("acme"),
@@ -14564,8 +14632,8 @@ mod tests {
         // range dies on the codeg-mcp stdio entry (see the registry entry).
         assert_npx_version(
             AgentType::KimiCode,
-            "2.10.2",
-            "@moonshot-ai/kimi-code@2.10.2",
+            "2.11.0",
+            "@moonshot-ai/kimi-code@2.11.0",
             Some("24.15.0"),
         );
         assert_npx_version(

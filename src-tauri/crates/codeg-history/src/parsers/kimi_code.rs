@@ -72,7 +72,9 @@ fn resolve_kimi_code_home_from(
 ///   projection.
 /// - `turn.steer` — a message the user sent into a RUNNING turn from Kimi's own
 ///   TUI or web UI (same `input` + `origin` shape). ACP refuses a second prompt
-///   while one runs (`turn.agent_busy`), so codeg's own sessions never record one.
+///   while one runs (`turn.agent_busy`), and a message codeg steers in over ACP
+///   (`_session/steering`, Kimi 2.11.0) is recorded as a `prompt.steered`
+///   receipt, which is skipped, and then as the `turn.prompt` of its own turn.
 /// - `context.append_loop_event` — the assistant's work, where `event.type` is:
 ///   - `content.part` with `part.type` `"text"` (assistant message) or `"think"`
 ///     (reasoning, text under `part.think`),
@@ -2639,6 +2641,31 @@ mod tests {
             })
             .expect("reply to the steer");
         assert_eq!(reply.usage.as_ref().map(|u| u.output_tokens), Some(7 + 5));
+    }
+
+    #[test]
+    fn a_message_steered_over_acp_appears_once_after_the_reply_it_cut() {
+        // Records Kimi 2.11.0-canary.20261223020331 wrote for one
+        // `session/prompt` steered through `_session/steering` mid-reply.
+        let (_, users, detail) = parse_one(
+            "acp-steer",
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":"explain the parser"}],"origin":{"kind":"user"},"promptId":"9090b2ab","turnId":0,"trigger":"normal","time":1798008514103i64}),
+                json!({"type":"prompt.steered","agentId":"main","activePromptId":"9090b2ab","promptIds":["acp-steer-f763a2d6"],"messageId":"acp-steer-f763a2d6","content":[{"type":"text","text":"keep it short"}],"steeredAt":"2026-12-23T06:48:35.598Z","time":1798008515598i64}),
+                assistant_text("The parser reads", 1798008515602),
+                json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","continuation":"turn","time":1798008515605i64}),
+                json!({"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":"keep it short"}],"origin":{"kind":"user"},"promptId":"acp-steer-f763a2d6","turnId":1,"trigger":"notify","time":1798008515608i64}),
+                json!({"type":"context.append_message","agentId":"main","message":{"role":"user","content":[{"type":"text","text":"keep it short"}],"toolCalls":[],"id":"acp-steer-f763a2d6","origin":{"kind":"user"}},"time":1798008515608i64}),
+                assistant_text("It reads JSONL.", 1798008515641),
+            ],
+        );
+        assert_eq!(users, ["explain the parser", "keep it short"]);
+        let assistant: Vec<bool> = detail
+            .turns
+            .iter()
+            .map(|t| matches!(t.role, TurnRole::Assistant))
+            .collect();
+        assert_eq!(assistant, [false, true, false, true]);
     }
 
     #[test]
