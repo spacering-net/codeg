@@ -4206,7 +4206,7 @@ impl ConnectionManager {
     pub async fn fork_copy_session(
         &self,
         conn_id: &str,
-    ) -> Result<crate::acp::types::ForkProtocolResult, AcpError> {
+    ) -> Result<String, AcpError> {
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections

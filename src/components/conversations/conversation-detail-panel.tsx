@@ -138,7 +138,8 @@ import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { InstanceId } from "@/lib/extensions/types.gen"
 import { useExtensionsStore } from "@/stores/extensions-store"
-import { toErrorMessage,
+import {
+  toErrorMessage,
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"

@@ -40,7 +40,7 @@ pub struct BtwCreateResult {
 /// Create the side question: copy-fork on the parent's connection, row, child
 /// connection, first prompt with the btw boundary frame. Every step before
 /// the row exists leaves nothing behind; a failing step after the row exists
-/// unwinds the row and the child connection, because a btw section entry that
+/// unwinds the row and the child connection, because a side conversation that
 /// never answered reads as a bug, not as a cancelled question.
 ///
 /// The `emitter`/`data_dir` split mirrors how the callers resolve them per
@@ -96,7 +96,7 @@ pub async fn btw_create_core(
         .with_i18n("btw.unsupportedAgent", Default::default()));
     }
 
-    let fork = manager
+    let forked_session_id = manager
         .fork_copy_session(parent_connection_id)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(format!("btw copy fork failed: {e}")))?;
@@ -108,7 +108,7 @@ pub async fn btw_create_core(
         btw_title(&question),
         parent.git_branch.clone(),
         parent.model.clone(),
-        fork.forked_session_id.clone(),
+        forked_session_id.clone(),
         parent.id,
     )
     .await
@@ -124,36 +124,38 @@ pub async fn btw_create_core(
     let runtime_env = match crate::commands::acp::build_session_runtime_env(
         db,
         parent.agent_type,
-        Some(&fork.forked_session_id),
+        Some(&forked_session_id),
         data_dir,
     )
     .await
     {
         Ok(env) => env,
         Err(e) => {
-            roll_back_btw_row(db, manager, emitter, row.id).await;
+            roll_back_btw_row(db, manager, emitter, row.id, parent.id).await;
             return Err(AppCommandError::task_execution_failed(format!(
                 "btw child env failed: {e}"
             )));
         }
     };
-    let spawn = manager
-        .spawn_agent_with_outcome(
-            parent.agent_type,
-            launch.working_dir.map(|p| p.to_string_lossy().to_string()),
-            Some(fork.forked_session_id.clone()),
-            runtime_env,
-            launch.owner_window_label,
-            emitter.clone(),
-            launch.preferred_mode_id,
-            launch.preferred_config_values,
-        )
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(format!("btw child connection failed: {e}")));
+    let spawn = crate::commands::acp::spawn_with_conversation_selection(
+        manager,
+        &db.conn,
+        parent.agent_type,
+        launch.working_dir.map(|path| path.to_string_lossy().into_owned()),
+        Some(forked_session_id),
+        runtime_env,
+        launch.owner_window_label,
+        emitter.clone(),
+        Some(row.id),
+        launch.preferred_mode_id,
+        launch.preferred_config_values,
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(format!("btw child connection failed: {e}")));
     let spawn = match spawn {
         Ok(spawn) => spawn,
         Err(e) => {
-            roll_back_btw_row(db, manager, emitter, row.id).await;
+            roll_back_btw_row(db, manager, emitter, row.id, parent.id).await;
             return Err(e);
         }
     };
@@ -161,7 +163,7 @@ pub async fn btw_create_core(
     if let Err(e) = manager
         .send_prompt_linked_with_suffix(
             db,
-            &spawn.connection_id,
+            &spawn,
             vec![PromptInputBlock::Text { text: question }],
             Some(parent.folder_id),
             Some(row.id),
@@ -174,14 +176,15 @@ pub async fn btw_create_core(
         .await
         .and_then(|outcome| outcome.into_result())
     {
-        roll_back_btw_row(db, manager, emitter, row.id).await;
+        roll_back_btw_row(db, manager, emitter, row.id, parent.id).await;
         return Err(map_btw_send_error(e));
     }
 
     emit_conversation_upsert(emitter, &db.conn, row.id).await;
+    emit_conversation_upsert(emitter, &db.conn, parent.id).await;
     Ok(BtwCreateResult {
         conversation_id: row.id,
-        connection_id: spawn.connection_id,
+        connection_id: spawn,
     })
 }
 
@@ -212,6 +215,9 @@ pub async fn btw_promote_core(
         .await
         .map_err(AppCommandError::db)?;
     emit_conversation_upsert(emitter, &db.conn, summary.id).await;
+    if let Some(parent_id) = summary.parent_id {
+        emit_conversation_upsert(emitter, &db.conn, parent_id).await;
+    }
     Ok(())
 }
 
@@ -229,6 +235,7 @@ async fn roll_back_btw_row(
     manager: &ConnectionManager,
     emitter: &EventEmitter,
     conversation_id: i32,
+    parent_id: i32,
 ) {
     // The child may already own an agent-side turn the prompt failed on mid-
     // send; disconnect ends it, the soft delete hides the row, and the deleted
@@ -240,9 +247,10 @@ async fn roll_back_btw_row(
         return;
     }
     emit_conversation_deleted(emitter, conversation_id);
+    emit_conversation_upsert(emitter, &db.conn, parent_id).await;
 }
 
-/// The section row's name — the question itself, OpenChamber-style. The title
+/// The side conversation's title — the question itself. The title
 /// lock keeps the auto-title backfill (which only reads unlocked rows and the
 /// session file, where no `btw:` string exists) off it.
 fn btw_title(question: &str) -> String {

@@ -74,12 +74,10 @@ beforeEach(() => {
 })
 
 describe("applyConversationUpsert — rows the sidebar doesn't list", () => {
-  it("keeps an ask conversation out, and takes it in once unlinked", () => {
+  it.each(["ask", "btw"] as const)("lists a %s only once unlinked", (kind) => {
     const store = useAppWorkspaceStore.getState()
     store.applyConversationUpsert(makeSummary({ id: 1 }))
-    store.applyConversationUpsert(
-      makeSummary({ id: 2, kind: "ask", parent_id: 1 })
-    )
+    store.applyConversationUpsert(makeSummary({ id: 2, kind, parent_id: 1 }))
     expect(
       useAppWorkspaceStore.getState().conversations.map((c) => c.id)
     ).toEqual([1])

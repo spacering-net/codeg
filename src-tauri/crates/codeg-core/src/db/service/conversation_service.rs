@@ -311,11 +311,8 @@ pub async fn create_btw_fork(
     Ok(model.insert(conn).await?)
 }
 
-/// Promote a `/btw` row to an ordinary conversation: the lineage clears with
-/// the kind (one row cannot both live in the folder's btw section and stand on
-/// its own), and `btw_promoted` arms the promotion frame for the next user
-/// prompt. Root-only by construction: the caller has just verified the row is
-/// `kind = btw`.
+/// Promote a `/btw` row to an ordinary root conversation and arm the
+/// one-shot prompt frame.
 pub async fn promote_btw(
     conn: &DatabaseConnection,
     conversation_id: i32,

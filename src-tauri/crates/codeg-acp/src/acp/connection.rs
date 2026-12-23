@@ -1335,8 +1335,7 @@ pub enum ConnectionCommand {
     /// so the roundtrip helper also closes the forked session on this
     /// connection (best-effort) to leave it free for the child's load.
     ForkCopy {
-        reply:
-            tokio::sync::oneshot::Sender<Result<crate::acp::types::ForkProtocolResult, AcpError>>,
+        reply: tokio::sync::oneshot::Sender<Result<String, AcpError>>,
     },
     /// Inject a live-feedback message using the negotiated native channel
     /// (`_session/steering` or a concurrent `session/prompt`; see
@@ -16987,9 +16986,9 @@ async fn fork_copy_roundtrip(
     mcp_servers: &[McpServer],
     claude: &ClaudeSessionOptions,
     supports_close: bool,
-) -> Result<crate::acp::types::ForkProtocolResult, AcpError> {
+) -> Result<String, AcpError> {
     let (fork_response, _models_raw) = crate::acp::fork::fork_session(
-        cx, sid, agent_type, cwd, mcp_servers, claude, None,
+        cx, sid, agent_type, cwd, mcp_servers, claude, None, None,
     )
     .await?;
     let forked = fork_response.session_id.0.to_string();
@@ -17002,10 +17001,7 @@ async fn fork_copy_roundtrip(
             Err(e) => tracing::warn!("[ACP] copy fork's close of {forked} failed: {e}"),
         }
     }
-    Ok(crate::acp::types::ForkProtocolResult {
-        forked_session_id: forked,
-        original_session_id: sid.0.to_string(),
-    })
+    Ok(forked)
 }
 
 /// [`fork_copy_roundtrip`] on a task the connection owns, replying on `reply`
@@ -17024,7 +17020,7 @@ fn spawn_fork_copy(
     mcp_servers: &[McpServer],
     claude: &ClaudeSessionOptions,
     supports_close: bool,
-    reply: oneshot::Sender<Result<crate::acp::types::ForkProtocolResult, AcpError>>,
+    reply: oneshot::Sender<Result<String, AcpError>>,
 ) {
     let request_cx = cx.clone();
     let cwd = cwd.to_string();
