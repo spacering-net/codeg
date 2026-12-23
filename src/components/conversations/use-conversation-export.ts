@@ -11,6 +11,7 @@ import {
   ExportTooLongError,
 } from "@/lib/export-conversation"
 import { isWindowedDetail } from "@/lib/turn-window"
+import type { DbConversationDetail } from "@/lib/types"
 import { useExportLabels } from "@/lib/use-export-labels"
 import {
   getRuntimeSession,
@@ -26,6 +27,11 @@ export function hasExportableTranscript(
   return (
     session != null && (session.detail != null || session.localTurns.length > 0)
   )
+}
+
+/** Whether `detail` is a tail window, with older turns left out. */
+function isPartialDetail(detail: DbConversationDetail): boolean {
+  return isWindowedDetail(detail) && detail.turns_offset > 0
 }
 
 /**
@@ -61,16 +67,25 @@ export function useConversationExport(
       session.localTurns.length > 0 ||
       session.backgroundTurns.length > 0 ||
       session.pendingOutOfTurnContent ||
-      (isWindowedDetail(detail) && detail.turns_offset > 0)
+      isPartialDetail(detail)
     ) {
       detail = await getFolderConversation(
         session.dbConversationId ?? conversationId
       )
       // Against the session as it is now: a turn may have completed meanwhile.
-      turns = wholeTranscriptTurns(
-        detail,
-        getRuntimeSession(sessionId) ?? session
-      )
+      const now = getRuntimeSession(sessionId) ?? session
+      turns = wholeTranscriptTurns(detail, now)
+      // A transcript that is gone (deleted, or under a session id the agent
+      // replaced) reads as an empty one, not as an error. There were turns to
+      // read, so what is loaded stands in when it is whole; an empty file is
+      // never passed off as the conversation.
+      if (turns.length === 0) {
+        if (now.detail && !isPartialDetail(now.detail)) {
+          detail = now.detail
+          turns = wholeTranscriptTurns(detail, now)
+        }
+        if (turns.length === 0) throw new Error("The transcript is empty")
+      }
     }
     return {
       summary: detail.summary,

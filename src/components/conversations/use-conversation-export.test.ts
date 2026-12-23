@@ -201,6 +201,48 @@ describe("useConversationExport", () => {
     expect(await exportedTurns()).toEqual(["u1", "r1", "u2", "r2"])
   })
 
+  it.each([
+    [
+      "with the turns completed since",
+      { localTurns: [turn("u2-live"), turn("r2-live")] },
+      ["u1", "r1", "u2-live", "r2-live"],
+    ],
+    [
+      "beside an out-of-turn reply",
+      { pendingOutOfTurnContent: true },
+      ["u1", "r1"],
+    ],
+  ])(
+    "exports what is loaded when the file is gone, %s",
+    async (_, state, ids) => {
+      h.getFolderConversation.mockResolvedValue(detailOf())
+      h.sessions.set(
+        ROW_ID,
+        sessionOf({
+          detail: detailOf("u1", "r1"),
+          ...batchAfter("u1", "r1"),
+          ...state,
+        })
+      )
+
+      expect(await exportedTurns()).toEqual(ids)
+    }
+  )
+
+  it("fails rather than export an empty file for a part of a chat", async () => {
+    h.getFolderConversation.mockResolvedValue(detailOf())
+    h.sessions.set(
+      ROW_ID,
+      sessionOf({ detail: { ...detailOf("u2", "r2"), ...windowAt(2) } })
+    )
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    expect(await exportedTurns()).toBeUndefined()
+    expect(h.exportAsMarkdown).not.toHaveBeenCalled()
+    expect(logged).toHaveBeenCalled()
+    logged.mockRestore()
+  })
+
   it("uses the loaded detail when nothing was added since", async () => {
     h.sessions.set(ROW_ID, sessionOf({ detail: detailOf("u1", "r1") }))
 
