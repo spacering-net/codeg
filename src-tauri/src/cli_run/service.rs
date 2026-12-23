@@ -1819,7 +1819,7 @@ impl CliRunService {
     ) {
         let conversation_id = run.inner.lock().await.conversation_id;
         let writes_status =
-            crate::acp::lifecycle::turn_complete_status(&turn.stop_reason).is_some();
+            crate::acp::lifecycle::turn_complete_status(&turn.stop_reason, false).is_some();
         if let (Some(cid), true) = (conversation_id, writes_status) {
             // Two rounds. In each, the worker's write shows up as its event, or
             // the fallback writes the row itself: for a turn the worker never
@@ -1852,7 +1852,7 @@ impl CliRunService {
         conversation_id: i32,
         turn: &TurnEnd,
     ) -> bool {
-        let Some(status) = crate::acp::lifecycle::turn_complete_status(&turn.stop_reason) else {
+        let Some(status) = crate::acp::lifecycle::turn_complete_status(&turn.stop_reason, false) else {
             return true;
         };
         match conversation_service::update_status_if(
