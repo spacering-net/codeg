@@ -712,16 +712,19 @@ async fn an_unanswered_probe_closes_the_tunnel() {
         .await;
     // Answered.
     tunnel.ping_now();
+    assert!(within("the answer", tunnel.answers()).await);
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(!tunnel.is_closed());
     // Not answered.
     host.tunnel_cmd(TunnelCmd::Silence);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    tunnel.ping_now();
+    assert!(!within("no answer", tunnel.answers()).await);
     assert_eq!(
         within("the probe", tunnel.closed()).await,
         CloseReason::Idle
     );
+    // One asked after the end hears nothing either.
+    assert!(!within("a closed tunnel", tunnel.answers()).await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

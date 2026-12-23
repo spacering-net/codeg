@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use super::forward::{has_body, is_hop_by_hop, unreachable, RESPONSE_DROPPED};
+use super::forward::{has_body, is_hop_by_hop, never_sent, unreachable, RESPONSE_DROPPED};
 use super::guard::is_websocket_upgrade;
 use super::{full, AppInfo, Body, BoxError, Target};
 use crate::relay::RelayConnection;
@@ -84,11 +84,16 @@ pub(super) async fn forward(
     target: &Target,
     req: Request<Incoming>,
 ) -> Response<Body> {
-    let tunnel = match connection.tunnel().await {
+    let tunnel = match connection.tunnel_for_page().await {
         Ok(tunnel) => tunnel,
         Err(err) => {
             tracing::warn!(target: "codeg_mobile::proxy", "no tunnel to {}: {err}", target.host_id);
-            return unreachable(app, target, req.headers(), relay_error_code(err.code()));
+            return never_sent(unreachable(
+                app,
+                target,
+                req.headers(),
+                relay_error_code(err.code()),
+            ));
         }
     };
     if is_websocket_upgrade(req.headers()) {

@@ -704,6 +704,17 @@ impl HostStore {
         self.save()
     }
 
+    /// The Codeg version a computer reported after it was opened
+    /// ([`Self::mark_opened`], when its page was shown before it answered).
+    pub fn note_version(&mut self, id: &str, version: &str) -> Result<(), HostStoreError> {
+        let record = self.get_mut(id)?;
+        if record.host_version.as_deref() == Some(version) {
+            return Ok(());
+        }
+        record.host_version = Some(version.to_string());
+        self.save()
+    }
+
     /// Moves a computer off a port something else on the phone holds. The
     /// old port is retired: the computer's page storage stays behind there,
     /// and no other computer may find it. `unavailable` are ports already
@@ -1245,6 +1256,12 @@ mod tests {
         assert!(!hosts.confirm_opened(&a.id).unwrap());
         assert_eq!(hosts.awaiting_confirmation(), None);
         assert_eq!(store(&dir).auto_open().unwrap().id, a.id);
+        // A version learned after the opening leaves the opening's mark.
+        let opened_at = hosts.get(&a.id).unwrap().last_opened_at;
+        hosts.note_version(&a.id, "0.59.0").unwrap();
+        let noted = hosts.get(&a.id).unwrap();
+        assert_eq!(noted.host_version.as_deref(), Some("0.59.0"));
+        assert_eq!(noted.last_opened_at, opened_at);
         // Opening another starts over.
         hosts.mark_opened(&b.id, None).unwrap();
         assert!(store(&dir).auto_open().is_none());

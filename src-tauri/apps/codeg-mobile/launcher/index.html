@@ -17,20 +17,43 @@
     <!-- Until the launcher's script runs (it replaces this). -->
     <div id="launcher">
       <main class="boot">
-        <div class="boot-mark">
-          <svg
-            class="boot-spinner"
-            viewBox="0 0 24 24"
+        <svg
+          viewBox="0 0 512 512"
+          class="boot-mark"
+          role="img"
+          aria-label="codeg"
+        >
+          <defs>
+            <linearGradient id="mark-code" x2="100%" y2="100%">
+              <stop stop-color="#dcdfe9" />
+              <stop offset="1" stop-color="#cdd1e2" />
+            </linearGradient>
+            <linearGradient id="mark-a" x2="100%" y2="100%">
+              <stop stop-color="#ff4081" />
+              <stop offset="1" stop-color="#e91e63" />
+            </linearGradient>
+            <linearGradient id="mark-b" x2="100%" y2="100%">
+              <stop stop-color="#ffeb3b" />
+              <stop offset="1" stop-color="#fdd835" />
+            </linearGradient>
+            <linearGradient id="mark-c" x2="100%" y2="100%">
+              <stop stop-color="#29b6f6" />
+              <stop offset="1" stop-color="#03a9f4" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="90" fill="#1a1a2e" />
+          <path
+            d="M180 186 100 256l80 70M332 186l80 70-80 70"
             fill="none"
-            stroke="currentColor"
-            stroke-width="2"
+            stroke="url(#mark-code)"
+            stroke-width="32"
             stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-          </svg>
-          <span>codeg</span>
-        </div>
+            stroke-linejoin="round"
+          />
+          <circle cx="206" cy="256" r="30" fill="url(#mark-a)" opacity="0.95" />
+          <circle cx="306" cy="256" r="30" fill="url(#mark-c)" opacity="0.95" />
+          <circle cx="256" cy="256" r="36" fill="url(#mark-b)" opacity="0.95" />
+        </svg>
       </main>
     </div>
   </body>

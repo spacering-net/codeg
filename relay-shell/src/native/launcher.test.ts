@@ -225,9 +225,49 @@ describe("Launcher", () => {
     // The computer being opened is not asked separately.
     expect(native.status).toHaveBeenCalledTimes(1)
     expect(native.status).toHaveBeenCalledWith("a")
-    button(root, t("opening.list")).click()
+    button(root, t("error.back")).click()
     expect(native.cancel).toHaveBeenCalled()
     expect(names(root)).toEqual(["Mac a", "Mac b"])
+  })
+
+  it("shows how far the computer's page is, on one screen that stays", async () => {
+    const native = fakeNative(state([host("a"), host("b")], "b"))
+    vi.mocked(native.open).mockReturnValue(new Promise(() => {}))
+    const { launcher, root } = setup(native)
+    await launcher.start()
+    const screen = root.querySelector(".boot")!
+    const bar = root.querySelector<HTMLElement>(".boot-progress")!
+    expect(bar.hidden).toBe(true)
+    launcher.progress({ id: "b", done: 10, total: 40 })
+    // The same elements: only the words and the bar change.
+    expect(root.querySelector(".boot")).toBe(screen)
+    expect(root.querySelector(".boot-text")!.textContent).toBe(
+      t("opening.downloading")
+    )
+    expect(bar.hidden).toBe(false)
+    const filled = bar.firstElementChild as HTMLElement
+    expect(filled.style.width).toBe("25%")
+    launcher.progress({ id: "b", done: 40, total: 40 })
+    expect(filled.style.width).toBe("100%")
+    // Stopped: what still comes changes nothing.
+    button(root, t("error.back")).click()
+    launcher.progress({ id: "b", done: 40, total: 40 })
+    expect(root.querySelector(".boot")).toBeNull()
+  })
+
+  it("leaves the list for the download of a computer opened from it", async () => {
+    const native = fakeNative(state([host("a"), host("b")]))
+    vi.mocked(native.open).mockReturnValue(new Promise(() => {}))
+    const { launcher, root } = setup(native, "?from=a")
+    await launcher.start()
+    launcher.progress({ id: "b", done: 1, total: 4 })
+    expect(root.querySelector(".boot")).toBeNull()
+    void launcher.open(host("b"))
+    expect(root.querySelector(".boot")).toBeNull()
+    launcher.progress({ id: "a", done: 1, total: 4 })
+    expect(root.querySelector(".boot")).toBeNull()
+    launcher.progress({ id: "b", done: 1, total: 4 })
+    expect(root.querySelector(".boot")).not.toBeNull()
   })
 
   it("ends a cold start's opening on the list, the error on its row", async () => {

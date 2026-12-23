@@ -212,7 +212,19 @@ pub(super) fn unreachable(
             .body(full("The computer could not be reached"))
             .expect("static response")
     };
-    res.extensions_mut().insert(NotFromComputer);
+    res.extensions_mut().insert(NotFromComputer {
+        refused: matches!(code, "revoked" | "unauthorized"),
+    });
+    res
+}
+
+/// Tells the page that its request did not leave the phone: sending it again
+/// cannot make the computer do anything twice. Without this, an
+/// [`unreachable`] computer may have got the request and only its answer was
+/// lost.
+pub(super) fn never_sent(mut res: Response<Body>) -> Response<Body> {
+    res.headers_mut()
+        .insert("x-codeg-native-unsent", HeaderValue::from_static("1"));
     res
 }
 
@@ -220,7 +232,10 @@ pub(super) fn unreachable(
 /// launcher page that stands in for an unreachable computer's document is
 /// not that computer's build.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct NotFromComputer;
+pub(super) struct NotFromComputer {
+    /// The computer no longer lets this phone in.
+    pub refused: bool,
+}
 
 fn bad_gateway(
     app: &AppInfo,
@@ -234,7 +249,12 @@ fn bad_gateway(
     } else {
         "unreachable"
     };
-    unreachable(app, target, headers, code)
+    let res = unreachable(app, target, headers, code);
+    if err.is_connect() {
+        never_sent(res)
+    } else {
+        res
+    }
 }
 
 pub(super) fn has_body(headers: &HeaderMap) -> bool {

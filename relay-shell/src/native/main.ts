@@ -6,7 +6,12 @@ import { addPluginListener, type PluginListener } from "@tauri-apps/api/core"
 
 import { browserLanguages, pickLocale } from "../i18n/index.ts"
 import { applyLocale, nativeTranslator } from "./i18n.ts"
-import { listenForLinks, listenForPushOpens, tauriNative } from "./ipc.ts"
+import {
+  listenForLinks,
+  listenForProgress,
+  listenForPushOpens,
+  tauriNative,
+} from "./ipc.ts"
 import { Launcher } from "./launcher.ts"
 import { outdatedWebView, renderWebViewGate } from "./webview.ts"
 
@@ -71,6 +76,7 @@ function boot(): void {
   void Promise.allSettled([
     listenForLinks(() => void launcher.takeLink()),
     listenForPushOpens(() => void launcher.takePushOpen()),
+    listenForProgress((progress) => launcher.progress(progress)),
   ]).finally(() => void launcher.start())
 }
 

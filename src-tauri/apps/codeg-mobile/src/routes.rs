@@ -8,9 +8,11 @@
 //! asks its user otherwise (a later open finding the computer's relay
 //! identity asks once per identity: `HostRecord::relay_fill_tried`).
 
+use std::time::Duration;
+
 use codeg_mobile_core::direct;
 use codeg_mobile_core::hosts::{DirectRoute, HostRecord, RelayRoute, RouteKind, RoutePlan};
-use codeg_mobile_core::proxy::{Target, Upstream};
+use codeg_mobile_core::proxy::{NativeEvent, Target, Upstream};
 use codeg_mobile_core::relay::RelayConnection;
 use codeg_mobile_core::secrets::{direct_token_key, relay_credentials_key};
 use codeg_relay_client::DeviceKey;
@@ -61,6 +63,63 @@ pub(crate) async fn reach(
             "the computer has no way to reach it",
         )),
     }
+}
+
+/// How long the tunnel in use may take to answer before a new one is made
+/// beside it: more than a slow relay's round trip.
+const TUNNEL_PATIENCE: Duration = Duration::from_millis(800);
+
+/// Checks the way the computer on screen is reached by, and finds another
+/// when it does not work: a new tunnel, or the other route (the phone left
+/// the computer's network, or its relay is out of reach). Its page hears of
+/// it. Nothing changes when none works: the page asks again.
+pub(crate) async fn reroute(state: &MobileState, id: &str) {
+    match another_way(state, id).await {
+        Ok(true) => state.proxy().notify(NativeEvent::TunnelReady {
+            host_id: id.to_string(),
+        }),
+        Ok(false) => {}
+        Err(err) => log::warn!("could not reach {id} again ({}): {}", err.code, err.detail),
+    }
+    // Left meanwhile: only the computer on screen keeps its tunnel.
+    if !state.is_active(id) {
+        if let Ok(record) = state.host(id) {
+            if let (Some(_), Ok(connection)) = (&record.relay, state.relay_connection(&record)) {
+                connection.close();
+            }
+        }
+    }
+}
+
+/// `true` when the computer is reached another way than before.
+async fn another_way(state: &MobileState, id: &str) -> Result<bool, CommandError> {
+    let record = state.host(id)?;
+    let both = record.route_plan() == RoutePlan::DirectThenRelay;
+    let reached = match state.default_route(&record)? {
+        RouteKind::Relay => {
+            let connection = state.relay_connection(&record)?;
+            if let Some(tunnel) = connection.current() {
+                tunnel.set_presence(true);
+            }
+            match connection.verified(TUNNEL_PATIENCE).await {
+                Ok((_, new)) => return Ok(new),
+                Err(_) if both => reach_direct(state, &record, true).await?,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        RouteKind::Direct if both => {
+            if reach_direct(state, &record, true).await.is_ok() {
+                return Ok(false);
+            }
+            reach_relay(state, &record, false).await?
+        }
+        // The page's own requests try the only address there is.
+        RouteKind::Direct => return Ok(false),
+    };
+    log::info!("{id}: now reached by {}", reached.kind.as_str());
+    state.note_route(id, reached.kind);
+    state.serve_target(&record, reached.target).await?;
+    Ok(true)
 }
 
 /// The addresses the computer's plan may connect to.

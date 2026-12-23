@@ -16,15 +16,18 @@
 use std::time::Duration;
 
 use codeg_mobile_core::direct::{self, DirectError};
-use codeg_mobile_core::hosts::{DirectRoute, HostRecord, HostStoreError, RouteKind, RoutePref};
+use codeg_mobile_core::hosts::{
+    DirectRoute, HostRecord, HostStoreError, RouteKind, RoutePlan, RoutePref,
+};
+use codeg_mobile_core::ops::Op;
 use codeg_mobile_core::pair_link::{self, Scanned};
 use codeg_mobile_core::secrets::{direct_token_key, host_keys, relay_credentials_key, SecretError};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::local_network;
 use crate::routes;
-use crate::state::{navigate, MobileState, PendingScan};
+use crate::state::{navigate, show_launcher, MobileState, PendingScan};
 
 /// Removing a computer tells it to forget this phone, but waits no longer
 /// than this: the computer may be off.
@@ -572,13 +575,35 @@ pub async fn host_status(
     })
 }
 
-/// Opens a computer: reaches it by its route plan (with both routes,
-/// directly when it answers there at once, else through the relay), checks
-/// it still knows this phone, then takes the WebView to its `/mobile` page.
-/// Cancelled by [`operation_cancel`] or by opening another computer.
+/// How far the first download of a computer's page is ([`host_open`]).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenProgress<'a> {
+    id: &'a str,
+    done: usize,
+    total: usize,
+}
+
+/// The launcher hears of a download's progress by this event.
+const PROGRESS_EVENT: &str = "open-progress";
+/// The download of a computer's page may take this long before the page is
+/// shown anyway and loads the rest itself.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Opens a computer: takes the WebView to its `/mobile` page. With that page
+/// on the phone, at once ([`open_kept`]); else it is reached first by its
+/// route plan (with both routes, directly when it answers there at once,
+/// else through the relay), checked to still know this phone, and its page
+/// downloaded, the launcher showing how far that is. Cancelled by
+/// [`operation_cancel`] or by opening another computer.
 #[tauri::command]
 pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), CommandError> {
     let state = state.inner().clone();
+    let op = state.start_op();
+    state.note_opening(op, &id);
+    if state.proxy().cache().has_page(&id) && open_kept(&state, &id, op).await? {
+        return Ok(());
+    }
     let work = async {
         let record = state.host(&id)?;
         let reached = routes::reach(&state, &record, true).await?;
@@ -586,29 +611,139 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
         state.serve_target(&record, reached.target.clone()).await?;
         Ok(reached)
     };
-    let op = state.start_op();
-    let reached = state.run_op(op, work).await?;
+    let reached = match state.run_op(op, work).await {
+        Ok(reached) => reached,
+        Err(err) => {
+            if !state.is_current(op) {
+                state.abandon(op, &id);
+            }
+            return Err(err);
+        }
+    };
     // What it said of its relay identity may make two records one.
     let id = match reached.kind {
         RouteKind::Direct => routes::learn_identity(&state, &id, reached.relay_host_id).await,
         RouteKind::Relay => id,
     };
-    state.with_hosts(|hosts| hosts.mark_opened(&id, reached.version))?;
-    // This opening's mark: a later one of the same computer has its own.
-    let opened_at = state.host(&id).ok().and_then(|record| record.last_opened_at);
     if !state.is_current(op) {
+        state.abandon(op, &id);
         return Err(CommandError::new("cancelled", ""));
     }
     state.set_active(&id);
+    let download = async {
+        let progress = |done, total| {
+            let progress = OpenProgress {
+                id: &id,
+                done,
+                total,
+            };
+            if let Err(err) = state.app().emit_to("main", PROGRESS_EVENT, progress) {
+                log::debug!("the launcher did not hear of the download: {err}");
+            }
+        };
+        let _ = tokio::time::timeout(DOWNLOAD_TIMEOUT, state.proxy().download(&id, progress)).await;
+        Ok(())
+    };
+    if let Err(cancelled) = state.run_op(op, download).await {
+        state.abandon(op, &id);
+        return Err(cancelled);
+    }
+    state.with_hosts(|hosts| hosts.mark_opened(&id, reached.version))?;
     if let Ok(record) = state.host(&id) {
         routes::spawn_group(&state, &record);
     }
+    show_page(&state, &id)
+}
+
+/// Shows the page the phone keeps of `id`, and looks for the way to the
+/// computer behind it: what the page asks of the computer waits for that
+/// ([`codeg_mobile_core::proxy::Proxy::settle`]), and says itself when there
+/// is none. `Ok(false)` when the computer's listener could not start: the
+/// ordinary way says why.
+async fn open_kept(state: &MobileState, id: &str, op: Op) -> Result<bool, CommandError> {
+    let record = state.host(id)?;
+    if state.serve(&record).await.is_err() {
+        return Ok(false);
+    }
+    if !state.is_current(op) {
+        return Err(CommandError::new("cancelled", ""));
+    }
+    let Some(settling) = state.proxy().settle(id) else {
+        return Ok(false);
+    };
+    state.with_hosts(|hosts| hosts.mark_opened(id, None))?;
+    state.set_active(id);
+    show_page(state, id)?;
+    let state = state.clone();
+    tauri::async_runtime::spawn(async move {
+        find_way(&state, &record).await;
+        drop(settling);
+    });
+    Ok(true)
+}
+
+/// The rest of [`open_kept`]: as [`host_open`] reaches a computer, with its
+/// page on screen already.
+async fn find_way(state: &MobileState, record: &HostRecord) {
+    let id = record.id.as_str();
+    let reached = match routes::reach(state, record, true).await {
+        Ok(reached) => reached,
+        Err(err) => {
+            log::warn!("could not reach {id} ({}): {}", err.code, err.detail);
+            // What the launcher has words and a way out for; the page says
+            // the rest.
+            let only_direct = record.route_plan() == RoutePlan::Only(RouteKind::Direct);
+            let settings = only_direct && matches!(&*err.code, "certificate" | "local_network");
+            if (err.code == "host_too_old" || settings) && shows_page_of(state, id) {
+                show_launcher(state.app(), id, Some(&err.code));
+            }
+            return;
+        }
+    };
+    if !state.is_active(id) {
+        // Left meanwhile: only the computer on screen keeps its tunnel.
+        if let (RouteKind::Relay, Ok(connection)) = (reached.kind, state.relay_connection(record)) {
+            connection.close();
+        }
+        return;
+    }
+    state.note_route(id, reached.kind);
+    if let Err(err) = state.serve_target(record, reached.target).await {
+        log::warn!("could not serve {id}: {}", err.detail);
+        return;
+    }
+    if let Some(version) = &reached.version {
+        if let Err(err) = state.with_hosts(|hosts| hosts.note_version(id, version)) {
+            log::warn!("could not note the version of {id}: {err}");
+        }
+    }
+    let kept = match reached.kind {
+        RouteKind::Direct => routes::learn_identity(state, id, reached.relay_host_id).await,
+        RouteKind::Relay => id.to_string(),
+    };
+    // Two records became one: the page's own listener stopped.
+    if kept != id && state.is_active(&kept) {
+        if let Err(err) = show_page(state, &kept) {
+            log::warn!("could not show {kept}: {}", err.detail);
+        }
+    }
+    if let Ok(record) = state.host(&kept) {
+        routes::spawn_group(state, &record);
+    }
+    // The page on screen may be of a build the computer no longer runs.
+    state.proxy().prewarm(&kept);
+}
+
+/// Takes the WebView to the computer's page.
+fn show_page(state: &MobileState, id: &str) -> Result<(), CommandError> {
+    // This opening's mark: a later one of the same computer has its own.
+    let opened_at = state.host(id).ok().and_then(|record| record.last_opened_at);
     let url = state
         .proxy()
-        .enter_url(&id, "/mobile")
+        .enter_url(id, "/mobile")
         .ok_or_else(|| CommandError::internal("the computer's listener is not running"))?;
     navigate(state.app(), &url)?;
-    watch_page(state, id, opened_at);
+    watch_page(state.clone(), id.to_string(), opened_at);
     Ok(())
 }
 
@@ -637,13 +772,9 @@ fn watch_page(state: MobileState, id: String, opened_at: Option<i64>) {
             return;
         }
         log::warn!("the page of {id} did not load in {PAGE_READY_TIMEOUT:?}");
-        let query: String = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("from", &id)
-            .append_pair("error", "page_timeout")
-            .finish();
-        if let Err(err) = navigate(state.app(), &format!("{}?{query}", crate::LAUNCHER_URL)) {
-            log::warn!("could not show the launcher: {}", err.detail);
-        }
+        // The kept page may be what does not load.
+        state.proxy().cache().forget_page(&id);
+        show_launcher(state.app(), &id, Some("page_timeout"));
     });
 }
 

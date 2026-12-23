@@ -68,6 +68,13 @@ export interface HostStatus {
   code: string | null
 }
 
+/** How far the download of a computer's page is (`Native.open`). */
+export interface OpenProgress {
+  id: string
+  done: number
+  total: number
+}
+
 /** A computer of the previous Codeg app, not added yet. */
 export interface PendingImport {
   id: string
@@ -309,4 +316,13 @@ export async function listenForLinks(onLink: () => void): Promise<void> {
  */
 export async function listenForPushOpens(onOpen: () => void): Promise<void> {
   await listen("push-open", () => onOpen())
+}
+
+/** Calls `onProgress` as the page of a computer being opened downloads. */
+export async function listenForProgress(
+  onProgress: (progress: OpenProgress) => void
+): Promise<void> {
+  await listen<OpenProgress>("open-progress", (event) =>
+    onProgress(event.payload)
+  )
 }

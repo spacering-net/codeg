@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} 不在你的 SpaceRing 帳號中",
   "error.srnHostNotFound.body": "它可能已登出 SpaceRing。請重新整理清單，或在電腦上 Codeg 的中繼設定裡重新登入。",
   "opening.connecting": "正在連線至 {name}…",
-  "opening.list": "電腦列表"
+  "opening.downloading": "正在下載介面…"
 }

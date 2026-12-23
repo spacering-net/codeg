@@ -1893,6 +1893,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "codeg-relay",
  "codeg-relay-client",
  "codeg-relay-proto",
  "flate2",

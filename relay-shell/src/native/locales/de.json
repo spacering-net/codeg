@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} ist nicht in deinem SpaceRing-Konto",
   "error.srnHostNotFound.body": "Er hat sich vielleicht von SpaceRing abgemeldet. Aktualisiere die Liste oder melde ihn in den Relay-Einstellungen von Codeg auf dem Computer erneut an.",
   "opening.connecting": "Verbinde mit {name}…",
-  "opening.list": "Alle Computer"
+  "opening.downloading": "Oberfläche wird geladen…"
 }

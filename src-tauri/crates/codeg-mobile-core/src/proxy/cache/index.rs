@@ -28,6 +28,21 @@ pub(super) struct HostIndex {
     pub current_assets: BTreeSet<String>,
     #[serde(default)]
     pub entries: BTreeMap<String, Entry>,
+    /// The document of `current_build`, kept beside the index to open the
+    /// computer with before it answers.
+    #[serde(default)]
+    pub page: Option<KeptPage>,
+}
+
+/// A computer's `/mobile` document as the phone keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct KeptPage {
+    /// Lowercase hex of the document, decoded.
+    pub sha256: String,
+    /// The [`crate::NATIVE_CONTRACT`] of the app that kept it: an app
+    /// updated to another asks the computer first.
+    pub contract: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +87,15 @@ impl HostIndex {
     fn sanitize(&mut self) {
         self.entries
             .retain(|path, entry| is_asset_path(path) && is_sha256_hex(&entry.sha256));
+    }
+
+    /// The files of the current build the phone lacks.
+    pub fn missing_assets(&self) -> Vec<String> {
+        self.current_assets
+            .iter()
+            .filter(|path| !self.entries.contains_key(*path))
+            .cloned()
+            .collect()
     }
 }
 

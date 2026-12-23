@@ -9,12 +9,17 @@
 //!   it when the computer is removed; also taken without the cookie).
 //! - `GET /__codeg_native/v1/info`: the app, the computer this page is for,
 //!   and what the app offers (`features`). Nothing about other computers.
-//! - `POST /__codeg_native/v1/switcher`: shows the app's computer switcher.
+//! - `POST /__codeg_native/v1/switcher`: shows the app's computer switcher;
+//!   with `?reason=revoked`, saying that this computer removed the phone.
 //! - `GET /__codeg_native/v1/events`: what happens to the app ([`events`]).
 //!
 //! And, each only when `features` lists it (the build of the app and the
 //! phone decide, [`NativeHooks::features`]):
 //!
+//! - `POST …/v1/reconnect` (`reconnect`): checks the way to the computer and
+//!   finds another when it does not work (a new tunnel, the relay instead of
+//!   a network the phone left); answers once that is done, whatever came of
+//!   it. The page's next requests go by the way found.
 //! - `POST …/v1/open-external` `{"url"}` (`open-external`): an `http`,
 //!   `https` or `mailto` address in the system's browser or mail app.
 //! - `POST …/v1/share?name=<file>&type=<mime>` (`share-file`) and
@@ -47,8 +52,8 @@ use hyper::{Request, Response};
 use serde::Deserialize;
 
 use super::{
-    cookies, events, full, guard, plain, share, AppInfo, Body, FileAction, Haptic, Proxy,
-    SharedFile, Target,
+    cookies, events, full, guard, plain, share, AppInfo, Body, FileAction, Haptic, ListenerShared,
+    Proxy, SharedFile, Target,
 };
 
 pub(super) const PREFIX: &str = "/__codeg_native/";
@@ -132,22 +137,31 @@ fn replace_showing(url: &str, before: &str, shown: &str) -> String {
 /// What the enter page shows: the computer's page keeps it on screen until it
 /// paints something itself (WebKit and Chromium both hold the last frame
 /// across a navigation), which on a first visit, the page's styles and
-/// scripts coming over the relay, takes seconds. Drawn like the loading
-/// state the page starts with (`AppBootLoading`), so one leads into the other.
+/// scripts coming over the relay, takes seconds. Codeg's icon where the
+/// launcher (`relay-shell/static/native`) and the page itself
+/// (`AppBootLoading`) have it, so the three read as one screen.
 const LOADING: &str = concat!(
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">",
     "<style>",
-    "html,body{height:100%;margin:0}",
-    "body{display:flex;align-items:center;justify-content:center;gap:12px;",
-    "background:#fff;color:#09090b;",
-    "font:500 14px -apple-system,BlinkMacSystemFont,system-ui,Roboto,sans-serif}",
-    "@media(prefers-color-scheme:dark){body{background:#09090b;color:#fafafa}}",
-    "svg{width:16px;height:16px;animation:s 1s linear infinite}",
-    "@keyframes s{to{transform:rotate(360deg)}}",
+    "body{margin:0;background:#fff}",
+    "@media(prefers-color-scheme:dark){body{background:#0a0a0a}}",
+    "svg{position:fixed;top:38%;left:50%;width:76px;height:76px;margin-left:-38px}",
     "</style>",
-    "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" ",
-    "stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-6.219-8.56\"/></svg>",
-    "<span>codeg</span>",
+    "<svg viewBox=\"0 0 512 512\" role=\"img\" aria-label=\"codeg\"><defs>",
+    "<linearGradient id=\"k\" x2=\"100%\" y2=\"100%\"><stop stop-color=\"#dcdfe9\"/>",
+    "<stop offset=\"1\" stop-color=\"#cdd1e2\"/></linearGradient>",
+    "<linearGradient id=\"a\" x2=\"100%\" y2=\"100%\"><stop stop-color=\"#ff4081\"/>",
+    "<stop offset=\"1\" stop-color=\"#e91e63\"/></linearGradient>",
+    "<linearGradient id=\"b\" x2=\"100%\" y2=\"100%\"><stop stop-color=\"#ffeb3b\"/>",
+    "<stop offset=\"1\" stop-color=\"#fdd835\"/></linearGradient>",
+    "<linearGradient id=\"c\" x2=\"100%\" y2=\"100%\"><stop stop-color=\"#29b6f6\"/>",
+    "<stop offset=\"1\" stop-color=\"#03a9f4\"/></linearGradient></defs>",
+    "<rect width=\"512\" height=\"512\" rx=\"90\" fill=\"#1a1a2e\"/>",
+    "<path d=\"M180 186 100 256l80 70M332 186l80 70-80 70\" fill=\"none\" stroke=\"url(#k)\" ",
+    "stroke-width=\"32\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+    "<g opacity=\".95\"><circle cx=\"206\" cy=\"256\" r=\"30\" fill=\"url(#a)\"/>",
+    "<circle cx=\"306\" cy=\"256\" r=\"30\" fill=\"url(#c)\"/>",
+    "<circle cx=\"256\" cy=\"256\" r=\"36\" fill=\"url(#b)\"/></g></svg>",
 );
 
 /// `text` as a string literal in a script. `text` is a path from
@@ -193,8 +207,7 @@ pub(super) fn to_launcher_with_error(app: &AppInfo, host_id: &str, code: &str) -
 pub(super) fn enter(
     proxy: &Proxy,
     target: &Target,
-    port: u16,
-    secret: &str,
+    shared: &ListenerShared,
     req: &Request<Incoming>,
 ) -> Response<Body> {
     if req.method() != Method::GET {
@@ -209,9 +222,13 @@ pub(super) fn enter(
     }
     let to = query_param(query, "to");
     let to = to.as_deref().and_then(safe_path).unwrap_or(DEFAULT_PATH);
+    shared
+        .opened
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let cookie = format!(
-        "{}={secret}; Path=/; HttpOnly; SameSite=Strict",
-        guard::session_cookie_name(port)
+        "{}={}; Path=/; HttpOnly; SameSite=Strict",
+        guard::session_cookie_name(shared.port),
+        shared.secret
     );
     // Storage can be refused (it is not needed to show the page).
     let note = format!(
@@ -359,6 +376,7 @@ fn haptic_kind(kind: &str) -> Option<Haptic> {
 pub(super) async fn handle(
     proxy: &Proxy,
     target: &Target,
+    shared: &ListenerShared,
     req: Request<Incoming>,
 ) -> Response<Body> {
     let app = &proxy.inner.app;
@@ -380,7 +398,15 @@ pub(super) async fn handle(
             json(200, info)
         }
         (&Method::POST, "/__codeg_native/v1/switcher") => {
-            hooks.open_switcher(&target.host_id);
+            let removed = query_param(req.uri().query().unwrap_or_default(), "reason")
+                .is_some_and(|reason| reason == "revoked");
+            hooks.open_switcher(&target.host_id, removed);
+            no_content()
+        }
+        (&Method::POST, "/__codeg_native/v1/reconnect") if offers("reconnect") => {
+            // Not beside the search the opening started.
+            shared.settled_target().await;
+            hooks.reconnect(&target.host_id).await;
             no_content()
         }
         (&Method::GET, "/__codeg_native/v1/events") => proxy

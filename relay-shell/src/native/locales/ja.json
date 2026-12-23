@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} は SpaceRing アカウントにありません",
   "error.srnHostNotFound.body": "SpaceRing からサインアウトした可能性があります。一覧を更新するか、コンピューターの Codeg のリレー設定でもう一度サインインしてください。",
   "opening.connecting": "{name} に接続中…",
-  "opening.list": "コンピューター一覧"
+  "opening.downloading": "画面をダウンロード中…"
 }

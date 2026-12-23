@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} no está en tu cuenta de SpaceRing",
   "error.srnHostNotFound.body": "Puede que haya cerrado sesión en SpaceRing. Actualiza la lista o vuelve a iniciar sesión en los ajustes de relay de Codeg en el ordenador.",
   "opening.connecting": "Conectando con {name}…",
-  "opening.list": "Todos los ordenadores"
+  "opening.downloading": "Descargando la interfaz…"
 }

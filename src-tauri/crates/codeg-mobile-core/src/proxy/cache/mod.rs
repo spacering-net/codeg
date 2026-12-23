@@ -32,6 +32,10 @@
 //!   document decides what is kept, so a page asking for ever more paths
 //!   cannot grow the store past its budget. Removing a computer drops its
 //!   index and the content no other index references.
+//! - **The document itself is kept too**, for the routes whose files are
+//!   written to disk, to open a computer with before it answers
+//!   ([`StaticCache::kept_page`]): only while it is the last one seen, by an
+//!   app of the same contract, and with every file it references here.
 
 mod fetch;
 mod fill;
@@ -44,7 +48,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,6 +59,7 @@ use http::{Method, StatusCode, Uri};
 use http_body_util::{BodyDataStream, BodyExt, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Request, Response};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 
@@ -62,7 +67,7 @@ use fetch::Fetched;
 pub(crate) use fetch::Fetcher;
 use fill::Storable;
 use html::{is_asset_path, PageScan, STATIC_PREFIX};
-use index::HostIndex;
+use index::{HostIndex, KeptPage};
 use memory::MemoryStore;
 
 use super::guard::is_websocket_upgrade;
@@ -77,6 +82,9 @@ const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Files fetched ahead of time at once. A relay tunnel carries 128 streams
 /// and the bandwidth is shared: the page's own requests keep most of both.
 const PREWARM_CONCURRENCY: usize = 4;
+/// The same while the person waits for a computer's first page: nothing
+/// else uses the connection.
+const DOWNLOAD_CONCURRENCY: usize = 12;
 /// How long a request waits for the same file another request is fetching
 /// before fetching it itself.
 const WAIT_FOR_FILL: Duration = Duration::from_secs(60);
@@ -165,6 +173,15 @@ impl Disk {
     fn tmp(&self) -> PathBuf {
         self.root.join("tmp")
     }
+
+    /// The computer's `/mobile` document ([`KeptPage`]).
+    fn page(&self, host: &str) -> PathBuf {
+        page_path(&self.root, host)
+    }
+}
+
+fn page_path(root: &Path, host: &str) -> PathBuf {
+    root.join("pages").join(format!("{host}.html"))
 }
 
 fn blob_path(root: &Path, sha256: &str) -> PathBuf {
@@ -190,7 +207,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn load_disk(root: &Path) -> std::io::Result<HashMap<String, HostIndex>> {
     // Fills the app's end cut short.
     let _ = std::fs::remove_dir_all(root.join("tmp"));
-    for dir in ["tmp", "hosts", "blobs"] {
+    for dir in ["tmp", "hosts", "blobs", "pages"] {
         std::fs::create_dir_all(root.join(dir))?;
     }
     let mut hosts = HashMap::new();
@@ -219,6 +236,17 @@ fn load_disk(root: &Path) -> std::io::Result<HashMap<String, HostIndex>> {
         hosts.insert(host, host_index);
     }
     sweep_blobs(root, &hosts);
+    for item in std::fs::read_dir(root.join("pages"))?.flatten() {
+        let name = item.file_name();
+        let known = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".html"))
+            .and_then(|host| hosts.get(host))
+            .is_some_and(|index| index.page.is_some());
+        if !known {
+            let _ = std::fs::remove_file(item.path());
+        }
+    }
     Ok(hosts)
 }
 
@@ -336,7 +364,11 @@ impl StaticCache {
                 Route::UncachedAsset
             };
         }
-        if method == Method::GET && PAGE_PATHS.contains(&path) && self.tier(target) == Tier::Disk {
+        // Over plain HTTP nothing of it is kept, only compared with the one
+        // kept from a route that can be trusted.
+        let watched =
+            self.tier(target) == Tier::Disk || self.page_of(&target.host_id).is_some();
+        if method == Method::GET && PAGE_PATHS.contains(&path) && watched {
             Route::Page
         } else {
             Route::Other
@@ -359,9 +391,8 @@ impl StaticCache {
         let secure = !self.plaintext(&fetcher.target);
         let mut waited = false;
         let claim = loop {
-            if let Some(hit) = self.lookup(&host, &path, tier).await {
-                tracing::debug!(target: TARGET, "hit {host} {path}");
-                return hit.into_response(secure);
+            if let Some(hit) = self.cached_asset(&fetcher.target, &path).await {
+                return hit;
             }
             match self.claim(&host, &path) {
                 Ok(claim) => break Some(claim),
@@ -415,6 +446,24 @@ impl StaticCache {
             }
             _ => passthrough(fetched, secure),
         }
+    }
+
+    /// A static file the phone has. On a plain-HTTP route too, one kept on
+    /// disk (it came over a route that can be trusted) goes before what the
+    /// network says now.
+    pub(crate) async fn cached_asset(&self, target: &Target, path: &str) -> Option<Response<Body>> {
+        let host = target.host_id.as_str();
+        let hit = match self.lookup(host, path, Tier::Disk).await {
+            Some(hit) => hit.into_response(true),
+            // What came over plain HTTP is for such a route only.
+            None if self.tier(target) == Tier::Memory => self
+                .lookup(host, path, Tier::Memory)
+                .await?
+                .into_response(!self.plaintext(target)),
+            None => return None,
+        };
+        tracing::debug!(target: TARGET, "hit {host} {path}");
+        Some(hit)
     }
 
     /// A static file forwarded as it is: on a plain-HTTP route, the WebView
@@ -518,6 +567,88 @@ impl StaticCache {
         })
     }
 
+    // ---- The document -----------------------------------------------------
+
+    fn page_of(&self, host: &str) -> Option<KeptPage> {
+        self.lock().hosts.get(host)?.page.clone()
+    }
+
+    /// Whether the computer's page can be shown from the phone alone
+    /// ([`Self::kept_page`] still checks the file).
+    pub fn has_page(&self, host: &str) -> bool {
+        let state = self.lock();
+        state.hosts.get(host).is_some_and(|index| {
+            index
+                .page
+                .as_ref()
+                .is_some_and(|page| page.contract == crate::NATIVE_CONTRACT)
+                && index.missing_assets().is_empty()
+        })
+    }
+
+    /// The computer's `/mobile` document, when [`Self::has_page`].
+    pub(crate) async fn kept_page(&self, host: &str) -> Option<Response<Body>> {
+        if !self.has_page(host) {
+            return None;
+        }
+        let kept = self.page_of(host)?;
+        let path = self.inner.disk.as_ref()?.page(host);
+        let page = tokio::fs::read(&path).await.unwrap_or_default();
+        if sha256_hex(&page) != kept.sha256 {
+            tracing::warn!(target: TARGET, "the kept document of {host} is damaged");
+            self.forget_page(host);
+            return None;
+        }
+        Some(
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-cache")
+                .header(header::CONTENT_LENGTH, page.len())
+                .body(full(page))
+                .expect("valid headers"),
+        )
+    }
+
+    /// The computer's page is asked of the computer next time (the kept one
+    /// did not load, or is not its page any more).
+    pub fn forget_page(&self, host: &str) {
+        {
+            let mut state = self.lock();
+            let state = &mut *state;
+            let Some(index) = state.hosts.get_mut(host) else {
+                return;
+            };
+            if index.page.take().is_none() {
+                return;
+            }
+            state.dirty.insert(host.to_string());
+            if let Some(disk) = self.inner.disk.as_ref() {
+                let _ = std::fs::remove_file(disk.page(host));
+            }
+        }
+        self.schedule_flush();
+    }
+
+    /// Writes the document down ([`Tier::Disk`] only); its index entry
+    /// follows ([`Self::switch_build`]).
+    fn keep_page(&self, host: &str, page: &[u8]) -> Option<KeptPage> {
+        let disk = self.inner.disk.as_ref()?;
+        let kept = KeptPage {
+            sha256: sha256_hex(page),
+            contract: crate::NATIVE_CONTRACT,
+        };
+        if self.page_of(host).as_ref() == Some(&kept) {
+            return Some(kept);
+        }
+        match crate::secrets::write_private_atomically(&disk.page(host), page) {
+            Ok(()) => Some(kept),
+            Err(err) => {
+                tracing::warn!(target: TARGET, "could not keep the document of {host}: {err}");
+                None
+            }
+        }
+    }
+
     // ---- Builds and pre-warming ------------------------------------------
 
     /// Reads the build of the `/mobile` document on its way to the page.
@@ -563,11 +694,33 @@ impl StaticCache {
         Response::from_parts(parts, BodyExt::boxed_unsync(StreamBody::new(tee)))
     }
 
-    /// Back in the foreground: asks the computer for its `/mobile` document,
-    /// and fetches the files of a build not seen before, so a reload of the
-    /// page finds them.
+    /// Back in the foreground, or the page shown from the phone: asks the
+    /// computer for its `/mobile` document, and fetches the files of a build
+    /// not seen before, so a reload of the page finds them.
     pub(crate) async fn prewarm(&self, fetcher: Fetcher) {
-        if self.tier(&fetcher.target) != Tier::Disk {
+        self.fetch_build(fetcher, PREWARM_CONCURRENCY, |_, _| {}).await;
+    }
+
+    /// Before the computer's page is shown for the first time: its document
+    /// and files, telling `progress` how many of how many are here. What
+    /// cannot be fetched is left to the page.
+    pub(crate) async fn download(
+        &self,
+        fetcher: Fetcher,
+        progress: impl Fn(usize, usize) + Send + Sync,
+    ) {
+        self.fetch_build(fetcher, DOWNLOAD_CONCURRENCY, progress).await;
+    }
+
+    async fn fetch_build(
+        &self,
+        fetcher: Fetcher,
+        concurrency: usize,
+        progress: impl Fn(usize, usize) + Send + Sync,
+    ) {
+        if self.tier(&fetcher.target) != Tier::Disk
+            && self.page_of(&fetcher.target.host_id).is_none()
+        {
             return;
         }
         let fetched = match fetcher.get(PAGE_PATH, "text/html").await {
@@ -592,10 +745,17 @@ impl StaticCache {
             }
             page.extend_from_slice(&chunk);
         }
-        self.saw_page(fetcher, page, gzip).await;
+        self.saw_page(fetcher, page, gzip, concurrency, progress).await;
     }
 
-    async fn saw_page(&self, fetcher: Fetcher, body: Vec<u8>, gzip: bool) {
+    async fn saw_page(
+        &self,
+        fetcher: Fetcher,
+        body: Vec<u8>,
+        gzip: bool,
+        concurrency: usize,
+        progress: impl Fn(usize, usize) + Send + Sync,
+    ) {
         let page = if gzip {
             let mut out = Vec::new();
             let read = flate2::read::GzDecoder::new(body.as_slice())
@@ -612,11 +772,31 @@ impl StaticCache {
         } else {
             body
         };
-        let scan = html::scan(&page);
         let host = fetcher.target.host_id.clone();
-        let Some(missing) = self.switch_build(&host, &scan) else {
+        if self.tier(&fetcher.target) != Tier::Disk {
+            // The computer runs another build than the kept page: opening
+            // with that one again would only have the person reload it.
+            let differs = self
+                .page_of(&host)
+                .is_some_and(|kept| kept.sha256 != sha256_hex(&page));
+            if differs {
+                self.forget_page(&host);
+            }
             return;
+        }
+        let scan = html::scan(&page);
+        // Off the runtime's threads: a write of a few dozen kilobytes.
+        let kept = {
+            let (cache, host) = (self.clone(), host.clone());
+            tokio::task::spawn_blocking(move || cache.keep_page(&host, &page))
+                .await
+                .ok()
+                .flatten()
         };
+        let missing = self.switch_build(&host, &scan, kept);
+        if missing.is_empty() {
+            return;
+        }
         tracing::info!(
             target: TARGET,
             "{host} runs build {}: fetching {} of its {} files ahead",
@@ -625,26 +805,40 @@ impl StaticCache {
             scan.assets.len()
         );
         let fetcher = &fetcher;
+        let total = scan.assets.len();
+        let here = AtomicUsize::new(total.saturating_sub(missing.len()));
+        progress(here.load(Ordering::Relaxed), total);
+        let (here, progress) = (&here, &progress);
         stream::iter(missing)
-            .for_each_concurrent(PREWARM_CONCURRENCY, |path| self.prefetch(fetcher, path))
+            .for_each_concurrent(concurrency, |path| async move {
+                self.prefetch(fetcher, path).await;
+                progress(here.fetch_add(1, Ordering::Relaxed) + 1, total);
+            })
             .await;
     }
 
-    /// Notes the computer's build and the files its document references
-    /// (only those are kept from eviction). When the build is new: the
-    /// files cached already are marked as its own, and the others are
-    /// returned to fetch ahead.
-    fn switch_build(&self, host: &str, scan: &PageScan) -> Option<Vec<String>> {
+    /// Notes the computer's build, its document and the files that
+    /// references (only those are kept from eviction). The files cached
+    /// already are marked as the build's own; the others are returned to
+    /// fetch ahead (also those an earlier try did not get).
+    fn switch_build(&self, host: &str, scan: &PageScan, page: Option<KeptPage>) -> Vec<String> {
         let missing = {
             let mut state = self.lock();
             let state = &mut *state;
             if state.removed.contains(host) {
-                return None;
+                // Written while the computer was being removed.
+                if let Some(disk) = self.inner.disk.as_ref() {
+                    let _ = std::fs::remove_file(disk.page(host));
+                }
+                return Vec::new();
             }
             let host_index = state.hosts.entry(host.to_string()).or_default();
-            if host_index.current_build.as_deref() == Some(scan.build_id.as_str()) {
-                return None;
+            if host_index.page == page
+                && host_index.current_build.as_deref() == Some(scan.build_id.as_str())
+            {
+                return host_index.missing_assets();
             }
+            host_index.page = page;
             host_index.current_build = Some(scan.build_id.clone());
             host_index.current_assets = scan.assets.iter().cloned().collect();
             let mut missing = Vec::new();
@@ -660,17 +854,26 @@ impl StaticCache {
             missing
         };
         self.schedule_flush();
-        Some(missing)
+        missing
     }
 
     async fn prefetch(&self, fetcher: &Fetcher, path: String) {
         let host = fetcher.target.host_id.as_str();
         let tier = self.tier(&fetcher.target);
-        if self.contains(host, &path, tier) {
-            return;
-        }
-        let Ok(claim) = self.claim(host, &path) else {
-            return;
+        let mut waited = false;
+        let claim = loop {
+            if self.contains(host, &path, tier) {
+                return;
+            }
+            match self.claim(host, &path) {
+                Ok(claim) => break claim,
+                // The page (or an earlier look at the document) is at it.
+                Err(mut filling) if !waited => {
+                    waited = true;
+                    let _ = tokio::time::timeout(WAIT_FOR_FILL, filling.changed()).await;
+                }
+                Err(_) => return,
+            }
         };
         let fetched = match fetcher.get(&path, "*/*").await {
             Ok(fetched) => fetched,
@@ -709,6 +912,7 @@ impl StaticCache {
         };
         if is_host_id(host) {
             let _ = std::fs::remove_file(disk.index(host));
+            let _ = std::fs::remove_file(disk.page(host));
         }
         let hashes: Vec<String> = removed
             .map(|index| index.entries.into_values().map(|e| e.sha256).collect())
@@ -820,7 +1024,11 @@ impl PageTee {
         else {
             return;
         };
-        tokio::spawn(async move { cache.saw_page(fetcher, page, gzip).await });
+        tokio::spawn(async move {
+            cache
+                .saw_page(fetcher, page, gzip, PREWARM_CONCURRENCY, |_, _| {})
+                .await
+        });
     }
 }
 
@@ -841,6 +1049,10 @@ impl Drop for Claim {
         );
         self.cache.lock().filling.remove(&key);
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn is_html(headers: &HeaderMap) -> bool {

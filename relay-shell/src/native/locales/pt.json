@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} não está na sua conta do SpaceRing",
   "error.srnHostNotFound.body": "Ele pode ter saído do SpaceRing. Atualize a lista ou entre de novo nos ajustes de relay do Codeg no computador.",
   "opening.connecting": "Conectando a {name}…",
-  "opening.list": "Todos os computadores"
+  "opening.downloading": "Baixando a interface…"
 }

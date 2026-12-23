@@ -501,64 +501,77 @@ html.scanning body {
   background: transparent;
 }
 
-/* A computer opened on its own (and the page before the launcher's script
-   runs): what its page starts with, the spinner and "codeg" of the app's
-   `AppBootLoading`, so the waits read as one. After 2 s, which computer it
-   is and the way to the list. */
+/* A computer being opened (and the page before the launcher's script runs):
+   Codeg's icon where the enter page and the computer's page have it while
+   they start, so the waits read as one screen. The line under it changes its
+   words, never its place; the way to the list comes after 2 s. */
 .boot {
-  position: relative;
-  display: flex;
-  min-height: 100dvh;
-  align-items: center;
-  justify-content: center;
+  position: fixed;
+  inset: 0;
 }
 
 .boot-mark {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  width: 76px;
+  height: 76px;
+  margin-left: -38px;
 }
 
-.boot-spinner {
-  width: 16px;
-  height: 16px;
-  animation: boot-spin 1s linear infinite;
-}
-
-@keyframes boot-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.boot-more {
+.boot-status {
   position: absolute;
   inset-inline: 24px;
-  top: calc(50% + 32px);
+  top: calc(38% + 98px);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
-  text-align: center;
+  visibility: hidden;
+  opacity: 0;
+  animation: boot-reveal 0.2s ease-out 0.6s forwards;
+}
+
+.boot-text {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 15px;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.boot-progress {
+  width: 160px;
+  height: 4px;
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.boot-progress > div {
+  width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--primary);
+  transition: width 0.2s ease-out;
+}
+
+.boot-list {
+  position: absolute;
+  inset-inline: 24px;
+  bottom: calc(env(safe-area-inset-bottom) + 40px);
+  display: flex;
+  justify-content: center;
   visibility: hidden;
   opacity: 0;
   animation: boot-reveal 0.2s ease-out 2s forwards;
 }
 
-.boot-text {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 14px;
-}
-
-.boot-more .btn {
+.boot-list .btn {
   width: auto;
-  height: 36px;
-  padding: 0 16px;
-  font-size: 14px;
 }
 
 @keyframes boot-reveal {

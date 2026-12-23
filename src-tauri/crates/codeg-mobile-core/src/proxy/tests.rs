@@ -21,6 +21,7 @@ const LAUNCHER: &str = "tauri://localhost/";
 
 /// Everything an app can offer.
 const ALL_FEATURES: &[&str] = &[
+    "reconnect",
     "open-external",
     "share-file",
     "save-file",
@@ -42,6 +43,9 @@ struct Hooks {
     features: Vec<&'static str>,
     share_dir: tempfile::TempDir,
     switcher: AtomicUsize,
+    /// What the last `open_switcher` said of the phone.
+    removed: std::sync::atomic::AtomicBool,
+    reconnects: AtomicUsize,
     /// `page_ready` calls (all for `HOST_ID`).
     ready: AtomicUsize,
     opened: Mutex<Vec<String>>,
@@ -60,6 +64,8 @@ impl Hooks {
             features: features.to_vec(),
             share_dir: tempfile::tempdir().unwrap(),
             switcher: AtomicUsize::new(0),
+            removed: Default::default(),
+            reconnects: AtomicUsize::new(0),
             ready: AtomicUsize::new(0),
             opened: Mutex::default(),
             handed: Mutex::default(),
@@ -72,9 +78,16 @@ impl Hooks {
 }
 
 impl NativeHooks for Hooks {
-    fn open_switcher(&self, host_id: &str) {
+    fn open_switcher(&self, host_id: &str, removed: bool) {
         assert_eq!(host_id, HOST_ID);
         self.switcher.fetch_add(1, Ordering::SeqCst);
+        self.removed.store(removed, Ordering::SeqCst);
+    }
+
+    fn reconnect(&self, host_id: &str) -> HookFuture<()> {
+        assert_eq!(host_id, HOST_ID);
+        self.reconnects.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
     }
 
     fn page_ready(&self, host_id: &str) {
@@ -338,7 +351,7 @@ impl Setup {
         let body = res.text().await.unwrap();
         assert!(body.contains("location.replace(\"/mobile\")"), "{body}");
         // It shows the page's loading state until the page paints.
-        assert!(body.contains("<svg") && body.contains("<span>codeg</span>"), "{body}");
+        assert!(body.contains("aria-label=\"codeg\""), "{body}");
         cookie.split(';').next().unwrap().to_string()
     }
 
@@ -611,6 +624,12 @@ async fn answers_the_apps_own_paths() {
         .unwrap();
     assert_eq!(res.status(), 204);
     assert_eq!(s.hooks.switcher.load(Ordering::SeqCst), 1);
+    assert!(!s.hooks.removed.load(Ordering::SeqCst));
+    // The computer no longer knows this phone.
+    let removed = "/__codeg_native/v1/switcher?reason=revoked";
+    let res = s.native_post(&session, removed, serde_json::json!({})).await;
+    assert_eq!(res.status(), 204);
+    assert!(s.hooks.removed.load(Ordering::SeqCst));
     let res = s
         .same_origin(s.client.get(s.url("/__codeg_native/v1/nope")), &session)
         .send()
@@ -666,9 +685,11 @@ async fn a_capability_not_offered_is_not_there() {
         ("/__codeg_native/v1/share?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/save?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/push", serde_json::json!({ "enabled": true })),
+        ("/__codeg_native/v1/reconnect", serde_json::json!({})),
     ] {
         assert_eq!(s.native_post(&session, path, body).await.status(), 404, "{path}");
     }
+    assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 0);
     let res = s
         .same_origin(s.client.get(s.url("/__codeg_native/v1/insets")), &session)
         .send()
@@ -1170,6 +1191,44 @@ async fn clears_a_removed_computers_storage_once() {
 }
 
 #[tokio::test]
+async fn a_request_whose_answer_was_lost_is_not_called_unsent() {
+    let s = setup().await;
+    let session = s.enter().await;
+    // Takes the request, then hangs up without a word.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+        }
+    });
+    s.proxy
+        .serve(
+            s.port,
+            Target {
+                host_id: HOST_ID.into(),
+                host_name: "Mac".into(),
+                upstream: Upstream::Direct {
+                    base: Url::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+                    token: TOKEN.into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let res = s
+        .same_origin(s.client.post(s.url("/api/echo")), &session)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    assert!(res.headers().contains_key("x-codeg-native-error"));
+    assert!(!res.headers().contains_key("x-codeg-native-unsent"));
+}
+
+#[tokio::test]
 async fn an_unreachable_computer_is_a_bad_gateway() {
     let s = setup().await;
     let session = s.enter().await;
@@ -1198,6 +1257,8 @@ async fn an_unreachable_computer_is_a_bad_gateway() {
         res.headers().get("x-codeg-native-error").unwrap(),
         "unreachable"
     );
+    // Nothing took the connection: the page may ask again.
+    assert!(res.headers().contains_key("x-codeg-native-unsent"));
     // The page's own document (a reload): back to the launcher, which says
     // why and offers another computer.
     let res = s
@@ -1247,4 +1308,21 @@ async fn a_stopped_computer_takes_no_more_requests() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(s.client.get(url).send().await.is_err());
     assert!(s.proxy.ports().is_empty());
+}
+
+#[tokio::test]
+async fn a_page_asks_for_another_way_to_its_computer() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let reconnect = "/__codeg_native/v1/reconnect";
+    // Not beside the search the opening started.
+    let settling = s.proxy.settle(HOST_ID).unwrap();
+    let asked = s.native_post(&session, reconnect, serde_json::json!({}));
+    tokio::pin!(asked);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut asked).await;
+    assert!(early.is_err());
+    assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 0);
+    drop(settling);
+    assert_eq!(asked.await.status(), 204);
+    assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 1);
 }

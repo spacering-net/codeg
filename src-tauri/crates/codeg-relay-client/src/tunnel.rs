@@ -248,7 +248,15 @@ impl Tunnel {
     /// sends a `PING` now; if nothing arrives within the probe timeout
     /// (5 s), the tunnel closes ([`CloseReason::Idle`]).
     pub fn ping_now(&self) {
-        let _ = self.handle.cmd.send(Cmd::Probe);
+        let _ = self.handle.cmd.send(Cmd::Probe(None));
+    }
+
+    /// [`Tunnel::ping_now`], resolving once the Host is heard from:
+    /// `true` when anything arrives, `false` when the tunnel ends first.
+    pub async fn answers(&self) -> bool {
+        let (heard_tx, heard_rx) = oneshot::channel();
+        let _ = self.handle.cmd.send(Cmd::Probe(Some(heard_tx)));
+        heard_rx.await.is_ok()
     }
 
     /// Closes the tunnel on purpose: CTRL `bye{shutdown}` when ready, then
@@ -269,6 +277,11 @@ impl Tunnel {
                 return rx.borrow().clone().unwrap_or(CloseReason::Local);
             }
         }
+    }
+
+    /// Whether both are handles of one tunnel.
+    pub fn same_as(&self, other: &Tunnel) -> bool {
+        Arc::ptr_eq(&self.handle, &other.handle)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -597,7 +610,8 @@ enum Cmd {
         key: u64,
     },
     Presence(bool),
-    Probe,
+    /// Sends a `PING` now; the sender hears of the next frame to arrive.
+    Probe(Option<oneshot::Sender<()>>),
     Close,
 }
 
@@ -750,6 +764,7 @@ pub(crate) fn spawn(
         idle_since: now,
         next_ping: now + ping_every,
         probe_deadline: None,
+        probed_by: Vec::new(),
         sent_since_rekey: 0,
         last_rekey: now,
         rekey_queued: false,
@@ -932,6 +947,8 @@ struct Actor {
     idle_since: Instant,
     next_ping: Instant,
     probe_deadline: Option<Instant>,
+    /// Who waits to hear that the Host answered ([`Tunnel::answers`]).
+    probed_by: Vec<oneshot::Sender<()>>,
     sent_since_rekey: u64,
     last_rekey: Instant,
     rekey_queued: bool,
@@ -1425,6 +1442,9 @@ impl Actor {
         if frame.op == Op::Rekey {
             self.transport.rekey_incoming();
         }
+        for heard in self.probed_by.drain(..) {
+            let _ = heard.send(());
+        }
         if let Err(v) = self.handle_frame(frame) {
             self.fail(v);
         }
@@ -1848,10 +1868,13 @@ impl Actor {
             Cmd::BodyDropped { stream, discarded } => self.on_body_dropped(stream, discarded),
             Cmd::WsDropped { key } => self.on_ws_dropped(key),
             Cmd::Presence(visible) => self.on_presence(visible),
-            Cmd::Probe => {
-                if self.phase == Phase::Ready && self.probe_deadline.is_none() {
-                    self.urgent.push_back(Frame::ping(rand::random()));
-                    self.probe_deadline = Some(Instant::now() + self.t.probe_timeout);
+            Cmd::Probe(heard) => {
+                if self.phase == Phase::Ready {
+                    if self.probe_deadline.is_none() {
+                        self.urgent.push_back(Frame::ping(rand::random()));
+                        self.probe_deadline = Some(Instant::now() + self.t.probe_timeout);
+                    }
+                    self.probed_by.extend(heard);
                 }
             }
             Cmd::Close => {
@@ -2119,6 +2142,7 @@ impl Actor {
         self.closed = true;
         self.core.ready.store(false, Ordering::Release);
         let error = reason.to_error();
+        self.probed_by.clear();
         self.urgent.clear();
         self.schedule.clear();
         for (_, st) in self.streams.drain() {

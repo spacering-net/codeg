@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} isn't in your SpaceRing account",
   "error.srnHostNotFound.body": "It may have signed out of SpaceRing. Refresh the list, or sign it in again in Codeg's relay settings on the computer.",
   "opening.connecting": "Connecting to {name}…",
-  "opening.list": "All computers"
+  "opening.downloading": "Downloading the interface…"
 }

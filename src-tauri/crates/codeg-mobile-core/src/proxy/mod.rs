@@ -9,7 +9,8 @@
 //! `/__codeg_native/` are the app's own ([`native`]) and never reach the
 //! computer. The computers' static files are kept by the proxy itself
 //! ([`StaticCache`]), so a computer behind a slow relay opens from the phone
-//! after the first time.
+//! after the first time: its page is on screen before the computer was
+//! reached, and what the page asks of it waits meanwhile ([`Proxy::settle`]).
 //!
 //! The listeners outlive the page: the app starts one for every computer it
 //! knows, and [`Proxy::revive`] rebinds any the system took away while the
@@ -31,6 +32,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -40,7 +42,7 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use url::Url;
 
 pub use cache::StaticCache;
@@ -55,6 +57,12 @@ pub type Body = UnsyncBoxBody<Bytes, BoxError>;
 const ENTER_CODE_TTL: Duration = Duration::from_secs(60);
 /// A connection to an upstream computer gives up after this long.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a page's requests wait for the way to its computer
+/// ([`Proxy::settle`]) before going by the way there is.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a reload of the page waits for the computer's document before
+/// the one the phone keeps is shown.
+const PAGE_PATIENCE: Duration = Duration::from_secs(4);
 
 /// What the app tells the page about itself (`/__codeg_native/v1/info`),
 /// and where its own launcher page is.
@@ -135,15 +143,23 @@ pub struct PushRefusal {
 /// page by name ([`Self::features`]) and answered only when offered.
 pub trait NativeHooks: Send + Sync + 'static {
     /// The page asked to switch computers: show the launcher's switcher.
-    fn open_switcher(&self, host_id: &str);
+    /// `removed`: because the computer no longer knows this phone.
+    fn open_switcher(&self, host_id: &str, removed: bool);
+
+    /// The page lost its connection to `host_id`: check the way to the
+    /// computer, and find another when it does not work. Resolves once
+    /// there is one, or none was found (`reconnect`).
+    fn reconnect(&self, _host_id: &str) -> HookFuture<()> {
+        Box::pin(async {})
+    }
 
     /// `host_id`'s page has loaded far enough to ask what the app is
     /// (`/__codeg_native/v1/info`, which every page asks as it starts).
     fn page_ready(&self, _host_id: &str) {}
 
     /// The capabilities of this build of the app on top of the proxy's own
-    /// ([`FEATURES`]): `open-external`, `share-file`, `save-file`,
-    /// `haptics`, `theme`, `insets`, `push`.
+    /// ([`FEATURES`]): `reconnect`, `open-external`, `share-file`,
+    /// `save-file`, `haptics`, `theme`, `insets`, `push`.
     fn features(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -272,10 +288,45 @@ struct ListenerShared {
     port: u16,
     /// Set when the computer is removed: connections the WebView keeps open
     /// to the listener forward nothing more.
-    closed: std::sync::atomic::AtomicBool,
+    closed: AtomicBool,
     /// The session cookie's value: random for each launch of the app.
     secret: String,
     target: RwLock<Target>,
+    /// How many searches for the way to the computer are under way
+    /// ([`Proxy::settle`]).
+    settling: watch::Sender<usize>,
+    /// The app just opened the computer: its next document may be the kept
+    /// one. A later one (a reload) asks the computer first.
+    opened: AtomicBool,
+}
+
+impl ListenerShared {
+    fn target(&self) -> Target {
+        self.target
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Where requests go, once that is known.
+    async fn settled_target(&self) -> Target {
+        let mut settling = self.settling.subscribe();
+        let settled = settling.wait_for(|searches| *searches == 0);
+        let _ = tokio::time::timeout(SETTLE_TIMEOUT, settled).await;
+        self.target()
+    }
+}
+
+/// The way to a computer is being looked for ([`Proxy::settle`]); dropping
+/// it lets the page's requests go.
+pub struct Settling {
+    shared: Arc<ListenerShared>,
+}
+
+impl Drop for Settling {
+    fn drop(&mut self) {
+        self.shared.settling.send_modify(|searches| *searches -= 1);
+    }
 }
 
 struct ListenerHandle {
@@ -378,24 +429,49 @@ impl Proxy {
         &self.inner.cache
     }
 
+    fn shared(&self, host_id: &str) -> Option<Arc<ListenerShared>> {
+        lock(&self.inner.listeners)
+            .get(host_id)
+            .map(|h| h.shared.clone())
+    }
+
+    fn fetcher(&self, host_id: &str) -> Option<cache::Fetcher> {
+        let shared = self.shared(host_id)?;
+        Some(cache::Fetcher {
+            clients: self.inner.clients.clone(),
+            target: shared.target(),
+            port: shared.port,
+        })
+    }
+
     /// In the background: reads the computer's `/mobile` document and, when
     /// its build is new to the phone, fetches that build's files, so the
-    /// page loads them from the phone when it reloads. Nothing happens for a
+    /// page loads them from the phone when it reloads. Nothing is kept for a
     /// computer without a listener, or one on a plain-HTTP route.
     pub fn prewarm(&self, host_id: &str) {
-        let Some((target, port)) = lock(&self.inner.listeners).get(host_id).map(|h| {
-            let target = h.shared.target.read().unwrap_or_else(|e| e.into_inner()).clone();
-            (target, h.shared.port)
-        }) else {
+        let Some(fetcher) = self.fetcher(host_id) else {
             return;
-        };
-        let fetcher = cache::Fetcher {
-            clients: self.inner.clients.clone(),
-            target,
-            port,
         };
         let cache = self.inner.cache.clone();
         tokio::spawn(async move { cache.prewarm(fetcher).await });
+    }
+
+    /// Fetches what the computer's page needs before it is shown, telling
+    /// `progress` how many files of how many are here. Returns at once when
+    /// they are, or when nothing is kept of the route (plain HTTP).
+    pub async fn download(&self, host_id: &str, progress: impl Fn(usize, usize) + Send + Sync) {
+        if let Some(fetcher) = self.fetcher(host_id) {
+            self.inner.cache.download(fetcher, progress).await;
+        }
+    }
+
+    /// The way to the computer is being looked for: until the guard is
+    /// dropped, what its page asks of the computer waits. Files the phone
+    /// has are answered meanwhile. `None` without a listener.
+    pub fn settle(&self, host_id: &str) -> Option<Settling> {
+        let shared = self.shared(host_id)?;
+        shared.settling.send_modify(|searches| *searches += 1);
+        Some(Settling { shared })
     }
 
     /// Serves `target` on `port`: starts its listener, or points the running
@@ -417,7 +493,7 @@ impl Proxy {
                 if let Some(old) = listeners.remove(&host_id) {
                     old.shared
                         .closed
-                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                        .store(true, Ordering::SeqCst);
                     old.task.abort();
                 }
             }
@@ -428,6 +504,8 @@ impl Proxy {
             closed: Default::default(),
             secret: random_hex(32),
             target: RwLock::new(target),
+            settling: watch::Sender::new(0),
+            opened: AtomicBool::new(false),
         });
         let task = self.spawn(listener, shared.clone());
         lock(&self.inner.listeners).insert(host_id, ListenerHandle { shared, task });
@@ -449,7 +527,7 @@ impl Proxy {
             handle
                 .shared
                 .closed
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+                .store(true, Ordering::SeqCst);
             handle.task.abort();
         }
         lock(&self.inner.enter_codes).retain(|_, code| code.host_id != host_id);
@@ -696,7 +774,7 @@ async fn handle(
     req: Request<Incoming>,
 ) -> Response<Body> {
     let port = shared.port;
-    if shared.closed.load(std::sync::atomic::Ordering::SeqCst) {
+    if shared.closed.load(Ordering::SeqCst) {
         return native::to_launcher(&inner.app);
     }
     if let Err(refusal) = guard::check_host(req.headers(), port) {
@@ -706,14 +784,10 @@ async fn handle(
     let proxy = Proxy {
         inner: inner.clone(),
     };
-    let target = shared
-        .target
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let target = shared.target();
 
     if req.uri().path() == native::ENTER_PATH {
-        return native::enter(&proxy, &target, port, &shared.secret, &req);
+        return native::enter(&proxy, &target, &shared, &req);
     }
     // Opened by the app with a one-time code, as the enter page: the
     // WebView may hold no session for this listener (not opened since the
@@ -749,9 +823,67 @@ async fn handle(
         return native::to_launcher_with_error(&inner.app, &target.host_id, "host_too_old");
     }
     if req.uri().path().starts_with(native::PREFIX) {
-        return native::handle(&proxy, &target, req).await;
+        return native::handle(&proxy, &target, &shared, req).await;
     }
+    // From the phone alone, whether or not the computer was reached yet.
+    let document = is_document_navigation(req.headers());
+    match inner
+        .cache
+        .route(req.method(), req.uri(), req.headers(), &target)
+    {
+        cache::Route::Asset => {
+            if let Some(hit) = inner.cache.cached_asset(&target, req.uri().path()).await {
+                return hit;
+            }
+        }
+        cache::Route::Page if document && shared.opened.swap(false, Ordering::SeqCst) => {
+            if let Some(page) = inner.cache.kept_page(&target.host_id).await {
+                return page;
+            }
+        }
+        cache::Route::Page if document && inner.cache.has_page(&target.host_id) => {
+            return reload_page(&inner, &shared, req).await;
+        }
+        _ => {}
+    }
+    let target = shared.settled_target().await;
     forward::forward(&inner.app, &inner.clients, &inner.cache, &target, port, req).await
+}
+
+/// The page is loaded again (a reload, or the WebView restored it): the
+/// computer's document, or the kept one when it does not come soon. Its page
+/// then says what is wrong, with the list the person last saw. A computer
+/// that no longer knows this phone is the launcher's to tell.
+async fn reload_page(
+    inner: &Arc<Inner>,
+    shared: &Arc<ListenerShared>,
+    req: Request<Incoming>,
+) -> Response<Body> {
+    let asked = async {
+        let target = shared.settled_target().await;
+        let res = forward::forward(
+            &inner.app,
+            &inner.clients,
+            &inner.cache,
+            &target,
+            shared.port,
+            req,
+        )
+        .await;
+        let unreachable = res
+            .extensions()
+            .get::<forward::NotFromComputer>()
+            .is_some_and(|not| !not.refused);
+        (!unreachable).then_some(res)
+    };
+    if let Ok(Some(res)) = tokio::time::timeout(PAGE_PATIENCE, asked).await {
+        return res;
+    }
+    let target = shared.target();
+    match inner.cache.kept_page(&target.host_id).await {
+        Some(page) => page,
+        None => native::to_launcher_with_error(&inner.app, &target.host_id, "unreachable"),
+    }
 }
 
 #[cfg(test)]

@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name} ليس في حساب SpaceRing الخاص بك",
   "error.srnHostNotFound.body": "ربما سجّل الخروج من SpaceRing. حدّث القائمة، أو سجّل دخوله مرة أخرى من إعدادات المُرحِّل في Codeg على الحاسوب.",
   "opening.connecting": "جارٍ الاتصال بـ {name}…",
-  "opening.list": "كل أجهزة الكمبيوتر"
+  "opening.downloading": "جارٍ تنزيل الواجهة…"
 }

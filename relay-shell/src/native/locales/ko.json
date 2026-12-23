@@ -168,5 +168,5 @@
   "error.srnHostNotFound.title": "{name}이(가) SpaceRing 계정에 없습니다",
   "error.srnHostNotFound.body": "SpaceRing에서 로그아웃했을 수 있습니다. 목록을 새로 고치거나 컴퓨터의 Codeg 릴레이 설정에서 다시 로그인하세요.",
   "opening.connecting": "{name}에 연결하는 중…",
-  "opening.list": "컴퓨터 목록"
+  "opening.downloading": "화면을 다운로드하는 중…"
 }

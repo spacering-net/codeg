@@ -28,9 +28,6 @@ use crate::commands::CommandError;
 
 /// How many ports a computer tries before giving up on starting.
 const MAX_PORT_MOVES: usize = 20;
-/// Longer than a tunnel takes to give up on an unanswered ping (5 s): one
-/// still open after this is alive.
-const TUNNEL_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 
 #[derive(Clone)]
 pub struct MobileState {
@@ -69,6 +66,9 @@ struct Inner {
     /// (`crate::routes::spawn_group`): once a run each, so a computer that
     /// cannot (an older Codeg) is not asked on every check.
     grouping: Mutex<HashSet<String>>,
+    /// Computers the way to which is being checked ([`MobileState::reroute`]):
+    /// the receiver wakes when that is over.
+    rerouting: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
     /// One per computer reached through a relay, kept across opens so its
     /// tunnel is reused.
     relays: Mutex<HashMap<String, Arc<RelayConnection>>>,
@@ -77,6 +77,8 @@ struct Inner {
     active: Mutex<Option<String>>,
     /// The launcher's operation at a time, and its scanned code.
     ops: Operations<PendingScan>,
+    /// The operation that opens a computer, and which one.
+    opening: Mutex<Option<(Op, String)>>,
     /// The SpaceRing account computers are added from (`crate::srn`).
     srn: SrnAccount,
     /// Each computer's push key and subscription (`crate::push`).
@@ -97,6 +99,20 @@ pub(crate) fn navigate(app: &AppHandle, url: &str) -> Result<(), CommandError> {
     window
         .navigate(url)
         .map_err(|err| CommandError::internal(err.to_string()))
+}
+
+/// Shows the launcher coming from `host_id`, with `error` (a code) on that
+/// computer's row.
+pub(crate) fn show_launcher(app: &AppHandle, host_id: &str, error: Option<&str>) {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("from", host_id);
+    if let Some(code) = error {
+        query.append_pair("error", code);
+    }
+    let url = format!("{}?{}", crate::LAUNCHER_URL, query.finish());
+    if let Err(err) = navigate(app, &url) {
+        log::warn!("could not show the launcher: {}", err.detail);
+    }
 }
 
 /// Where the computers' credentials are kept: the Keychain / Keystore on a
@@ -177,9 +193,11 @@ impl MobileState {
                 chosen: Mutex::new(HashMap::new()),
                 filling: Mutex::new(HashSet::new()),
                 grouping: Mutex::new(HashSet::new()),
+                rerouting: Mutex::new(HashMap::new()),
                 relays: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 ops: Operations::default(),
+                opening: Mutex::new(None),
                 srn,
                 push,
                 revocations,
@@ -287,6 +305,27 @@ impl MobileState {
     /// Whether `op` is still the running operation.
     pub fn is_current(&self, op: Op) -> bool {
         self.inner.ops.is_current(op)
+    }
+
+    /// Notes that `op` opens `host_id` ([`Self::abandon`]).
+    pub(crate) fn note_opening(&self, op: Op, host_id: &str) {
+        *lock(&self.inner.opening) = Some((op, host_id.to_string()));
+    }
+
+    /// `op`, which was opening `host_id`, was cancelled: the computer lets go
+    /// of the relay tunnel made for it, unless it is being opened again.
+    pub(crate) fn abandon(&self, op: Op, host_id: &str) {
+        let again = lock(&self.inner.opening)
+            .as_ref()
+            .is_some_and(|(later, id)| *later != op && id == host_id && self.is_current(*later));
+        if again {
+            return;
+        }
+        if self.is_active(host_id) {
+            self.leave_active();
+        } else if let Some(connection) = lock(&self.inner.relays).get(host_id) {
+            connection.close();
+        }
     }
 
     /// [`Self::run`] for an operation already started.
@@ -434,6 +473,31 @@ impl MobileState {
     /// Remembers that `kind` reached the computer, for its listener.
     pub fn note_route(&self, host_id: &str, kind: RouteKind) {
         lock(&self.inner.chosen).insert(host_id.to_string(), kind);
+    }
+
+    /// Checks the way to the computer on screen and finds another when it
+    /// does not work ([`crate::routes::reroute`]): one check at a time, which
+    /// whoever asks meanwhile waits for. It goes on when they stop waiting.
+    pub(crate) async fn reroute(&self, host_id: &str) {
+        let mut under_way = {
+            let mut checks = lock(&self.inner.rerouting);
+            match checks.get(host_id) {
+                Some(check) => check.clone(),
+                None => {
+                    let (done, check) = tokio::sync::watch::channel(());
+                    checks.insert(host_id.to_string(), check.clone());
+                    let (state, id) = (self.clone(), host_id.to_string());
+                    tauri::async_runtime::spawn(async move {
+                        crate::routes::reroute(&state, &id).await;
+                        lock(&state.inner.rerouting).remove(&id);
+                        drop(done);
+                    });
+                    check
+                }
+            }
+        };
+        // Wakes as the sender goes.
+        let _ = under_way.changed().await;
     }
 
     /// Makes two records of one computer one ([`HostStore::merge`]): the
@@ -606,11 +670,11 @@ impl MobileState {
     }
 
     /// Back in the foreground: listeners the system took away are bound
-    /// again (and the page hears it is back), the files of the computer's
-    /// new build (if it was updated meanwhile) are fetched, and the tunnel
-    /// in use checks it is still alive; one that is not is made again, and
-    /// the page hears that too, so its WebSocket need not wait out its
-    /// backoff.
+    /// again (and the page hears it is back), the way to the computer on
+    /// screen is checked, and another found when it does not work (the page
+    /// hears that too, so its WebSocket need not wait out its backoff); then
+    /// the files of the computer's new build (if it was updated meanwhile)
+    /// are fetched.
     pub async fn revive(&self) {
         for (host_id, err) in self.proxy().revive().await {
             log::warn!("could not listen for {host_id} again: {err}");
@@ -619,36 +683,9 @@ impl MobileState {
         let Some(host_id) = lock(&self.inner.active).clone() else {
             return;
         };
-        self.proxy().prewarm(&host_id);
-        if lock(&self.inner.chosen).get(&host_id) == Some(&RouteKind::Direct) {
-            // Opened over the LAN: no tunnel of it is in use.
-            return;
-        }
-        let Some(connection) = lock(&self.inner.relays).get(&host_id).cloned() else {
-            return;
-        };
-        if let Some(tunnel) = connection.current() {
-            tunnel.set_presence(true);
-            tunnel.ping_now();
-            // Alive if it answers the ping within its probe timeout; else it
-            // closes, and is made again below.
-            if tokio::time::timeout(TUNNEL_PROBE_WAIT, tunnel.closed())
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
-        if !self.is_active(&host_id) {
-            return;
-        }
-        match connection.tunnel().await {
-            Ok(tunnel) => {
-                tunnel.set_presence(true);
-                self.proxy().notify(NativeEvent::TunnelReady { host_id });
-            }
-            // The page's own reconnecting tries again, and says so.
-            Err(err) => log::warn!("could not reach {host_id} again: {err}"),
+        self.reroute(&host_id).await;
+        if self.is_active(&host_id) {
+            self.proxy().prewarm(&host_id);
         }
     }
 

@@ -25,7 +25,7 @@ const B: &str = "fedcba9876543210";
 struct NoHooks;
 
 impl NativeHooks for NoHooks {
-    fn open_switcher(&self, _host_id: &str) {}
+    fn open_switcher(&self, _host_id: &str, _removed: bool) {}
 }
 
 /// A computer's static export, and what it was asked for.
@@ -688,4 +688,188 @@ async fn back_in_the_foreground_a_new_build_is_fetched_ahead() {
     until("the document again", || computer.hits("/mobile") == 2).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!((computer.hits(css), computer.hits(A_JS)), (1, 1));
+}
+
+const CSS: &str = "/_next/static/chunks/page.css";
+
+fn two_file_page(build: &str) -> String {
+    format!(
+        r#"<link rel="stylesheet" href="{CSS}"><script src="{A_JS}"></script>{{"b":"{build}"}}"#
+    )
+}
+
+/// A computer whose page is on the phone.
+async fn kept(dir: &Path, trusted: bool) -> (Computer, Bench, Host) {
+    let computer = Computer::start().await;
+    computer.put(CSS, b"body{}");
+    computer.put(A_JS, b"a");
+    computer.set_page(&two_file_page("B1"));
+    let bench = bench(dir, DEFAULT_BUDGET, trusted);
+    let host = bench.add(A, &computer.addr).await;
+    let seen = Mutex::new(Vec::new());
+    bench
+        .proxy
+        .download(A, |done, total| seen.lock().unwrap().push((done, total)))
+        .await;
+    if trusted {
+        assert_eq!(*seen.lock().unwrap(), [(0, 2), (1, 2), (2, 2)]);
+        assert!(bench.cache.has_page(A));
+    } else {
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(!bench.cache.has_page(A));
+    }
+    (computer, bench, host)
+}
+
+impl Bench {
+    /// The app opens the computer again.
+    async fn enter(&self, host: &Host) {
+        let url = self.proxy.enter_url(host.id, "/mobile").unwrap();
+        assert_eq!(self.client.get(url).send().await.unwrap().status(), 200);
+    }
+
+    async fn document(&self, host: &Host) -> reqwest::Response {
+        self.request(host, "/mobile")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// Sends the listener's requests to an address nothing answers at.
+    async fn cut_off(&self, host: &Host) {
+        self.serve(host, &format!("127.0.0.1:{}", free_port())).await;
+    }
+
+    async fn serve(&self, host: &Host, addr: &str) {
+        let target = Target {
+            host_id: host.id.into(),
+            host_name: "Mac".into(),
+            upstream: Upstream::Direct {
+                base: Url::parse(&format!("http://{addr}")).unwrap(),
+                token: "cdt_phone".into(),
+            },
+        };
+        self.proxy.serve(host.port, target).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_computer_opens_from_the_phone_and_reloads_from_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let (computer, bench, host) = kept(dir.path(), true).await;
+    let asked = computer.hits("/mobile");
+
+    // Opened (`Bench::add` entered it): the phone's copy, not the computer's.
+    let res = bench.document(&host).await;
+    assert_eq!(res.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(res.text().await.unwrap(), two_file_page("B1"));
+    assert_eq!(computer.hits("/mobile"), asked);
+
+    // A reload is for what the computer has now.
+    computer.set_page(&two_file_page("B2"));
+    let again = bench.open_page(&host).await;
+    assert_eq!(again, two_file_page("B2"));
+    until("the new document to be kept", || {
+        bench.cache.current_build(A).as_deref() == Some("B2")
+    })
+    .await;
+    bench.enter(&host).await;
+    let res = bench.document(&host).await;
+    assert_eq!(res.text().await.unwrap(), two_file_page("B2"));
+
+    // Out of reach: the phone's copy again, rather than the launcher.
+    bench.cut_off(&host).await;
+    let res = bench.document(&host).await;
+    assert_eq!(res.text().await.unwrap(), two_file_page("B2"));
+
+    // And after the app was started again.
+    bench.cache.flush().await;
+    let cache = StaticCache::open(dir.path());
+    assert!(cache.has_page(A));
+    cache.remove_host(A).await;
+    assert!(!cache.has_page(A));
+    assert_eq!(cache.file_count(), 0);
+}
+
+#[tokio::test]
+async fn a_page_with_a_file_missing_is_the_computers_to_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let computer = Computer::start().await;
+    computer.put(CSS, b"body{}");
+    computer.set_page(&two_file_page("B1"));
+    let bench = bench(dir.path(), DEFAULT_BUDGET, true);
+    let host = bench.add(A, &computer.addr).await;
+    bench.proxy.download(A, |_, _| {}).await;
+    assert!(!bench.cache.has_page(A));
+    let asked = computer.hits("/mobile");
+    assert_eq!(bench.open_page(&host).await, two_file_page("B1"));
+    assert_eq!(computer.hits("/mobile"), asked + 1);
+    // The next look at the document gets what was missing.
+    computer.put(A_JS, b"a");
+    bench.proxy.download(A, |_, _| {}).await;
+    assert!(bench.cache.has_page(A));
+}
+
+#[tokio::test]
+async fn a_damaged_or_forgotten_page_is_not_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_computer, bench, _host) = kept(dir.path(), true).await;
+    let file = dir.path().join("pages").join(format!("{A}.html"));
+    std::fs::write(&file, b"<html>something else</html>").unwrap();
+    assert!(bench.cache.kept_page(A).await.is_none());
+    assert!(!bench.cache.has_page(A));
+    bench.proxy.download(A, |_, _| {}).await;
+    assert!(bench.cache.kept_page(A).await.is_some());
+    bench.cache.forget_page(A);
+    assert!(!bench.cache.has_page(A));
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn plain_http_keeps_no_page_and_only_drops_an_outdated_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_computer, plain, _host) = kept(dir.path(), false).await;
+    assert_eq!(plain.cache.file_count(), 0);
+
+    // Kept from a route that can be trusted, then opened over plain HTTP.
+    let (computer, trusted, host) = kept(dir.path(), true).await;
+    trusted.cache.inner.trust_plain_http.store(false, Ordering::SeqCst);
+    let hits = computer.hits(A_JS);
+    let res = trusted.document(&host).await;
+    assert_eq!(res.text().await.unwrap(), two_file_page("B1"));
+    let res = trusted.fetch(&host, A_JS).await;
+    assert_eq!(res.headers()["cache-control"], IMMUTABLE);
+    assert_eq!(computer.hits(A_JS), hits);
+    // The same document leaves it; another build's drops it, keeping
+    // nothing of what came over plain HTTP.
+    trusted.proxy.download(A, |_, _| {}).await;
+    assert!(trusted.cache.has_page(A));
+    computer.set_page(&two_file_page("B2"));
+    trusted.proxy.download(A, |_, _| {}).await;
+    assert!(!trusted.cache.has_page(A));
+    assert_eq!(trusted.cache.current_build(A).as_deref(), Some("B1"));
+}
+
+#[tokio::test]
+async fn what_the_phone_lacks_waits_until_the_way_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let (computer, bench, host) = kept(dir.path(), true).await;
+    computer.put("/_next/static/chunks/lazy.js", b"lazy");
+    bench.cut_off(&host).await;
+    let settling = bench.proxy.settle(A).unwrap();
+    // The page and its files need no way.
+    let res = bench.document(&host).await;
+    assert_eq!(res.text().await.unwrap(), two_file_page("B1"));
+    assert_eq!(bench.body(&host, A_JS).await, b"a");
+    // Another file waits, and goes by the way found.
+    let lazy = bench.fetch(&host, "/_next/static/chunks/lazy.js");
+    tokio::pin!(lazy);
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut lazy).await;
+    assert!(early.is_err());
+    bench.serve(&host, &computer.addr).await;
+    drop(settling);
+    let res = lazy.await;
+    assert_eq!(res.bytes().await.unwrap().as_ref(), b"lazy");
 }
