@@ -58,6 +58,8 @@ export interface ConversationRowData {
   /** When its latest turn ended: what "mark read" reports as seen. */
   turnEndedAt: number | null
   pinned: boolean
+  /** Marked completed by the person. */
+  completed: boolean
 }
 
 function parseTime(value: string | null | undefined): number | null {
@@ -113,6 +115,7 @@ export function conversationRowOf(
     at,
     turnEndedAt: item?.turn_ended_at ?? conv?.turn_ended_at ?? null,
     pinned: conv?.pinned_at != null,
+    completed: conv?.status === "completed",
   }
 }
 
@@ -270,7 +273,8 @@ function sameRow(a: ConversationRowData, b: ConversationRowData): boolean {
       a.unread === b.unread &&
       a.at === b.at &&
       a.turnEndedAt === b.turnEndedAt &&
-      a.pinned === b.pinned)
+      a.pinned === b.pinned &&
+      a.completed === b.completed)
   )
 }
 

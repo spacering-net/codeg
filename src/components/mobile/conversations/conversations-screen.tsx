@@ -102,8 +102,8 @@ function SectionHeading({
  * The first tab: the pinned conversations, then what waits on you, what
  * runs and the turns that ended unseen (the inbox summary's live groups),
  * then every other conversation in reach, most recent first, by day. The
- * filter narrows it to the chats or one project and to tags. A row opens
- * its conversation; a long
+ * filter narrows it to the chats or one project and to tags, and lists the
+ * completed ones, left out otherwise. A row opens its conversation; a long
  * press, its menu. Nothing is approved from here: the request cards stay
  * the conversation's own.
  */
@@ -170,8 +170,9 @@ export function ConversationsScreen() {
       }),
     [summary, conversations, allFolders, openFolderIds, filter]
   )
-  // The filter sheet's counts: every conversation a scope holds — worked
-  // out while the sheet is open.
+  // The filter sheet's counts: every conversation a scope would list —
+  // worked out while the sheet is open.
+  const { showCompleted } = filter
   const counts = useMemo(
     () =>
       filterOpen
@@ -181,12 +182,19 @@ export function ConversationsScreen() {
               conversations,
               allFolders,
               openFolderIds,
-              filter: EMPTY_CONVERSATIONS_FILTER,
+              filter: { ...EMPTY_CONVERSATIONS_FILTER, showCompleted },
             }),
             allFolders
           )
         : null,
-    [filterOpen, summary, conversations, allFolders, openFolderIds]
+    [
+      filterOpen,
+      summary,
+      conversations,
+      allFolders,
+      openFolderIds,
+      showCompleted,
+    ]
   )
   const countOf = useCallback(
     (scope: ConversationsScope) => {
@@ -391,7 +399,8 @@ export function ConversationsScreen() {
           <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">
             <CircleCheckBig className="size-8 opacity-40" aria-hidden />
             <p>
-              {filtered
+              {/* Not "none yet" when there are some, only completed. */}
+              {filtered || sections.hiddenCompleted > 0
                 ? t("conversations.emptyFiltered")
                 : t("conversations.empty")}
             </p>

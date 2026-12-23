@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import {
+  CircleCheckBig,
   FileCode2,
   FileImage,
   FileText,
@@ -10,6 +11,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  RotateCcw,
   SquarePen,
   Trash2,
 } from "lucide-react"
@@ -52,6 +54,7 @@ import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
 import { MOBILE_ICON_BUTTON } from "../mobile-metrics"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
+import { setConversationCompleted } from "../rows/set-conversation-completed"
 import { MobileFilesDrawer } from "./mobile-files-drawer"
 
 /** The header's buttons: the back button's (`mobile-metrics`). */
@@ -60,8 +63,8 @@ const ICON_BUTTON = MOBILE_ICON_BUTTON
 /**
  * A conversation's header on the phone: back, its title (where it is — the
  * project and branch — is the input box's to show), "files & changes" (a drawer from the side, its terminal
- * one of its tabs), and "⋯" — new conversation here, rename, pin, export,
- * delete (the desktop header's menu and the panel's export, which a phone
+ * one of its tabs), and "⋯" — new conversation here, rename, pin, mark
+ * completed, export, delete (the desktop header's menu and the panel's export, which a phone
  * cannot right-click for; the session details are the first tab of "files &
  * changes"). A draft has the same buttons, its "⋯" off until its first
  * message makes it a conversation.
@@ -103,6 +106,7 @@ export function MobileConversationTopBar({
   )
   const { closeTab } = useTabActions()
   const tConv = useTranslations("Folder.conversation")
+  const tCard = useTranslations("Folder.conversationCard")
   const { exportMarkdown, exportHtml, exportImage } = useConversationExport(id)
   // As the desktop's menu: once the transcript is loaded.
   const canExport = useConversationRuntimeStore(
@@ -129,6 +133,7 @@ export function MobileConversationTopBar({
       ? t("newTitle")
       : formatConversationTitle(rawTitle) || t("untitled")
   const pinned = summary?.pinned_at != null
+  const completed = summary?.status === "completed"
 
   const actions: MobileAction[] =
     id == null
@@ -166,6 +171,12 @@ export function MobileConversationTopBar({
                       void refreshConversations()
                     })
                   },
+                },
+                {
+                  key: "completed",
+                  label: completed ? tCard("reopen") : tCard("markCompleted"),
+                  icon: completed ? RotateCcw : CircleCheckBig,
+                  onSelect: () => setConversationCompleted(id, !completed),
                 },
               ]
             : []),

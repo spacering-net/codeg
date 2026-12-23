@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   deleteConversation: vi.fn(),
   getInboxSummary: vi.fn(),
   updateConversationPinned: vi.fn(),
+  updateConversationStatus: vi.fn(),
   toastError: vi.fn(),
 }))
 vi.mock("@/lib/api", async (importOriginal) => ({
@@ -15,6 +16,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   deleteConversation: h.deleteConversation,
   getInboxSummary: h.getInboxSummary,
   updateConversationPinned: h.updateConversationPinned,
+  updateConversationStatus: h.updateConversationStatus,
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 
@@ -69,7 +71,7 @@ function conv(
     title: `Conversation ${id}`,
     title_locked: false,
     agent_type: "codex",
-    status: "completed",
+    status: "pending_review",
     kind: "regular",
     model: null,
     git_branch: "main",
@@ -124,6 +126,7 @@ beforeEach(() => {
   h.deleteConversation.mockReset()
   h.getInboxSummary.mockReset()
   h.updateConversationPinned.mockReset()
+  h.updateConversationStatus.mockReset()
   h.toastError.mockReset()
   window.history.replaceState(null, "", "/mobile")
 })
@@ -268,7 +271,11 @@ describe("ConversationsScreen", () => {
     expect(screen.getByText("Conversation 9")).toBeTruthy()
     expect(
       JSON.parse(localStorage.getItem("codeg:mobile-conversations-filter")!)
-    ).toEqual({ scope: { kind: "folder", folderId: 7 }, tagIds: [] })
+    ).toEqual({
+      scope: { kind: "folder", folderId: 7 },
+      tagIds: [],
+      showCompleted: false,
+    })
     fireEvent.click(
       screen.getByRole("button", {
         name: new RegExp(`^${M.filter.all}`),
@@ -277,6 +284,115 @@ describe("ConversationsScreen", () => {
     )
     expect(screen.getByText("Conversation 10")).toBeTruthy()
     expect(localStorage.getItem("codeg:mobile-conversations-filter")).toBeNull()
+  })
+
+  it("leaves the completed out until the filter shows them, remembered", async () => {
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [
+          conv(1),
+          conv(2, { status: "completed" }),
+          // The pin wins, and so does a turn that waits on the person.
+          conv(3, { status: "completed", pinned_at: "2026-12-16T00:00:00Z" }),
+          conv(4, { status: "completed" }),
+          // Its turn is unseen in an inbox from before it was completed.
+          conv(5, { status: "completed" }),
+        ],
+      })
+    )
+    const { unmount } = renderConversations()
+    publish([item(4, { bucket: "needs_you" }), item(5)])
+    expect(screen.getByText("Conversation 1")).toBeTruthy()
+    expect(screen.queryByText("Conversation 2")).toBeNull()
+    expect(screen.getByText("Conversation 3")).toBeTruthy()
+    expect(screen.getByText("Conversation 4")).toBeTruthy()
+    expect(screen.queryByText("Conversation 5")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: M.filter.title }))
+    const all = await screen.findByRole("button", {
+      name: new RegExp(`^${M.filter.all}`),
+    })
+    expect(all.textContent).toContain("3")
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: enMessages.Folder.sidebar.showCompleted,
+      })
+    )
+    expect(screen.getByText("Conversation 2")).toBeTruthy()
+    expect(screen.getByText("Conversation 5")).toBeTruthy()
+    expect(all.textContent).toContain("5")
+
+    unmount()
+    renderConversations()
+    expect(screen.getByText("Conversation 2")).toBeTruthy()
+  })
+
+  it("does not say there are none when all there are is completed", () => {
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [conv(2, { status: "completed" })],
+      })
+    )
+    renderConversations()
+    publish([])
+    expect(screen.queryByText(I.empty)).toBeNull()
+    expect(screen.getByText(I.emptyFiltered)).toBeTruthy()
+  })
+
+  it("marks one completed from its menu, and open again", async () => {
+    const C = enMessages.Folder.conversationCard
+    h.updateConversationStatus.mockResolvedValue(undefined)
+    localStorage.setItem(
+      "codeg:mobile-conversations-filter",
+      JSON.stringify({ showCompleted: true })
+    )
+    act(() => useAppWorkspaceStore.setState({ conversations: [conv(9)] }))
+    renderConversations()
+    publish([])
+    const choose = async (name: string) => {
+      fireEvent.contextMenu(
+        screen.getByRole("button", { name: /Conversation 9/, hidden: true })
+      )
+      await act(async () => {
+        fireEvent.click(await screen.findByRole("button", { name }))
+      })
+    }
+    await choose(C.markCompleted)
+    expect(h.updateConversationStatus).toHaveBeenLastCalledWith(9, "completed")
+    expect(useAppWorkspaceStore.getState().conversations[0].status).toBe(
+      "completed"
+    )
+    await choose(C.reopen)
+    expect(h.updateConversationStatus).toHaveBeenLastCalledWith(
+      9,
+      "in_progress"
+    )
+  })
+
+  it("fetches the list again when the backend refuses", async () => {
+    const refreshConversations = vi.fn().mockResolvedValue(undefined)
+    h.updateConversationStatus.mockRejectedValue(new Error("no"))
+    vi.spyOn(console, "error").mockImplementationOnce(() => {})
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [conv(9)],
+        refreshConversations,
+      })
+    )
+    renderConversations()
+    publish([])
+    fireEvent.contextMenu(
+      screen.getByRole("button", { name: /Conversation 9/ })
+    )
+    await act(async () => {
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: enMessages.Folder.conversationCard.markCompleted,
+        })
+      )
+    })
+    expect(screen.queryByText("Conversation 9")).toBeNull()
+    expect(refreshConversations).toHaveBeenCalled()
   })
 
   it("closes the filter on a back, staying on the list", async () => {

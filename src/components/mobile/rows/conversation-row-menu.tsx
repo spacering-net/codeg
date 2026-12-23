@@ -1,7 +1,15 @@
 "use client"
 
 import { useState } from "react"
-import { Check, ExternalLink, Pin, PinOff, Trash2 } from "lucide-react"
+import {
+  Check,
+  CircleCheckBig,
+  ExternalLink,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -33,10 +41,12 @@ import { useTabActions } from "@/stores/tab-store"
 import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
 import { useMobileNavActions } from "../mobile-navigator"
 import type { ConversationRowData } from "./conversation-row"
+import { setConversationCompleted } from "./set-conversation-completed"
 
 /**
  * What a long press on a conversation row offers: open it, mark its unseen
- * end read, pin or unpin it, delete it (after asking).
+ * end read, pin or unpin it, mark it completed or open it again, delete it
+ * (after asking).
  */
 export function ConversationRowMenu({
   row,
@@ -46,6 +56,7 @@ export function ConversationRowMenu({
   onClose: () => void
 }) {
   const t = useTranslations("Mobile")
+  const tCard = useTranslations("Folder.conversationCard")
   const { push } = useMobileNavActions()
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
@@ -127,6 +138,12 @@ export function ConversationRowMenu({
           label: shown.pinned ? t("conversation.unpin") : t("conversation.pin"),
           icon: shown.pinned ? PinOff : Pin,
           onSelect: () => togglePin(shown),
+        },
+        {
+          key: "completed",
+          label: shown.completed ? tCard("reopen") : tCard("markCompleted"),
+          icon: shown.completed ? RotateCcw : CircleCheckBig,
+          onSelect: () => setConversationCompleted(shown.id, !shown.completed),
         },
         {
           key: "delete",

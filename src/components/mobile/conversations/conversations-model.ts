@@ -20,11 +20,15 @@ export type ConversationsScope =
 export interface ConversationsFilter {
   scope: ConversationsScope
   tagIds: readonly number[]
+  /** List the conversations marked completed too. Off unless asked for, as
+   *  in the sidebar. */
+  showCompleted: boolean
 }
 
 export const EMPTY_CONVERSATIONS_FILTER: ConversationsFilter = {
   scope: { kind: "all" },
   tagIds: [],
+  showCompleted: false,
 }
 
 export interface ConversationsSections {
@@ -35,8 +39,12 @@ export interface ConversationsSections {
   unread: ConversationRowData[]
   /** Everything else the person can reach, most recently used first. */
   recent: ConversationRowData[]
+  /** How many more there are, left out for being completed. */
+  hiddenCompleted: number
 }
 
+/** Whether the filter narrows the list (completed ones left out is how the
+ *  list is, not a choice of the person's). */
 export function isConversationsFilterActive(
   filter: ConversationsFilter
 ): boolean {
@@ -81,7 +89,9 @@ function latestFirst<T>(list: readonly T[], timeOf: (x: T) => string): T[] {
  * doing — their badge says it), then what waits on the person, what runs,
  * what ended unseen (the inbox summary's live groups), and last everything
  * else in reach, most recently used first. A conversation is in one group
- * only; the filter narrows all of them.
+ * only; the filter narrows all of them. Completed ones are left out unless
+ * the filter shows them — but never a pinned one (the pin wins, as in the
+ * sidebar), nor one that waits on the person or still runs.
  */
 export function buildConversationsSections({
   items,
@@ -116,6 +126,12 @@ export function buildConversationsSections({
     running: [],
     unread: [],
     recent: [],
+    hiddenCompleted: 0,
+  }
+  const hides = (row: ConversationRowData) => {
+    if (filter.showCompleted || !row.completed) return false
+    sections.hiddenCompleted += 1
+    return true
   }
 
   const pinned = latestFirst(
@@ -139,7 +155,7 @@ export function buildConversationsSections({
     if (!row || !passes(row, conv)) continue
     if (item.bucket === "needs_you") sections.needs.push(row)
     else if (item.bucket === "running") sections.running.push(row)
-    else sections.unread.push(row)
+    else if (!hides(row)) sections.unread.push(row)
   }
   sections.unread.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
 
@@ -155,7 +171,7 @@ export function buildConversationsSections({
   )
   for (const conv of recent) {
     const row = conversationRowOf(conv, undefined)
-    if (row && passes(row, conv)) sections.recent.push(row)
+    if (row && passes(row, conv) && !hides(row)) sections.recent.push(row)
   }
   return sections
 }
@@ -182,7 +198,7 @@ export function pruneConversationsFilter(
       : filter.tagIds.filter((id) => tagIds.has(id))
   if (scope === filter.scope && kept.length === filter.tagIds.length)
     return filter
-  return { scope, tagIds: kept }
+  return { ...filter, scope, tagIds: kept }
 }
 
 const STORAGE_KEY = "codeg:mobile-conversations-filter"
@@ -194,7 +210,7 @@ export function loadConversationsFilter(): ConversationsFilter {
     if (!raw) return EMPTY_CONVERSATIONS_FILTER
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== "object") return EMPTY_CONVERSATIONS_FILTER
-    const { scope, tagIds } = parsed as Record<string, unknown>
+    const { scope, tagIds, showCompleted } = parsed as Record<string, unknown>
     let readScope: ConversationsScope = EMPTY_CONVERSATIONS_FILTER.scope
     if (scope && typeof scope === "object") {
       const s = scope as Record<string, unknown>
@@ -212,7 +228,11 @@ export function loadConversationsFilter(): ConversationsFilter {
             typeof id === "number" && Number.isSafeInteger(id)
         )
       : []
-    return { scope: readScope, tagIds: readTags }
+    return {
+      scope: readScope,
+      tagIds: readTags,
+      showCompleted: showCompleted === true,
+    }
   } catch {
     return EMPTY_CONVERSATIONS_FILTER
   }
@@ -220,7 +240,7 @@ export function loadConversationsFilter(): ConversationsFilter {
 
 export function saveConversationsFilter(filter: ConversationsFilter): void {
   try {
-    if (isConversationsFilterActive(filter))
+    if (isConversationsFilterActive(filter) || filter.showCompleted)
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(filter))
     else window.localStorage.removeItem(STORAGE_KEY)
   } catch {

@@ -21,6 +21,7 @@ const row: ConversationRowData = {
   at: null,
   turnEndedAt: null,
   pinned: false,
+  completed: false,
 }
 
 function renderRow(selected?: boolean) {

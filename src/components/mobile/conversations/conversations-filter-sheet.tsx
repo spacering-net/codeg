@@ -1,10 +1,18 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { Check, Folder, Layers, MessageCircle, Tag } from "lucide-react"
+import {
+  Check,
+  CircleCheckBig,
+  Folder,
+  Layers,
+  MessageCircle,
+  Tag,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { Switch } from "@/components/ui/switch"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import type { FolderDetail } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -61,11 +69,12 @@ function ScopeRow({
 }
 
 /**
- * The conversations tab's filter, from the bottom: tags first, then the scope — every
- * conversation, the folderless chats, or one project, the projects in the
- * groups the sidebar has them in. A choice applies at once; the sheet stays
- * for the next one. A back closes it (it holds a history entry while open),
- * rather than leaving the phone UI.
+ * The conversations tab's filter, from the bottom: tags, then whether the
+ * completed ones are listed, then the scope — every conversation, the
+ * folderless chats, or one project, the projects in the groups the sidebar
+ * has them in. A choice applies at once; the sheet stays for the next one. A
+ * back closes it (it holds a history entry while open), rather than leaving
+ * the phone UI.
  */
 export function ConversationsFilterSheet({
   open,
@@ -78,12 +87,14 @@ export function ConversationsFilterSheet({
   onOpenChange: (open: boolean) => void
   filter: ConversationsFilter
   onChange: (filter: ConversationsFilter) => void
-  /** How many conversations a scope holds. */
+  /** How many conversations a scope would list. */
   countOf: (scope: ConversationsScope) => number
 }) {
   useHistoryBackDismiss(open, () => onOpenChange(false))
   const t = useTranslations("Mobile.filter")
   const tContext = useTranslations("Folder.conversationContextBar")
+  const tSidebar = useTranslations("Folder.sidebar")
+  const tCard = useTranslations("Folder.conversationCard")
   const { groups, worktreesOf } = useProjectGroups()
   const tags = useConversationTagsStore((s) => s.tags)
   const scopeFolderId =
@@ -193,6 +204,21 @@ export function ConversationsFilterSheet({
               </div>
             </>
           ) : null}
+          {sectionTitle(tCard("status"))}
+          <label className="flex min-h-[3.25rem] items-center gap-3 px-4 active:bg-muted">
+            <ProjectIcon color={null}>
+              <CircleCheckBig className="size-4" aria-hidden />
+            </ProjectIcon>
+            <span className="min-w-0 flex-1 text-[0.9375rem] font-semibold">
+              {tSidebar("showCompleted")}
+            </span>
+            <Switch
+              checked={filter.showCompleted}
+              onCheckedChange={(showCompleted) =>
+                onChange({ ...filter, showCompleted })
+              }
+            />
+          </label>
           {sectionTitle(t("scope"))}
           <ul>
             <ScopeRow

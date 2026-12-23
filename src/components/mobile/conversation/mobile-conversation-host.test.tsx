@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -26,6 +26,7 @@ const h = vi.hoisted(() => {
   }
   return {
     target: vi.fn(),
+    updateStatus: vi.fn(),
     toastError: vi.fn(),
     width: 0,
     store,
@@ -62,6 +63,7 @@ vi.mock("@/components/conversations/conversation-read-marker", () => ({
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   personalAgentConversationTarget: h.target,
+  updateConversationStatus: h.updateStatus,
   saveOpenedTabs: vi.fn(),
   listOpenedTabs: vi.fn(),
 }))
@@ -166,6 +168,7 @@ beforeEach(() => {
   h.resetConnections()
   __resetTabQueuedWorkForTests()
   h.target.mockReset()
+  h.updateStatus.mockReset()
   h.toastError.mockReset()
   h.width = 0
   localStorage.removeItem("codeg:mobile-files-pinned")
@@ -304,6 +307,30 @@ describe("MobileConversationHost", () => {
     go("?tab=conversations&v=conv&id=5")
     await flush()
     expect(screen.getByRole("button", { name: C.more })).toBeEnabled()
+  })
+
+  it("marks its conversation completed from ⋯, and open again", async () => {
+    h.updateStatus.mockResolvedValue(undefined)
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    const C = enMessages.Folder.conversationCard
+    const choose = async (name: string) => {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: enMessages.Mobile.conversation.more,
+          hidden: true,
+        })
+      )
+      const action = await screen.findByRole("button", { name })
+      await act(async () => {
+        fireEvent.click(action)
+      })
+    }
+    await choose(C.markCompleted)
+    expect(h.updateStatus).toHaveBeenLastCalledWith(5, "completed")
+    await choose(C.reopen)
+    expect(h.updateStatus).toHaveBeenLastCalledWith(5, "in_progress")
   })
 
   it("shows nothing of the last one while the next is being found", async () => {
