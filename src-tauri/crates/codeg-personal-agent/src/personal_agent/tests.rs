@@ -14118,7 +14118,9 @@ async fn a_reminder_handed_to_its_assistant_is_watched_not_waiting_on_the_owner(
     let (engine, _tmp) = configured().await;
     let out = call(&engine, "item_update", json!({ "kind": "reminder", "summary": "Renew the domain", "due": "1m" })).await;
     let id = out.data["item_id"].as_i64().unwrap() as i32;
-    let at = super::clock::now() + chrono::Duration::minutes(2);
+    // The moment it is due: a look any later may fall past the owner's day
+    // break (04:00), in a day whose "today" no longer lists it.
+    let at = matter_of(&engine, id).await.due_at.unwrap();
     engine.fire_due_at(at).await;
     let card = reminder_rows(&engine, id).await.remove(0);
     let key = format!("reminder:{id}");
