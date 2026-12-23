@@ -15,7 +15,7 @@
 //! The listeners outlive the page: the app starts one for every computer it
 //! knows, and [`Proxy::revive`] rebinds any the system took away while the
 //! app was in the background (iOS reclaims listening sockets of suspended
-//! apps). What happens to the app meanwhile reaches the page as events
+//! apps); one whose port something else got meanwhile moves to another. What happens to the app meanwhile reaches the page as events
 //! ([`Proxy::notify`], `GET /__codeg_native/v1/events`). What the page asks of
 //! the app goes to a port of the app's own ([`app_port`]), where it does not
 //! wait behind what the page asks of a computer that does not answer.
@@ -45,9 +45,10 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use url::Url;
 
+pub use app_port::PAGE_SCRIPT;
 pub use cache::StaticCache;
 pub use events::NativeEvent;
 pub use native::FEATURES;
@@ -66,6 +67,8 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a reload of the page waits for the computer's document before
 /// the one the phone keeps is shown.
 const PAGE_PATIENCE: Duration = Duration::from_secs(4);
+/// How many accepted connections a check of a port may fall behind.
+const ACCEPTED_BACKLOG: usize = 64;
 
 /// What the app tells the page about itself (`/__codeg_native/v1/info`),
 /// and where its own launcher page is.
@@ -292,8 +295,11 @@ struct ListenerShared {
     /// Set when the computer is removed: connections the WebView keeps open
     /// to the listener forward nothing more.
     closed: AtomicBool,
-    /// The session cookie's value: random for each launch of the app.
-    secret: String,
+    /// The session cookie's value: random for each launch of the app, and
+    /// again when something else got hold of a port ([`Proxy::revive`]).
+    secret: RwLock<String>,
+    /// The phone's own port of each connection taken ([`takes_connections`]).
+    accepted: broadcast::Sender<u16>,
     target: RwLock<Target>,
     /// How many searches for the way to the computer are under way
     /// ([`Proxy::settle`]).
@@ -306,6 +312,13 @@ struct ListenerShared {
 impl ListenerShared {
     fn target(&self) -> Target {
         self.target
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn secret(&self) -> String {
+        self.secret
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -340,6 +353,7 @@ struct ListenerHandle {
 /// The app's own port ([`app_port`]).
 struct AppPort {
     port: u16,
+    accepted: broadcast::Sender<u16>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -513,7 +527,8 @@ impl Proxy {
         let shared = Arc::new(ListenerShared {
             port,
             closed: Default::default(),
-            secret: random_hex(32),
+            secret: RwLock::new(random_hex(32)),
+            accepted: broadcast::Sender::new(ACCEPTED_BACKLOG),
             target: RwLock::new(target),
             settling: watch::Sender::new(0),
             opened: AtomicBool::new(false),
@@ -530,61 +545,75 @@ impl Proxy {
     ) -> tokio::task::JoinHandle<()> {
         tracing::info!(target: "codeg_mobile::proxy", "listening on 127.0.0.1:{}", shared.port);
         let inner = self.inner.clone();
-        tokio::spawn(accept_loop(listener, shared.port, move |req| {
-            handle(inner.clone(), shared.clone(), req)
-        }))
+        tokio::spawn(accept_loop(
+            listener,
+            shared.port,
+            shared.accepted.clone(),
+            move |req| handle(inner.clone(), shared.clone(), req),
+        ))
     }
 
-    /// Opens the app's own port ([`app_port`]). Returns the script that has
-    /// a page use it, to run in every page before the page's own.
-    pub async fn open_app_port(&self) -> std::io::Result<String> {
+    /// Opens the app's own port ([`app_port`]).
+    pub async fn open_app_port(&self) -> std::io::Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
-        let task = self.spawn_app_port(listener, port);
-        if let Some(old) = lock(&self.inner.app_port).replace(AppPort { port, task }) {
+        self.serve_app_port(listener, port);
+        Ok(())
+    }
+
+    fn serve_app_port(&self, listener: TcpListener, port: u16) {
+        let inner = self.inner.clone();
+        let accepted = broadcast::Sender::new(ACCEPTED_BACKLOG);
+        let task = tokio::spawn(accept_loop(listener, port, accepted.clone(), move |req| {
+            app_port::handle(inner.clone(), port, req)
+        }));
+        let app = AppPort {
+            port,
+            accepted,
+            task,
+        };
+        if let Some(old) = lock(&self.inner.app_port).replace(app) {
             old.task.abort();
         }
-        Ok(app_port::page_script(port))
     }
 
-    fn spawn_app_port(&self, listener: TcpListener, port: u16) -> tokio::task::JoinHandle<()> {
-        let inner = self.inner.clone();
-        tokio::spawn(accept_loop(listener, port, move |req| {
-            app_port::handle(inner.clone(), port, req)
-        }))
+    /// The app's own port, if it is open: the enter page notes it for the
+    /// page's script.
+    fn app_port(&self) -> Option<u16> {
+        lock(&self.inner.app_port).as_ref().map(|app| app.port)
     }
 
-    /// Binds the app's own port again when the system took it away: the
-    /// pages know it by its number. Without it they ask their own listener.
-    async fn revive_app_port(&self) {
-        let Some((port, finished)) = lock(&self.inner.app_port)
+    /// Binds the app's own port again when the system took it away, or
+    /// another when something else has it by now. `true` when it moved.
+    async fn revive_app_port(&self) -> bool {
+        let Some((port, accepted, finished)) = lock(&self.inner.app_port)
             .as_ref()
-            .map(|app| (app.port, app.task.is_finished()))
+            .map(|app| (app.port, app.accepted.clone(), app.task.is_finished()))
         else {
-            return;
+            // It could not be opened before: the next page entered has it.
+            let _ = self.open_app_port().await;
+            return false;
         };
-        if !finished && accepts_connections(port).await {
-            return;
+        if !finished && takes_connections(port, &accepted).await {
+            return false;
         }
-        let Some(old) = lock(&self.inner.app_port)
-            .as_mut()
-            .map(|app| std::mem::replace(&mut app.task, tokio::spawn(async {})))
-        else {
-            return;
+        let Some(old) = lock(&self.inner.app_port).take() else {
+            return false;
         };
         // Wait for the old socket to close, so the port is free.
-        old.abort();
-        let _ = old.await;
+        old.task.abort();
+        let _ = old.task.await;
         match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(listener) => {
-                let task = self.spawn_app_port(listener, port);
-                if let Some(app) = lock(&self.inner.app_port).as_mut() {
-                    std::mem::replace(&mut app.task, task).abort();
-                }
+                self.serve_app_port(listener, port);
+                false
             }
-            // Tried again the next time the app comes back.
             Err(err) => {
-                tracing::warn!(target: "codeg_mobile::proxy", "the app's port {port}: {err}")
+                tracing::warn!(target: "codeg_mobile::proxy", "the app's port {port}: {err}");
+                if let Err(err) = self.open_app_port().await {
+                    tracing::warn!(target: "codeg_mobile::proxy", "no port for the app: {err}");
+                }
+                true
             }
         }
     }
@@ -649,20 +678,25 @@ impl Proxy {
 
     /// Rebinds every listener that stopped or no longer takes connections,
     /// on the same port and with the same session cookie. Run when the app
-    /// returns to the foreground. Returns the computers whose port could
-    /// not be bound again. Also deletes the files shared long ago.
-    pub async fn revive(&self) -> Vec<(String, std::io::Error)> {
+    /// returns to the foreground, one at a time. Also deletes the files
+    /// shared long ago.
+    ///
+    /// Something else on the phone may have got one of the ports meanwhile.
+    /// The WebView sends the cookies of every port to each of them, so it may
+    /// have read them all: every computer's session cookie is new then, and
+    /// the page on screen has to be entered again ([`Revival::renewed`]).
+    pub async fn revive(&self) -> Revival {
         if let Some(dir) = self.inner.hooks.share_dir() {
             share::sweep(&dir, &self.open_files()).await;
         }
-        self.revive_app_port().await;
+        let app_port_moved = self.revive_app_port().await;
         let snapshot: Vec<(String, Arc<ListenerShared>, bool)> = lock(&self.inner.listeners)
             .iter()
             .map(|(id, h)| (id.clone(), h.shared.clone(), h.task.is_finished()))
             .collect();
         let mut failed = Vec::new();
         for (host_id, shared, finished) in snapshot {
-            if !finished && accepts_connections(shared.port).await {
+            if !finished && takes_connections(shared.port, &shared.accepted).await {
                 continue;
             }
             tracing::warn!(
@@ -684,17 +718,17 @@ impl Proxy {
                     _ => None,
                 }
             };
-            let Some(old) = old else { continue };
+            let Some(mut old) = old else { continue };
             // Wait for the old socket to close, so the port is free.
             old.abort();
-            let _ = old.await;
+            let _ = (&mut old).await;
             let task = match TcpListener::bind(("127.0.0.1", shared.port)).await {
                 Ok(listener) => self.spawn(listener, shared.clone()),
                 Err(err) => {
                     failed.push((host_id.clone(), err));
-                    // Kept as stopped (a finished task): the next revival,
-                    // or `serve`, binds it again.
-                    tokio::spawn(async {})
+                    // Kept as stopped, the finished task: `serve`, right
+                    // after this, or the next revival binds it again.
+                    old
                 }
             };
             let mut listeners = lock(&self.inner.listeners);
@@ -707,7 +741,20 @@ impl Proxy {
                 _ => task.abort(),
             }
         }
-        failed
+        let renewed = app_port_moved || !failed.is_empty();
+        if renewed {
+            for handle in lock(&self.inner.listeners).values() {
+                *handle
+                    .shared
+                    .secret
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = random_hex(32);
+            }
+        }
+        Revival {
+            lost: failed,
+            renewed,
+        }
     }
 
     /// A one-time address that, opened in the WebView, clears what the
@@ -753,11 +800,36 @@ impl Proxy {
     }
 }
 
-async fn accepts_connections(port: u16) -> bool {
-    let connect = tokio::net::TcpStream::connect(("127.0.0.1", port));
+/// What [`Proxy::revive`] found.
+#[derive(Debug, Default)]
+pub struct Revival {
+    /// The computers whose port could not be bound again: something else has
+    /// it. They need another port ([`Proxy::serve`]).
+    pub lost: Vec<(String, std::io::Error)>,
+    /// Every computer's session cookie is new: a page on screen is refused
+    /// until it is entered again ([`Proxy::enter_url`]).
+    pub renewed: bool,
+}
+
+/// Whether a connection to `port` reaches the accept loop that reports to
+/// `accepted`: after the system took the socket away, something else on the
+/// phone may be the one that answers there.
+async fn takes_connections(port: u16, accepted: &broadcast::Sender<u16>) -> bool {
+    let mut accepted = accepted.subscribe();
+    let ours = async {
+        let probe = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        let from = probe.local_addr().ok()?.port();
+        loop {
+            match accepted.recv().await {
+                Ok(peer) if peer == from => return Some(()),
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    };
     matches!(
-        tokio::time::timeout(Duration::from_millis(500), connect).await,
-        Ok(Ok(_))
+        tokio::time::timeout(Duration::from_millis(500), ours).await,
+        Ok(Some(()))
     )
 }
 
@@ -774,14 +846,20 @@ fn is_transient(err: &std::io::Error) -> bool {
     matches!(err.raw_os_error(), Some(23 | 24))
 }
 
-async fn accept_loop<F, A>(listener: TcpListener, port: u16, answer: F)
-where
+async fn accept_loop<F, A>(
+    listener: TcpListener,
+    port: u16,
+    accepted: broadcast::Sender<u16>,
+    answer: F,
+) where
     F: Fn(Request<Incoming>) -> A + Clone + Send + 'static,
     A: Future<Output = Response<Body>> + Send + 'static,
 {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
+                // Nobody listens but for a check of the port.
+                let _ = accepted.send(peer.port());
                 let _ = stream.set_nodelay(true);
                 let answer = answer.clone();
                 tokio::spawn(async move {
@@ -865,7 +943,7 @@ async fn handle(
     if req.uri().path() == native::FORGET_PATH {
         return native::forget(&proxy, &target, port, &req);
     }
-    if let Err(refusal) = guard::check_session(req.headers(), port, &shared.secret) {
+    if let Err(refusal) = guard::check_session(req.headers(), port, &shared.secret()) {
         tracing::debug!(target: "codeg_mobile::proxy", "refused on {port}: {refusal:?}");
         // A page the WebView restored after the app was relaunched (the
         // cookie is new each launch): back to the launcher, which opens the

@@ -652,7 +652,7 @@ pub async fn host_open(state: State<'_, MobileState>, id: String) -> Result<(), 
     if let Ok(record) = state.host(&id) {
         routes::spawn_group(&state, &record);
     }
-    show_page(&state, &id)
+    show_page(&state, &id, PAGE_PATH)
 }
 
 /// Shows the page the phone keeps of `id`, and looks for the way to the
@@ -673,7 +673,7 @@ async fn open_kept(state: &MobileState, id: &str, op: Op) -> Result<bool, Comman
     };
     state.with_hosts(|hosts| hosts.mark_opened(id, None))?;
     state.set_active(id);
-    show_page(state, id)?;
+    show_page(state, id, PAGE_PATH)?;
     let state = state.clone();
     tauri::async_runtime::spawn(async move {
         find_way(&state, &record).await;
@@ -723,7 +723,7 @@ async fn find_way(state: &MobileState, record: &HostRecord) {
     };
     // Two records became one: the page's own listener stopped.
     if kept != id && state.is_active(&kept) {
-        if let Err(err) = show_page(state, &kept) {
+        if let Err(err) = show_page(state, &kept, PAGE_PATH) {
             log::warn!("could not show {kept}: {}", err.detail);
         }
     }
@@ -734,13 +734,52 @@ async fn find_way(state: &MobileState, record: &HostRecord) {
     state.proxy().prewarm(&kept);
 }
 
-/// Takes the WebView to the computer's page.
-fn show_page(state: &MobileState, id: &str) -> Result<(), CommandError> {
+/// Opens the page on screen again, where it was: its session is over, or its
+/// computer's port is another now ([`MobileState::revive`]). Also one that is
+/// just being opened, the launcher still showing: once it shows for good, no
+/// computer is the active one. A page that cannot be opened again leaves for
+/// the list, which can.
+pub(crate) fn reopen_page(state: &MobileState, id: &str) {
+    use tauri::Manager;
+    let shown = state
+        .app()
+        .get_webview_window("main")
+        .and_then(|window| window.url().ok());
+    let path = shown.as_ref().map_or(PAGE_PATH.to_string(), page_path);
+    let reopened = state
+        .with_hosts(|hosts| hosts.mark_opened(id, None))
+        .map_err(CommandError::from)
+        .and_then(|()| show_page(state, id, &path));
+    if let Err(err) = reopened {
+        log::warn!("could not open {id}'s page again: {}", err.detail);
+        show_launcher(state.app(), id, Some("unreachable"));
+    }
+}
+
+/// Where in the computer's phone UI `url` is: the conversation it shows, say.
+/// Its start for anything else (the enter page, the launcher).
+fn page_path(url: &url::Url) -> String {
+    let in_page = url
+        .path()
+        .strip_prefix(PAGE_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    match url.query() {
+        Some(query) if in_page => format!("{}?{query}", url.path()),
+        None if in_page => url.path().to_string(),
+        _ => PAGE_PATH.to_string(),
+    }
+}
+
+/// The computers' phone UI.
+const PAGE_PATH: &str = "/mobile";
+
+/// Takes the WebView to the computer's page, at `path`.
+fn show_page(state: &MobileState, id: &str, path: &str) -> Result<(), CommandError> {
     // This opening's mark: a later one of the same computer has its own.
     let opened_at = state.host(id).ok().and_then(|record| record.last_opened_at);
     let url = state
         .proxy()
-        .enter_url(id, "/mobile")
+        .enter_url(id, path)
         .ok_or_else(|| CommandError::internal("the computer's listener is not running"))?;
     navigate(state.app(), &url)?;
     watch_page(state.clone(), id.to_string(), opened_at);
@@ -920,7 +959,23 @@ pub fn host_rename(
 
 #[cfg(test)]
 mod tests {
-    use super::ScanView;
+    use super::{page_path, ScanView};
+
+    #[test]
+    fn a_page_is_opened_again_where_it_was() {
+        let path = |url: &str| page_path(&url.parse().unwrap());
+        assert_eq!(path("http://127.0.0.1:41001/mobile?c=7"), "/mobile?c=7");
+        assert_eq!(path("http://127.0.0.1:41001/mobile/x"), "/mobile/x");
+        for start in [
+            "http://127.0.0.1:41001/mobile",
+            "http://127.0.0.1:41001/mobiles?c=7",
+            "http://127.0.0.1:41001/__codeg_native/enter?k=1&to=%2Fmobile",
+            "about:blank",
+            "tauri://localhost/?from=mobile",
+        ] {
+            assert_eq!(path(start), "/mobile", "{start}");
+        }
+    }
 
     /// The launcher reads `hostName` (`relay-shell/src/native/ipc.ts`).
     #[test]

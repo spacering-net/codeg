@@ -53,7 +53,7 @@ use hyper::{Request, Response};
 use serde::Deserialize;
 
 use super::{
-    cookies, events, full, guard, plain, share, AppInfo, Body, FileAction, Haptic, ListenerShared,
+    app_port, cookies, events, full, guard, plain, share, AppInfo, Body, FileAction, Haptic, ListenerShared,
     Proxy, SharedFile, Target,
 };
 
@@ -231,12 +231,15 @@ pub(super) fn enter(
     let cookie = format!(
         "{}={}; Path=/; HttpOnly; SameSite=Strict",
         guard::session_cookie_name(shared.port),
-        shared.secret
+        shared.secret()
     );
     // Storage can be refused (it is not needed to show the page).
     let note = format!(
-        "try{{sessionStorage.setItem(\"{ROUTE_STORAGE_KEY}\",\"{}\")}}catch(e){{}}",
-        route_name(target)
+        "try{{sessionStorage.setItem(\"{ROUTE_STORAGE_KEY}\",\"{}\");\
+sessionStorage.setItem(\"{}\",\"{}\")}}catch(e){{}}",
+        route_name(target),
+        app_port::STORAGE_KEY,
+        proxy.app_port().map_or_else(String::new, |port| port.to_string()),
     );
     html(replace_showing(to, &note, LOADING), Some(cookie))
 }

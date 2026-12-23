@@ -893,7 +893,7 @@ async fn a_save_left_open_keeps_its_file() {
     // Both an hour old when the app comes back: only the open one stays.
     age(&earlier);
     age(&held);
-    assert!(s.proxy.revive().await.is_empty());
+    assert!(s.proxy.revive().await.lost.is_empty());
     assert!(!earlier.exists());
     assert!(held.exists());
     s.hooks.release.notify_one();
@@ -1290,7 +1290,7 @@ async fn revives_a_listener_with_the_same_session() {
         .task
         .abort();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(s.proxy.revive().await.is_empty());
+    assert!(s.proxy.revive().await.lost.is_empty());
     let res = s
         .same_origin(s.client.get(s.url("/mobile")), &session)
         .send()
@@ -1342,11 +1342,10 @@ fn to_app(
         .header("origin", guard::own_origin(origin_port))
 }
 
-/// The address the script sends the page's requests to.
+/// Opens the app's own port; its address.
 async fn open_app_port(proxy: &Proxy) -> String {
-    let script = proxy.open_app_port().await.unwrap();
-    let start = script.find("http://127.0.0.1:").unwrap();
-    script[start..].split('"').next().unwrap().to_string()
+    proxy.open_app_port().await.unwrap();
+    guard::own_origin(proxy.app_port().unwrap())
 }
 
 #[tokio::test]
@@ -1459,17 +1458,108 @@ async fn the_apps_own_port_comes_back_under_its_number() {
     let session = s.enter().await;
     let app = open_app_port(&s.proxy).await;
     lock(&s.proxy.inner.app_port).as_ref().unwrap().task.abort();
-    s.proxy.revive().await;
-    let res = to_app(
-        &s,
+    assert!(!s.proxy.revive().await.renewed);
+    assert_eq!(switch(&s, &app, s.port, &session).await, 204);
+}
+
+/// Asks the app at `app` for the switcher, as the page on `port`.
+async fn switch(s: &Setup, app: &str, port: u16, session: &str) -> u16 {
+    to_app(
+        s,
         reqwest::Method::POST,
-        &app,
+        app,
         "/__codeg_native/v1/switcher",
-        s.port,
+        port,
     )
-    .header("cookie", &session)
+    .header("cookie", session)
     .send()
     .await
-    .unwrap();
-    assert_eq!(res.status(), 204);
+    .unwrap()
+    .status()
+    .as_u16()
+}
+
+/// Something else on the phone, answering on `port`.
+async fn stranger(port: u16) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        loop {
+            let _open = listener.accept().await;
+        }
+    })
+}
+
+/// Takes a listener's socket away without its task noticing, as iOS may.
+fn deafen(task: &mut tokio::task::JoinHandle<()>) {
+    let deaf = tokio::spawn(std::future::pending());
+    let old = std::mem::replace(task, deaf);
+    old.abort();
+}
+
+#[tokio::test]
+async fn a_computers_port_taken_by_something_else_is_lost_and_every_session_new() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    deafen(&mut lock(&s.proxy.inner.listeners).get_mut(HOST_ID).unwrap().task);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _stranger = stranger(s.port).await;
+
+    // It takes connections; it is not the listener for that.
+    let target = s.proxy.shared(HOST_ID).unwrap().target();
+    let revival = s.proxy.revive().await;
+    // Said right after it, as the app does: not taken for a live listener.
+    let refused = s.proxy.serve(s.port, target.clone()).await.unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse);
+    assert!(revival.renewed);
+    assert_eq!(revival.lost.len(), 1);
+    assert_eq!(revival.lost[0].0, HOST_ID);
+    assert_eq!(revival.lost[0].1.kind(), std::io::ErrorKind::AddrInUse);
+    // The app stays where it was; what the stranger may have read is no
+    // good there any more.
+    assert_eq!(guard::own_origin(s.proxy.app_port().unwrap()), app);
+    assert_eq!(switch(&s, &app, s.port, &session).await, 403);
+
+    // The computer moves to another port.
+    let port = free_port();
+    s.proxy.serve(port, target).await.unwrap();
+    let s = Setup { port, ..s };
+    let renewed = s.enter().await;
+    assert_eq!(switch(&s, &app, port, &renewed).await, 204);
+    let again = s.proxy.revive().await;
+    assert!(again.lost.is_empty() && !again.renewed);
+}
+
+#[tokio::test]
+async fn the_apps_own_port_moves_when_something_else_took_it() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    let taken = s.proxy.app_port().unwrap();
+    deafen(&mut lock(&s.proxy.inner.app_port).as_mut().unwrap().task);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _stranger = stranger(taken).await;
+
+    let revival = s.proxy.revive().await;
+    assert!(revival.renewed && revival.lost.is_empty());
+    let moved = guard::own_origin(s.proxy.app_port().unwrap());
+    assert_ne!(moved, app);
+    // The page on screen has to be entered again, and is told the new port.
+    assert_eq!(switch(&s, &moved, s.port, &session).await, 403);
+    let url = s.proxy.enter_url(HOST_ID, "/mobile?c=7").unwrap();
+    let page = s.client.get(url).send().await.unwrap();
+    let cookie = page.headers()["set-cookie"].to_str().unwrap().to_string();
+    let session = cookie.split(';').next().unwrap();
+    let page = page.text().await.unwrap();
+    let noted = format!(
+        "sessionStorage.setItem(\"{}\",\"{}\")",
+        app_port::STORAGE_KEY,
+        s.proxy.app_port().unwrap()
+    );
+    assert!(page.contains(&noted), "{page}");
+    assert!(page.contains("location.replace(\"/mobile?c=7\")"), "{page}");
+    assert!(PAGE_SCRIPT.contains(&format!("getItem(\"{}\")", app_port::STORAGE_KEY)));
+    assert_eq!(switch(&s, &moved, s.port, session).await, 204);
 }

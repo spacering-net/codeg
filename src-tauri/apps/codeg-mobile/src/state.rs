@@ -69,6 +69,9 @@ struct Inner {
     /// Computers the way to which is being checked ([`MobileState::reroute`]):
     /// the receiver wakes when that is over.
     rerouting: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
+    /// Held while the listeners are bound again ([`MobileState::revive`]):
+    /// the system may say twice that the app is back.
+    reviving: tokio::sync::Mutex<()>,
     /// One per computer reached through a relay, kept across opens so its
     /// tunnel is reused.
     relays: Mutex<HashMap<String, Arc<RelayConnection>>>,
@@ -194,6 +197,7 @@ impl MobileState {
                 filling: Mutex::new(HashSet::new()),
                 grouping: Mutex::new(HashSet::new()),
                 rerouting: Mutex::new(HashMap::new()),
+                reviving: Default::default(),
                 relays: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 ops: Operations::default(),
@@ -675,9 +679,28 @@ impl MobileState {
     /// hears that too, so its WebSocket need not wait out its backoff); then
     /// the files of the computer's new build (if it was updated meanwhile)
     /// are fetched.
+    ///
+    /// When something else on the phone took one of the ports meanwhile, its
+    /// computer moves to another, and the page on screen is opened again
+    /// where it was, with a new session.
     pub async fn revive(&self) {
-        for (host_id, err) in self.proxy().revive().await {
-            log::warn!("could not listen for {host_id} again: {err}");
+        {
+            let _one = self.inner.reviving.lock().await;
+            let revival = self.proxy().revive().await;
+            for (host_id, err) in &revival.lost {
+                log::warn!("could not listen for {host_id} again, moving it: {err}");
+                let Ok(record) = self.host(host_id) else {
+                    continue;
+                };
+                if let Err(err) = self.serve(&record).await {
+                    log::warn!("could not move {host_id}: {}", err.detail);
+                }
+            }
+            if revival.renewed {
+                if let Some(host_id) = self.active_host() {
+                    crate::commands::reopen_page(self, &host_id);
+                }
+            }
         }
         self.proxy().notify(NativeEvent::Resumed);
         let Some(host_id) = lock(&self.inner.active).clone() else {

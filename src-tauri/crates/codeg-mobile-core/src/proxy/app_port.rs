@@ -7,7 +7,7 @@
 //! behind them, unsent: the way out of a computer that does not answer would
 //! hang on that computer. Another port has connections of its own.
 //!
-//! The pages need not know: [`page_script`], which the app runs in every page
+//! The pages need not know: [`PAGE_SCRIPT`], which the app runs in every page
 //! before the page's own scripts, sends their `fetch`es of the app's paths
 //! here, and to the page's own listener as before when this port does not
 //! answer. The event stream and files stay there: they are not waited for
@@ -30,23 +30,31 @@ use hyper::{Request, Response};
 use super::guard::{self, Refusal};
 use super::{full, lock, native, plain, Body, Inner, ListenerShared, Proxy};
 
-/// Sends the page's `fetch`es of the app's own paths to the app's `port`.
-pub(super) fn page_script(port: u16) -> String {
-    let app = guard::own_origin(port);
-    format!(
-        r#"(() => {{
+/// Where the enter page notes the port for [`PAGE_SCRIPT`]: it can be another
+/// the next time a page is entered (`Proxy::revive`). Empty without one.
+pub(super) const STORAGE_KEY: &str = "codeg:native-app-port";
+
+/// Sends the page's `fetch`es of the app's own paths to the app's port.
+pub const PAGE_SCRIPT: &str = r#"(() => {
   const real = window.fetch;
   const own = /^\/__codeg_native\/v1\/(?!(?:events|share|save)\b)/;
-  window.fetch = function (input, init) {{
-    if (typeof input !== "string" || !own.test(input)) return real.apply(this, arguments);
-    return real("{app}" + input, {{ ...init, credentials: "include" }}).catch((err) => {{
+  const appPort = () => {
+    try {
+      return Number(sessionStorage.getItem("codeg:native-app-port"));
+    } catch {
+      return 0;
+    }
+  };
+  window.fetch = function (input, init) {
+    const port = typeof input === "string" && own.test(input) ? appPort() : 0;
+    if (!port) return real.apply(this, arguments);
+    const app = `http://127.0.0.1:${port}`;
+    return real(app + input, { ...init, credentials: "include" }).catch((err) => {
       if (init?.signal?.aborted) throw err;
       return real(input, init);
-    }});
-  }};
-}})();"#
-    )
-}
+    });
+  };
+})();"#;
 
 /// The listener whose page sent the request.
 fn listener_of(inner: &Inner, req: &Request<Incoming>) -> Option<Arc<ListenerShared>> {
@@ -60,7 +68,7 @@ fn listener_of(inner: &Inner, req: &Request<Incoming>) -> Option<Arc<ListenerSha
 }
 
 fn check(req: &Request<Incoming>, shared: &ListenerShared) -> Result<(), Refusal> {
-    guard::check_session(req.headers(), shared.port, &shared.secret)?;
+    guard::check_session(req.headers(), shared.port, &shared.secret())?;
     // Older engines do not send it; the `Origin` was checked already.
     match req.headers().get("sec-fetch-site") {
         Some(site) if site != "same-site" => Err(Refusal::FetchSite),
