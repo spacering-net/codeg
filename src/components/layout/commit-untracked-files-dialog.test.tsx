@@ -72,20 +72,19 @@ describe("CommitUntrackedFilesDialog", () => {
       (_, i) => `gen/${String(i).padStart(4, "0")}.js`
     )
     const onConfirm = vi.fn()
+    // By attribute: working out the role of every element is slow for this many.
+    const boxes = () => document.querySelectorAll('[role="checkbox"]')
     render(dialog({ files, onConfirm }))
 
-    expect(screen.getAllByRole("checkbox")).toHaveLength(
-      MAX_LISTED_UNTRACKED_FILES
-    )
+    expect(boxes()).toHaveLength(MAX_LISTED_UNTRACKED_FILES)
     fireEvent.click(screen.getByRole("button", { name: "Unselect all" }))
     expect(
       screen.getByText(`0 / ${files.length} files selected`)
     ).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Show 20 more files" }))
-    const boxes = screen.getAllByRole("checkbox")
-    expect(boxes).toHaveLength(files.length)
-    expect(boxes[boxes.length - 1]).toHaveAttribute("aria-checked", "false")
+    expect(boxes()).toHaveLength(files.length)
+    expect(boxes()[files.length - 1]).toHaveAttribute("aria-checked", "false")
 
     fireEvent.click(screen.getByRole("button", { name: "Select all" }))
     fireEvent.click(confirmButton())

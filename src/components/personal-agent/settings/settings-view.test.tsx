@@ -744,7 +744,7 @@ describe("the settings view", () => {
 
   it("sets how the assistants reach the owner on “Proactive & notifications”", async () => {
     usePersonalAgentUi.getState().openSettings("proactive")
-    const { unmount } = draw()
+    draw()
     expect(
       document.querySelector('[data-pa-settings-page="proactive"]')
     ).not.toBeNull()
@@ -792,8 +792,10 @@ describe("the settings view", () => {
     )
     // No menu bar or dock in a browser.
     expect(document.querySelector('[data-pa-pref-group="desktop"]')).toBeNull()
-    unmount()
-    api.personalAgentSettingsPatch.mockClear()
+  })
+
+  it("shows and saves the fixed times, and warns before a level overwrites the owner's own", async () => {
+    usePersonalAgentUi.getState().openSettings("proactive")
     // Fixed quiet hours and morning: their times show and save as HH:MM.
     ctx.snapshot = snapshot({
       prefs: {

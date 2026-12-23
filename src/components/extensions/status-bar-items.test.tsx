@@ -279,6 +279,9 @@ describe("StatusBarExtensions", () => {
   })
 
   it("opens an anchored popover panel on click when popover is declared", async () => {
+    // Loaded first: the panel draws itself with a module it loads on opening,
+    // which can take longer than `waitFor` waits.
+    await import("@/components/extensions/declarative-panel/renderer")
     const user = userEvent.setup()
     const ext: ExtensionContributions = {
       ...extension("acme.gpu", "GPU", [

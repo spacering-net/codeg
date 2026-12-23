@@ -35,6 +35,10 @@ export default defineConfig({
           environment: "jsdom",
           globals: true,
           setupFiles: ["./src/test-setup.ts"],
+          // A limit against tests that hang, not on speed: the heavier ones
+          // take half a second alone and passed the default 5 s when the
+          // machine was compiling at the same time.
+          testTimeout: 15_000,
           // `browser-agent/` is the isolated-world bundle's source. It is
           // outside `src/` because it is built by esbuild, not Next, and its
           // vendored half is held to Playwright's compiler settings rather
