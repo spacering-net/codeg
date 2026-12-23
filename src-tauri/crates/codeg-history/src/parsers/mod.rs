@@ -715,6 +715,20 @@ fn take_degraded_frames(text: &mut String, send_id: &mut Option<String>) -> bool
     true
 }
 
+/// Return `raw` with codeg's internal routing/brief/extension frames removed
+/// (the same pass [`RouteSanitized`] applies to user turns), or `None` when
+/// nothing user-visible remains. Parsers that choose titles or count summary
+/// turns before `RouteSanitized` runs use this without mutating the raw blocks
+/// that `RouteSanitized` and turn-timing journals still inspect.
+pub(crate) fn visible_user_text_without_internal_frames(raw: &str) -> Option<String> {
+    let mut text = raw.to_string();
+    let mut send_id = None;
+    sanitize_text(&mut text);
+    take_degraded_frames(&mut text, &mut send_id);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Expand a leading `~` in a relocation env var, for the agents whose OWN
 /// resolver does that.
 ///

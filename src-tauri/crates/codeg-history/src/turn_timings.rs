@@ -1,15 +1,15 @@
 //! Per-turn wall-clock observations recorded by codeg's own ACP connection
-//! layer, for agents whose native session store carries **no per-turn
-//! timestamps**.
+//! layer, for agents whose native session store omits complete per-turn
+//! request spans.
 //!
-//! Cursor's ACP `store.db` is the motivating case (verified exhaustively on
-//! real sessions): messages carry no timestamps at all, the root record's
-//! only epoch field (`f26`) is a one-shot stamp set mid-first-turn (title
-//! generation) that never updates, and the CLI store's `turn_timings` (root
-//! `f14`) is absent from ACP sessions. Tool calls carry start/end stamps
-//! (`f59`/`f60`), so tool-ful turns get a synthesized clock — but a
-//! thinking+text-only turn is natively clockless, and its message footer
-//! rendered nothing.
+//! Cursor's ACP `store.db` is the motivating case: its root `turn_timings`
+//! (field 14) is absent from ACP sessions, and the root epoch field (`f26`) is
+//! a one-shot creation stamp. Newer builds write `UserMessage.started_at_ms`
+//! (`f25`, which equals `UserMessage.f26` — an arrival anchor, not a reply span), step
+//! timestamps (`ToolCall` `f59`/`f60`, `ThinkingMessage` `f3`/`f4`,
+//! `AssistantMessage` `f2`/`f3`), and sometimes `TurnRunRecord` (turn `f17`),
+//! but older stores and turns without a terminal run record still lack a
+//! complete prompt → `end_turn` wall span.
 //!
 //! Every ACP session of such an agent runs THROUGH codeg, so the connection
 //! layer is a first-party witness of each turn's real span: it stamps the
