@@ -288,6 +288,23 @@ function emitAcpEvent(handlers: AttachHandlers, envelope: EventEnvelope) {
   })
 }
 
+function startSessionTurn() {
+  const handlers = latestAttachHandlers()
+  emitAcpEvent(handlers, {
+    seq: 1,
+    connection_id: "spawned-conn",
+    type: "session_started",
+    session_id: "sess-1",
+  })
+  emitAcpEvent(handlers, {
+    seq: 2,
+    connection_id: "spawned-conn",
+    type: "status_changed",
+    status: "prompting",
+  })
+  return handlers
+}
+
 function hydrateSnapshot(
   handlers: AttachHandlers,
   snapshot: LiveSessionSnapshot
@@ -392,6 +409,9 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     })
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
 
+    h.actions!.registerOpenTabKeys(new Set([TAB]))
+    startSessionTurn()
+
     // Discovery now finds the connection THIS client owns under `TAB`.
     h.acpFindConnectionForConversation.mockResolvedValue({
       connection_id: "spawned-conn",
@@ -412,6 +432,68 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
     expect(h.store!.getConnection("canvas-node-7")?.isViewer).toBe(true)
     expect(h.store!.getConnection(TAB)?.isViewer).toBe(false)
+  })
+
+  it.each(["viewer", "delegation child"] as const)(
+    "does not move a %s with a matching session",
+    async (kind) => {
+      const id = "spawned-conn"
+      h.acpFindConnectionForConversation.mockResolvedValue({
+        connection_id: id,
+        event_seq: 0,
+      })
+      await mountProvider()
+      await act(async () => {
+        if (kind === "viewer") {
+          await h.actions!.connect(id, "claude_code", undefined, "sess-1", 42)
+        } else {
+          h.actions!.attachDelegationChild({
+            connectionId: id,
+            parentConnectionId: "parent",
+            parentToolUseId: "tool",
+            agentType: "claude_code",
+          })
+        }
+      })
+      startSessionTurn()
+      const original = h.store!.getConnection(id)
+      expect(original?.sessionId).toBe("sess-1")
+
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", undefined, "sess-1", 42)
+      })
+      expect(h.store!.getConnection(id)).toBe(original)
+      expect(h.store!.getConnection(TAB)?.isViewer).toBe(true)
+      expect(h.acpConnect).not.toHaveBeenCalled()
+    }
+  )
+
+  it("rescues a closed draft's live turn under its persisted key", async () => {
+    const draft = "new-123"
+    await mountProvider()
+    await act(async () => {
+      h.actions!.registerOpenTabKeys(new Set([draft]))
+      h.actions!.setActiveKey(draft)
+      await h.actions!.connect(draft, "claude_code", "/tmp/x")
+    })
+    startSessionTurn()
+    const message = h.store!.getConnection(draft)!.liveMessage
+    expect(message).not.toBeNull()
+
+    await act(async () => {
+      h.actions!.releaseActiveKey(draft)
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    expect(h.store!.getConnection(draft)).toBeUndefined()
+    expect(h.store!.getConnection(TAB)?.liveMessage).toBe(message)
+    expect(h.store!.getConnection(TAB)?.isViewer).toBe(false)
+    expect(h.attach).toHaveBeenLastCalledWith(
+      "spawned-conn",
+      { sinceSeq: 2 },
+      expect.anything()
+    )
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
   })
 
   it("never demotes a surface to a viewer of its OWN connection", async () => {
@@ -968,7 +1050,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
     contextKey: string
     workingDir?: string
   }) {
-    useConnectionLifecycle({
+    const { handleFocus } = useConnectionLifecycle({
       contextKey,
       agentType: "claude_code",
       isActive: true,
@@ -976,7 +1058,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
       sessionId: "sess-1",
       conversationId: 42,
     })
-    return null
+    return <input aria-label={contextKey} onFocus={handleFocus} />
   }
 
   function tree(
@@ -993,6 +1075,59 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
       </AcpConnectionsProvider>
     )
   }
+
+  it.each([
+    [TAB, "drawer-42"],
+    ["drawer-42", TAB],
+  ])(
+    "keeps %s streaming when %s mounts and takes focus",
+    async (first, second) => {
+      const owner = { contextKey: first, workingDir: "/tmp/x" }
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      const view = render(tree([owner]))
+      await act(async () => {})
+      const handlers = startSessionTurn()
+      const original = h.store!.getConnection(first)
+      expect(original?.status).toBe("prompting")
+
+      h.acpFindConnectionForConversation.mockResolvedValue({
+        connection_id: "spawned-conn",
+        event_seq: 2,
+      })
+      view.rerender(tree([owner, { contextKey: second, workingDir: "/tmp/x" }]))
+      await act(async () => {})
+      expect(h.store!.getActiveKey()).toBe(second)
+      expect(h.store!.getConnection(first)).toBe(original)
+      expect(h.store!.getConnection(second)?.isViewer).toBe(true)
+      expect(h.attach).toHaveBeenLastCalledWith(
+        "spawned-conn",
+        { sinceSeq: undefined },
+        expect.anything()
+      )
+
+      await act(async () => {
+        view.getByLabelText(second).focus()
+        view.getByLabelText(first).focus()
+        await h.actions!.connect(second, "claude_code", "/tmp/x", "sess-1", 42)
+        await h.actions!.connect(first, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(2)
+      expect(h.attach).toHaveBeenCalledTimes(2)
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+      view.rerender(tree([owner]))
+      expect(h.store!.getConnection(second)).toBeUndefined()
+      expect(h.attach.mock.results[0]!.value.detach).not.toHaveBeenCalled()
+      expect(h.acpDisconnect).not.toHaveBeenCalled()
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      expect(h.store!.getConnection(first)?.status).toBe("connected")
+    }
+  )
 
   it("reclaims the busy owner a closed view left running once its work settles", async () => {
     vi.useFakeTimers()

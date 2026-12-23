@@ -8338,9 +8338,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        // Orphan rescue: when no entry exists at this contextKey but an
-        // alive connection with the same sessionId exists at another
-        // contextKey, rekey instead of creating a fresh backend connection.
+        // Orphan rescue only moves an owner once its view has let go of it.
+        // Concurrent views of the same session must go through discovery.
         // This handles tab close+reopen for newly-created conversations:
         // the original tab's contextKey (e.g. "new-XXXX") differs from
         // the canonical sidebar-reopen contextKey (e.g. "conv-{folderId}-
@@ -8348,10 +8347,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // in-flight live state (live_message, pending_permission, etc.)
         // that we want to preserve across the remount.
         if (!existing && sessionId) {
+          const held = heldOpenKeys()
+          const { connections, activeKey, keyListeners } = storeRef.current
           let orphanKey: string | null = null
           let orphanConn: ConnectionState | null = null
-          for (const [key, conn] of storeRef.current.connections) {
-            if (key === contextKey) continue
+          for (const [key, conn] of connections) {
+            // A mounted useConnection still subscribes after another view
+            // takes focus, even if the first view isn't a registered tab.
+            if (
+              key === contextKey ||
+              key === activeKey ||
+              held.has(key) ||
+              keyListeners.has(key) ||
+              conn.isViewer ||
+              conn.isDelegationChild
+            ) {
+              continue
+            }
             if (
               conn.sessionId === sessionId &&
               conn.agentType === agentType &&
@@ -8384,9 +8396,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             const lastActivity = lastActivityRef.current.get(orphanKey)
             lastActivityRef.current.delete(orphanKey)
             lastActivityRef.current.set(contextKey, lastActivity ?? Date.now())
-            if (storeRef.current.activeKey === orphanKey) {
-              setActiveKey(contextKey)
-            }
             // Migrate any active attach subscription from the orphan key to
             // the new key. The handlers' contextKey was captured by closure
             // at attach time, so a simple Map rename would leave events
@@ -8714,6 +8723,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       consumeBufferedEvents,
       dispatch,
       flushStreamingQueue,
+      heldOpenKeys,
       isConnectionLiveOnBackend,
       isConnectionReferencedLocally,
       localOwnerKeyOf,
@@ -8722,7 +8732,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       releaseConnectionRoute,
       resolveConnectBlockState,
       seedDelegationsFromSnapshot,
-      setActiveKey,
       setConnectError,
       setConnectPending,
       setupAttachSubscription,
