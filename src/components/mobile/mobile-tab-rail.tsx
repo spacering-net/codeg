@@ -13,6 +13,14 @@ import {
 } from "./mobile-tab-bar"
 import type { SideStrip } from "./use-side-strip"
 
+/** The outer display of an iPhone Duo held sideways: 466px high, where the
+ *  inner one has 669px. The system keeps 82px of the strip for the camera. */
+const FOLDED_SIDEWAYS = {
+  room: "[@media(orientation:landscape)_and_(max-height:600px)]:max-h-[calc(100%-82px)]",
+  aboveCamera:
+    "[@media(orientation:landscape)_and_(max-height:600px)]:bottom-[82px] [@media(orientation:landscape)_and_(max-height:600px)]:pb-0",
+}
+
 /**
  * The tabs on a wide screen: a rail along the start edge — "new
  * conversation" on top, then the four tab roots, each its icon over its
@@ -26,6 +34,10 @@ import type { SideStrip } from "./use-side-strip"
  * scrolls. Its foot needs no more than the screen's corner does: the home
  * indicator is in the middle of the screen, not under the strip. The outer
  * padding lines it up with the clock, which sits off the strip's middle.
+ *
+ * A folded iPhone Duo on its side (`FOLDED_SIDEWAYS`) has only the camera in
+ * the strip, no status bar: at the top of a strip on the left, at the bottom
+ * of one on the right, where the rail stands above it.
  */
 export function MobileTabRail({
   active,
@@ -48,9 +60,13 @@ export function MobileTabRail({
         "flex flex-col items-center",
         strip
           ? cn(
-              "absolute bottom-0 max-h-[calc(100%-160px)] gap-2 pb-5 overflow-y-auto overscroll-contain [scrollbar-width:none]",
+              "absolute bottom-0 max-h-[calc(100%-174px)] gap-2 overflow-y-auto overscroll-contain pb-5 [scrollbar-width:none]",
+              FOLDED_SIDEWAYS.room,
               strip === "right"
-                ? "right-0 w-[var(--safe-right)] pr-3"
+                ? cn(
+                    "right-0 w-[var(--safe-right)] pr-3",
+                    FOLDED_SIDEWAYS.aboveCamera
+                  )
                 : "left-0 w-[var(--safe-left)] pl-3"
             )
           : "w-20 shrink-0 gap-3 border-e border-border/60 bg-muted/30 pt-3 pb-[max(var(--safe-bottom),0.75rem)]"
