@@ -502,7 +502,7 @@ html.scanning body {
 }
 
 /* A computer being opened (and the page before the launcher's script runs):
-   Codeg's icon where the enter page and the computer's page have it while
+   Codeg's icon and name where the enter page and the computer's page have it while
    they start, so the waits read as one screen. The line under it changes its
    words, never its place; the way to the list comes after 2 s. */
 .boot {
@@ -519,10 +519,21 @@ html.scanning body {
   margin-left: -38px;
 }
 
+.boot-name {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(38% + 90px);
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  text-align: center;
+}
+
 .boot-status {
   position: absolute;
   inset-inline: 24px;
-  top: calc(38% + 98px);
+  top: calc(38% + 126px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -572,6 +583,16 @@ html.scanning body {
 
 .boot-list .btn {
   width: auto;
+}
+
+/* A phone on its side has no room for it under the status: beside it. */
+@media (max-height: 480px) {
+  .boot-list {
+    right: calc(env(safe-area-inset-right) + 24px);
+    bottom: calc(env(safe-area-inset-bottom) + 16px);
+    left: calc(env(safe-area-inset-left) + 24px);
+    justify-content: flex-end;
+  }
 }
 
 @keyframes boot-reveal {

@@ -137,17 +137,19 @@ fn replace_showing(url: &str, before: &str, shown: &str) -> String {
 /// What the enter page shows: the computer's page keeps it on screen until it
 /// paints something itself (WebKit and Chromium both hold the last frame
 /// across a navigation), which on a first visit, the page's styles and
-/// scripts coming over the relay, takes seconds. Codeg's icon where the
-/// launcher (`relay-shell/static/native`) and the page itself
-/// (`AppBootLoading`) have it, so the three read as one screen.
+/// scripts coming over the relay, takes seconds. Codeg's icon and name where
+/// the launcher (`relay-shell/static/native`) and the page itself
+/// (`AppBootLoading`) have them, so the three read as one screen.
 const LOADING: &str = concat!(
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">",
     "<style>",
-    "body{margin:0;background:#fff}",
-    "@media(prefers-color-scheme:dark){body{background:#0a0a0a}}",
+    "body{margin:0;background:#fff;-webkit-text-size-adjust:100%}",
+    "p{position:fixed;top:calc(38% + 90px);left:0;right:0;margin:0;color:#0a0a0a;text-align:center;",
+    "font:600 20px/28px ui-sans-serif,-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif}",
+    "@media(prefers-color-scheme:dark){body{background:#0a0a0a}p{color:#fafafa}}",
     "svg{position:fixed;top:38%;left:50%;width:76px;height:76px;margin-left:-38px}",
     "</style>",
-    "<svg viewBox=\"0 0 512 512\" role=\"img\" aria-label=\"codeg\"><defs>",
+    "<svg viewBox=\"0 0 512 512\" aria-hidden=\"true\"><defs>",
     "<linearGradient id=\"k\" x2=\"100%\" y2=\"100%\"><stop stop-color=\"#dcdfe9\"/>",
     "<stop offset=\"1\" stop-color=\"#cdd1e2\"/></linearGradient>",
     "<linearGradient id=\"a\" x2=\"100%\" y2=\"100%\"><stop stop-color=\"#ff4081\"/>",
@@ -161,7 +163,7 @@ const LOADING: &str = concat!(
     "stroke-width=\"32\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
     "<g opacity=\".95\"><circle cx=\"206\" cy=\"256\" r=\"30\" fill=\"url(#a)\"/>",
     "<circle cx=\"306\" cy=\"256\" r=\"30\" fill=\"url(#c)\"/>",
-    "<circle cx=\"256\" cy=\"256\" r=\"36\" fill=\"url(#b)\"/></g></svg>",
+    "<circle cx=\"256\" cy=\"256\" r=\"36\" fill=\"url(#b)\"/></g></svg><p>Codeg</p>",
 );
 
 /// `text` as a string literal in a script. `text` is a path from

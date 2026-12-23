@@ -1180,7 +1180,7 @@ export class Launcher {
 
   /**
    * A computer being opened, on a screen of its own: what its page starts
-   * with (the icon in the same place), so they read as one wait. After a
+   * with (the icon and the name in the same place), so they read as one wait. After a
    * moment, which computer it is and, later, the way to the list (CSS shows
    * them). `progress` changes it in place.
    */
@@ -1190,6 +1190,7 @@ export class Launcher {
       "main",
       { class: "boot" },
       codegMark("boot-mark"),
+      h("p", { class: "boot-name", text: "Codeg" }),
       h(
         "div",
         { class: "boot-status", attrs: { role: "status" } },

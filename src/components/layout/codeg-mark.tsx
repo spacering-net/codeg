@@ -19,12 +19,7 @@ export function CodegMark({ className }: { className?: string }) {
     strokeLinejoin: "round",
   } as const
   return (
-    <svg
-      viewBox="0 0 512 512"
-      className={className}
-      role="img"
-      aria-label="codeg"
-    >
+    <svg viewBox="0 0 512 512" className={className} aria-hidden="true">
       <defs>
         {gradient("code", "#dcdfe9", "#cdd1e2")}
         {gradient("a", "#ff4081", "#e91e63")}

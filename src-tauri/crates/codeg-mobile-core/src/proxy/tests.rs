@@ -351,7 +351,7 @@ impl Setup {
         let body = res.text().await.unwrap();
         assert!(body.contains("location.replace(\"/mobile\")"), "{body}");
         // It shows the page's loading state until the page paints.
-        assert!(body.contains("aria-label=\"codeg\""), "{body}");
+        assert!(body.contains("<p>Codeg</p>"), "{body}");
         cookie.split(';').next().unwrap().to_string()
     }
 
