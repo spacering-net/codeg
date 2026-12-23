@@ -150,6 +150,11 @@ pub struct InstallRecord {
     /// read nor change it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_url_origins: BTreeSet<String>,
+    /// The user's choice whether the extension's pages stay mounted while
+    /// another page is shown. Absent: never chosen, the manifest's
+    /// `keepPagesAlive` holds (also the one of a later version).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_pages_alive: Option<bool>,
     /// A stop that was decided and written but not yet carried out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_intent: Option<StopIntent>,
@@ -392,6 +397,7 @@ mod tests {
             enabled: true,
             auto_answer_permissions: true,
             open_url_origins: BTreeSet::new(),
+            keep_pages_alive: None,
             stop_intent: None,
             settings: None,
             settings_repair: None,

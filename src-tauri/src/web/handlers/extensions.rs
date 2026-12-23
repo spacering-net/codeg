@@ -482,6 +482,23 @@ pub async fn extensions_set_auto_answer_permissions(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SetKeepPagesAliveParams {
+    pub instance: InstanceId,
+    pub enabled: bool,
+}
+
+/// `POST /api/extensions_set_keep_pages_alive`.
+pub async fn extensions_set_keep_pages_alive(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetKeepPagesAliveParams>,
+) -> Result<Json<Value>, AppCommandError> {
+    core::extensions_set_keep_pages_alive_core(&state.extensions, params.instance, params.enabled)
+        .await?;
+    Ok(Json(Value::Null))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenUrlOriginsParams {
     pub instance: InstanceId,
 }

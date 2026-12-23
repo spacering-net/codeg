@@ -101,8 +101,10 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
 
 /**
  * Renders the active non-conversation route page, or nothing when the
- * conversation workspace is active. WorkspaceContent overlays this on top of the
- * (kept-mounted, hidden) conversation surface so live sessions survive the swap.
+ * conversation workspace is active. The overlay (`./workbench-overlay`) lays
+ * this over the (kept-mounted, hidden) conversation surface so live sessions
+ * survive the swap. An extension's page is drawn by that host, not here
+ * (`ExtensionPages`).
  */
 export function WorkbenchRoutePage({
   routeId: shownRoute,

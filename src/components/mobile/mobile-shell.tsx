@@ -60,6 +60,7 @@ import { useKeyboardInset } from "./use-keyboard-inset"
 import { useSideStrip } from "./use-side-strip"
 import { MobileAssistantChatScreen } from "./workbench/mobile-assistant-chat-screen"
 import { MobileAssistantScreen } from "./workbench/mobile-assistant-screen"
+import { MobileExtensionHost } from "./workbench/mobile-extension-host"
 import { MobileTaskSettingsScreen } from "./workbench/mobile-task-settings-screen"
 import { MobileTasksScreen } from "./workbench/mobile-tasks-screen"
 import { MobileWorkbenchScreen } from "./workbench/mobile-workbench-screen"
@@ -186,6 +187,7 @@ function MobileShellLayout() {
   )
   if (!visited.has(shownTab)) setVisited(new Set(visited).add(shownTab))
   const onConversation = view?.v === "conv" || view?.v === "new"
+  const onExtension = view?.v === "page" && view.route === "extension"
   // A file opened from the screen on top covers it — a conversation under
   // it is not "seen" (its read marker) while it does.
   const viewerOpen = useMobileFileViewerOpen(
@@ -324,7 +326,9 @@ function MobileShellLayout() {
         <div
           className={cn(
             compact ? "absolute inset-0" : "relative min-w-0 flex-1",
-            !detailShown && "hidden"
+            // On a phone it only covers the list: out of sight, with its
+            // size (a kept extension page has it still on the way back).
+            !detailShown && (compact ? "invisible" : "hidden")
           )}
         >
           <MobileDetailPaneProvider value={pane}>
@@ -343,7 +347,13 @@ function MobileShellLayout() {
                 />
               </Layer>
             ) : null}
-            {view && !onConversation ? (
+            {/* The extensions' pages: one kept alive stays mounted below
+                whatever is on top. */}
+            <MobileExtensionHost
+              view={view}
+              className="pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
+            />
+            {view && !onConversation && !onExtension ? (
               <Layer
                 shown
                 className="pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
@@ -418,7 +428,8 @@ function MobilePushedScreen({ view }: { view: MobileView }) {
       return <MobileSettingsSectionScreen view={view} />
     case "conv":
     case "new":
-      // The conversation host's, never pushed here.
+      // The conversation host's, never pushed here (nor is an extension's
+      // page: `MobileExtensionHost`).
       return null
     default: {
       const unhandled: never = view

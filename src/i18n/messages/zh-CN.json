@@ -14726,6 +14726,9 @@
         "autoAnswer": "自动应答权限",
         "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
         "autoAnswerFailed": "更改自动应答权限失败",
+        "keepPages": "允许页面后台挂起",
+        "keepPagesHint": "切换到其他页面后，这个扩展的页面仍保持打开，回来时和离开时一样；它们会继续运行并占用内存。关掉后，离开页面就立即关闭，回来时重新加载。",
+        "keepPagesFailed": "更改页面后台挂起失败",
         "noOtherSettings": "没有其他设置项。",
         "fromCodeg": "由 Codeg 提供"
       },

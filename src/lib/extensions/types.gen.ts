@@ -697,6 +697,15 @@ export type DeltaChange =
       badge: NavBadge
     }
   | {
+      kind: "keepPagesAlive"
+      activation: ActivationId5
+      revision: Revision4
+      /**
+       * What holds now.
+       */
+      keepPagesAlive: boolean
+    }
+  | {
       kind: "activation"
       change: ActivationChange1
       /**
@@ -706,7 +715,7 @@ export type DeltaChange =
       /**
        * Which bytes the new activation runs; absent when invalidated.
        */
-      revision?: Revision4 | null
+      revision?: Revision5 | null
       /**
        * Why it was invalidated.
        */
@@ -778,6 +787,22 @@ export type Revision3 =
  */
 export type NavBadgeTone = "attention" | "error"
 /**
+ * The current activation.
+ */
+export type ActivationId5 = string
+/**
+ * Which bytes that activation runs.
+ */
+export type Revision4 =
+  | {
+      kind: "installed"
+      contentSha256: ContentSha256
+    }
+  | {
+      kind: "dev"
+      linkGeneration: LinkGeneration
+    }
+/**
  * What happened.
  */
 export type ActivationChange1 = "enabled" | "reloaded" | "invalidated"
@@ -787,7 +812,7 @@ export type ActivationChange1 = "enabled" | "reloaded" | "invalidated"
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "Revision".
  */
-export type Revision4 =
+export type Revision5 =
   | {
       kind: "installed"
       contentSha256: ContentSha256
@@ -821,11 +846,11 @@ export type InstanceId3 = string
 /**
  * Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update.
  */
-export type ActivationId5 = string
+export type ActivationId6 = string
 /**
  * Which bytes an activation runs.
  */
-export type Revision5 =
+export type Revision6 =
   | {
       kind: "installed"
       contentSha256: ContentSha256
@@ -1075,6 +1100,15 @@ export type DeltaChange1 =
       badge: NavBadge
     }
   | {
+      kind: "keepPagesAlive"
+      activation: ActivationId5
+      revision: Revision4
+      /**
+       * What holds now.
+       */
+      keepPagesAlive: boolean
+    }
+  | {
       kind: "activation"
       change: ActivationChange1
       /**
@@ -1084,7 +1118,7 @@ export type DeltaChange1 =
       /**
        * Which bytes the new activation runs; absent when invalidated.
        */
-      revision?: Revision4 | null
+      revision?: Revision5 | null
       /**
        * Why it was invalidated.
        */
@@ -1378,7 +1412,7 @@ export type InstanceId6 = string
 /**
  * Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update.
  */
-export type ActivationId6 = string
+export type ActivationId7 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
@@ -2812,7 +2846,7 @@ export type InstanceId13 = string
 /**
  * Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update.
  */
-export type ActivationId7 = string
+export type ActivationId8 = string
 /**
  * The platform the backend runs on.
  */
@@ -5318,8 +5352,8 @@ export interface ContributionSnapshot {
  */
 export interface ExtensionContributions {
   instance: InstanceId3
-  activation: ActivationId5
-  revision: Revision5
+  activation: ActivationId6
+  revision: Revision6
   /**
    * The manifest `version`.
    */
@@ -5364,6 +5398,11 @@ export interface ExtensionContributions {
    * Panels, with their current spec and state.
    */
   panels: PanelView[]
+  /**
+   * Whether its pages stay mounted while another page is shown: the
+   * user's choice, else the manifest's `keepPagesAlive`. Absent: no.
+   */
+  keepPagesAlive?: boolean
   /**
    * Status bar items, in manifest order (items the process has not set
    * yet are hidden).
@@ -6522,6 +6561,13 @@ export interface ExtensionCommandMap {
     }
     result: SettingsView
   }
+  extensions_set_keep_pages_alive: {
+    params: {
+      instance?: InstanceId1
+      enabled?: boolean
+    }
+    result: null
+  }
   extensions_set_auto_answer_permissions: {
     params: {
       instance?: InstanceId1
@@ -6652,7 +6698,7 @@ export interface FrameDocument {
    * The panel's `id` in the manifest.
    */
   panel: string
-  activation: ActivationId6
+  activation: ActivationId7
   /**
    * The entry HTML with the host's CSP `<meta>` and the bootstrap
    * `<script id="codeg-frame-bootstrap">` already injected.
@@ -6741,6 +6787,12 @@ export interface ExtensionListItem {
    * extension was granted `hooks:permission` or `permissions:respond`.
    */
   autoAnswerPermissions?: boolean | null
+  /**
+   * Whether the extension's pages stay mounted while another page is
+   * shown: the user's choice, else the manifest's `keepPagesAlive`.
+   * `Some` only when the extension has a panel that opens as a page.
+   */
+  keepPagesAlive?: boolean | null
   /**
    * For a development link.
    */
@@ -6916,6 +6968,12 @@ export interface ExtensionListItem1 {
    */
   autoAnswerPermissions?: boolean | null
   /**
+   * Whether the extension's pages stay mounted while another page is
+   * shown: the user's choice, else the manifest's `keepPagesAlive`.
+   * `Some` only when the extension has a panel that opens as a page.
+   */
+  keepPagesAlive?: boolean | null
+  /**
    * For a development link.
    */
   dev?: DevLinkView | null
@@ -6950,6 +7008,15 @@ export interface Manifest {
    * The extension's own process. Without it the extension is declarative.
    */
   runtime?: RuntimeSpec | null
+  /**
+   * API 1.6: whether the extension's pages stay mounted once opened,
+   * hidden, while the user is on another page (the conversations, another
+   * extension's page): their state is kept, and so is the memory they
+   * use. Only the default: the user can change it per extension. Absent:
+   * a page is unmounted as soon as it is left. Needs a panel with the
+   * `page` placement; tabs of the workspace side panel are not concerned.
+   */
+  keepPagesAlive?: boolean
   /**
    * What the extension may do through Codeg.
    */
@@ -9403,7 +9470,7 @@ export interface IndexSubscription1 {
 export interface InitializeExtension {
   id: ExtensionId9
   instance: InstanceId13
-  activation: ActivationId7
+  activation: ActivationId8
   /**
    * The extension's title in Codeg's interface language.
    */
@@ -9485,7 +9552,7 @@ export interface ApiVersion2 {
 export interface InitializeExtension1 {
   id: ExtensionId9
   instance: InstanceId13
-  activation: ActivationId7
+  activation: ActivationId8
   /**
    * The extension's title in Codeg's interface language.
    */
@@ -9797,6 +9864,15 @@ export interface Manifest1 {
    * The extension's own process. Without it the extension is declarative.
    */
   runtime?: RuntimeSpec | null
+  /**
+   * API 1.6: whether the extension's pages stay mounted once opened,
+   * hidden, while the user is on another page (the conversations, another
+   * extension's page): their state is kept, and so is the memory they
+   * use. Only the default: the user can change it per extension. Absent:
+   * a page is unmounted as soon as it is left. Needs a panel with the
+   * `page` placement; tabs of the workspace side panel are not concerned.
+   */
+  keepPagesAlive?: boolean
   /**
    * What the extension may do through Codeg.
    */
@@ -11363,7 +11439,7 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 5 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 6 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [

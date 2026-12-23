@@ -14726,6 +14726,9 @@
         "autoAnswer": "Berechtigungen automatisch beantworten",
         "autoAnswerHint": "Lässt diese Erweiterung Berechtigungsanfragen von Agenten für dich beantworten (ihr Hook und permissions/respond zählen beide). Aus: ihre Antworten wirken nie, und Anfragen kommen wie gewohnt zu dir. Von Codeg bereitgestellt.",
         "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden",
+        "keepPages": "Seiten im Hintergrund geöffnet lassen",
+        "keepPagesHint": "Wenn du zu einer anderen Seite wechselst, bleiben die Seiten dieser Erweiterung so, wie du sie verlassen hast. Sie laufen weiter und belegen Speicher. Aus: Eine Seite wird beim Verlassen sofort geschlossen und bei der Rückkehr neu geladen.",
+        "keepPagesFailed": "Konnte nicht ändern, ob Seiten geöffnet bleiben",
         "noOtherSettings": "Weitere Einstellungen gibt es nicht.",
         "fromCodeg": "Von Codeg bereitgestellt"
       },

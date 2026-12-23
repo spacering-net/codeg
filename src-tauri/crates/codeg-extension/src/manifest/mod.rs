@@ -160,6 +160,14 @@ pub struct Manifest {
     /// The extension's own process. Without it the extension is declarative.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<RuntimeSpec>,
+    /// API 1.6: whether the extension's pages stay mounted once opened,
+    /// hidden, while the user is on another page (the conversations, another
+    /// extension's page): their state is kept, and so is the memory they
+    /// use. Only the default: the user can change it per extension. Absent:
+    /// a page is unmounted as soon as it is left. Needs a panel with the
+    /// `page` placement; tabs of the workspace side panel are not concerned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_pages_alive: bool,
     /// What the extension may do through Codeg.
     // Read as a set, so a repeated capability is taken once; the schema says
     // a list for the same reason (CCR S1-1).
@@ -173,6 +181,12 @@ pub struct Manifest {
     /// automatically).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommends: Vec<Recommendation>,
+}
+
+// serde's `skip_serializing_if` passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// When an extension's process runs (plan §5).
@@ -273,6 +287,14 @@ impl Manifest {
             .panels
             .iter()
             .find(|panel| panel.id.as_str() == id)
+    }
+
+    /// Whether any panel can be shown as a full page.
+    pub fn has_page(&self) -> bool {
+        self.contributes
+            .panels
+            .iter()
+            .any(|panel| panel.has_placement(PanelPlacement::Page))
     }
 
     /// The agent declaration with the given id.

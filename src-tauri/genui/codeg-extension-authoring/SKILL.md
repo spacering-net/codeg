@@ -11,8 +11,8 @@ messages, agents, MCP servers, …) and, with a `runtime`, run a Node.js process
 that handles hooks, events, commands, panel requests and model tools and calls
 Codeg's host API through the SDK `@spacering-net/codeg-extension`.
 
-This file covers **host API 1.5**: SDK `@spacering-net/codeg-extension` 1.5
-and Codeg 0.54.0, the first Codeg with extensions.
+This file covers **host API 1.6**: SDK `@spacering-net/codeg-extension` 1.6.
+Codeg 0.54.0 was the first with extensions; what came later says so.
 
 **How to read it.** Read this part and §17 (the checklist) first, whole.
 Then read, whole, every section for what you build — `rg -n '^##' SKILL.md`
@@ -34,7 +34,7 @@ lists them:
   build, `codeg-cli extension validate dist`, load with `dev`, read the log
   (§13). Never report an extension as working from reading your own code.
 - **Use only what exists.** The manifest fields, capabilities, hooks, events,
-  contribution kinds and host methods here are all of them for host API 1.5;
+  contribution kinds and host methods here are all of them for host API 1.6;
   Codeg refuses anything else. Exact shapes are the SDK's types
   (`node_modules/@spacering-net/codeg-extension/dist/index.d.ts`: `HookMap`,
   `EventMap`, `HostMethods`, `ContribKinds`, …): read them, never guess a
@@ -136,7 +136,8 @@ my-board/                  project root
 - Required: `format: 1`, `id`, `version` (SemVer, the same as
   `package.json`'s, §16), `codeg`, `api: 1`, `title`. Optional:
   `description`, `icon` (a package image or a [Lucide](https://lucide.dev/icons/)
-  name), `runtime`, `capabilities`, `contributes`, `recommends`
+  name), `runtime`, `capabilities`, `contributes`, `keepPagesAlive` (§8),
+  `recommends`
   (`[{ "ref": "<publisher>/<name>" }]`; Codeg does nothing with it yet).
 - **`codeg`**: never lower than `>=0.54.0` (keep what `init` wrote); raise
   it when the code needs a later Codeg, or check `codeg.has(method)` first.
@@ -371,6 +372,16 @@ codeg.nav.setBadge("board", 3, "attention") // panel with "nav": { "badge": true
   wide) and/or `page` (a full page); empty only for a panel used just by a
   §10 mount point. `nav` (needs `page`, one per extension) adds a sidebar
   row; `nav.badge` needs `runtime`.
+- **A page is unmounted as soon as the user leaves it** and loads again when
+  they come back: keep what must last in `storage/*` or the process. With
+  `"keepPagesAlive": true` at the manifest's top level (needs a panel with
+  `page`; host API 1.6, so a Codeg before 0.59.0 refuses the manifest: set
+  `codeg` to `>=0.59.0`) its pages stay mounted, hidden, until the extension
+  is reloaded, updated or turned off. Ask for it only when reloading would
+  lose the user's place (a long form, a live view): a hidden page keeps its
+  memory, and its timers and requests keep running. It is a default: the
+  user can change it in the extension's settings, so the page must work
+  either way.
 - `actions` (at most 3, needs `page`): icon buttons in the window's
   top-right corner. With `command` a click runs it; without, the panel must
   be a frame, which hears `codeg.onAction((id) => …)` and sets the button

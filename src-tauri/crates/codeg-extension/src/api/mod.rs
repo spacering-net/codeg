@@ -89,8 +89,8 @@ pub const API_MAJOR: u32 = 1;
 /// `frame/action`). 4: the hook rule per call (`initialize`'s
 /// `hookScopedCalls`, a request's `hookRun`) and `git/status`'s `truncated`.
 /// 5: status bar popovers (`contributes.statusBar[].popover`) and
-/// `ui/statusBar`'s `compactText`.
-pub const API_MINOR: u32 = 5;
+/// `ui/statusBar`'s `compactText`. 6: the manifest's `keepPagesAlive`.
+pub const API_MINOR: u32 = 6;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -1485,7 +1485,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.5");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.6");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })

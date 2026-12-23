@@ -94,7 +94,7 @@ import {
   type UpdateCheckState,
 } from "./extensions-state"
 import { ExtensionLogsPanel } from "./logs-panel"
-import { ExtensionSettingsPanel } from "./settings-panel"
+import { codegSwitchCount, ExtensionSettingsPanel } from "./settings-panel"
 
 export interface ExtensionDetailPaneProps {
   instance: InstanceId
@@ -996,7 +996,7 @@ export function ExtensionDetailPane({
   // form reads the settings on its own).
   const hasSettings =
     item !== null &&
-    (item.autoAnswerPermissions != null ||
+    (codegSwitchCount(item) > 0 ||
       fields.length > 0 ||
       item.status.kind === "settingsNeedRepair" ||
       shown?.phase === "error")
@@ -1073,8 +1073,7 @@ export function ExtensionDetailPane({
     : labels.channel(item.source)
   const showTab = (next: ExtensionDetailTab) =>
     setTabState({ instance, tab: next })
-  const settingsCount =
-    fields.length + (item.autoAnswerPermissions != null ? 1 : 0)
+  const settingsCount = fields.length + codegSwitchCount(item)
   const logsAlert =
     item.status.kind === "errored" || item.runtime.kind === "errored"
 

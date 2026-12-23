@@ -147,6 +147,10 @@ pub struct SwitchTable {
     /// extension, as the records say (refreshed on every record write and
     /// at startup): read on the hook hot path without touching the disk.
     pub auto_answer: RwLock<BTreeMap<ExtensionId, bool>>,
+    /// The user's choice of every installed extension that has one whether
+    /// its pages stay mounted (`InstallRecord::keep_pages_alive`), kept as
+    /// `auto_answer` is: read when contributions are loaded.
+    pub keep_pages: RwLock<BTreeMap<ExtensionId, bool>>,
     /// One drain at a time per instance: a stop that overlaps a drain in
     /// progress waits for it to finish (the process gone) before it goes on.
     pub drains: Mutex<BTreeMap<InstanceId, Arc<tokio::sync::Mutex<()>>>>,
@@ -573,7 +577,8 @@ fn set_record_auto_answer(record: &mut InstallRecord, enabled: bool) {
 }
 
 /// Refreshes what the installer keeps in memory from the records: the
-/// auto-answer switches, and the update checks still about what is
+/// auto-answer switches, the choices whether pages stay mounted, and the
+/// update checks still about what is
 /// installed (`update::forget_stale`: an update, a change of source or an
 /// uninstall drops the id's check). Called after every committed write
 /// (`store::update_records`) and at startup.
@@ -587,6 +592,15 @@ pub(super) fn remember_records(ctx: &Arc<ExtensionsCtx>, records: &InstallRecord
         .auto_answer
         .write()
         .unwrap_or_else(PoisonError::into_inner) = switches;
+    let keep_pages: BTreeMap<ExtensionId, bool> = records
+        .extensions
+        .iter()
+        .filter_map(|(id, record)| Some((id.clone(), record.keep_pages_alive?)))
+        .collect();
+    *ctx.switches
+        .keep_pages
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = keep_pages;
     super::update::forget_stale(ctx, records);
 }
 
@@ -1782,6 +1796,48 @@ pub fn auto_answer_permissions(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) 
     }
 }
 
+/// See `ExtensionInstaller::set_keep_pages_alive`.
+pub async fn set_keep_pages_alive(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    enabled: bool,
+) -> Result<(), InstallError> {
+    match instance {
+        InstanceId::Installed(id) => {
+            store::modify_record(ctx, id, move |record| {
+                record.keep_pages_alive = Some(enabled);
+                Ok(())
+            })
+            .await?;
+        }
+        InstanceId::Dev(id) => {
+            if !dev_link::set_keep_pages_alive(ctx, id, enabled) {
+                return Err(InstallError::NotFound {
+                    instance: instance.to_string(),
+                });
+            }
+        }
+    }
+    announce(ctx, Some(instance));
+    Ok(())
+}
+
+/// See `ExtensionInstaller::keep_pages_alive`: memory only.
+pub fn keep_pages_alive(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> Option<bool> {
+    match instance {
+        InstanceId::Installed(id) => ctx
+            .switches
+            .keep_pages
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .copied(),
+        InstanceId::Dev(id) => hold(&ctx.dev_links.links)
+            .get(id)
+            .and_then(|link| link.keep_pages_alive),
+    }
+}
+
 /// See `ExtensionInstaller::open_url_origins`.
 pub async fn open_url_origins(
     ctx: &Arc<ExtensionsCtx>,
@@ -2287,6 +2343,7 @@ pub(super) mod test_kit {
                 enabled: true,
                 auto_answer_permissions: true,
                 open_url_origins: Default::default(),
+                keep_pages_alive: None,
                 stop_intent: None,
                 settings: None,
                 settings_repair: None,
@@ -2391,6 +2448,7 @@ pub(super) mod test_kit {
             enabled: true,
             auto_answer_permissions: true,
             open_url_origins: Default::default(),
+            keep_pages_alive: None,
             stop_intent: None,
             settings: None,
             settings_repair: None,
@@ -3093,6 +3151,60 @@ mod tests {
         );
         restarted.startup().await.expect("startup");
         assert!(!restarted.auto_answer_permissions(&board));
+        restarted.shutdown().await;
+    }
+
+    /// `minimal_manifest_json` with a page panel and `keepPagesAlive`.
+    fn page_manifest(id: &str, keep: bool) -> serde_json::Value {
+        let mut manifest = minimal_manifest_json(id);
+        manifest["keepPagesAlive"] = keep.into();
+        manifest["contributes"]["panels"] = serde_json::json!([{
+            "id": "page", "title": { "en": "Page" }, "placements": ["page"],
+            "ui": "declarative", "entry": "panels/page.json"
+        }]);
+        manifest
+    }
+
+    #[tokio::test]
+    async fn transition_keep_pages_choice_is_kept_and_overrides_the_manifest() {
+        let kit = Kit::new().await;
+        let files: &[(&str, &[u8])] = &[("panels/page.json", br#"{"root":"a","elements":{}}"#)];
+        kit.install_manifest("board", &page_manifest("acme.board", true), files)
+            .await;
+        kit.install_manifest("theme", &minimal_manifest_json("acme.theme"), &[])
+            .await;
+        let board = instance("acme.board");
+        let shown = |rows: Vec<ExtensionListItem>, of: &InstanceId| {
+            rows.into_iter()
+                .find(|row| row.instance == *of)
+                .expect("row")
+                .keep_pages_alive
+        };
+
+        // Never chosen: the manifest's default; nothing without a page.
+        assert_eq!(kit.installer.keep_pages_alive(&board), None);
+        assert_eq!(kit.record("acme.board").keep_pages_alive, None);
+        let rows = kit.installer.list().await.expect("list");
+        assert_eq!(shown(rows.clone(), &board), Some(true));
+        assert_eq!(shown(rows, &instance("acme.theme")), None);
+
+        kit.installer
+            .set_keep_pages_alive(&board, false)
+            .await
+            .expect("switch off");
+        assert_eq!(kit.installer.keep_pages_alive(&board), Some(false));
+        let rows = kit.installer.list().await.expect("list");
+        assert_eq!(shown(rows, &board), Some(false));
+
+        let restarted = kit.reopen().await;
+        restarted.startup().await.expect("startup");
+        assert_eq!(restarted.keep_pages_alive(&board), Some(false));
+        assert!(matches!(
+            restarted
+                .set_keep_pages_alive(&instance("acme.nope"), true)
+                .await,
+            Err(InstallError::NotFound { .. })
+        ));
         restarted.shutdown().await;
     }
 

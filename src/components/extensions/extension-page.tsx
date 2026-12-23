@@ -15,18 +15,24 @@
  * the page being shown stays selected without a gap. Switching extensions
  * off while the page shows leaves it for the conversations.
  *
- * Pages visited while on the route stay mounted (`keepPages`, up to
- * `KEPT_PAGES_MAX`, least recently shown dropped first): the one shown is
- * on screen, the others `invisible` + `inert` in place, so going back to
- * one finds its frame as it was. Their dialogs portal elsewhere, so a
- * hidden page's are drawn closed (`OverlayHostHiddenProvider`) until it is
- * shown again. A kept page goes once its extension is
- * disabled, reloaded or updated (a new activation), or the panel is no
- * longer offered as a page. Never reordered: moving an iframe in the DOM
- * reloads it.
+ * The panels are not drawn by the route's own component (`ExtensionPage`,
+ * mounted only while the route is): a page may outlive the route. Each host
+ * of the workbench pages (`../workbench/workbench-overlay`, the phone's
+ * `MobileExtensionHost`) holds them with `useExtensionPages` and draws
+ * `ExtensionPages` in a place that stays while there are any.
+ *
+ * A page left — for another extension's page or any other view — is
+ * unmounted at once, unless its extension keeps its pages alive
+ * (`keepPagesAlive`: the user's choice, else the manifest's): then it stays,
+ * `invisible` + `inert`, so going back finds its frame as it was. Its
+ * dialogs portal elsewhere, so a hidden page's are drawn closed
+ * (`OverlayHostHiddenProvider`) until it is shown again. A kept page goes
+ * once its extension is disabled, reloaded or updated (a new activation),
+ * the panel is no longer offered as a page, or the user stops keeping it.
+ * Never reordered: moving an iframe in the DOM reloads it.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
@@ -68,58 +74,40 @@ export function usePagePanel(): ExtensionPanelEntry | null {
   }, [extensions, target])
 }
 
-/** How many visited pages stay mounted, the one shown included. */
-export const KEPT_PAGES_MAX = 5
-
-/** A visited page kept mounted. */
+/** A page mounted: the one shown, or one its extension keeps alive. */
 export interface KeptPage {
   key: PanelKey
   /** The activation it was opened with. */
   activation: ExtensionContributions["activation"]
-  /** When it was last the one shown (larger: later). */
-  used: number
 }
 
 /**
- * The pages to keep mounted once `shown` (the page's panel, if any) is on
- * screen: `kept` without the pages no longer offered as a page at the
- * activation they were opened with, `shown` added or marked last used, and
- * the least recently shown dropped past `KEPT_PAGES_MAX`. Order is kept.
- * `kept` itself when nothing changes.
+ * The pages to have mounted once `shown` (the panel on screen as a page, if
+ * any) is: of `kept`, those still offered as a page at the activation they
+ * were opened with that are shown or kept alive by their extension; `shown`
+ * added last when it is not among them. Order is kept. `kept` itself when
+ * nothing changes.
  */
 export function keepPages(
   kept: readonly KeptPage[],
   shown: ExtensionPanelEntry | null,
   extensions: ReadonlyMap<InstanceId, ExtensionContributions>
 ): readonly KeptPage[] {
-  let next = kept.filter((page) => {
+  const shownKey = shown?.view.key ?? null
+  const next = kept.filter((page) => {
     const entry = selectPanel(extensions, page.key)
     return (
       entry !== null &&
       entry.view.panel.placements.includes("page") &&
-      entry.extension.activation === page.activation
+      entry.extension.activation === page.activation &&
+      (page.key === shownKey || entry.extension.keepPagesAlive === true)
     )
   })
-  if (shown) {
-    const key = shown.view.key
-    const latest = next.reduce((max, page) => Math.max(max, page.used), 0)
-    const at = next.findIndex((page) => page.key === key)
-    if (at === -1) {
-      next = [
-        ...next,
-        { key, activation: shown.extension.activation, used: latest + 1 },
-      ]
-    } else if (next[at].used !== latest) {
-      next = next.map((page, index) =>
-        index === at ? { ...page, used: latest + 1 } : page
-      )
-    }
-  }
-  while (next.length > KEPT_PAGES_MAX) {
-    const oldest = next.reduce((min, page) =>
-      page.key !== shown?.view.key && page.used < min.used ? page : min
-    )
-    next = next.filter((page) => page !== oldest)
+  if (shown && !next.some((page) => page.key === shownKey)) {
+    next.push({
+      key: shown.view.key,
+      activation: shown.extension.activation,
+    })
   }
   const same =
     next.length === kept.length &&
@@ -127,61 +115,98 @@ export function keepPages(
   return same ? kept : next
 }
 
+export interface ExtensionPagesState {
+  /** The pages mounted, in the order they were opened. */
+  pages: readonly KeptPage[]
+  /** The one on screen, if any. */
+  shownKey: PanelKey | null
+}
+
+const NO_PAGES: readonly KeptPage[] = []
+
+/**
+ * The extension pages a host of the workbench pages has mounted. `active`:
+ * the host shows the extension route. Draw them with {@link ExtensionPages}
+ * in a place that stays mounted for as long as there are any.
+ */
+export function useExtensionPages(active: boolean): ExtensionPagesState {
+  const enabled = useExtensionUiEnabled()
+  const target = usePagePanel()
+  const extensions = useExtensionsStore((state) => state.extensions)
+  const shown = enabled && active ? target : null
+
+  // Adjusted while rendering (React's "storing information from previous
+  // renders"), so a page opened is mounted, and one left unmounted, in the
+  // same commit.
+  const [kept, setKept] = useState<readonly KeptPage[]>(NO_PAGES)
+  const pages = enabled ? keepPages(kept, shown, extensions) : NO_PAGES
+  if (pages !== kept) setKept(pages)
+
+  return { pages, shownKey: shown?.view.key ?? null }
+}
+
+/** The pages of {@link useExtensionPages}, filling the nearest positioned
+ *  ancestor: the one shown on screen, the others hidden in place. */
+export function ExtensionPages({ pages, shownKey }: ExtensionPagesState) {
+  return pages.map((page) => (
+    <MountedPage
+      key={page.key}
+      panelKey={page.key}
+      shown={page.key === shownKey}
+    />
+  ))
+}
+
+/** One page. It reads the window context itself: nothing follows it while
+ *  no page is mounted. Memoised, so a host rendering for its own reasons
+ *  does not render the pages. */
+const MountedPage = memo(function MountedPage({
+  panelKey,
+  shown,
+}: {
+  panelKey: PanelKey
+  shown: boolean
+}) {
+  const context = useExtensionPanelContext()
+  return (
+    <div
+      data-extension-page={panelKey}
+      className={cn(
+        "absolute inset-0 flex min-h-0 flex-col",
+        !shown && "invisible"
+      )}
+      inert={!shown || undefined}
+    >
+      {/* Its dialogs and drawers portal out of this wrapper: they hide with
+          it (`overlay-host-hidden`). */}
+      <OverlayHostHiddenProvider hidden={!shown}>
+        <ExtensionPanelShownProvider shown={shown}>
+          <ExtensionPanelHost
+            panelKey={panelKey}
+            placement="page"
+            context={context}
+            launchTarget
+            className="min-h-0 flex-1"
+          />
+        </ExtensionPanelShownProvider>
+      </OverlayHostHiddenProvider>
+    </div>
+  )
+})
+
+/** The route's own part: a note when there is no page to show. The page
+ *  itself is drawn over it by the host ({@link ExtensionPages}). */
 export function ExtensionPage() {
   const enabled = useExtensionUiEnabled()
   const route = useOptionalWorkbenchRoute()
   const entry = usePagePanel()
-  const context = useExtensionPanelContext()
-  const extensions = useExtensionsStore((state) => state.extensions)
 
   const openConversations = route?.openConversations
   useEffect(() => {
     if (!enabled) openConversations?.()
   }, [enabled, openConversations])
 
-  // Adjusted while rendering (React's "storing information from previous
-  // renders"), so a page opened is mounted in the same commit.
-  const [kept, setKept] = useState<readonly KeptPage[]>([])
-  const pages = enabled ? keepPages(kept, entry, extensions) : []
-  if (pages !== kept && (pages.length > 0 || kept.length > 0)) {
-    setKept(pages)
-  }
-
-  if (!enabled) return null
-  const shownKey: PanelKey | null = entry?.view.key ?? null
-  return (
-    <div className="relative flex h-full min-h-0 flex-col">
-      {pages.map((page) => {
-        const shown = page.key === shownKey
-        return (
-          <div
-            key={page.key}
-            data-extension-page={page.key}
-            className={cn(
-              "absolute inset-0 flex min-h-0 flex-col",
-              !shown && "invisible"
-            )}
-            inert={!shown || undefined}
-          >
-            {/* Its dialogs and drawers portal out of this wrapper: they
-                hide with it (`overlay-host-hidden`). */}
-            <OverlayHostHiddenProvider hidden={!shown}>
-              <ExtensionPanelShownProvider shown={shown}>
-                <ExtensionPanelHost
-                  panelKey={page.key}
-                  placement="page"
-                  context={context}
-                  launchTarget
-                  className="min-h-0 flex-1"
-                />
-              </ExtensionPanelShownProvider>
-            </OverlayHostHiddenProvider>
-          </div>
-        )
-      })}
-      {entry ? null : <PageUnavailable />}
-    </div>
-  )
+  return enabled && !entry ? <PageUnavailable /> : null
 }
 
 export function ExtensionPageTitle() {

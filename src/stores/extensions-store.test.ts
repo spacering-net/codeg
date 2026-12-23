@@ -617,6 +617,32 @@ describe("extensions store: deltas", () => {
     expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
   })
 
+  it("takes up the user's choice to keep an extension's pages alive", async () => {
+    await ready(snapshot(2, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    const other = store().extensions.get("acme.b")
+    const stream = createDeltaSequencer(GEN, 2)
+    const keep = (activation: ActivationId, keepPagesAlive: boolean) =>
+      store().applyDelta(
+        stream.next("acme.a", {
+          kind: "keepPagesAlive",
+          activation,
+          revision: INSTALLED,
+          keepPagesAlive,
+        })
+      )
+
+    keep("a1", true)
+    expect(store().extensions.get("acme.a")?.keepPagesAlive).toBe(true)
+    expect(store().extensions.get("acme.b")).toBe(other)
+    keep("a1", false)
+    expect(store().extensions.get("acme.a")?.keepPagesAlive).toBe(false)
+    // Another activation's: numbered, not applied.
+    keep("a0", true)
+    expect(store().extensions.get("acme.a")?.keepPagesAlive).toBe(false)
+    expect(store().seq).toBe(5)
+    expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
+  })
+
   it("drops a delta at or below the applied seq", async () => {
     await ready(snapshot(5, [ext("acme.a", "a1")]))
     const before = store().extensions

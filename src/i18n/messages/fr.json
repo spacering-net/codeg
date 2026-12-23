@@ -14726,6 +14726,9 @@
         "autoAnswer": "Répondre automatiquement aux autorisations",
         "autoAnswerHint": "Permet à cette extension de répondre à votre place aux demandes d’autorisation des agents (son hook et permissions/respond comptent tous deux). Désactivé : ses réponses ne s’appliquent jamais et les demandes vous parviennent comme d’habitude. Fourni par Codeg.",
         "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations",
+        "keepPages": "Garder les pages ouvertes en arrière-plan",
+        "keepPagesHint": "Quand vous passez à une autre page, les pages de cette extension restent telles que vous les avez laissées. Elles continuent de fonctionner et d’utiliser de la mémoire. Désactivé : une page se ferme dès que vous la quittez et se recharge à votre retour.",
+        "keepPagesFailed": "Impossible de modifier le maintien des pages ouvertes",
         "noOtherSettings": "Elle n’a pas d’autres réglages.",
         "fromCodeg": "Fourni par Codeg"
       },

@@ -351,6 +351,9 @@
       "autoAnswer": "Answer permissions automatically",
       "autoAnswerHint": "Lets this extension answer agents' permission requests for you (its hook and permissions/respond both count). Off: its answers never take effect and requests come to you as usual. Provided by Codeg.",
       "autoAnswerFailed": "Couldn't change automatic permission answers",
+      "keepPages": "Keep pages open in the background",
+      "keepPagesHint": "When you go to another page, this extension's pages stay as you left them. They keep running and using memory. Off: a page closes as soon as you leave it and loads again when you come back.",
+      "keepPagesFailed": "Couldn't change whether pages stay open",
       "noOtherSettings": "It has no other settings.",
       "fromCodeg": "Provided by Codeg"
     },
@@ -880,6 +883,9 @@
       "autoAnswer": "自动应答权限",
       "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
       "autoAnswerFailed": "更改自动应答权限失败",
+      "keepPages": "允许页面后台挂起",
+      "keepPagesHint": "切换到其他页面后，这个扩展的页面仍保持打开，回来时和离开时一样；它们会继续运行并占用内存。关掉后，离开页面就立即关闭，回来时重新加载。",
+      "keepPagesFailed": "更改页面后台挂起失败",
       "noOtherSettings": "没有其他设置项。",
       "fromCodeg": "由 Codeg 提供"
     },
@@ -1409,6 +1415,9 @@
       "autoAnswer": "自動回應權限",
       "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
       "autoAnswerFailed": "變更自動回應權限失敗",
+      "keepPages": "允許頁面在背景保留",
+      "keepPagesHint": "切換到其他頁面後，這個擴充的頁面仍保持開啟，回來時和離開時一樣；它們會繼續執行並佔用記憶體。關掉後，離開頁面就立即關閉，回來時重新載入。",
+      "keepPagesFailed": "變更頁面背景保留失敗",
       "noOtherSettings": "沒有其他設定項。",
       "fromCodeg": "由 Codeg 提供"
     },
@@ -1938,6 +1947,9 @@
       "autoAnswer": "権限に自動応答",
       "autoAnswerHint": "この拡張機能が、エージェントの権限リクエストにあなたの代わりに応答できるようにします（フックと permissions/respond の両方）。オフにすると応答は一切反映されず、リクエストはいつも通りあなたに届きます。Codeg が提供します。",
       "autoAnswerFailed": "権限の自動応答を変更できませんでした",
+      "keepPages": "ページをバックグラウンドで開いたままにする",
+      "keepPagesHint": "別のページに移動しても、この拡張機能のページは離れたときの状態のまま残ります。その間も動作し、メモリを使用します。オフにすると、ページは離れた時点で閉じ、戻ったときに読み込み直します。",
+      "keepPagesFailed": "ページを開いたままにする設定を変更できませんでした",
       "noOtherSettings": "ほかの設定はありません。",
       "fromCodeg": "Codeg が提供"
     },
@@ -2467,6 +2479,9 @@
       "autoAnswer": "권한에 자동 응답",
       "autoAnswerHint": "이 확장이 에이전트의 권한 요청에 대신 응답하도록 허용합니다(훅과 permissions/respond 모두 포함). 끄면 응답이 전혀 반영되지 않고 요청은 평소처럼 사용자에게 옵니다. Codeg가 제공합니다.",
       "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다",
+      "keepPages": "페이지를 백그라운드에 열어 두기",
+      "keepPagesHint": "다른 페이지로 이동해도 이 확장의 페이지는 떠날 때 상태 그대로 남아 있습니다. 그동안 계속 실행되며 메모리를 사용합니다. 끄면 페이지를 떠나는 즉시 닫히고 돌아올 때 다시 불러옵니다.",
+      "keepPagesFailed": "페이지 유지 설정을 바꾸지 못했습니다",
       "noOtherSettings": "다른 설정은 없습니다.",
       "fromCodeg": "Codeg 제공"
     },
@@ -2996,6 +3011,9 @@
       "autoAnswer": "Responder permisos automáticamente",
       "autoAnswerHint": "Permite que esta extensión responda por ti a las solicitudes de permiso de los agentes (cuentan su hook y permissions/respond). Desactivado: sus respuestas nunca tienen efecto y las solicitudes te llegan como siempre. Lo proporciona Codeg.",
       "autoAnswerFailed": "No se pudo cambiar la respuesta automática de permisos",
+      "keepPages": "Mantener las páginas abiertas en segundo plano",
+      "keepPagesHint": "Cuando vas a otra página, las páginas de esta extensión se quedan como las dejaste. Siguen ejecutándose y usando memoria. Desactivado: una página se cierra en cuanto sales de ella y se vuelve a cargar cuando regresas.",
+      "keepPagesFailed": "No se pudo cambiar si las páginas se mantienen abiertas",
       "noOtherSettings": "No tiene más ajustes.",
       "fromCodeg": "Proporcionado por Codeg"
     },
@@ -3525,6 +3543,9 @@
       "autoAnswer": "Berechtigungen automatisch beantworten",
       "autoAnswerHint": "Lässt diese Erweiterung Berechtigungsanfragen von Agenten für dich beantworten (ihr Hook und permissions/respond zählen beide). Aus: ihre Antworten wirken nie, und Anfragen kommen wie gewohnt zu dir. Von Codeg bereitgestellt.",
       "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden",
+      "keepPages": "Seiten im Hintergrund geöffnet lassen",
+      "keepPagesHint": "Wenn du zu einer anderen Seite wechselst, bleiben die Seiten dieser Erweiterung so, wie du sie verlassen hast. Sie laufen weiter und belegen Speicher. Aus: Eine Seite wird beim Verlassen sofort geschlossen und bei der Rückkehr neu geladen.",
+      "keepPagesFailed": "Konnte nicht ändern, ob Seiten geöffnet bleiben",
       "noOtherSettings": "Weitere Einstellungen gibt es nicht.",
       "fromCodeg": "Von Codeg bereitgestellt"
     },
@@ -4054,6 +4075,9 @@
       "autoAnswer": "Répondre automatiquement aux autorisations",
       "autoAnswerHint": "Permet à cette extension de répondre à votre place aux demandes d’autorisation des agents (son hook et permissions/respond comptent tous deux). Désactivé : ses réponses ne s’appliquent jamais et les demandes vous parviennent comme d’habitude. Fourni par Codeg.",
       "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations",
+      "keepPages": "Garder les pages ouvertes en arrière-plan",
+      "keepPagesHint": "Quand vous passez à une autre page, les pages de cette extension restent telles que vous les avez laissées. Elles continuent de fonctionner et d’utiliser de la mémoire. Désactivé : une page se ferme dès que vous la quittez et se recharge à votre retour.",
+      "keepPagesFailed": "Impossible de modifier le maintien des pages ouvertes",
       "noOtherSettings": "Elle n’a pas d’autres réglages.",
       "fromCodeg": "Fourni par Codeg"
     },
@@ -4583,6 +4607,9 @@
       "autoAnswer": "Responder permissões automaticamente",
       "autoAnswerHint": "Permite que esta extensão responda por você aos pedidos de permissão dos agentes (o hook dela e permissions/respond contam). Desativado: as respostas dela nunca têm efeito e os pedidos chegam a você como sempre. Fornecido pelo Codeg.",
       "autoAnswerFailed": "Não foi possível mudar a resposta automática de permissões",
+      "keepPages": "Manter as páginas abertas em segundo plano",
+      "keepPagesHint": "Quando você vai para outra página, as páginas desta extensão ficam como você as deixou. Elas continuam em execução e usando memória. Desativado: uma página é fechada assim que você sai dela e recarrega quando você volta.",
+      "keepPagesFailed": "Não foi possível mudar se as páginas ficam abertas",
       "noOtherSettings": "Não há outras configurações.",
       "fromCodeg": "Fornecido pelo Codeg"
     },
@@ -5112,6 +5139,9 @@
       "autoAnswer": "الرد على الأذونات تلقائيًا",
       "autoAnswerHint": "يسمح لهذا الامتداد بالرد على طلبات أذونات الوكلاء نيابةً عنك (يُحتسب خطافه و⁦permissions/respond⁩ كلاهما). عند الإيقاف لا تسري ردوده أبدًا وتصلك الطلبات كالمعتاد. يوفّره ⁦Codeg⁩.",
       "autoAnswerFailed": "تعذّر تغيير الرد التلقائي على الأذونات",
+      "keepPages": "إبقاء الصفحات مفتوحة في الخلفية",
+      "keepPagesHint": "عند الانتقال إلى صفحة أخرى تبقى صفحات هذا الامتداد كما تركتها، وتستمر في العمل واستخدام الذاكرة. عند الإيقاف تُغلق الصفحة فور مغادرتها ويُعاد تحميلها عند عودتك.",
+      "keepPagesFailed": "تعذّر تغيير إبقاء الصفحات مفتوحة",
       "noOtherSettings": "لا توجد إعدادات أخرى.",
       "fromCodeg": "مقدَّم من Codeg"
     },

@@ -14726,6 +14726,9 @@
         "autoAnswer": "Answer permissions automatically",
         "autoAnswerHint": "Lets this extension answer agents' permission requests for you (its hook and permissions/respond both count). Off: its answers never take effect and requests come to you as usual. Provided by Codeg.",
         "autoAnswerFailed": "Couldn't change automatic permission answers",
+        "keepPages": "Keep pages open in the background",
+        "keepPagesHint": "When you go to another page, this extension's pages stay as you left them. They keep running and using memory. Off: a page closes as soon as you leave it and loads again when you come back.",
+        "keepPagesFailed": "Couldn't change whether pages stay open",
         "noOtherSettings": "It has no other settings.",
         "fromCodeg": "Provided by Codeg"
       },

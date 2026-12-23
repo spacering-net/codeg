@@ -74,8 +74,9 @@ import {
 
 import {
   ExtensionPage,
+  ExtensionPages,
   ExtensionPageTitle,
-  KEPT_PAGES_MAX,
+  useExtensionPages,
 } from "./extension-page"
 
 const m = fragment.en
@@ -136,6 +137,18 @@ function Intl({ children }: { children: ReactNode }) {
   )
 }
 
+/** A host of the workbench pages: the route's own part while it is on the
+ *  extension route, and the pages (as `WorkbenchOverlay` draws them). */
+function Host({ active = true }: { active?: boolean }) {
+  const pages = useExtensionPages(active)
+  return (
+    <>
+      {active ? <ExtensionPage /> : null}
+      <ExtensionPages {...pages} />
+    </>
+  )
+}
+
 beforeEach(() => {
   route.openConversations.mockReset()
   route.setRoute.mockReset()
@@ -151,7 +164,7 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
     open(linear("Linear"))
     render(
       <Intl>
-        <ExtensionPage />
+        <Host />
       </Intl>
     )
     const panel = screen.getByTestId("panel")
@@ -205,7 +218,7 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
     open(null)
     const { unmount } = render(
       <Intl>
-        <ExtensionPage />
+        <Host />
         <ExtensionPageTitle />
       </Intl>
     )
@@ -220,7 +233,7 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
     open(linear("Linear", ["workspace"]))
     render(
       <Intl>
-        <ExtensionPage />
+        <Host />
       </Intl>
     )
     expect(screen.getByRole("status")).toHaveTextContent(m.page.unavailable)
@@ -231,7 +244,7 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
     useExtensionsStore.setState({ enabled: false })
     const { container } = render(
       <Intl>
-        <ExtensionPage />
+        <Host />
       </Intl>
     )
     expect(container).toBeEmptyDOMElement()
@@ -239,16 +252,26 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
   })
 })
 
-/** An extension `instance` with one page panel, `ext:<instance>:page`. */
+/** An extension `instance` with one page panel, `ext:<instance>:page`,
+ *  keeping its pages alive unless `keep` is false. */
 function pageExtension(
   instance: string,
-  activation = "a1",
-  placements: PanelPlacement[] = ["page"]
+  {
+    activation = "a1",
+    placements = ["page"],
+    keep = true,
+  }: {
+    activation?: string
+    placements?: PanelPlacement[]
+    keep?: boolean
+  } = {}
 ): ExtensionContributions {
   return {
     ...linear(instance),
     instance,
     activation,
+    // Left out when false, as the backend does.
+    ...(keep ? { keepPagesAlive: true } : {}),
     panels: [
       {
         key: `ext:${instance}:page`,
@@ -280,111 +303,160 @@ function install(...extensions: ExtensionContributions[]) {
   })
 }
 
-/** The kept page wrapper of `instance`, or `null`. */
-function keptPage(container: HTMLElement, instance: string) {
+/** The mounted page of `instance`, or `null`. */
+function mountedPage(container: HTMLElement, instance: string) {
   return container.querySelector<HTMLElement>(
     `[data-extension-page="${pageKey(instance)}"]`
   )
 }
 
-function renderPages(...instances: string[]) {
+function mountedKeys(container: HTMLElement) {
+  return [
+    ...container.querySelectorAll<HTMLElement>("[data-extension-page]"),
+  ].map((node) => node.dataset.extensionPage)
+}
+
+function renderPages(...extensions: ExtensionContributions[]) {
   useExtensionsStore.setState({
     enabled: true,
     phase: "ready",
-    extensions: new Map(
-      instances.map((instance) => [instance, pageExtension(instance)])
-    ),
-    pageTarget: pageKey(instances[0]),
+    extensions: new Map(extensions.map((ext) => [ext.instance, ext])),
+    pageTarget: pageKey(extensions[0].instance),
   })
-  return render(
+  const view = render(
     <Intl>
-      <ExtensionPage />
+      <Host />
     </Intl>
   )
+  return {
+    container: view.container,
+    /** Leaves the extension route, or comes back to it. */
+    setActive: (active: boolean) =>
+      view.rerender(
+        <Intl>
+          <Host active={active} />
+        </Intl>
+      ),
+  }
 }
 
-describe("ExtensionPage keeps visited pages mounted", () => {
-  it("going back to a page finds it as it was, the other hidden", () => {
-    const { container } = renderPages("x.a", "x.b")
+describe("a page left", () => {
+  it("is unmounted at once, for another extension's page or another view", () => {
+    const { container, setActive } = renderPages(
+      pageExtension("x.a", { keep: false }),
+      pageExtension("x.b", { keep: false })
+    )
+    show("x.b")
+    expect(mountedKeys(container)).toEqual([pageKey("x.b")])
+    setActive(false)
+    expect(mountedKeys(container)).toEqual([])
+    setActive(true)
+    expect(mounts).toEqual([pageKey("x.a"), pageKey("x.b"), pageKey("x.b")])
+  })
+
+  it("stays as it was, hidden, when its extension keeps its pages alive", () => {
+    const { container } = renderPages(
+      pageExtension("x.a"),
+      pageExtension("x.b")
+    )
+    const a = mountedPage(container, "x.a")!
     show("x.b")
     show("x.a")
 
     // Each mounted once: going back to A did not rebuild it.
     expect(mounts).toEqual([pageKey("x.a"), pageKey("x.b")])
-    const a = keptPage(container, "x.a")!
-    const b = keptPage(container, "x.b")!
+    expect(mountedPage(container, "x.a")).toBe(a)
+    const b = mountedPage(container, "x.b")!
     expect(a).not.toHaveClass("invisible")
     expect(a).not.toHaveAttribute("inert")
     expect(b).toHaveClass("invisible")
     expect(b).toHaveAttribute("inert")
-    // Each told whether it is the one on screen.
-    expect(a.querySelector("[data-testid=panel]")).toHaveAttribute(
-      "data-shown",
-      "true"
-    )
-    expect(b.querySelector("[data-testid=panel]")).toHaveAttribute(
-      "data-shown",
-      "false"
-    )
-    // Their portaled dialogs hide with them.
-    expect(a.querySelector("[data-testid=panel]")).toHaveAttribute(
-      "data-overlays-hidden",
-      "false"
-    )
-    expect(b.querySelector("[data-testid=panel]")).toHaveAttribute(
-      "data-overlays-hidden",
-      "true"
-    )
+    const panelOf = (page: HTMLElement) =>
+      page.querySelector("[data-testid=panel]")
+    // Each told whether it is the one on screen; their portaled dialogs hide
+    // with them.
+    expect(panelOf(a)).toHaveAttribute("data-shown", "true")
+    expect(panelOf(a)).toHaveAttribute("data-overlays-hidden", "false")
+    expect(panelOf(b)).toHaveAttribute("data-shown", "false")
+    expect(panelOf(b)).toHaveAttribute("data-overlays-hidden", "true")
     // Never reordered (moving an iframe reloads it).
-    expect(
-      [...container.querySelectorAll("[data-extension-page]")].map(
-        (node) => (node as HTMLElement).dataset.extensionPage
-      )
-    ).toEqual([pageKey("x.a"), pageKey("x.b")])
+    expect(mountedKeys(container)).toEqual([pageKey("x.a"), pageKey("x.b")])
   })
 
-  it(`keeps at most ${KEPT_PAGES_MAX}, dropping the least recently shown`, () => {
-    const names = Array.from(
-      { length: KEPT_PAGES_MAX + 1 },
-      (_, index) => `x.p${index}`
-    )
-    const { container } = renderPages(...names)
-    for (const name of names.slice(1, KEPT_PAGES_MAX)) show(name)
-    // Back to the first: now the second is the least recently shown.
-    show(names[0])
-    show(names[KEPT_PAGES_MAX])
-
-    expect(container.querySelectorAll("[data-extension-page]")).toHaveLength(
-      KEPT_PAGES_MAX
-    )
-    expect(keptPage(container, names[1])).toBeNull()
-    expect(keptPage(container, names[0])).not.toBeNull()
-    expect(keptPage(container, names[KEPT_PAGES_MAX])).not.toHaveClass(
-      "invisible"
-    )
-
-    // The dropped one opens fresh.
-    mounts.length = 0
-    show(names[1])
-    expect(mounts).toEqual([pageKey(names[1])])
+  it("stays hidden on another view too", () => {
+    const { container, setActive } = renderPages(pageExtension("x.a"))
+    const a = mountedPage(container, "x.a")!
+    setActive(false)
+    expect(mountedPage(container, "x.a")).toBe(a)
+    expect(a).toHaveClass("invisible")
+    setActive(true)
+    expect(mountedPage(container, "x.a")).toBe(a)
+    expect(a).not.toHaveClass("invisible")
+    expect(mounts).toEqual([pageKey("x.a")])
   })
 
-  it("drops a kept page whose extension is reloaded, disabled or no longer offers it", () => {
-    const { container } = renderPages("x.a", "x.b", "x.c")
+  it("follows its own extension's choice beside others'", () => {
+    const { container } = renderPages(
+      pageExtension("x.a"),
+      pageExtension("x.b", { keep: false }),
+      pageExtension("x.c")
+    )
+    show("x.b")
+    show("x.c")
+    expect(mountedKeys(container)).toEqual([pageKey("x.a"), pageKey("x.c")])
+  })
+
+  it("is kept however many there are", () => {
+    const names = Array.from({ length: 8 }, (_, index) => `x.p${index}`)
+    const { container } = renderPages(
+      ...names.map((name) => pageExtension(name))
+    )
+    for (const name of names.slice(1)) show(name)
+    expect(mountedKeys(container)).toEqual(names.map(pageKey))
+  })
+})
+
+describe("a kept page", () => {
+  it("goes once the user stops keeping it, if it is hidden", () => {
+    const { container } = renderPages(
+      pageExtension("x.a"),
+      pageExtension("x.b")
+    )
+    show("x.b")
+    const b = mountedPage(container, "x.b")!
+    install(
+      pageExtension("x.a", { keep: false }),
+      pageExtension("x.b", { keep: false })
+    )
+    // The one on screen is untouched until it is left.
+    expect(mountedKeys(container)).toEqual([pageKey("x.b")])
+    expect(mountedPage(container, "x.b")).toBe(b)
+
+    // Kept again while shown: the same page, now staying.
+    install(pageExtension("x.a", { keep: false }), pageExtension("x.b"))
+    show("x.a")
+    expect(mountedPage(container, "x.b")).toBe(b)
+    expect(mounts.filter((key) => key === pageKey("x.b"))).toHaveLength(1)
+  })
+
+  it("goes when its extension is reloaded, disabled or no longer offers it", () => {
+    const { container } = renderPages(
+      pageExtension("x.a"),
+      pageExtension("x.b"),
+      pageExtension("x.c")
+    )
     show("x.b")
     show("x.c")
     show("x.a")
-    expect(container.querySelectorAll("[data-extension-page]")).toHaveLength(3)
+    expect(mountedKeys(container)).toHaveLength(3)
 
     // B reloaded (a new activation), C no longer a page.
     install(
       pageExtension("x.a"),
-      pageExtension("x.b", "a2"),
-      pageExtension("x.c", "a1", ["workspace"])
+      pageExtension("x.b", { activation: "a2" }),
+      pageExtension("x.c", { placements: ["workspace"] })
     )
-    expect(keptPage(container, "x.a")).not.toBeNull()
-    expect(keptPage(container, "x.b")).toBeNull()
-    expect(keptPage(container, "x.c")).toBeNull()
+    expect(mountedKeys(container)).toEqual([pageKey("x.a")])
 
     // Going back to B opens it at its new activation.
     mounts.length = 0
@@ -392,19 +464,29 @@ describe("ExtensionPage keeps visited pages mounted", () => {
     expect(mounts).toEqual([pageKey("x.b")])
 
     // A disabled while hidden: gone.
-    install(pageExtension("x.b", "a2"))
-    expect(keptPage(container, "x.a")).toBeNull()
-    expect(keptPage(container, "x.b")).not.toBeNull()
+    install(pageExtension("x.b", { activation: "a2" }))
+    expect(mountedKeys(container)).toEqual([pageKey("x.b")])
   })
 
-  it("keeps the others hidden behind the unavailable note", () => {
-    const { container } = renderPages("x.a", "x.b")
+  it("goes with extensions switched off, on whatever view", () => {
+    const { container, setActive } = renderPages(pageExtension("x.a"))
+    setActive(false)
+    expect(mountedKeys(container)).toEqual([pageKey("x.a")])
+    act(() => useExtensionsStore.setState({ enabled: false }))
+    expect(mountedKeys(container)).toEqual([])
+  })
+
+  it("stays hidden behind the unavailable note", () => {
+    const { container } = renderPages(
+      pageExtension("x.a"),
+      pageExtension("x.b")
+    )
     show("x.b")
     // B goes away while shown.
     install(pageExtension("x.a"))
     expect(screen.getByRole("status")).toHaveTextContent(m.page.unavailable)
-    expect(keptPage(container, "x.b")).toBeNull()
-    expect(keptPage(container, "x.a")).toHaveClass("invisible")
+    expect(mountedKeys(container)).toEqual([pageKey("x.a")])
+    expect(mountedPage(container, "x.a")).toHaveClass("invisible")
   })
 })
 

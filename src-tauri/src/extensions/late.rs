@@ -1,4 +1,4 @@
-//! Late-bound relays: the two edges of the component graph that would close a
+//! Late-bound relays: the edges of the component graph that would close a
 //! cycle at construction time (see the module docs of `extensions`). Each
 //! relay is handed to the component that calls through it, and bound to its
 //! target once, at the end of `ExtensionHost::new`.
@@ -18,7 +18,8 @@ use async_trait::async_trait;
 use codeg_extension::runtime::{
     CallContext, DevLinkReload, DevLinkReloadRequest, InboundDispatcher,
 };
-use codeg_extension::ExtError;
+use codeg_extension::{ExtError, InstanceId};
+use codeg_harness::harness::extensions::ExtensionInstaller;
 use serde_json::Value;
 
 /// The gateway, as the transport sees it before the gateway exists.
@@ -100,6 +101,32 @@ impl DevLinkReload for LateDevLinkReload {
                 "[extensions] dropped a dev reload request: the installer is not bound or is gone"
             ),
         }
+    }
+}
+
+/// The installer's memory of whether pages stay mounted, as the contribution
+/// store sees it before the installer exists.
+#[derive(Default)]
+pub struct LateKeepPages {
+    target: OnceLock<Weak<ExtensionInstaller>>,
+}
+
+impl LateKeepPages {
+    /// An unbound relay.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Binds the relay to `target`, held weakly: the caller keeps it alive.
+    /// The first call wins; later ones are ignored.
+    pub fn bind(&self, target: &Arc<ExtensionInstaller>) {
+        let _ = self.target.set(Arc::downgrade(target));
+    }
+
+    /// What the user chose for `instance`
+    /// (`ExtensionInstaller::keep_pages_alive`); `None` while unbound.
+    pub fn choice(&self, instance: &InstanceId) -> Option<bool> {
+        self.target.get()?.upgrade()?.keep_pages_alive(instance)
     }
 }
 

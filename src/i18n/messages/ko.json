@@ -14726,6 +14726,9 @@
         "autoAnswer": "권한에 자동 응답",
         "autoAnswerHint": "이 확장이 에이전트의 권한 요청에 대신 응답하도록 허용합니다(훅과 permissions/respond 모두 포함). 끄면 응답이 전혀 반영되지 않고 요청은 평소처럼 사용자에게 옵니다. Codeg가 제공합니다.",
         "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다",
+        "keepPages": "페이지를 백그라운드에 열어 두기",
+        "keepPagesHint": "다른 페이지로 이동해도 이 확장의 페이지는 떠날 때 상태 그대로 남아 있습니다. 그동안 계속 실행되며 메모리를 사용합니다. 끄면 페이지를 떠나는 즉시 닫히고 돌아올 때 다시 불러옵니다.",
+        "keepPagesFailed": "페이지 유지 설정을 바꾸지 못했습니다",
         "noOtherSettings": "다른 설정은 없습니다.",
         "fromCodeg": "Codeg 제공"
       },

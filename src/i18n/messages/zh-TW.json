@@ -14726,6 +14726,9 @@
         "autoAnswer": "自動回應權限",
         "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
         "autoAnswerFailed": "變更自動回應權限失敗",
+        "keepPages": "允許頁面在背景保留",
+        "keepPagesHint": "切換到其他頁面後，這個擴充的頁面仍保持開啟，回來時和離開時一樣；它們會繼續執行並佔用記憶體。關掉後，離開頁面就立即關閉，回來時重新載入。",
+        "keepPagesFailed": "變更頁面背景保留失敗",
         "noOtherSettings": "沒有其他設定項。",
         "fromCodeg": "由 Codeg 提供"
       },

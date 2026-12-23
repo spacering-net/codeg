@@ -763,6 +763,14 @@ fn frontend_commands(g: &mut SchemaGenerator) -> Vec<Value> {
             named::<SettingsView>(g),
         ),
         command(
+            "extensions_set_keep_pages_alive",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<bool>(g, "enabled"),
+            ],
+            unit_result(),
+        ),
+        command(
             "extensions_set_auto_answer_permissions",
             vec![
                 param::<InstanceId>(g, "instance"),
@@ -1084,7 +1092,7 @@ mod tests {
             send["result"],
             json!({ "$ref": "#/$defs/SendPromptResult" })
         );
-        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 5 }));
+        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 6 }));
         assert_eq!(
             document["x-codeg-errors"].as_array().map(Vec::len),
             Some(ExtErrorCode::KNOWN.len())
@@ -1194,9 +1202,9 @@ mod tests {
         let commands = document["x-codeg-commands"].as_array().expect("commands");
         // contract-draft/commands.md §2 (7, and CCR FR2-1's desktop-only
         // `extensions_frame_resource_base`), §3 (26), the two of phase two
-        // (§2b), `extensions_set_shown_locale`, and the two of `ui/openUrl`'s
-        // always-allowed web sites.
-        assert_eq!(commands.len(), 39);
+        // (§2b), `extensions_set_shown_locale`, the two of `ui/openUrl`'s
+        // always-allowed web sites, and `extensions_set_keep_pages_alive`.
+        assert_eq!(commands.len(), 40);
         let mut names = std::collections::BTreeSet::new();
         for entry in commands {
             let name = entry["name"].as_str().expect("name");

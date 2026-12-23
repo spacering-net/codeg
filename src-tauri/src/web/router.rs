@@ -2896,6 +2896,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::extensions::extensions_set_auto_answer_permissions),
         )
         .route(
+            "/extensions_set_keep_pages_alive",
+            post(handlers::extensions::extensions_set_keep_pages_alive),
+        )
+        .route(
             "/extensions_open_url_origins",
             post(handlers::extensions::extensions_open_url_origins),
         )

@@ -426,6 +426,18 @@ export async function setAutoAnswerPermissions(
   })
 }
 
+/** Whether the extension's pages stay mounted while another page is shown:
+ *  the user's choice, over the manifest's `keepPagesAlive`. */
+export async function setKeepPagesAlive(
+  instance: InstanceId,
+  enabled: boolean
+): Promise<void> {
+  await getTransport().call<null>("extensions_set_keep_pages_alive", {
+    instance,
+    enabled,
+  })
+}
+
 /** The web sites `instance`'s iframe panels may open with `ui/openUrl`
  *  without asking (sorted). */
 export async function getOpenUrlOrigins(

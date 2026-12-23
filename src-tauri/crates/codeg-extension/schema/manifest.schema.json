@@ -63,6 +63,10 @@
       ],
       "description": "The extension's own process. Without it the extension is declarative."
     },
+    "keepPagesAlive": {
+      "type": "boolean",
+      "description": "API 1.6: whether the extension's pages stay mounted once opened,\nhidden, while the user is on another page (the conversations, another\nextension's page): their state is kept, and so is the memory they\nuse. Only the default: the user can change it per extension. Absent:\na page is unmounted as soon as it is left. Needs a panel with the\n`page` placement; tabs of the workspace side panel are not concerned."
+    },
     "capabilities": {
       "type": "array",
       "items": {

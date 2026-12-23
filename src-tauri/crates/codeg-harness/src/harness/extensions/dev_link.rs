@@ -57,6 +57,9 @@ pub struct DevLinkState {
     /// `InstallRecord::open_url_origins` for an installed extension; kept in
     /// memory with the link.
     pub open_url_origins: BTreeSet<String>,
+    /// The user's choice whether the pages of `dev:<id>` stay mounted, as
+    /// `InstallRecord::keep_pages_alive`; kept in memory with the link.
+    pub keep_pages_alive: Option<bool>,
 }
 
 /// Every development link, by extension id.
@@ -165,6 +168,22 @@ pub(super) fn set_auto_answer(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId, enable
     }
 }
 
+/// Sets the user's choice whether the pages of the link of `id` stay
+/// mounted; `false` when there is no link.
+pub(super) fn set_keep_pages_alive(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    enabled: bool,
+) -> bool {
+    match hold(&ctx.dev_links.links).get_mut(id) {
+        Some(state) => {
+            state.keep_pages_alive = Some(enabled);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The web sites the link of `id` may open without asking; `None` when there
 /// is no link.
 pub(super) fn open_url_origins(
@@ -195,7 +214,8 @@ pub(super) fn set_open_url_origin(
 }
 
 /// Puts `record` in place of any link of its id (keeping the auto-answer
-/// switch and the allowed web sites of the one it replaces).
+/// switch, the allowed web sites and the choice whether pages stay mounted
+/// of the one it replaces).
 fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
     let mut links = hold(&ctx.dev_links.links);
     let previous = links.get(&record.id);
@@ -203,6 +223,7 @@ fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
     let open_url_origins = previous
         .map(|previous| previous.open_url_origins.clone())
         .unwrap_or_default();
+    let keep_pages_alive = previous.and_then(|previous| previous.keep_pages_alive);
     links.insert(
         record.id.clone(),
         DevLinkState {
@@ -211,6 +232,7 @@ fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
             reloaded_at_ms: None,
             auto_answer_permissions,
             open_url_origins,
+            keep_pages_alive,
         },
     );
 }
@@ -849,6 +871,12 @@ mod tests {
         let kit = Kit::new().await;
         let dir = folder(&kit, &code_manifest_json("acme.board"));
         let generation = linked(&kit, &dir).await;
+        let dev = instance("dev:acme.board");
+        assert_eq!(kit.installer.keep_pages_alive(&dev), None);
+        kit.installer
+            .set_keep_pages_alive(&dev, true)
+            .await
+            .expect("keep pages");
         fs::write(dir.join("dist/index.js"), b"console.log('changed');\n").expect("code");
         let outcome = handle_reload(&kit.ctx, reload(generation))
             .await
@@ -858,6 +886,10 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(kit.starts("dev:acme.board"), 2);
+        // The user's choice stays through a reload and a new link of the id.
+        assert_eq!(kit.installer.keep_pages_alive(&dev), Some(true));
+        linked(&kit, &dir).await;
+        assert_eq!(kit.installer.keep_pages_alive(&dev), Some(true));
         assert!(kit
             .revokes("dev:acme.board")
             .iter()

@@ -1077,6 +1077,7 @@ mod tests {
             enabled: true,
             auto_answer_permissions: true,
             open_url_origins: Default::default(),
+            keep_pages_alive: None,
             stop_intent: None,
             settings: None,
             settings_repair: None,

@@ -21,7 +21,8 @@
  * - Only this store keeps contributions; components read it with selectors
  *   and never cache them.
  * - Declarations and live parts are kept apart: `extensions` changes only
- *   with a snapshot, an activation delta or the switch (and a snapshot
+ *   with a snapshot, an activation delta, the user's "keep pages alive"
+ *   switch or the experimental switch (and a snapshot
  *   keeps an extension's object when its declarations are the same), so the
  *   many mount points that list contributions do not re-render while an
  *   extension pushes. What the pushes move (a panel's spec and state, the
@@ -439,7 +440,9 @@ function forgetInstance(target: Folded, instance: InstanceId): void {
 
 /** Apply one delta (the next seq) to `target`. The activation table moves
  *  with activation deltas; any other delta applies only when its activation
- *  is the table's at this point, and writes only the live collections. */
+ *  is the table's at this point, and writes only the live collections —
+ *  but for the user's switch whether the pages stay mounted, part of the
+ *  declarations. */
 function foldDelta(target: Folded, delta: ContributionDelta): void {
   target.seq = delta.seq
   const { instance, change } = delta
@@ -507,6 +510,13 @@ function foldDelta(target: Folded, delta: ContributionDelta): void {
           badge
         )
       )
+      return
+    }
+    case "keepPagesAlive": {
+      target.extensions.set(instance, {
+        ...current,
+        keepPagesAlive: change.keepPagesAlive,
+      })
       return
     }
     default:

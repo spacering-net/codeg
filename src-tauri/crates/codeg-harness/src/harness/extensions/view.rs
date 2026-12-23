@@ -256,8 +256,16 @@ fn item_for_record(
         update_checked_at_ms: update.as_ref().map(|row| row.checked_at_ms),
         auto_answer_permissions: answers_permissions(&record.grants)
             .then_some(record.auto_answer_permissions),
+        keep_pages_alive: keep_pages_alive(manifest, record.keep_pages_alive),
         dev: None,
     }
+}
+
+/// `ExtensionListItem::keep_pages_alive`: what holds for an extension whose
+/// panels open as a page, `None` for any other.
+fn keep_pages_alive(manifest: Option<&Manifest>, choice: Option<bool>) -> Option<bool> {
+    let manifest = manifest.filter(|manifest| manifest.has_page())?;
+    Some(choice.unwrap_or(manifest.keep_pages_alive))
 }
 
 /// `status`, unless it says the instance runs while its last activation
@@ -367,6 +375,7 @@ fn item_for_link(
             .as_ref()
             .is_some_and(answers_permissions)
             .then_some(state.auto_answer_permissions),
+        keep_pages_alive: keep_pages_alive(manifest, state.keep_pages_alive),
         dev: Some(DevLinkView {
             path,
             generation: state.record.generation,
@@ -743,6 +752,7 @@ mod tests {
             update,
             update_checked_at_ms: None,
             auto_answer_permissions: None,
+            keep_pages_alive: None,
             dev: None,
         }
     }

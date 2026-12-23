@@ -503,6 +503,24 @@
       }
     },
     {
+      "name": "extensions_set_keep_pages_alive",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instance",
+        "enabled"
+      ],
+      "result": {
+        "type": "null"
+      }
+    },
+    {
       "name": "extensions_set_auto_answer_permissions",
       "params": {
         "instance": {
@@ -2450,6 +2468,34 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "keepPagesAlive"
+            },
+            "activation": {
+              "$ref": "#/$defs/ActivationId",
+              "description": "The current activation."
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision",
+              "description": "Which bytes that activation runs."
+            },
+            "keepPagesAlive": {
+              "type": "boolean",
+              "description": "What holds now."
+            }
+          },
+          "required": [
+            "kind",
+            "activation",
+            "revision",
+            "keepPagesAlive"
+          ],
+          "description": "Whether the extension's pages stay mounted changed (the user\nswitched it)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "activation"
             },
             "change": {
@@ -2914,6 +2960,10 @@
           },
           "description": "Panels, with their current spec and state."
         },
+        "keepPagesAlive": {
+          "type": "boolean",
+          "description": "Whether its pages stay mounted while another page is shown: the\nuser's choice, else the manifest's `keepPagesAlive`. Absent: no."
+        },
         "statusBar": {
           "type": "array",
           "items": {
@@ -3175,6 +3225,13 @@
             "null"
           ],
           "description": "The \"answer permissions automatically\" switch; `Some` only when the\nextension was granted `hooks:permission` or `permissions:respond`."
+        },
+        "keepPagesAlive": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the extension's pages stay mounted while another page is\nshown: the user's choice, else the manifest's `keepPagesAlive`.\n`Some` only when the extension has a panel that opens as a page."
         },
         "dev": {
           "anyOf": [
@@ -4901,6 +4958,10 @@
             }
           ],
           "description": "The extension's own process. Without it the extension is declarative."
+        },
+        "keepPagesAlive": {
+          "type": "boolean",
+          "description": "API 1.6: whether the extension's pages stay mounted once opened,\nhidden, while the user is on another page (the conversations, another\nextension's page): their state is kept, and so is the memory they\nuse. Only the default: the user can change it per extension. Absent:\na page is unmounted as soon as it is left. Needs a panel with the\n`page` placement; tabs of the workspace side panel are not concerned."
         },
         "capabilities": {
           "type": "array",

@@ -780,6 +780,35 @@ pub async fn extensions_set_auto_answer_permissions(
 
 // ---------------------------------------------------------------------------
 
+/// `extensions_set_keep_pages_alive`: whether the extension's pages stay
+/// mounted while another page is shown (the user's choice over the
+/// manifest's `keepPagesAlive`). Every window hears it at once.
+pub async fn extensions_set_keep_pages_alive_core(
+    host: &ExtensionHost,
+    instance: InstanceId,
+    enabled: bool,
+) -> Result<(), AppCommandError> {
+    require_enabled(host)?;
+    host.installer()
+        .set_keep_pages_alive(&instance, enabled)
+        .await
+        .map_err(install_error)?;
+    host.contributions().refresh_keep_pages_alive(&instance);
+    Ok(())
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_set_keep_pages_alive(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    instance: InstanceId,
+    enabled: bool,
+) -> Result<(), AppCommandError> {
+    extensions_set_keep_pages_alive_core(host.inner(), instance, enabled).await
+}
+
+// ---------------------------------------------------------------------------
+
 /// `extensions_open_url_origins`: the web sites an extension's iframe panels
 /// may open with `ui/openUrl` without asking (sorted).
 pub async fn extensions_open_url_origins_core(
@@ -1361,6 +1390,7 @@ mod tests {
             Some("s3cret".to_owned())
         ));
         refused!(extensions_set_auto_answer_permissions_core(inst(), true));
+        refused!(extensions_set_keep_pages_alive_core(inst(), true));
         refused!(extensions_open_url_origins_core(inst()));
         refused!(extensions_set_open_url_origin_core(
             inst(),
@@ -1394,7 +1424,7 @@ mod tests {
         assert!(called.insert("extensions_set_shown_locale_core".to_owned()));
 
         assert_eq!(called, core_functions_in_this_file());
-        assert_eq!(called.len(), 38);
+        assert_eq!(called.len(), 39);
 
         // Nothing reached the installer: no records, lock, secret index,
         // development link or update status appeared.

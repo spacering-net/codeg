@@ -141,4 +141,59 @@ describe("harness settings panel", () => {
     )
     expect(toggle).not.toBeChecked()
   })
+
+  it("offers to keep pages open only for an extension with a page", async () => {
+    const first = renderPanel(listItem({ autoAnswerPermissions: true }))
+    await screen.findByTestId("settings-form")
+    expect(
+      screen.queryByRole("switch", { name: m.settings.keepPages })
+    ).toBeNull()
+    first.unmount()
+
+    renderPanel(listItem({ keepPagesAlive: false }))
+    const toggle = await screen.findByRole("switch", {
+      name: m.settings.keepPages,
+    })
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText(m.settings.keepPagesHint)).toBeInTheDocument()
+    // Codeg's own switch, alone here: the form has nothing else to set.
+    expect(screen.getByText(m.settings.fromCodeg)).toBeInTheDocument()
+    expect(screen.getByTestId("empty-text")).toHaveTextContent(
+      m.settings.noOtherSettings
+    )
+    expect(
+      screen.queryByRole("switch", { name: m.settings.autoAnswer })
+    ).toBeNull()
+  })
+
+  it("keeps pages open once switched on, and says when it could not", async () => {
+    backend.answerOnce("extensions_set_keep_pages_alive", null)
+    backend.failOnce(
+      "extensions_set_keep_pages_alive",
+      appCommandError("not_found", "no such extension")
+    )
+    renderPanel(listItem({ keepPagesAlive: false }))
+    const user = userEvent.setup()
+
+    const toggle = await screen.findByRole("switch", {
+      name: m.settings.keepPages,
+    })
+    await user.click(toggle)
+    await waitFor(() =>
+      expect(backend.lastCall("extensions_set_keep_pages_alive")?.args).toEqual(
+        { instance: "acme.board", enabled: true }
+      )
+    )
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).toBeChecked()
+
+    await user.click(toggle)
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        m.settings.keepPagesFailed,
+        expect.objectContaining({ description: "no such extension" })
+      )
+    )
+    expect(toggle).toBeChecked()
+  })
 })

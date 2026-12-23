@@ -480,6 +480,29 @@ impl ExtensionInstaller {
         transition::auto_answer_permissions(&self.ctx, instance)
     }
 
+    /// The user's choice whether `instance`'s pages stay mounted while
+    /// another page is shown (`extensions_set_keep_pages_alive`): persisted
+    /// with the record (installed) or kept with the link (development).
+    /// Under `extensions.lock` for an installed extension. The windows learn
+    /// of it from the contributions (`ContributionStore`).
+    ///
+    /// Errors: [`InstallError::NotFound`], those of the records.
+    #[codeg_macros::boxed_async]
+    pub async fn set_keep_pages_alive(
+        &self,
+        instance: &InstanceId,
+        enabled: bool,
+    ) -> Result<(), InstallError> {
+        transition::set_keep_pages_alive(&self.ctx, instance, enabled).await
+    }
+
+    /// What the user chose with
+    /// [`ExtensionInstaller::set_keep_pages_alive`]; `None`: never chosen
+    /// (the manifest's `keepPagesAlive` holds). Synchronous, memory only.
+    pub fn keep_pages_alive(&self, instance: &InstanceId) -> Option<bool> {
+        transition::keep_pages_alive(&self.ctx, instance)
+    }
+
     /// The web sites `instance`'s iframe panels may open with `ui/openUrl`
     /// without asking (`extensions_open_url_origins`), sorted: the record's
     /// (installed) or the link's (development). No lock.

@@ -14726,6 +14726,9 @@
         "autoAnswer": "Responder permissões automaticamente",
         "autoAnswerHint": "Permite que esta extensão responda por você aos pedidos de permissão dos agentes (o hook dela e permissions/respond contam). Desativado: as respostas dela nunca têm efeito e os pedidos chegam a você como sempre. Fornecido pelo Codeg.",
         "autoAnswerFailed": "Não foi possível mudar a resposta automática de permissões",
+        "keepPages": "Manter as páginas abertas em segundo plano",
+        "keepPagesHint": "Quando você vai para outra página, as páginas desta extensão ficam como você as deixou. Elas continuam em execução e usando memória. Desativado: uma página é fechada assim que você sai dela e recarrega quando você volta.",
+        "keepPagesFailed": "Não foi possível mudar se as páginas ficam abertas",
         "noOtherSettings": "Não há outras configurações.",
         "fromCodeg": "Fornecido pelo Codeg"
       },

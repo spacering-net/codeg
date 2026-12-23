@@ -94,6 +94,7 @@ const ALL_SAMPLES: &[&str] = &[
     "contrib-changed.json",
     "contrib-delta-activation.json",
     "contrib-delta-invalidated.json",
+    "contrib-delta-keep-pages-alive.json",
     "contrib-delta-nav-badge.json",
     "contrib-delta-panel-post.json",
     "contrib-delta-status-bar.json",
@@ -400,6 +401,7 @@ fn samples_frontend_contract() {
         "contrib-delta-panel-post.json",
         "contrib-delta-status-bar.json",
         "contrib-delta-nav-badge.json",
+        "contrib-delta-keep-pages-alive.json",
         "contrib-delta-activation.json",
         "contrib-delta-invalidated.json",
     ] {

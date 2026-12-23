@@ -106,7 +106,7 @@ use self::hooks::{
     AutoAnswerLookup, Boot, BootPlan, HandlerLookup, HookChain, HookChainDeps, PlannedStart,
     StartFailedLookup, StartingLookup, SwitchCameBackLookup, SwitchFailedLookup, SwitchingLookup,
 };
-use self::late::{LateDevLinkReload, LateDispatcher};
+use self::late::{LateDevLinkReload, LateDispatcher, LateKeepPages};
 use self::mcp_relay::{McpRelay, McpRelayDeps};
 use self::runtime::coordinator::{ActivationBoard, Coordinator, CoordinatorDeps};
 use self::runtime::dev_watch::DevWatcher;
@@ -403,12 +403,17 @@ impl ExtensionHost {
         // Late-bound edges, bound below once their targets exist.
         let late_dispatcher = LateDispatcher::new();
         let late_reload = LateDevLinkReload::new();
+        let late_keep_pages = LateKeepPages::new();
 
         let contributions = ContributionStore::new(ContributionDeps {
             gate: Arc::clone(&gate),
             activations: Arc::clone(&activations),
             emitter: services.emitter.clone(),
             logs: Arc::clone(&log_sink),
+            keep_pages: {
+                let choices = Arc::clone(&late_keep_pages);
+                Arc::new(move |instance: &codeg_extension::InstanceId| choices.choice(instance))
+            },
         });
         let processes = ProcessSupervisor::new(ProcessDeps {
             gate: Arc::clone(&gate),
@@ -573,6 +578,7 @@ impl ExtensionHost {
         late_dispatcher.bind(&dispatcher);
         let reload: Arc<dyn DevLinkReload> = installer.clone();
         late_reload.bind(&reload);
+        late_keep_pages.bind(&installer);
 
         Arc::new(Self {
             switch,

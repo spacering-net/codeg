@@ -786,6 +786,7 @@ pub(crate) mod testkit {
             activations: Arc::clone(&source),
             emitter: state.emitter.clone(),
             logs: Arc::clone(&log_sink),
+            keep_pages: Arc::new(|_: &InstanceId| None),
         });
 
         let gateway = Gateway::new(GatewayDeps {

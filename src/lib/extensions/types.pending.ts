@@ -452,6 +452,10 @@ export interface ExtensionListItem {
   updateCheckedAtMs?: number | null
   /** `Some` only when granted `hooks:permission` or `permissions:respond`. */
   autoAnswerPermissions?: boolean | null
+  /** Whether its pages stay mounted while not on screen: the user's choice,
+   *  else the manifest's. `Some` only when one of its panels opens as a
+   *  page. */
+  keepPagesAlive?: boolean | null
   dev?: DevLinkView | null
 }
 

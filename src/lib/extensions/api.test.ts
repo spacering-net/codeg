@@ -184,6 +184,11 @@ const CASES: Array<{
     args: { instance: "acme.guard", enabled: false },
   },
   {
+    run: () => api.setKeepPagesAlive("acme.jira", true),
+    command: "extensions_set_keep_pages_alive",
+    args: { instance: "acme.jira", enabled: true },
+  },
+  {
     run: () => api.getOpenUrlOrigins("acme.jira"),
     command: "extensions_open_url_origins",
     args: { instance: "acme.jira" },
@@ -268,11 +273,11 @@ const CASES: Array<{
 ]
 
 describe("extension commands", () => {
-  it("covers all 38 extension commands and the 2 switch commands", () => {
+  it("covers all 39 extension commands and the 2 switch commands", () => {
     // 33 of phase one, FR2's resource base (CCR FR2-1), the 2 of phase
-    // two, the 2 of `ui/openUrl`'s allowed sites, and the 2 switch
-    // commands.
-    expect(new Set(CASES.map((c) => c.command)).size).toBe(40)
+    // two, the 2 of `ui/openUrl`'s allowed sites, the one keeping pages
+    // alive, and the 2 switch commands.
+    expect(new Set(CASES.map((c) => c.command)).size).toBe(41)
   })
 
   for (const { run, command, args } of CASES) {

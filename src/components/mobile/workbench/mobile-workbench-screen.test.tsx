@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -13,16 +13,15 @@ vi.mock("@/components/workbench/workbench-content", () => ({
 }))
 
 import enMessages from "@/i18n/messages/en.json"
-import { useExtensionsStore } from "@/stores/extensions-store"
 
 import { MobileNavigatorProvider } from "../mobile-navigator"
 import { MobileWorkbenchScreen } from "./mobile-workbench-screen"
 
-function renderScreen(route: "forge" | "extension", ext: string | null) {
+function renderScreen(route: "forge") {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <MobileNavigatorProvider>
-        <MobileWorkbenchScreen view={{ v: "page", route, ext }} />
+        <MobileWorkbenchScreen view={{ v: "page", route, ext: null }} />
       </MobileNavigatorProvider>
     </NextIntlClientProvider>
   )
@@ -34,16 +33,10 @@ beforeEach(() => {
 
 describe("MobileWorkbenchScreen", () => {
   it("draws the address's page, title and buttons", () => {
-    renderScreen("forge", null)
+    renderScreen("forge")
     expect(screen.getByTestId("page").textContent).toBe("forge")
     expect(screen.getByRole("heading", { name: "title forge" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "action" })).toBeTruthy()
-  })
-
-  it("brings an extension's page back from the address", () => {
-    act(() => useExtensionsStore.setState({ pageTarget: null }))
-    renderScreen("extension", "ext:board")
-    expect(useExtensionsStore.getState().pageTarget).toBe("ext:board")
   })
 
   it("goes back from its header", () => {
@@ -53,7 +46,7 @@ describe("MobileWorkbenchScreen", () => {
       "",
       "/mobile?tab=settings&v=page&route=forge"
     )
-    renderScreen("forge", null)
+    renderScreen("forge")
     fireEvent.click(
       screen.getByRole("button", { name: enMessages.Mobile.back })
     )
