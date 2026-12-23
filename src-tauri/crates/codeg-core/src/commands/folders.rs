@@ -4248,7 +4248,13 @@ pub async fn git_conflict_file_versions(
                         .with_detail(file_spec),
                 );
             }
-            versions.push(String::from_utf8_lossy(bytes).to_string());
+            // The resolved text is written back as the whole file, so a lossy
+            // read would replace every character of a GBK file with U+FFFD.
+            let text = String::from_utf8(output.stdout).map_err(|_| {
+                AppCommandError::invalid_input("Only UTF-8 files can be merged here")
+                    .with_detail(file_spec)
+            })?;
+            versions.push(text);
         }
     }
 
@@ -7288,6 +7294,47 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// What the merge editor shows is written back as the whole file, so it must
+    /// not open a file it cannot decode: a lossy read of GBK text loses it.
+    #[tokio::test]
+    async fn conflict_versions_refuse_a_file_that_is_not_utf8() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        // "注释" in GBK and in UTF-8, each followed by a line that conflicts.
+        let write = |line: &str| {
+            let gbk = [b"\xD7\xA2\xCA\xCD\n", line.as_bytes()].concat();
+            std::fs::write(root.join("gbk.txt"), gbk).expect("write");
+            std::fs::write(root.join("utf8.txt"), format!("注释\n{line}")).expect("write");
+        };
+        git_run(root, &["init", "-q", "-b", "main"]);
+        write("base\n");
+        git_run(root, &["add", "."]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        git_run(root, &["checkout", "-q", "-b", "feature"]);
+        write("theirs\n");
+        git_run(root, &["commit", "-q", "-am", "theirs"]);
+        git_run(root, &["checkout", "-q", "main"]);
+        write("ours\n");
+        git_run(root, &["commit", "-q", "-am", "ours"]);
+        let merge = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["merge", "feature"])
+            .current_dir(root)
+            .output()
+            .expect("spawn git");
+        assert!(!merge.status.success(), "the merge should conflict");
+
+        let path = root.to_string_lossy().to_string();
+        let utf8 = git_conflict_file_versions(path.clone(), "utf8.txt".into())
+            .await
+            .expect("a UTF-8 file opens");
+        assert_eq!(utf8.ours, "注释\nours\n");
+        assert_eq!(utf8.theirs, "注释\ntheirs\n");
+        assert!(git_conflict_file_versions(path, "gbk.txt".into())
+            .await
+            .is_err());
     }
 
     #[tokio::test]
