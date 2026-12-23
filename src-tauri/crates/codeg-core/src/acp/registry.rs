@@ -4404,9 +4404,61 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     that row wherever another row runs the same model.
             //   * #1876 (path-like session ids), #1874 (`__proto__` as one) and
             //     #1878 (ACP v2 resumes) change nothing codeg sends.
+            //
+            // 0.119.2 (2026-12-22) keeps the SDK at 0.3.355 and `engines.node`
+            // at ">=22". Measured against 0.119.1 over stdio with a fake
+            // Anthropic API (smoke, rewind, two rewinds in a row, fork_new,
+            // narrate, slow thinking, models, a foreground subagent, and
+            // sessions reopened as they were, after a compaction, and with
+            // another model in the settings):
+            //   * #1908 hides the `<tools-used-before-summary>` line above a
+            //     subagent's report. The transcript keeps it, and codeg reads
+            //     a reopened card's report from there, so
+            //     `parsers::claude::unwrap_handback_frame` now drops it too,
+            //     with the `agentId: …` / `<usage>` trailer below the report
+            //     (an `Agent` result with no report has the notes and trailer
+            //     but no header: `unwrap_notes_without_report`). The live card
+            //     never showed those either.
+            //   * #1676 sends one `usage_update` right after the response of a
+            //     load, resume or fork (not of a new session). The composer's
+            //     context ring prefers it to the transcript's figures, so a
+            //     reopened conversation shows the real window (200K where the
+            //     parser assumes 1M) before its first prompt. After a
+            //     compaction it is Claude Code's own count, system prompt and
+            //     tools included: 17,356 where the live turn had reported
+            //     2,574.
+            //   * #1904 keeps a reopened session on its own model when
+            //     `settings.model` names another. Measured with a session that
+            //     ran Sonnet and `"model": "opus"` written since: 0.119.1
+            //     reopened it on `opus`, 0.119.2 on its own. codeg still
+            //     replays the conversation's saved pick on top; one without a
+            //     pick no longer changes model. #1751 (a client's `model`
+            //     option wins) is about an option codeg never passes.
+            //   * #1794 lists a resumed session's model under the id that
+            //     `settings.model` or `ANTHROPIC_MODEL` pins, as a new session
+            //     does, where 0.119.1 listed `fable`.
+            //     `connection::heal_respelled_model_pick` stays for a session
+            //     without a pin.
+            //   * #1905 streams reasoning delta by delta again (0.119.0 and
+            //     0.119.1 sent each block whole at its end); a block that ends
+            //     within 250 ms is still held for its signature, so narration
+            //     arrives as the reply. Opus 5.6 and Sonnet 5.6 send their
+            //     summary only after the reasoning, so it still comes at once.
+            //   * #1907 waits for the replaced Claude Code process before a
+            //     `_session/rewind` answers, so a second edit right after a
+            //     first one is no longer refused `providerRefused` at times.
+            //     Two in a row took about 0.1 s each on both versions; at most
+            //     about 2 s when the old process hangs, well inside
+            //     `rewind::REWIND_HOLD`.
+            //   * #1900 sends a reply once when a `MessageDisplay` hook or a
+            //     `<cc-memory>` tag makes the final text differ from the
+            //     streamed one (0.119.1 sent it twice).
+            //   * #1906 (background command output) skips clients that speak
+            //     AIR, as codeg does, and #1865 is for clients that declare
+            //     `subagents`, which codeg does not.
             distribution: AgentDistribution::Npx {
-                version: "0.119.1",
-                package: "@agentclientprotocol/claude-agent-acp@0.119.1",
+                version: "0.119.2",
+                package: "@agentclientprotocol/claude-agent-acp@0.119.2",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -14476,8 +14528,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.119.1",
-            "@agentclientprotocol/claude-agent-acp@0.119.1",
+            "0.119.2",
+            "@agentclientprotocol/claude-agent-acp@0.119.2",
             Some("22.0.0"),
         );
         assert_npx_version(
