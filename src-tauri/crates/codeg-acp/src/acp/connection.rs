@@ -16962,7 +16962,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.191.3) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.191.6) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -17043,7 +17043,7 @@ async fn wait_out_prompt_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.191.3) answers the next prompt it runs `cancelled` even though that
+/// 2.191.6) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -17795,13 +17795,16 @@ const SESSION_GONE_MARKERS: &[&str] =
 /// for those is pure self-harm — the user waits out a full respawn for a turn
 /// that merely failed.
 ///
-/// Only five families stay terminal:
+/// Only six families stay terminal:
 ///  - `ResourceNotFound` — the agent has no record of the session id codeg
 ///    just prompted on, so the handle this connection holds is void.
 ///  - [`kimi_session_stale`] — Kimi Code's word that another process wrote the
 ///    session after this connection opened it. Every later prompt here fails
 ///    the same way, and the remedy Kimi names ("Close and reopen the
 ///    session") takes a new connection.
+///  - [`codebuddy_session_reset`] — CodeBuddy's word that a `/new` or `/clear`
+///    moved this connection off the session. Every later prompt here fails the
+///    same way.
 ///  - [`SESSION_GONE_MARKERS`] — the agent answered to say its session or
 ///    process is gone. Keeping the connection would leave an entry whose every
 ///    future prompt fails the same way.
@@ -17827,7 +17830,7 @@ fn prompt_rejection_is_terminal(e: &agent_client_protocol::Error) -> bool {
     if matches!(e.code, agent_client_protocol::schema::v1::ErrorCode::ResourceNotFound) {
         return true;
     }
-    if kimi_session_stale(e) {
+    if kimi_session_stale(e) || codebuddy_session_reset(e) {
         return true;
     }
     if codex_app_server_lost(e) == Some(false) {
@@ -17858,6 +17861,20 @@ fn kimi_session_stale(e: &agent_client_protocol::Error) -> bool {
         .and_then(|data| data.get("code"))
         .and_then(serde_json::Value::as_str)
         == Some("session.stale")
+}
+
+/// CodeBuddy's refusal of a prompt on a session its `/new` or `/clear` left
+/// behind: -32602 with `data.code: "SESSION_RESET"` and "Session … has been
+/// reset (e.g. by /new or /clear) and no longer accepts prompts. …" (since
+/// 2.191.5; before, the prompt was never answered). Only that process refuses
+/// it: a new one loads the session with its history and prompts normally
+/// (measured on 2.191.6).
+fn codebuddy_session_reset(e: &agent_client_protocol::Error) -> bool {
+    e.data
+        .as_ref()
+        .and_then(|data| data.get("code"))
+        .and_then(serde_json::Value::as_str)
+        == Some("SESSION_RESET")
 }
 
 /// Whether `e` is the runtime saying no answer can arrive on this connection
@@ -18207,19 +18224,21 @@ impl TurnOutputProbe {
     /// The one of the turn's last reply chunks that told `failure`, whole.
     ///
     /// The retired standalone server worded its account as `failure.text`.
-    /// `agy acp` sends `\n⚠ <words>\n`, the words being what it stored
-    /// (`failure.told`): usually the raw executor error.
+    /// `agy acp` sends `\n⚠ <words>\n`, the words starting with what it stored
+    /// (`failure.told`): the raw executor error, or a sentence of its own that
+    /// a link or the raw error may follow.
     fn told(&self, failure: &crate::parsers::antigravity::TurnFailure) -> Option<&str> {
-        let says = |words: &str, chunk: &str| !words.trim().is_empty() && chunk == words.trim();
+        let (text, told) = (failure.text.trim(), failure.told.trim());
         self.antigravity_chunks
             .iter()
             .rev()
             .map(String::as_str)
             .find(|chunk| {
-                says(&failure.text, chunk)
-                    || chunk
-                        .strip_prefix('⚠')
-                        .is_some_and(|words| says(&failure.told, words.trim_start()))
+                (!text.is_empty() && *chunk == text)
+                    || (!told.is_empty()
+                        && chunk
+                            .strip_prefix('⚠')
+                            .is_some_and(|words| words.trim_start().starts_with(told)))
             })
     }
 
@@ -45034,6 +45053,16 @@ mod tests {
             probe.told(&refused),
             Some("⚠ Error 403, Message: Not eligible.")
         );
+
+        // Behind its own sentence agy puts the raw error (1.6.3, verbatim but
+        // for the error) or an appeal link.
+        let own = "Our servers are experiencing high traffic right now, please try again in a \
+                   minute.";
+        let busy = failure(own, own);
+        assert_eq!(probe.told(&busy), None);
+        let told = format!("⚠ {own} (agent executor error: Error 503, Message: Busy.)");
+        probe.note_update(AgentType::Antigravity, &chunk(&format!("\n{told}\n")));
+        assert_eq!(probe.told(&busy), Some(told.as_str()));
     }
 
     /// The classifier's whole purpose is to separate "we went blind" from
@@ -45691,6 +45720,24 @@ mod tests {
         }));
         assert!(!kimi_session_stale(&occupied));
         assert!(!prompt_rejection_is_terminal(&occupied));
+    }
+
+    // CodeBuddy 2.191.6, verbatim but for the shortened ids: the answer to
+    // every prompt on a session after a `/new` in it.
+    #[test]
+    fn a_reset_codebuddy_session_ends_the_connection() {
+        let reset: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32602,
+            "message": "Session 01a2a348-2dd6 has been reset (e.g. by /new or /clear) and no \
+                        longer accepts prompts. Continue with session 01a2a348-4688.",
+            "data": {
+                "code": "SESSION_RESET",
+                "sessionId": "01a2a348-2dd6",
+                "newSessionId": "01a2a348-4688"
+            }
+        }))
+        .expect("codebuddy's error parses");
+        assert!(prompt_rejection_is_terminal(&reset), "{reset}");
     }
 
     /// Plays an agent over the raw pipe: waits for codeg's first frame (the

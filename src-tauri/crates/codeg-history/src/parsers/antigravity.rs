@@ -1187,9 +1187,10 @@ pub struct TurnFailure {
     /// The account codeg shows, worded as the retired standalone ACP server
     /// told it (see [`failure`]).
     pub text: String,
-    /// What `agy acp` puts in its reply chunk (`\n⚠ <told>\n`): the
-    /// `user_error_message` when it says more than [`GENERIC_USER_ERROR`],
-    /// else the raw executor error.
+    /// What the words of `agy acp`'s reply chunk (`\n⚠ <words>\n`) start with:
+    /// the `user_error_message` when it says more than [`GENERIC_USER_ERROR`],
+    /// else the raw executor error. After its own sentence agy may add an
+    /// appeal link or, since 1.6.3, the raw error in brackets.
     pub told: String,
     /// AIR category (`access|limit|request|service|unknown`).
     pub category: &'static str,
@@ -1230,15 +1231,17 @@ impl Step {
     pub fn turn_failure(&self) -> Option<TurnFailure> {
         let step = self.error_message.as_ref().filter(|e| e.should_show_user)?;
         let details = step.error.as_ref()?;
-        // What agy wrote for the user, when it wrote more than "it failed"
-        // (1.6.2: a model the organization's policy disallows).
+        // What agy wrote for the user, when it wrote more than "it failed".
         let own = Some(details.user_error_message.trim())
             .filter(|own| !own.is_empty() && *own != GENERIC_USER_ERROR);
         let (text, category, transient) = match details.raw_error() {
             Some(raw) => (
-                own.map_or_else(|| failure::turn_failure_text(raw), str::to_string),
+                own.filter(|_| !failure::says_more_than_agy(raw))
+                    .map_or_else(|| failure::turn_failure_text(raw), str::to_string),
                 failure::failure_category(raw),
-                failure::transient_failure(raw),
+                // A 404 agy has words for is a model that is not there, which
+                // no further run gets past.
+                own.map_or_else(|| failure::transient_failure(raw), |_| None),
             ),
             None => (
                 details.user_error_message.trim().to_string(),
@@ -5393,6 +5396,63 @@ mod tests {
         assert_eq!(worded.text, own);
         assert_eq!(worded.told, own);
         assert_eq!(worded.category, "access", "still read off the raw error");
+    }
+
+    // Verbatim from agy 1.6.3, 2026-12-23: the two sentences that leave out
+    // what the raw error says to do next, and the 404 that is no hiccup.
+    #[test]
+    fn a_sentence_that_says_less_than_the_raw_error_does_not_replace_it() {
+        let failure = |own: &str, raw: &str| {
+            let mut step = error_step(1_700_000_001, true);
+            let error = step.error_message.as_mut().unwrap().error.as_mut().unwrap();
+            error.user_error_message = own.into();
+            error.short_error = format!("agent executor error: generating and executing: {raw}");
+            step.turn_failure().unwrap()
+        };
+
+        let quota = failure(
+            "You have exhausted your quota on this model.",
+            "Error 429, Message: You have exhausted your capacity on this model., Status: \
+             RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo \
+             domain:cloudcode-pa.googleapis.com metadata:map[model:gemini-4-neon \
+             quotaResetDelay:119h36m35.4s quotaResetTimeStamp:2026-12-27T10:00:00Z] \
+             reason:QUOTA_EXHAUSTED] map[@type:type.googleapis.com/google.rpc.RetryInfo \
+             retryDelay:430595s]]",
+        );
+        assert_eq!(
+            quota.text,
+            "Usage Limit Reached\n\nYou have reached your current quota for this period. \
+             Your limit will reset in 4 days, 23 hours."
+        );
+        assert_eq!(quota.told, "You have exhausted your quota on this model.");
+        assert_eq!(quota.category, "limit");
+
+        let verify = failure(
+            "Verification Required",
+            "Error 403, Message: Verify your account to continue., Status: PERMISSION_DENIED, \
+             Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo \
+             domain:cloudcode-pa.googleapis.com \
+             metadata:map[validation_url:https://accounts.google.com/verify \
+             validation_url_link_text:Verify your account] reason:VALIDATION_REQUIRED]]",
+        );
+        assert_eq!(
+            verify.text,
+            "Verify your account to continue.\n\n\
+             Verify your account: https://accounts.google.com/verify"
+        );
+        assert_eq!(verify.told, "Verification Required");
+
+        let own = "The requested model was not found, or your project does not have access to it.";
+        let raw = "Error 404, Message: Publisher Model `projects/x/locations/global/publishers/\
+                   google/models/gemini-4-neon` was not found or your project does not have access \
+                   to it., Status: NOT_FOUND, Details: []";
+        let missing = failure(own, raw);
+        assert_eq!(missing.text, own);
+        assert_eq!(missing.transient, None);
+        assert_eq!(
+            failure(GENERIC_USER_ERROR, raw).transient,
+            Some(TransientFailure::NotFound)
+        );
     }
 
     // An error the model is asked to fix (no `should_show_user`) does not end

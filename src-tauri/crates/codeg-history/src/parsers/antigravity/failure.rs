@@ -8,8 +8,9 @@
 //! harness has already stored the same failure as an `error_message` step
 //! with `should_show_user` set, carrying the executor's raw error string
 //! (`short_error`: "agent executor error: Error 403, Message: …, Status: …,
-//! Details: [map[…]]: …"). Its `user_error_message` is only the generic
-//! "Agent execution terminated due to error.".
+//! Details: [map[…]]: …"). Its `user_error_message` is the generic "Agent
+//! execution terminated due to error.", or agy's own sentence for the errors
+//! it knows (many more of them since 1.6.3).
 //!
 //! [`turn_failure_text`] turns that raw string into the words the server sent,
 //! by the server's own rules (1.5.2 `server.py` `prompt`): the browser-MCP
@@ -34,6 +35,14 @@ pub fn turn_failure_text(raw: &str) -> String {
         .or_else(|| mcp_load_failed_message(raw))
         .or_else(|| quota_exhausted_message(raw))
         .unwrap_or_else(|| format_execution_error(raw))
+}
+
+/// Whether [`turn_failure_text`] tells the user something agy's own sentence
+/// for `raw` leaves out. Since 1.6.3 agy words an exhausted quota "You have
+/// exhausted your quota on this model." and an account to verify "Verification
+/// Required", without the reset time and the link the raw error carries.
+pub(super) fn says_more_than_agy(raw: &str) -> bool {
+    quota_exhausted_message(raw).is_some() || action_link(raw).is_some()
 }
 
 /// The AIR failure category (`access|limit|request|service|unknown`) the raw

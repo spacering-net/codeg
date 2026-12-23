@@ -139,7 +139,7 @@ function defaultLevelOf(
 }
 
 /** The levels Antigravity's own Google catalog gives these models (`agy acp`
- *  1.6.2), filled in when such a model is added. Only models in
+ *  1.6.3), filled in when such a model is added. Only models in
  *  {@link SPLIT_VERIFIED}: its `gemini-3.1-pro` (low, high) is not one. */
 const KNOWN_LEVELS: Record<string, AntigravityLevel[]> = {
   "gemini-4-neon": ["low", "medium", "high", "xhigh"],
@@ -151,7 +151,7 @@ const KNOWN_LEVELS: Record<string, AntigravityLevel[]> = {
   "gemini-3.6-flash": ["low", "medium", "high"],
 }
 
-/** The models `agy acp` 1.5.20–1.6.2 sends as base id + level. For any
+/** The models `agy acp` 1.5.20–1.6.3 sends as base id + level. For any
  *  other id it sends the suffixed variant itself (`<id>-high`), which a
  *  gateway is unlikely to know. */
 const SPLIT_VERIFIED = new Set([

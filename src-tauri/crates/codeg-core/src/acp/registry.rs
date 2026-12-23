@@ -222,9 +222,9 @@ impl AcpAgentMeta {
 /// The Antigravity CLI release codeg installs and pins.
 ///
 /// Google publishes the CLI as one self-contained binary per target under a
-/// plain release tag (`1.6.2`), which is exactly the shape the binary cache
+/// plain release tag (`1.6.3`), which is exactly the shape the binary cache
 /// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
-const ANTIGRAVITY_CLI_VERSION: &str = "1.6.2";
+const ANTIGRAVITY_CLI_VERSION: &str = "1.6.3";
 
 /// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
 /// `current_platform()` can name.
@@ -243,33 +243,33 @@ const ANTIGRAVITY_CLI_VERSION: &str = "1.6.2";
 const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
     PlatformBinary {
         platform: "darwin-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.2/agy_cli_mac_arm64.tar.gz",
-        sha256: Some("4efcdc73c64d8b4021f0eab2b448da902fad8d7398c632fc32de66964e82e59a"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.3/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("fd90cfb16d0d9b8a5c30941f87bbcab8abe88435bc020593df910b56254d785e"),
     },
     PlatformBinary {
         platform: "darwin-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.2/agy_cli_mac_x64.tar.gz",
-        sha256: Some("a721cb3281d1e503a5e176f2ad6747f163e4a9c89b2293fcc5b2105f1967c2e3"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.3/agy_cli_mac_x64.tar.gz",
+        sha256: Some("15081ec762ded9a3557a212fe5940aed6ebe2324d3f1b3a8c4a1adcb5de00f64"),
     },
     PlatformBinary {
         platform: "linux-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.2/agy_cli_linux_arm64.tar.gz",
-        sha256: Some("857296f25ea145a2f435690a67bb9b5ffabcf1d6d9841be3d03a3a0cd0b25a69"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.3/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac"),
     },
     PlatformBinary {
         platform: "linux-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.2/agy_cli_linux_x64.tar.gz",
-        sha256: Some("5d27b2b25f8a142815bf412d9a0bbde5e0cba4839f04616e6032f142b190736a"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.3/agy_cli_linux_x64.tar.gz",
+        sha256: Some("1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d"),
     },
     PlatformBinary {
         platform: "windows-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.2/agy_cli_windows_arm64.zip",
-        sha256: Some("4a05a46e86a8edbb3a340d2f5f217d6b528b0d46bee37599c5054327e9c79dc1"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.3/agy_cli_windows_arm64.zip",
+        sha256: Some("73d964511550319859c17a39c010739e93f5702d41f680615c169a6a67a673ee"),
     },
     PlatformBinary {
         platform: "windows-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.2/agy_cli_windows_x64.zip",
-        sha256: Some("901fb1050c3806a5acd1143b4c7d3a1a74f7b355976e2d7de6a5782e563d54f1"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.3/agy_cli_windows_x64.zip",
+        sha256: Some("787610eb8fa90c3ec56aa55d195431872d2152378c99fdbe8ff2e1e1e103c783"),
     },
 ];
 
@@ -7978,7 +7978,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // Two behaviours around a Stop, the same in 2.171.0, 2.177.0, 2.177.1,
             // 2.179.0, 2.179.2, 2.179.3, 2.180.0, 2.181.0, 2.182.0, 2.183.0,
             // 2.184.0, 2.185.0, 2.186.0, 2.187.0, 2.188.0, 2.188.1, 2.189.0,
-            // 2.190.0, 2.191.1 and 2.191.3, need codeg's help.
+            // 2.190.0, 2.191.1, 2.191.3 and 2.191.6, need codeg's help.
             // CodeBuddy answers a `session/prompt` that starts within 500 ms of a
             // `session/cancel` it took mid-turn with `cancelled`, without running
             // the prompt or keeping it in its history, so codeg holds the first
@@ -8641,9 +8641,38 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // same replay, the headless bundle still has no auto-update
             // scheduler, and an install without optional dependencies still
             // runs whole turns.
+            //
+            // 2.191.6 (after 2.191.4 and 2.191.5) keeps `bin/` byte for byte, so
+            // `--acp` still runs `dist/codebuddy-headless.js`. `package.json`
+            // changes its version and the sandbox-cli pins (5.14.0-beta.21 to
+            // 5.15.0-beta.2006); the ACP SDK stays 2.13.2. `initialize` adds only
+            // `_meta["codebuddy.ai"].imageLocalPath`, which codeg does not read,
+            // and no `sessionUpdate` kind, `session/*` method or `_codebuddy.ai/*`
+            // notification came or went. In the built-in model list "Hy4 preview"
+            // (`hy4-preview`) is now "Hy4" (`hy4`). Frames gain a `traceparent` in
+            // `_meta`, and a model pick no longer shows about 1k tokens used on the
+            // context gauge. After `/new` or `/clear` a prompt on the old session
+            // is answered at once with -32602 and `data.code:
+            // "SESSION_RESET"`, where 2.191.3 never answered it; codeg ends the
+            // connection on it (`codebuddy_session_reset`), and a new process
+            // loads that session with its history and goes on. Otherwise the
+            // recorded turns (text, Read, parallel Reads, an image, Write, Bash,
+            // background Bash, a sub-agent, a skill, a refusal, `/init`,
+            // `/compact`, mode and model switches, MCP Allow and Reject behind
+            // `DeferExecuteTool`, an empty reply, HTTP 400, 422 and 500, a queued
+            // prompt, a Stop with and without a pending permission) and the record
+            // shapes of their transcripts match 2.191.3, and it loads a 2.191.3
+            // session with the same replay. The barrier still answers a prompt sent
+            // within 500 ms of a cancelled answer `cancelled` (one sent 600 ms
+            // after ran), and after a Stop that caught a permission request the
+            // next prompt still answers `cancelled` with `finishReason: "stop"`. A
+            // stdio server named `codeg-mcp` keeps `mcp__codeg-mcp__<tool>`, one
+            // that takes 6 s to answer `initialize` is offered from the next prompt
+            // on, and an install without optional dependencies still runs whole
+            // turns.
             distribution: AgentDistribution::Npx {
-                version: "2.191.3",
-                package: "@tencent-ai/codebuddy-code@2.191.3",
+                version: "2.191.6",
+                package: "@tencent-ai/codebuddy-code@2.191.6",
                 cmd: "codebuddy",
                 args: &["--acp"],
                 env: &[],
@@ -12781,6 +12810,16 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // proxy, and TUI fixes. Without a Qoder login no session opens, so no
             // model turn was run live.
             //
+            // 1.2.4 changes only the three bundles, `pdf-process.mjs` and the
+            // version strings (and the signature of the Windows `rg.exe`). With
+            // the bundle's string obfuscation, whose key changes every build,
+            // undone, the ACP agent has the same members and code, and the
+            // `sessionUpdate` kinds, `session/*` methods, environment variable
+            // names and command-line flags are the same sets. Launched as codeg
+            // launches it, 1.2.4 gives every result listed for 1.2.1 above, the
+            // late MCP server's stop included. Without a Qoder login no session
+            // opens, so no model turn was run live.
+            //
             // `QODER_EXPOSE_TOKEN_USAGE` turns OFF qoder's own token-count
             // redaction, and without it every qoder session reports zero tokens
             // everywhere codeg can see. The CLI passes each response's usage
@@ -12807,18 +12846,18 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // 1.1.91, `fo` / `ijt` in 1.1.98, `yo` / `Zjt` in 1.1.100, `ko` /
             // `K8t` in 1.1.103, `ko` / `e1t` in 1.1.104, `ko` / `U1t` in
             // 1.1.105, `ko` / `A4t` in 1.1.106, `ko` / `c4t` in 1.1.107,
-            // `no` / `vVt` in 1.1.112, `No` / `aZt` in 1.2.1 and `Fo` / `qKt` in
-            // 1.2.3 (the minified names change every build), so grepping the
-            // bundle for the full literal returns nothing — grep the bare suffix
-            // instead, the same trap `parsers::qoder` documents for the
-            // config-dir vars.
+            // `no` / `vVt` in 1.1.112, `No` / `aZt` in 1.2.1, `Fo` / `qKt` in
+            // 1.2.3 and `xo` / `QZt` in 1.2.4 (the minified names change every
+            // build), so grepping the bundle for the full literal returns nothing
+            // — grep the bare suffix instead, the same trap `parsers::qoder`
+            // documents for the config-dir vars.
             //
             // Registry env is only the base: `merge_agent_env` lets a per-agent
             // `runtime_env` override it, so a user who wants the redaction back
             // sets `QODER_EXPOSE_TOKEN_USAGE=0` in the agent's env settings.
             distribution: AgentDistribution::Npx {
-                version: "1.2.3",
-                package: "@qoder-ai/qodercli@1.2.3",
+                version: "1.2.4",
+                package: "@qoder-ai/qodercli@1.2.4",
                 cmd: "qoder",
                 // The launch adds `--settings` after these (see 1.1.84 above).
                 args: &["--acp"],
@@ -12852,8 +12891,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.6.2 (the pin below): `agentInfo =
-            // {name: "Antigravity ACP Server", version: "1.6.2"}`,
+            // Verified handshake against 1.6.3 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.6.3"}`,
             // `loadSession`, `sessionCapabilities`
             // list/resume/close/additionalDirectories/fork, image, audio
             // (1.5.27+) and embeddedContext prompts, MCP http (1.5.26+),
@@ -13386,6 +13425,32 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // no stray console windows on Windows, and
             // `AGY_CLI_DISABLE_AUTO_UPDATE` taking `1` and `on` besides `true`.
             //
+            // 1.6.3, A/B against 1.6.2 on darwin-aarch64 (isolated HOME, a local
+            // fake Gemini / OpenAI gateway, no Google account). No message or enum
+            // in the binary's protobuf schemas changed. `initialize` (but for
+            // `agentInfo.version`), the help texts, `session/new`, the scripted
+            // tool turn with an MCP server and `/compact`, parallel calls, hooks,
+            // slash commands, `ask_question`, an MCP server's elicitation, the
+            // protected-path asks, a cancel, the unknown-`sessionId` errors, the
+            // fork and fork-point answers, `session/load` of each other's sessions,
+            // the MCP tool budget and the gateway path send the same frames, and
+            // the tool turn's steps hold the same fields. What moved:
+            //   * More failures get a sentence of agy's own in
+            //     `user_error_message`: an exhausted quota, an account to verify, a
+            //     model the account may not use, no AI credits left, servers under
+            //     load, a timeout and a TLS certificate error (which also is no
+            //     longer retried). The reply chunk says that sentence, and for
+            //     servers under load the raw error behind it in brackets.
+            //     "You have exhausted your quota on this model." and "Verification
+            //     Required" leave out the reset time and the link the raw error
+            //     holds, so the failure line keeps codeg's own account there
+            //     (`failure::says_more_than_agy`).
+            //   * A first prompt that is only a greeting gets no title
+            //     (`session_info_update`).
+            // Release notes otherwise: the terminal UI, Agent View, remote agents,
+            // plugin MCP servers no longer starting during an install, worktrees
+            // for sub-agents in a repository with nested ones, and Windows file
+            // locks.
             // AUTH IS THE CLI'S. Unlike the standalone server, `agy acp` does
             // not read `<GEMINI_HOME>/antigravity-acp/settings.json`;
             // `apply_antigravity_env_policy` still filters GEMINI_API_KEY /
@@ -14120,7 +14185,7 @@ mod tests {
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
         assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
-        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.6.2");
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.6.3");
         match meta.distribution {
             AgentDistribution::Binary {
                 version,
@@ -14271,7 +14336,7 @@ mod tests {
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
         // Antigravity is too, now that Google names its archives after the
-        // release tag (`.../download/1.6.2/agy_cli_windows_x64.zip`).
+        // release tag (`.../download/1.6.3/agy_cli_windows_x64.zip`).
         assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());
@@ -14624,8 +14689,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::CodeBuddy,
-            "2.191.3",
-            "@tencent-ai/codebuddy-code@2.191.3",
+            "2.191.6",
+            "@tencent-ai/codebuddy-code@2.191.6",
             Some("22.0.0"),
         );
         // Kimi Code must never land on 0.37.0–0.38.0: every session in that
@@ -14657,8 +14722,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Qoder,
-            "1.2.3",
-            "@qoder-ai/qodercli@1.2.3",
+            "1.2.4",
+            "@qoder-ai/qodercli@1.2.4",
             Some("20.9.0"),
         );
         assert_npx_version(
