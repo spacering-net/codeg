@@ -24,7 +24,13 @@
     "storageError": "此浏览器无法保存更改。",
     "repoMode": "存入仓库",
     "repoModeHint": "开启后这一类内容移到项目仓库的 .codeg/knowledge/，随 git 共享；关闭会复制回本机，仓库里的副本留着等你提交。",
-    "inRepoBadge": "仓库中"
+    "inRepoBadge": "仓库中",
+    "planState": {
+      "todo": "待执行",
+      "doing": "执行中",
+      "done": "已完成",
+      "dropped": "已废弃"
+    }
   },
   "HtmlCodePreview": {
     "code": "代码",

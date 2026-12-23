@@ -4,14 +4,14 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, expect, it, vi } from "vitest"
 import en from "@/i18n/messages/en.json"
 import { ATTACH_REFERENCE_TO_SESSION_EVENT } from "@/lib/session-attachment-events"
-import { ProjectKnowledgeTab } from "./aux-panel-project-knowledge-tab"
+import {
+  ProjectKnowledgeTab,
+  type ProjectKnowledgeEntry,
+} from "./aux-panel-project-knowledge-tab"
 
 const { entries, setMode } = vi.hoisted(() => ({
   setMode: vi.fn<() => Promise<void>>(),
-  entries: new Map<
-    string,
-    { id: string; title: string; body: string; updatedAt: string }[]
-  >(),
+  entries: new Map<string, ProjectKnowledgeEntry[]>(),
 }))
 
 vi.mock("@/lib/transport", () => ({
@@ -207,4 +207,47 @@ it.each([
   expect(row).toHaveTextContent("Nov 26, 2026, 9:43 AM")
   await user.click(row)
   expect(screen.getByText("Nov 26, 2026, 9:43 AM")).toBeInTheDocument()
+})
+
+it("shows localized and custom status badges for plans with a status line", async () => {
+  const user = userEvent.setup()
+  const updatedAt = "2026-11-26T09:43:00Z"
+  entries.set("1plan", [
+    {
+      id: "1",
+      title: "Release plan",
+      body: "# Release plan\n状态：执行中",
+      updatedAt,
+      state: "doing",
+      stateLabel: "执行中",
+    },
+    {
+      id: "2",
+      title: "Review plan",
+      body: "# Review plan\nStatus: Waiting on review",
+      updatedAt,
+      state: "unknown",
+      stateLabel: "Waiting on review",
+    },
+    {
+      id: "3",
+      title: "Legacy plan",
+      body: "# Legacy plan",
+      updatedAt,
+      state: "todo",
+      stateLabel: null,
+    },
+  ])
+  render(panel())
+  await user.click(screen.getByRole("tab", { name: "Plans" }))
+  const release = await screen.findByRole("button", { name: /release plan/i })
+  const review = screen.getByRole("button", { name: /review plan/i })
+  const legacy = screen.getByRole("button", { name: /legacy plan/i })
+  expect(
+    within(release).getByText("In progress").closest('[data-slot="badge"]')
+  ).toBeInTheDocument()
+  expect(
+    within(review).getByText("Waiting on review").closest('[data-slot="badge"]')
+  ).toBeInTheDocument()
+  expect(legacy.querySelector('[data-slot="badge"]')).toBeNull()
 })

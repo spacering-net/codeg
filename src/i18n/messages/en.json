@@ -24,7 +24,13 @@
     "storageError": "Could not save changes in this browser.",
     "repoMode": "In repository",
     "repoModeHint": "On: this kind lives in the project repository (.codeg/knowledge/) and travels with git. Off: entries are copied back to this machine and the repository copies stay for you to commit.",
-    "inRepoBadge": "repo copy"
+    "inRepoBadge": "repo copy",
+    "planState": {
+      "todo": "To do",
+      "doing": "In progress",
+      "done": "Done",
+      "dropped": "Dropped"
+    }
   },
   "HtmlCodePreview": {
     "code": "Code",

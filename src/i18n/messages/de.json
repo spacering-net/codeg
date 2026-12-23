@@ -24,7 +24,13 @@
     "storageError": "Änderungen konnten in diesem Browser nicht gespeichert werden.",
     "repoMode": "Im Repository",
     "repoModeHint": "Ein: Diese Art lebt im Projekt-Repository (.codeg/knowledge/) und wandert mit Git. Aus: Einträge werden zurück auf diesen Rechner kopiert, die Repository-Kopien bleiben zum Commit liegen.",
-    "inRepoBadge": "Repo"
+    "inRepoBadge": "Repo",
+    "planState": {
+      "todo": "Ausstehend",
+      "doing": "In Arbeit",
+      "done": "Abgeschlossen",
+      "dropped": "Verworfen"
+    }
   },
   "HtmlCodePreview": {
     "code": "Code",

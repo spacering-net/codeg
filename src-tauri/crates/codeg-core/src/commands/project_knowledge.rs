@@ -130,7 +130,7 @@ fn execute(local: &Path, repo: &Path, request: Request) -> std::io::Result<Value
         Request::List { query, offset, .. } => {
             let query = query.unwrap_or_default().trim().to_lowercase();
             let on_repo = repo_lists(repo, name)?;
-            let mut entries: Vec<(Uuid, DateTime<Utc>, String, bool)> = Vec::new();
+            let mut entries = Vec::new();
             let mut seen = HashSet::new();
             for (root, in_repo) in [
                 (if on_repo { repo } else { local }, on_repo),
@@ -147,17 +147,33 @@ fn execute(local: &Path, repo: &Path, request: Request) -> std::io::Result<Value
                     };
                     seen.insert(id);
                     if query.is_empty() || body.to_lowercase().contains(&query) {
-                        let entry_title = title(&body, kind).chars().take(160).collect();
-                        entries.push((id, updated, entry_title, in_repo));
+                        let title: String = title(&body, kind).chars().take(160).collect();
+                        let (state, state_label) = plan_state(&body, kind);
+                        entries.push((
+                            id,
+                            updated,
+                            title,
+                            in_repo,
+                            state,
+                            state_label.map(str::to_owned),
+                        ));
                     }
                 }
             }
-            entries.sort_unstable_by_key(|(id, updated, _, _)| (std::cmp::Reverse(*updated), *id));
+            entries.sort_unstable_by_key(|(id, updated, ..)| (std::cmp::Reverse(*updated), *id));
             let offset = offset.unwrap_or_default();
             let next = offset.saturating_add(50);
             let next_offset = (next < entries.len()).then_some(next);
-            let entries: Vec<_> = entries.into_iter().skip(offset).take(50)
-                .map(|(id, updated, title, in_repo)| json!({ "id": id, "title": title, "updatedAt": updated, "inRepo": in_repo }))
+            let entries: Vec<_> = entries
+                .into_iter()
+                .skip(offset)
+                .take(50)
+                .map(|(id, updated, title, in_repo, state, state_label)| {
+                    json!({
+                        "id": id, "title": title, "updatedAt": updated, "inRepo": in_repo,
+                        "state": state, "stateLabel": state_label
+                    })
+                })
                 .collect();
             Ok(json!({ "entries": entries, "nextOffset": next_offset, "repoMode": on_repo }))
         }
@@ -433,7 +449,32 @@ fn title(body: &str, kind: Kind) -> &str {
 
 fn entry(path: &Path, kind: Kind, id: Uuid) -> std::io::Result<Value> {
     let (body, updated) = read(path)?;
-    Ok(json!({ "id": id, "title": title(&body, kind), "body": body, "updatedAt": updated }))
+    let (state, state_label) = plan_state(&body, kind);
+    Ok(json!({
+        "id": id, "title": title(&body, kind), "body": body, "updatedAt": updated,
+        "state": state, "stateLabel": state_label
+    }))
+}
+
+fn plan_state(body: &str, kind: Kind) -> (Option<&'static str>, Option<&str>) {
+    if kind != Kind::Plan {
+        return (None, None);
+    }
+    let mut lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
+    let label = lines.nth(1).and_then(|line| {
+        let (key, label) = line.split_once([':', '：'])?;
+        let label = label.trim();
+        ((key.trim() == "状态" || key.trim().eq_ignore_ascii_case("status")) && !label.is_empty())
+            .then_some(label)
+    });
+    let state = match label.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("todo" | "待办" | "待执行" | "pending") => "todo",
+        Some("doing" | "进行" | "执行中" | "in progress" | "active") => "doing",
+        Some("done" | "完成" | "已完成" | "completed") => "done",
+        Some("dropped" | "废弃" | "暂停" | "cancelled" | "wontfix") => "dropped",
+        Some(_) => "unknown",
+    };
+    (Some(state), label)
 }
 
 fn check_expected(path: &Path, expected: Option<&str>) -> std::io::Result<()> {
@@ -450,6 +491,50 @@ fn check_expected(path: &Path, expected: Option<&str>) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn plan_state_uses_only_the_first_nonempty_line_after_the_title() {
+        for (state, labels) in [
+            ("todo", &["todo", "待办", "待执行", "pending"][..]),
+            (
+                "doing",
+                &["doing", "进行", "执行中", "in progress", "active"],
+            ),
+            ("done", &["done", "完成", "已完成", "completed"]),
+            (
+                "dropped",
+                &["dropped", "废弃", "暂停", "cancelled", "wontfix"],
+            ),
+            ("unknown", &["等待评审", "Blocked: review"]),
+        ] {
+            for label in labels {
+                for prefix in ["状态：", "状态:", "Status：", "Status:"] {
+                    let body = format!("# Release plan\r\n \r\n{prefix} {label} \r\n");
+                    assert_eq!(
+                        plan_state(&body, Kind::Plan),
+                        (Some(state), Some(*label)),
+                        "{body:?}"
+                    );
+                }
+            }
+        }
+        for body in [
+            "# Release plan",
+            "# Release plan\nStatus: ",
+            "# Release plan\n## Steps\n状态：已完成",
+        ] {
+            assert_eq!(
+                plan_state(body, Kind::Plan),
+                (Some("todo"), None),
+                "{body:?}"
+            );
+        }
+        assert_eq!(
+            plan_state("# Release plan\nStatus: DONE", Kind::Plan),
+            (Some("done"), Some("DONE"))
+        );
+        assert_eq!(plan_state("Note\nStatus: done", Kind::Note), (None, None));
+    }
+
     /// A repository root no kind was ever moved into, so every request below
     /// keeps behaving exactly as the local-only storage it was before.
     fn quiet_repo() -> tempfile::TempDir {
@@ -460,16 +545,20 @@ mod tests {
     fn explicit_titles_are_shared_by_save_read_and_list() {
         let directory = tempfile::tempdir().unwrap();
         let repo = quiet_repo();
-        for (kind, initial_body, renamed_body) in [
+        for (kind, content, initial_body, renamed_body, state) in [
             (
                 "note",
+                "Keep the existing draft.",
                 "Recovery\n\nKeep the existing draft.",
                 "Recovery checks\n\nKeep the existing draft.",
+                None,
             ),
             (
                 "plan",
-                "# Recovery\n\nKeep the existing draft.",
-                "# Recovery checks\n\nKeep the existing draft.",
+                "Status: active\n\nKeep the existing draft.",
+                "# Recovery\n\nStatus: active\n\nKeep the existing draft.",
+                "# Recovery checks\n\nStatus: active\n\nKeep the existing draft.",
+                Some("doing"),
             ),
         ] {
             let save = |arguments| {
@@ -482,7 +571,7 @@ mod tests {
             };
             let entry = save(json!({
                 "action": "save", "kind": kind, "title": "Recovery",
-                "body": "Keep the existing draft."
+                "body": content
             }));
             assert_eq!(entry["title"], "Recovery");
             assert_eq!(entry["body"], initial_body);
@@ -499,6 +588,10 @@ mod tests {
             assert_eq!(list["entries"][0]["title"], "Recovery checks");
             assert_eq!(list["entries"][0]["inRepo"], false);
             assert_eq!(list["repoMode"], false);
+            for result in [&entry, &read, &list["entries"][0]] {
+                assert_eq!(result["state"], json!(state));
+                assert_eq!(result["stateLabel"], json!(state.map(|_| "active")));
+            }
         }
     }
 

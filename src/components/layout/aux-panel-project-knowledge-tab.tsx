@@ -14,6 +14,7 @@ import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { getTransport } from "@/lib/transport"
 import { emitAttachReferenceToSession } from "@/lib/session-attachment-events"
+import { cn } from "@/lib/utils"
 import { MessageResponse } from "@/components/ai-elements/message"
 import {
   AlertDialog,
@@ -25,6 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Switch } from "@/components/ui/switch"
@@ -35,12 +37,21 @@ import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "./git-toolbar-controls"
 
 type Kind = "notes" | "plans"
 
+const planStateColors = {
+  todo: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  doing: "bg-blue-500/10 text-blue-700 dark:text-blue-300",
+  done: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+  dropped: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+}
+
 export type ProjectKnowledgeEntry = {
   id: string
   title: string
   body: string
   updatedAt: string
   inRepo?: boolean
+  state?: keyof typeof planStateColors | "unknown" | null
+  stateLabel?: string | null
 }
 
 type Summary = Omit<ProjectKnowledgeEntry, "body">
@@ -495,6 +506,24 @@ function ProjectKnowledgePanel({
                             </span>
                           )}
                         </span>
+                        {kind === "plans" &&
+                          entry.state &&
+                          entry.stateLabel && (
+                            <Badge
+                              className={cn(
+                                "mt-0.5 h-4 max-w-full px-1.5 text-[0.625rem]",
+                                entry.state === "unknown"
+                                  ? "bg-muted text-muted-foreground"
+                                  : planStateColors[entry.state]
+                              )}
+                            >
+                              <span className="truncate">
+                                {entry.state === "unknown"
+                                  ? entry.stateLabel
+                                  : t(`planState.${entry.state}`)}
+                              </span>
+                            </Badge>
+                          )}
                         <time
                           dateTime={entry.updatedAt}
                           className="text-xs text-muted-foreground"

@@ -24,7 +24,13 @@
     "storageError": "此瀏覽器無法儲存變更。",
     "repoMode": "存入仓库",
     "repoModeHint": "開啟後這一類內容移到專案倉庫的 .codeg/knowledge/，隨 git 共享；關閉會複製回本機，倉庫裡的副本留著等你提交。",
-    "inRepoBadge": "倉庫中"
+    "inRepoBadge": "倉庫中",
+    "planState": {
+      "todo": "待執行",
+      "doing": "執行中",
+      "done": "已完成",
+      "dropped": "已廢棄"
+    }
   },
   "HtmlCodePreview": {
     "code": "程式碼",
