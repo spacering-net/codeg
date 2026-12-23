@@ -58,6 +58,7 @@ tauri-plugin-notification = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = { workspace = true }
+objc2 = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true }

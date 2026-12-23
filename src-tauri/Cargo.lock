@@ -1684,6 +1684,7 @@ dependencies = [
  "kill_tree",
  "libc",
  "mac-notification-sys",
+ "objc2",
  "regex",
  "reqwest 0.12.28",
  "sea-orm",

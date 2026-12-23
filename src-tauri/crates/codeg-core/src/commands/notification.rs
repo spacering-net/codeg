@@ -69,6 +69,64 @@ pub struct NotificationIdentity {
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 static NOTIFICATION_IDENTITY: OnceLock<NotificationIdentity> = OnceLock::new();
 
+/// Answer macOS's "the app is active, show the banner anyway?" with yes.
+///
+/// While the posting app is active the OS files a notification straight into
+/// Notification Center, with no banner, unless the center's delegate implements
+/// `userNotificationCenter:shouldPresentNotification:`. `mac-notification-sys`
+/// owns the one delegate slot and leaves that method out
+/// (<https://github.com/h4llow3En/mac-notification-sys/issues/95>), so the
+/// settings page's test send and the "Always" gate never drew a banner. Nor did
+/// a notification raised after the window was minimised or closed: on macOS
+/// that leaves the app active. Whether to interrupt is decided before anything
+/// is posted (`desktop-notification.ts`, `personal_agent::reach`), so the OS
+/// has nothing left to hold back.
+///
+/// Runs before the first send of ours, which is what installs the delegate. If
+/// a later version of the crate brings the method itself, `class_addMethod`
+/// leaves that one alone.
+#[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
+fn present_banners_while_active() {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+
+    extern "C-unwind" fn should_present(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _center: *mut AnyObject,
+        _notification: *mut AnyObject,
+    ) -> Bool {
+        Bool::YES
+    }
+
+    let Some(delegate) = AnyClass::get(c"NotificationCenterDelegate") else {
+        tracing::warn!(
+            target: "codeg_lib::commands::notification",
+            "[notification] mac-notification-sys has no NotificationCenterDelegate; no banners while the app is active"
+        );
+        return;
+    };
+    // `BOOL` is a C `bool` on Apple silicon and a `signed char` on Intel.
+    let types = if cfg!(target_arch = "aarch64") {
+        c"B@:@@"
+    } else {
+        c"c@:@@"
+    };
+    // SAFETY: the function has the selector's signature, which `types` spells
+    // out, and the runtime takes its own lock to add a method to a live class.
+    unsafe {
+        let imp = std::mem::transmute::<
+            extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject) -> Bool,
+            Imp,
+        >(should_present);
+        objc2::ffi::class_addMethod(
+            std::ptr::from_ref(delegate).cast_mut(),
+            objc2::sel!(userNotificationCenter:shouldPresentNotification:),
+            imp,
+            types.as_ptr(),
+        );
+    }
+}
+
 /// Claim a notification identity for this process, once, and report what we
 /// got. `None` off macOS.
 ///
@@ -106,6 +164,10 @@ fn resolve_notification_identity(
     {
         Some(NOTIFICATION_IDENTITY.get_or_init(|| {
             use mac_notification_sys::error::{ApplicationError, Error as MacNotificationError};
+
+            // Here because `post_system_notification` always comes through this
+            // once-only block before it sends.
+            present_banners_while_active();
 
             let requested = app.config().identifier.clone();
             let bundle_id = match mac_notification_sys::set_application(&requested) {
@@ -393,5 +455,32 @@ mod tests {
     #[test]
     fn macos_fallback_matches_the_crate_default() {
         assert_eq!(MACOS_FALLBACK_BUNDLE_ID, "com.apple.Terminal");
+    }
+
+    /// Reaches into the crate's delegate class by name, so a version that
+    /// renames the class (or answers "no") has to fail here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_delegate_presents_banners_while_active() {
+        use objc2::{
+            msg_send,
+            rc::Retained,
+            runtime::{AnyClass, AnyObject},
+        };
+
+        present_banners_while_active();
+
+        let class = AnyClass::get(c"NotificationCenterDelegate").expect("the crate's delegate");
+        let none: Option<&AnyObject> = None;
+        // SAFETY: a plain `NSObject` subclass; the method ignores its arguments.
+        let presents: bool = unsafe {
+            let delegate: Retained<AnyObject> = msg_send![class, new];
+            msg_send![
+                &*delegate,
+                userNotificationCenter: none,
+                shouldPresentNotification: none
+            ]
+        };
+        assert!(presents);
     }
 }
