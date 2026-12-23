@@ -39,6 +39,14 @@ const TURN_RUN_STATUS_INTERRUPTED: u64 = 4;
 /// a turn's start is already proven inside the journal window.
 const RUN_RECORD_END_SLOP_MS: u64 = 1_000;
 
+/// How far Cursor's message/step/run stamps may sit outside the journal window
+/// of the prompt they belong to. The CLI never writes those stamps itself (they
+/// arrive in the server's blobs), while the journal is stamped by this
+/// machine's clock, so an ordinary turn on a machine whose clock is a second or
+/// two off falls slightly outside its own window. The check only has to tell a
+/// turn from an OLDER identical prompt, which this margin does not blur.
+const SERVER_CLOCK_SKEW_MS: u64 = 5_000;
+
 /// Resolve Cursor's config home, mirroring the CLI's own chain:
 /// `CURSOR_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cursor`, else `~/.cursor`.
 /// The CLI's chat store (`chats/`) and `cli-config.json` live under this path;
@@ -1185,8 +1193,10 @@ fn decode_turn_run(agent_turn: &[u8]) -> TurnRunClock {
 /// whether any individual step had inverted timestamps (`end < start`), so:
 /// - a lone `AssistantMessage.started_at_ms` without `completed_at_ms` never
 ///   invents a completion time or 0 ms duration;
-/// - a later start-only step after an earlier completed step cannot masquerade
-///   as finished earlier or hide a post-window start;
+/// - a start-only step after a completed one (Cursor often leaves the closing
+///   message's `completed_at_ms` unset) extends the span to its start: the turn
+///   was still running then, so the span is a lower bound that neither ends
+///   early nor hides a post-window start;
 /// - an inverted step (`start > end`) cannot poison `min_ms` or sneak past
 ///   journal containment checks.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1231,11 +1241,9 @@ impl StepClock {
         }
     }
 
+    /// Latest activity of a turn with at least one completed step.
     fn end_ms(&self) -> Option<u64> {
-        (!self.has_inverted_step)
-            .then_some(self.max_end_ms)
-            .flatten()
-            .filter(|&end| self.max_start_ms.is_none_or(|s| end >= s))
+        self.max_end_ms.and_then(|_| self.latest_activity_ms())
     }
 
     fn duration_ms(&self) -> Option<u64> {
@@ -1662,18 +1670,24 @@ fn user_prompt_hashes(text: &str) -> Vec<String> {
 }
 
 /// Whether a matched journal entry brackets an assistant turn's existing
-/// fallback clock. Strict containment applies to step/tool spans (catching
-/// stale lines that ended before the turn ran); a terminal `TurnRunRecord`
-/// tolerates [`RUN_RECORD_END_SLOP_MS`] at the tail because Cursor can flush
+/// fallback clock (catching stale lines that ended before the turn ran). The
+/// prompt's own reply is allowed [`SERVER_CLOCK_SKEW_MS`] on both sides; a
+/// background continuation, which may truly have run after the request closed,
+/// gets none. A terminal `TurnRunRecord` additionally tolerates
+/// [`RUN_RECORD_END_SLOP_MS`] at the tail because Cursor can flush
 /// `TurnRunRecord.finished_at_ms` slightly after resolving ACP `end_turn`,
-/// provided the run's start itself lies inside the journal window.
+/// provided the run's start itself lies inside the window.
 fn journal_brackets_assistant(
     source: &CursorTurnSource,
     turn: &MessageTurn,
     entry: &crate::turn_timings::TurnTiming,
 ) -> bool {
-    let j_start = entry.started_at_ms;
-    let j_end = entry.ended_at_ms;
+    let skew_ms = match source.kind {
+        CursorTurnKind::UserPrompt => SERVER_CLOCK_SKEW_MS,
+        CursorTurnKind::BackgroundCompletion | CursorTurnKind::ShellCommand => 0,
+    };
+    let j_start = entry.started_at_ms.saturating_sub(skew_ms);
+    let j_end = entry.ended_at_ms.saturating_add(skew_ms);
     if source.step_clock.has_inverted_step {
         return false;
     }
@@ -1711,7 +1725,7 @@ fn journal_brackets_assistant(
     }
     // A degenerate zero-span journal entry must never erase an existing
     // fallback duration or completion timestamp.
-    if j_end <= j_start {
+    if entry.ended_at_ms <= entry.started_at_ms {
         return false;
     }
     let fallback_start = turn.timestamp.timestamp_millis();
@@ -2070,7 +2084,13 @@ fn apply_turn_timing_journal(
         // (earliest or latest start across run and step clocks) fall outside
         // its proposed partition segment.
         let segment_conflict = members.iter().enumerate().any(|(r, member)| {
-            let seg_start = bounds[r];
+            // Only the request's own start is a local stamp; the inner bounds
+            // come from the same server clock as the members they separate.
+            let seg_start = if member.src_idx == src_idx {
+                bounds[r].saturating_sub(SERVER_CLOCK_SKEW_MS)
+            } else {
+                bounds[r]
+            };
             let seg_end = bounds[r + 1];
             let src = &sources[member.src_idx];
             src.earliest_exec_ms()
@@ -5463,6 +5483,140 @@ mod tests {
         assert!(detail.turns[3].duration_ms.is_none());
     }
 
+    /// The step shape of a real 2026.12 turn: the closing message starts 1 ms
+    /// after the last completed step and carries no `completed_at_ms`. Without
+    /// a journal line the turn still keeps a duration, up to that last start.
+    #[test]
+    fn start_only_closing_message_keeps_the_turn_duration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-open-tail");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let u0 = encode_user_msg_with_meta("跑测试", None, None, Some(1_784_000_001_169));
+        let tool = put_shell_step(
+            &mut store,
+            Some("tc-open"),
+            "pnpm test",
+            Some(1_784_000_017_000),
+            Some(1_784_000_055_095),
+        );
+        let think = put_thinking_step(
+            &mut store,
+            "收尾",
+            Some(1_784_000_067_428),
+            Some(1_784_000_067_429),
+        );
+        let text = put_text_step(&mut store, "通过。", Some(1_784_000_067_430), None);
+        let t0 = put_agent_turn(&mut store, &u0, &[tool, think, text], None);
+
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-open-tail",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+        let detail = parser.get_conversation("acp-open-tail").unwrap();
+        assert_eq!(detail.turns[1].duration_ms, Some(50_430));
+        assert_eq!(
+            detail.turns[1].completed_at.map(|t| t.timestamp_millis()),
+            Some(1_784_000_067_430)
+        );
+    }
+
+    /// Cursor's stamps come from its server, the journal's from this machine: a
+    /// local clock 1.5 s fast (or slow) puts an ordinary turn's stamps just
+    /// outside its own journal window, and the turn must still get the span —
+    /// alone, and split with an in-request background continuation. An older
+    /// line, further away than any plausible skew, is still refused.
+    #[test]
+    fn local_clock_skew_does_not_cost_a_turn_its_journal_span() {
+        // Server stamps: prompt 100s, reply 101s..110s.
+        let journal_with = |name: &str, continuation: bool, started: u64, ended: u64| {
+            let tmp = tempfile::tempdir().unwrap();
+            let session_dir = tmp.path().join("acp-sessions").join(name);
+            std::fs::create_dir_all(&session_dir).unwrap();
+            let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+            let u0 = encode_user_msg_with_meta("问题", None, None, Some(1_784_000_100_000));
+            let s0 = put_text_step(
+                &mut store,
+                "回答",
+                Some(1_784_000_101_000),
+                Some(1_784_000_110_000),
+            );
+            let mut state = Vec::new();
+            let t0 = put_agent_turn(&mut store, &u0, &[s0], None);
+            field_bytes(8, &t0, &mut state);
+            if continuation {
+                let sim = encode_user_msg_with_meta(
+                    SAMPLE_BG_NOTIFICATION_XML,
+                    Some(true),
+                    Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                    Some(1_784_000_120_000),
+                );
+                let s1 = put_text_step(
+                    &mut store,
+                    "后台完成",
+                    Some(1_784_000_121_000),
+                    Some(1_784_000_125_000),
+                );
+                let t1 = put_agent_turn(&mut store, &sim, &[s1], None);
+                field_bytes(8, &t1, &mut state);
+            }
+            let root_id = store.put_blob(&state);
+            store.put_meta(&serde_json::json!({
+                "agentId": name,
+                "latestRootBlobId": hex_encode(&root_id),
+                "createdAt": 1_784_000_000_000_u64,
+            }));
+            crate::turn_timings::append_turn_timing_in(
+                &tmp.path().join("turn-timings"),
+                crate::turn_timings::CURSOR_JOURNAL_AGENT,
+                name,
+                &crate::turn_timings::TurnTiming {
+                    v: crate::turn_timings::TURN_TIMING_SCHEMA_VERSION,
+                    ord: 1,
+                    conn: "conn-1".into(),
+                    prompt_sha: crate::turn_timings::prompt_hash("问题"),
+                    started_at_ms: started,
+                    ended_at_ms: ended,
+                },
+            );
+            let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+            let detail = parser.get_conversation(name).unwrap();
+            detail
+                .turns
+                .iter()
+                .filter(|t| matches!(t.role, TurnRole::Assistant))
+                .map(|t| t.duration_ms)
+                .collect::<Vec<_>>()
+        };
+
+        // True span 99.5s..110.2s, stamped by a fast, then a slow clock.
+        assert_eq!(
+            journal_with("acp-fast", false, 1_784_000_101_500, 1_784_000_111_700),
+            [Some(10_200)]
+        );
+        assert_eq!(
+            journal_with("acp-slow", false, 1_784_000_098_000, 1_784_000_108_700),
+            [Some(10_700)]
+        );
+        // Fast clock over 101.5s..126.7s: split at the continuation's arrival.
+        assert_eq!(
+            journal_with("acp-fast-bg", true, 1_784_000_101_500, 1_784_000_126_700),
+            [Some(18_500), Some(6_700)]
+        );
+        // An older identical prompt's line keeps losing to the turn's own clock.
+        assert_eq!(
+            journal_with("acp-stale", false, 1_784_000_080_000, 1_784_000_090_000),
+            [Some(9_000)]
+        );
+    }
+
     /// An image-only first user prompt still counts as a user turn while both
     /// `list_conversations` and `get_conversation` advance to the next text
     /// prompt for the fallback title; fallback tool IDs across turns never collide.
@@ -6250,9 +6404,13 @@ mod tests {
             let detail = parser.get_conversation("acp-r2-m1-single").unwrap();
             assert_eq!(detail.turns.len(), 2);
             let a1 = &detail.turns[1];
+            // Its own step clock, not the 9_000 ms journal span.
             assert_eq!(a1.timestamp.timestamp_millis(), 1_784_000_009_200);
-            assert!(a1.completed_at.is_none());
-            assert!(a1.duration_ms.is_none());
+            assert_eq!(
+                a1.completed_at.map(|t| t.timestamp_millis()),
+                Some(1_784_000_010_100)
+            );
+            assert_eq!(a1.duration_ms, Some(900));
         }
 
         // Case 2 (multi-member): primary A0 [2_000..5_000] + cross-window continuation
@@ -6316,8 +6474,7 @@ mod tests {
             let detail = parser.get_conversation("acp-r2-m1-multi").unwrap();
             assert_eq!(detail.turns.len(), 3);
             assert_eq!(detail.turns[1].duration_ms, Some(3_000));
-            assert!(detail.turns[2].completed_at.is_none());
-            assert!(detail.turns[2].duration_ms.is_none());
+            assert_eq!(detail.turns[2].duration_ms, Some(900));
         }
 
         // Case 3 (inverted step): f2 = 10_100, f3 = 9_950 with f25 = 9_000, journal [1_000..10_000].
