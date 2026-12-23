@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "Suppress the Codex under-development features warning",
       "suppressUnstableFeaturesWarningHint": "Hides codex's \"Under-development features enabled\" notice.",
       "sandboxGroupTitle": "Sandbox & approvals",
-      "sandboxGroupHint": "Thread defaults in the global ~/.codex/config.toml, shared with codex CLI and IDE. Ordinary prompts use the composer's preset, and from codex-acp 2.16.1 its Workspace access and Auto review keep the extra writable folders and network access set here. Restart a session to apply.",
+      "sandboxGroupHint": "Thread defaults in the global ~/.codex/config.toml, shared with codex CLI and IDE. Ordinary prompts, and /goal turns from codex-acp 2.17.0, use the composer's preset, and from 2.16.1 its Workspace access and Auto review keep the extra writable folders and network access set here. Restart a session to apply.",
       "sandboxShadowedWarning": "config.toml sets default_permissions, so codex uses that permissions profile and ignores sandbox_mode. Remove default_permissions to use the controls below.",
       "sandboxPermissionsTableWarning": "config.toml has [permissions] profiles but no default_permissions, so codex won't start. Set default_permissions in the raw editor below.",
       "approvalPolicyLabel": "Approval policy",

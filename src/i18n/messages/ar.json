@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "إخفاء تحذير Codex الخاص بالميزات قيد التطوير",
       "suppressUnstableFeaturesWarningHint": "يُخفي إشعار \"Under-development features enabled\" في codex.",
       "sandboxGroupTitle": "بيئة العزل والموافقات",
-      "sandboxGroupHint": "قيم افتراضية للسلاسل في ملف ~/.codex/config.toml العام، مشتركة مع codex CLI وIDE. تتبع الطلبات العادية إعداد مربع الكتابة، ومنذ codex-acp 2.16.1 يحتفظ فيه «Workspace access» و«Auto review» بالمجلدات الإضافية القابلة للكتابة والوصول إلى الشبكة المضبوطة هنا. أعد تشغيل الجلسة لتطبيقها.",
+      "sandboxGroupHint": "قيم افتراضية للسلاسل في ملف ~/.codex/config.toml العام، مشتركة مع codex CLI وIDE. تتبع الطلبات العادية، و/goal منذ codex-acp 2.17.0، إعداد مربع الكتابة، ومنذ 2.16.1 يحتفظ فيه «Workspace access» و«Auto review» بالمجلدات الإضافية القابلة للكتابة والوصول إلى الشبكة المضبوطة هنا. أعد تشغيل الجلسة لتطبيقها.",
       "sandboxShadowedWarning": "يضبط config.toml قيمة default_permissions، لذا يستخدم codex ملف الصلاحيات ذاك ويتجاهل sandbox_mode. احذف default_permissions لاستخدام الخيارات أدناه.",
       "sandboxPermissionsTableWarning": "يحتوي config.toml على ملفات [permissions] دون default_permissions، لذا لا يبدأ codex. اضبط default_permissions في المحرر الخام أدناه.",
       "approvalPolicyLabel": "سياسة الموافقة",

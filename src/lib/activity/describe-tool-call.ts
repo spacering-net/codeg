@@ -29,6 +29,7 @@ import {
 import { isUnsettledToolCall } from "@/lib/tool-call-lifecycle"
 import {
   aliasToolInputKeys,
+  CODEX_SLEEP_TOOL_NAME,
   extractClaudeCodeMetaTitle,
   extractClaudeCodeSkillName,
   isCodexMcpInput,
@@ -56,7 +57,7 @@ import {
   summarizeSearchResult,
   type SearchOutcome,
 } from "./explore"
-import { countLines, ellipsis, shortPath } from "./format"
+import { countLines, ellipsis, formatSpan, shortPath } from "./format"
 import {
   extractJsonField,
   findStringFieldDeep,
@@ -94,6 +95,14 @@ const TODO_TOOLS = new Set([
   "taskupdate",
   "tasklist",
 ])
+
+/** How long Codex's `sleep` was asked to last: `duration_ms` in the rollout,
+ *  `durationMs` on codex-acp's live call. */
+function sleepDurationMs(input: string | null | undefined): number | null {
+  const parsed = input ? tryParseJson(input) : null
+  if (!parsed) return null
+  return num(parsed, "duration_ms") ?? num(parsed, "durationMs") ?? null
+}
 
 /** Which row a tool call gets, before any of its payload is read. */
 export function toolStepKind(part: AdaptedToolCallPart): ToolStepKind {
@@ -136,6 +145,8 @@ export function toolStepKind(part: AdaptedToolCallPart): ToolStepKind {
       return "monitor"
     case "sandboxnetworkaccess":
       return "network"
+    case CODEX_SLEEP_TOOL_NAME:
+      return sleepDurationMs(part.input) === null ? "generic" : "sleep"
     case CODEX_SCRIPT_TOOL_NAME:
       return "script"
     case "read":
@@ -662,6 +673,10 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
     case "network": {
       const host = payload.field("host")
       return { ...base, target: host ? textTarget(host, 60) : null }
+    }
+    case "sleep": {
+      const ms = sleepDurationMs(part.input)
+      return { ...base, detail: ms === null ? null : formatSpan(ms) }
     }
     case "read": {
       const path = filePathOf(payload)

@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "Codex の開発中機能の警告を非表示にする",
       "suppressUnstableFeaturesWarningHint": "接続時の「Under-development features enabled」通知を隠します。",
       "sandboxGroupTitle": "サンドボックスと承認",
-      "sandboxGroupHint": "グローバルな ~/.codex/config.toml のスレッド既定値で、codex CLI・IDE と共有されます。通常のプロンプトは入力欄のプリセットに従い、codex-acp 2.16.1 以降はその「Workspace access」と「Auto review」がここで設定した追加の書き込み可能フォルダーとネットワークアクセスを引き継ぎます。セッションを再起動すると反映。",
+      "sandboxGroupHint": "グローバルな ~/.codex/config.toml のスレッド既定値で、codex CLI・IDE と共有されます。通常のプロンプト（codex-acp 2.17.0 以降は /goal も）は入力欄のプリセットに従い、2.16.1 以降はその「Workspace access」と「Auto review」がここで設定した追加の書き込み可能フォルダーとネットワークアクセスを引き継ぎます。セッションを再起動すると反映。",
       "sandboxShadowedWarning": "config.toml に default_permissions があるため、codex はその権限プロファイルを使い sandbox_mode を無視します。下の設定を使うには default_permissions を削除してください。",
       "sandboxPermissionsTableWarning": "config.toml に [permissions] プロファイルがあるのに default_permissions がなく、codex が起動しません。下の生エディタで default_permissions を設定してください。",
       "approvalPolicyLabel": "承認ポリシー",

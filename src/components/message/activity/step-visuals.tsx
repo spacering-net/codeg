@@ -73,6 +73,8 @@ export function toolIcon(tool: ToolDescriptor): ActivityIcon {
       return MonitorIcon
     case "network":
       return GlobeLockIcon
+    case "sleep":
+      return TimerIcon
     case "shell-session":
       return tool.command?.session?.verb === "stdin" ? KeyboardIcon : TimerIcon
     case "script":

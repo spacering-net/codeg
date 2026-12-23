@@ -514,7 +514,7 @@ pub const PI_MIN_RUNTIME_VERSION: &str = "0.84.4";
 /// for when the installed copy's own package.json cannot be read. A runtime
 /// resolved to this value is marked unconfirmed (`codex_runtime`), so it never
 /// counts as the version a catalog was checked against. Move it with the pin.
-pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.177.4";
+pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.179.0";
 
 /// The npm package the built-in Claude Code entry runs — and the name the
 /// adapter reports as `agentInfo.name` at `initialize`, which is its
@@ -6335,9 +6335,52 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `image` block (codeg renders history from the rollout, not the
             // replayed user chunks), #886 loads a parent whose subagent record
             // omits the effort.
+            //
+            // 2.17.0 (2026-12-22) carries 2.16.2, which never reached npm. It
+            // moves `@openai/codex` to ^0.179.0, whose bundled catalog is
+            // 0.178.0's (15 models), and keeps the Node 20.3.0 floor and the
+            // ACP SDK. Measured against 2.16.1:
+            //
+            // (kkkk) **Stop ends a running command** (#921): it is
+            // killed and its call closes `failed` with `terminal_exit.exit_code`
+            // -1, where 2.16.1 left it running as a background task. The
+            // rollout says `aborted by user`, which `activity/status.ts` reads
+            // as an interrupted step.
+            //
+            // (llll) **Goal turns keep the picked mode** (#920): under
+            // Read-only a `/goal` turn runs read-only, where 2.16.1 ran it as
+            // workspace-write with Auto review.
+            //
+            // (mmmm) **Codex's `sleep` is a tool call** (#916): title `Sleep
+            // 20s` / `Sleep 2500ms`, kind `other`, rawInput `{durationMs}`; it
+            // was silent live before and only appeared on reopening, from the
+            // rollout's `sleep {duration_ms}`. Both draw as a wait
+            // (`tool-call-normalization.ts`, `codexSleepTitle`). A cancelled
+            // one never gets a closing frame.
+            //
+            // (nnnn) **Ephemeral sessions** (#391): `_meta.codex.ephemeral` on
+            // `session/new` writes no rollout and asks for no title.
+            // `one_shot::session_meta` sends it; 2.16.1 ignores it.
+            //
+            // (oooo) **Symlinked workspaces on macOS** (#929): 2.16.1 failed
+            // every command and patch there ("contains symlink component"). The
+            // session keeps the folder it was asked for; tool paths are the
+            // resolved ones.
+            //
+            // (pppp) **An unknown thread is `-32002`** on `session/load` and
+            // `session/resume` ("Session not found: <id>"), where 2.16.1 sent
+            // `-32603` "no rollout found". A saved conversation whose session
+            // is gone now gets the not-found banner; a chat never prompted
+            // still starts afresh (`connection::codex_session_never_saved`).
+            //
+            // (qqqq) Inert here. #926 keeps a mode picked just before a
+            // session closes. #922 has `session/close` wait for the MCP servers
+            // to stop (17 ms measured). #925's Host sandbox mode is offered only
+            // under `CODEX_ACP_EXTERNAL_SANDBOX=true`, and #927's minimum codex
+            // (0.166.0) concerns only a `CODEX_PATH` of the user's own.
             distribution: AgentDistribution::Npx {
-                version: "2.16.1",
-                package: "@agentclientprotocol/codex-acp@2.16.1",
+                version: "2.17.0",
+                package: "@agentclientprotocol/codex-acp@2.17.0",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
@@ -14403,8 +14446,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.16.1",
-            "@agentclientprotocol/codex-acp@2.16.1",
+            "2.17.0",
+            "@agentclientprotocol/codex-acp@2.17.0",
             Some("20.3.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.36", "pi-acp@0.0.36", Some("22.0.0"));

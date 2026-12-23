@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "Codex-Warnung zu Funktionen in Entwicklung ausblenden",
       "suppressUnstableFeaturesWarningHint": "Blendet den codex-Hinweis „Under-development features enabled“ aus.",
       "sandboxGroupTitle": "Sandbox und Freigaben",
-      "sandboxGroupHint": "Thread-Standardwerte in der globalen ~/.codex/config.toml, geteilt mit codex CLI und IDE. Gewöhnliche Anfragen nutzen die Voreinstellung im Eingabefeld; ab codex-acp 2.16.1 übernehmen deren „Workspace access“ und „Auto review“ die hier gesetzten zusätzlichen beschreibbaren Ordner und den Netzwerkzugriff. Sitzung neu starten, um sie zu übernehmen.",
+      "sandboxGroupHint": "Thread-Standardwerte in der globalen ~/.codex/config.toml, geteilt mit codex CLI und IDE. Gewöhnliche Anfragen, ab codex-acp 2.17.0 auch /goal, nutzen die Voreinstellung im Eingabefeld; ab 2.16.1 übernehmen deren „Workspace access“ und „Auto review“ die hier gesetzten zusätzlichen beschreibbaren Ordner und den Netzwerkzugriff. Sitzung neu starten, um sie zu übernehmen.",
       "sandboxShadowedWarning": "config.toml setzt default_permissions, daher nutzt codex dieses Berechtigungsprofil und ignoriert sandbox_mode. Entferne default_permissions, um die Optionen unten zu nutzen.",
       "sandboxPermissionsTableWarning": "config.toml hat [permissions]-Profile, aber kein default_permissions, daher startet codex nicht. Setze default_permissions im Rohtext-Editor unten.",
       "approvalPolicyLabel": "Freigaberichtlinie",

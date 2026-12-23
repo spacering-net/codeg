@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "Codex 개발 중 기능 경고 숨기기",
       "suppressUnstableFeaturesWarningHint": "연결 시 \"Under-development features enabled\" 알림을 숨깁니다.",
       "sandboxGroupTitle": "샌드박스 및 승인",
-      "sandboxGroupHint": "전역 ~/.codex/config.toml의 스레드 기본값으로, codex CLI·IDE와 공유됩니다. 일반 프롬프트는 입력창 프리셋을 따르며, codex-acp 2.16.1부터는 그중 \"Workspace access\"와 \"Auto review\"는 여기서 정한 추가 쓰기 가능 폴더와 네트워크 접근을 그대로 씁니다. 세션을 다시 시작하면 적용.",
+      "sandboxGroupHint": "전역 ~/.codex/config.toml의 스레드 기본값으로, codex CLI·IDE와 공유됩니다. 일반 프롬프트(codex-acp 2.17.0부터는 /goal도)는 입력창 프리셋을 따르며, 2.16.1부터는 그중 \"Workspace access\"와 \"Auto review\"는 여기서 정한 추가 쓰기 가능 폴더와 네트워크 접근을 그대로 씁니다. 세션을 다시 시작하면 적용.",
       "sandboxShadowedWarning": "config.toml에 default_permissions가 있어 codex가 그 권한 프로필을 쓰고 sandbox_mode를 무시합니다. 아래 설정을 쓰려면 default_permissions를 삭제하세요.",
       "sandboxPermissionsTableWarning": "config.toml에 [permissions] 프로필은 있지만 default_permissions가 없어 codex가 시작되지 않습니다. 아래 원본 편집기에서 default_permissions를 지정하세요.",
       "approvalPolicyLabel": "승인 정책",

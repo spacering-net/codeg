@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "Ocultar el aviso de funciones en desarrollo de Codex",
       "suppressUnstableFeaturesWarningHint": "Oculta el aviso \"Under-development features enabled\" de codex.",
       "sandboxGroupTitle": "Sandbox y aprobaciones",
-      "sandboxGroupHint": "Valores por defecto del hilo en el ~/.codex/config.toml global, compartidos con codex CLI e IDE. Las peticiones normales usan el ajuste del compositor, y desde codex-acp 2.16.1 sus «Workspace access» y «Auto review» conservan las carpetas con escritura extra y el acceso a la red definidos aquí. Reinicia la sesión para aplicarlos.",
+      "sandboxGroupHint": "Valores por defecto del hilo en el ~/.codex/config.toml global, compartidos con codex CLI e IDE. Las peticiones normales, y desde codex-acp 2.17.0 también /goal, usan el ajuste del compositor, y desde la 2.16.1 sus «Workspace access» y «Auto review» conservan las carpetas con escritura extra y el acceso a la red definidos aquí. Reinicia la sesión para aplicarlos.",
       "sandboxShadowedWarning": "config.toml define default_permissions, así que codex usa ese perfil de permisos e ignora sandbox_mode. Quita default_permissions para usar los controles de abajo.",
       "sandboxPermissionsTableWarning": "config.toml tiene perfiles [permissions] pero no default_permissions, así que codex no arranca. Define default_permissions en el editor de abajo.",
       "approvalPolicyLabel": "Política de aprobación",

@@ -13,7 +13,8 @@
 //!   codeg's session scans ([`GenerationPaths`]).
 //! - **Nothing to run.** No MCP server is offered, neither the user's nor
 //!   codeg-mcp. Claude additionally gets no tools, no on-disk session and a
-//!   system prompt of its own ([`session_meta`]).
+//!   system prompt of its own; Codex keeps no session on disk either
+//!   ([`session_meta`]).
 //! - **No one to ask.** Permission requests are refused once, questions are
 //!   declined and plan approvals abandoned the moment they arrive.
 //!
@@ -43,7 +44,7 @@ use crate::web::event_bridge::EventEmitter;
 
 /// Owner label of every one-shot connection. Not a window, so closing one
 /// never takes a run with it. The connection reads it to leave out MCP
-/// servers and to give Claude [`session_meta`].
+/// servers and to give Claude and Codex their [`session_meta`].
 pub const OWNER_LABEL: &str = "one_shot";
 
 /// How long a run waits on its event stream before it looks at the connection
@@ -69,9 +70,15 @@ pub fn is_one_shot_owner(owner_window_label: &str) -> bool {
     owner_window_label == OWNER_LABEL
 }
 
-/// The `session/new` `_meta` a one-shot Claude session is created with:
-/// codeg's usual raw-SDK meta (prompt suggestions off — nobody composes a next
-/// prompt here), plus SDK options claude-agent-acp hands through unchanged:
+/// The `session/new` `_meta` a one-shot session is created with.
+///
+/// Codex: `codex.ephemeral` (codex-acp 2.17.0) — no rollout under
+/// `~/.codex/sessions`, and no title generated, a second model request that
+/// would carry the entire prompt again. An older adapter ignores it.
+///
+/// Claude: codeg's usual raw-SDK meta (prompt suggestions off — nobody composes
+/// a next prompt here), plus SDK options claude-agent-acp hands through
+/// unchanged:
 ///
 /// - `persistSession: false` — nothing written to `~/.claude/projects`, so
 ///   the session never shows up in `claude --resume` or a session scan.
@@ -85,6 +92,12 @@ pub fn is_one_shot_owner(owner_window_label: &str) -> bool {
 pub fn session_meta(
     agent_type: AgentType,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if agent_type == AgentType::Codex {
+        return Some(serde_json::Map::from_iter([(
+            "codex".to_string(),
+            serde_json::json!({ "ephemeral": true }),
+        )]));
+    }
     let mut meta = crate::acp::connection::claude_raw_sdk_session_meta(
         agent_type,
         &crate::acp::connection::ClaudeSessionOptions::new(false),
@@ -489,8 +502,15 @@ mod tests {
     }
 
     #[test]
+    fn codex_sessions_are_ephemeral() {
+        assert_eq!(
+            session_meta(AgentType::Codex).map(serde_json::Value::Object),
+            Some(serde_json::json!({ "codex": { "ephemeral": true } }))
+        );
+    }
+
+    #[test]
     fn other_agents_get_no_meta() {
-        assert!(session_meta(AgentType::Codex).is_none());
         assert!(session_meta(AgentType::OpenCode).is_none());
     }
 

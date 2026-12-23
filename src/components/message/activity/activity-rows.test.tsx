@@ -684,6 +684,47 @@ describe("Claude Code's monitors and sandbox network requests", () => {
   })
 })
 
+describe("Codex's sleep", () => {
+  const sleep = (output: string) =>
+    turn([
+      toolUse("s1", "sleep", { duration_ms: 20000 }),
+      toolResult("s1", output),
+    ])
+
+  it("names its length, and opens to nothing once it ran its time", () => {
+    renderUi(
+      <Round
+        parts={parts(sleep("Wall time: 20.0 seconds\nSleep completed."))}
+      />
+    )
+    const row = rowOf("Wait")
+    expect(row.getAttribute("data-status")).toBe("succeeded")
+    expect(within(row).getByText("20s")).toBeTruthy()
+    expect(row.querySelector("[aria-expanded]")).toBeNull()
+  })
+
+  it("opens to why it woke early", () => {
+    renderUi(
+      <Round
+        parts={parts(
+          sleep("Wall time: 2.8 seconds\nSleep interrupted by new input.")
+        )}
+      />
+    )
+    const row = rowOf("Wait")
+    fireEvent.click(within(row).getAllByRole("button")[0]!)
+    expect(
+      within(row).getByText("Sleep interrupted by new input.")
+    ).toBeTruthy()
+    expect(within(row).queryByText(/duration_ms/)).toBeNull()
+  })
+
+  it("reads as interrupted when the user stopped it", () => {
+    renderUi(<Round parts={parts(sleep("aborted by user after 2.8s"))} />)
+    expect(rowOf("Wait").getAttribute("data-status")).toBe("cancelled")
+  })
+})
+
 describe("a command group in a reply being written", () => {
   const LIVE = turn([
     toolUse("c1", "Bash", { command: "pnpm lint" }),

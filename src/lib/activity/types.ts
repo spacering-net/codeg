@@ -38,6 +38,8 @@ export type ToolStepKind =
   // A sandbox's request to reach a host (Claude Code's
   // `SandboxNetworkAccess`): a question to the user, not a call that runs.
   | "network"
+  // The agent waiting out a set time (Codex's `sleep`): no work of its own.
+  | "sleep"
   // Changes to files.
   | "edit"
   // Anything else that is just a call with arguments and a result.

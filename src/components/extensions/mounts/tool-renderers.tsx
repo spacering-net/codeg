@@ -147,6 +147,7 @@ const CONTRACT_TOOL_KINDS: Record<ToolStepKind, ContractToolKind> = {
   script: "command",
   monitor: "command",
   network: "other",
+  sleep: "other",
   edit: "edit",
   mcp: "mcp",
   workbench: "mcp",

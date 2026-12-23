@@ -10118,9 +10118,10 @@ export function AcpAgentSettings({
                     />
 
                     {/* ---- Sandbox & approvals (config.toml thread defaults) ----
-                        These govern the turns codex starts by itself: /goal,
-                        /review, /compact. Ordinary prompts carry the composer
-                        preset's own policy per turn and ignore these keys. */}
+                        These govern the turns codex starts by itself: /review,
+                        /compact, and before codex-acp 2.17.0 /goal. Ordinary
+                        prompts, and /goal since, carry the composer preset's
+                        own policy per turn and ignore these keys. */}
                     <AgentPanelCard
                       title={t("codex.sandboxGroupTitle")}
                       description={t("codex.sandboxGroupHint")}

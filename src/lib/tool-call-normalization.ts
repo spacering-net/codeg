@@ -987,6 +987,8 @@ export function inferLiveToolName(params: {
   // `byTitle` for that reason.
   if (codexMarksPlanReview(params.meta)) return "plan_review"
 
+  if (codexSleepTitle(title, params.rawInput)) return CODEX_SLEEP_TOOL_NAME
+
   const byTitle = normalizeToolName(title ?? "")
   if (byTitle !== "tool") return byTitle
 
@@ -994,6 +996,20 @@ export function inferLiveToolName(params: {
   if (byKind !== "tool") return byKind
 
   return "tool"
+}
+
+/** The rollout's name for Codex's `sleep` tool. */
+export const CODEX_SLEEP_TOOL_NAME = "sleep"
+
+/** codex-acp ≥2.17.0 reports Codex's `sleep` titled by its length (`Sleep 20s`,
+ *  `Sleep 2500ms`) with `{durationMs}` for input and no tool name. */
+function codexSleepTitle(
+  title: string | null | undefined,
+  rawInput: string | null | undefined
+): boolean {
+  if (!/^Sleep \d+m?s$/.test(title ?? "")) return false
+  const parsed = rawInput ? tryParseInputObject(rawInput) : null
+  return typeof parsed?.durationMs === "number"
 }
 
 /** Claude Code's raw name for an MCP tool call (`mcp__<server>__<tool>`), out

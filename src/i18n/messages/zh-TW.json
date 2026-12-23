@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "隱藏 Codex 開發中功能警告",
       "suppressUnstableFeaturesWarningHint": "隱藏 codex 連線時的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱與審批",
-      "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。一般對話使用輸入框的預設，codex-acp 2.16.1 起其中「Workspace access」與「Auto review」會沿用這裡設的額外可寫目錄和網路存取。重開工作階段生效。",
+      "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。一般對話使用輸入框的預設，codex-acp 2.17.0 起 /goal 也是；2.16.1 起其中「Workspace access」與「Auto review」會沿用這裡設的額外可寫目錄和網路存取。重開工作階段生效。",
       "sandboxShadowedWarning": "config.toml 設定了 default_permissions，codex 會改用該權限設定檔並忽略 sandbox_mode。刪除 default_permissions 後，下方選項才會生效。",
       "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 設定檔卻沒有 default_permissions，codex 無法啟動。請在下方原始編輯器設定 default_permissions。",
       "approvalPolicyLabel": "審批策略",

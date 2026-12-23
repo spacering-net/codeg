@@ -37,6 +37,11 @@ describe("toolStepKind", () => {
     // A watch, not a command: never folded into "Ran N commands".
     ["Monitor", { command: "tail -f log", description: "errors" }, "monitor"],
     ["SandboxNetworkAccess", { host: "example.com" }, "network"],
+    // Codex's sleep: as its rollout spells it, and as codex-acp sends it live.
+    ["sleep", { duration_ms: 20000 }, "sleep"],
+    ["sleep", { durationMs: 2500 }, "sleep"],
+    ["sleep", { until: "noon" }, "generic"],
+    ["mcp__timer__sleep", { duration_ms: 20000 }, "mcp"],
     [
       "Edit",
       { file_path: "/r/a.ts", old_string: "a", new_string: "b" },
@@ -644,6 +649,15 @@ describe("describeToolCall: Claude Code monitors and network requests", () => {
     )
     expect(tool.kind).toBe("network")
     expect(tool.target).toEqual({ text: "example.com" })
+  })
+
+  it("says how long a sleep was asked to last", () => {
+    const length = (ms: number) =>
+      describeToolCall(call("sleep", { duration_ms: ms })).detail
+    expect(length(2500)).toBe("2.5s")
+    expect(length(20000)).toBe("20s")
+    expect(length(90000)).toBe("1m 30s")
+    expect(length(3600000)).toBe("1h")
   })
 })
 

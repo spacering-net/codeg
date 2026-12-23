@@ -2049,3 +2049,38 @@ describe("inferLiveToolName on codex-acp's MCP calls", () => {
     }
   })
 })
+
+describe("inferLiveToolName on Codex's sleep", () => {
+  // codex-acp 2.17.0's frames, verbatim.
+  it("takes the rollout's name for it", () => {
+    for (const [title, durationMs] of [
+      ["Sleep 20s", 20000],
+      ["Sleep 2500ms", 2500],
+    ] as const) {
+      expect(
+        inferLiveToolName({
+          title,
+          kind: "other",
+          rawInput: JSON.stringify({ durationMs }),
+        })
+      ).toBe("sleep")
+    }
+  })
+
+  it("leaves another tool that sleeps alone", () => {
+    expect(
+      inferLiveToolName({
+        title: "Sleep 20s",
+        kind: "execute",
+        rawInput: JSON.stringify({ command: "sleep 20" }),
+      })
+    ).toBe("bash")
+    expect(
+      inferLiveToolName({
+        title: "timer: sleep",
+        kind: "other",
+        rawInput: JSON.stringify({ durationMs: 20000 }),
+      })
+    ).not.toBe("sleep")
+  })
+})

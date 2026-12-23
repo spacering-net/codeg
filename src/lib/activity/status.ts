@@ -24,6 +24,13 @@ const REJECTED_RE =
   /^The user doesn't want to proceed with this tool use|\b(?:rejected|denied|declined) by (?:the )?user\b/i
 /** Claude Code's result for a call the user stopped mid-flight. */
 const INTERRUPTED_RE = /^\[Request interrupted by user/i
+/**
+ * Codex's whole result for a call the user stopped mid-flight: the first form
+ * from `exec_command`, the second from any other tool. The rollout marks
+ * neither as an error, so without this a stopped command reads as done.
+ */
+const CODEX_ABORTED_RE =
+  /^(?:Wall time: [\d.]+ seconds\naborted by user|aborted by user after [\d.]+s)$/
 
 export function isLiveStatus(status: StepStatus): boolean {
   return status === "pending" || status === "running"
@@ -47,14 +54,18 @@ export function toolCallStatus(
   const errorText = part.errorText?.trim()
   if (part.state === "output-error" || errorText) {
     const text = (errorText || part.output || "").trim()
-    if (INTERRUPTED_RE.test(text)) return "cancelled"
+    if (INTERRUPTED_RE.test(text) || CODEX_ABORTED_RE.test(text)) {
+      return "cancelled"
+    }
     if (REJECTED_RE.test(text)) return "rejected"
     return "failed"
   }
   if (isUnsettledToolCall(part)) {
     return part.state === "input-streaming" ? "pending" : "running"
   }
-  return "succeeded"
+  return CODEX_ABORTED_RE.test(part.output?.trim() ?? "")
+    ? "cancelled"
+    : "succeeded"
 }
 
 /** Fold member statuses into one for a group row: anything live wins, then

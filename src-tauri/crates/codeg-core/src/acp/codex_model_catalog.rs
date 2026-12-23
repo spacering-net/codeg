@@ -199,6 +199,9 @@ fn enum_spec_for(key: &str) -> Option<EnumSpec> {
 /// on 0.172.0, bar `web_search_provider`, which now loads an unknown value
 /// (kept in [`enum_spec_for`]: 0.170 to 0.176 still refuse one). Its new
 /// nested keys are in [`model_messages_override_is_safe`].
+///
+/// 0.178.0 (codex-acp 2.16.1) and 0.179.0 (codex-acp 2.17.0) ship the same
+/// bundled catalog, so the snapshot is unchanged. Not re-probed.
 const BOOL_FIELDS: &[&str] = &[
     "use_responses_lite",
     "supported_in_api",

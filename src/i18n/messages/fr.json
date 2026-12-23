@@ -1269,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "Masquer l'avertissement Codex des fonctionnalités en développement",
       "suppressUnstableFeaturesWarningHint": "Masque l'avis « Under-development features enabled » de codex.",
       "sandboxGroupTitle": "Bac à sable et approbations",
-      "sandboxGroupHint": "Valeurs par défaut des fils dans le ~/.codex/config.toml global, partagées avec codex CLI et l'IDE. Les requêtes ordinaires suivent le préréglage du champ de saisie ; depuis codex-acp 2.16.1, ses « Workspace access » et « Auto review » gardent les dossiers inscriptibles supplémentaires et l'accès réseau définis ici. Redémarrez la session pour les appliquer.",
+      "sandboxGroupHint": "Valeurs par défaut des fils dans le ~/.codex/config.toml global, partagées avec codex CLI et l'IDE. Les requêtes ordinaires, et /goal depuis codex-acp 2.17.0, suivent le préréglage du champ de saisie ; depuis la 2.16.1, ses « Workspace access » et « Auto review » gardent les dossiers inscriptibles supplémentaires et l'accès réseau définis ici. Redémarrez la session pour les appliquer.",
       "sandboxShadowedWarning": "config.toml définit default_permissions, donc codex utilise ce profil de permissions et ignore sandbox_mode. Supprimez default_permissions pour utiliser les options ci-dessous.",
       "sandboxPermissionsTableWarning": "config.toml contient des profils [permissions] mais pas de default_permissions, donc codex ne démarre pas. Définissez default_permissions dans l'éditeur brut ci-dessous.",
       "approvalPolicyLabel": "Politique d'approbation",

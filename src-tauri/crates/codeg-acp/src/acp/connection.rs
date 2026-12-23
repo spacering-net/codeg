@@ -9889,8 +9889,8 @@ fn build_new_session_request(
 }
 
 /// The `session/new` a connection sends: [`build_new_session_request`], except
-/// that a one-shot generation's Claude session is created with its own `_meta`
-/// (see `acp::one_shot::session_meta`). Never needed for load, resume or fork:
+/// that a one-shot generation's Claude or Codex session is created with its own
+/// `_meta` (see `acp::one_shot::session_meta`). Never needed for load, resume or fork:
 /// a one-shot connection only ever opens a fresh session.
 fn new_session_request_for(
     agent_type: AgentType,
@@ -12599,7 +12599,14 @@ async fn run_connection(
                             return Err(e);
                         }
                         let err_str = agent_error_text(&e);
-                        let forgotten_session = classify_session_load_error(&e);
+                        let opened_for_conversation = {
+                            let s = state.read().await;
+                            s.conversation_id.or(s.opened_conversation_id).is_some()
+                        };
+                        let forgotten_session = classify_session_load_error(&e).filter(|code| {
+                            opened_for_conversation
+                                || !codex_session_never_saved(agent_type, code)
+                        });
                         let recovers_locally =
                             recovers_load_failure_locally(agent_type, forgotten_session);
                         if let Some(code) = forgotten_session.filter(|_| !recovers_locally) {
@@ -17894,6 +17901,17 @@ async fn defer_to_connection_report(
 ) -> agent_client_protocol::Error {
     tokio::time::sleep(CONNECTION_LOSS_GRACE).await;
     e
+}
+
+/// Whether a session no saved conversation is known for failed to open because
+/// Codex never wrote it: a new chat restarted before its first prompt ("restart
+/// to apply", Reconnect) asks for the session it was given, and Codex saves one
+/// only once it is prompted. There is nothing to lose, so the `session/new`
+/// fallback is right and the banner would strand an empty chat. Up to
+/// codex-acp 2.16.1 every unknown thread took that fallback, as a -32603 "no
+/// rollout found"; 2.17.0 answers -32002.
+fn codex_session_never_saved(agent_type: AgentType, code: &str) -> bool {
+    agent_type == AgentType::Codex && code == "resource_not_found"
 }
 
 /// Whether codeg can absorb a "the agent forgot this session" load failure by
@@ -45392,7 +45410,7 @@ mod tests {
     }
 
     #[test]
-    fn a_one_shot_session_new_carries_the_one_shot_meta_for_claude_only() {
+    fn a_one_shot_session_new_carries_the_one_shot_meta() {
         let cwd = std::path::PathBuf::from("/tmp/codeg");
         let req = new_session_request_for(
             AgentType::ClaudeCode,
@@ -45420,15 +45438,44 @@ mod tests {
         assert!(!meta.contains_key("systemPrompt"));
         assert!(meta["claudeCode"].get("options").is_none());
 
-        // Other agents take no meta either way.
-        let req = new_session_request_for(
-            AgentType::Codex,
-            &cwd,
-            Vec::new(),
-            &ClaudeSessionOptions::new(false),
-            true,
-        );
-        assert!(req.meta.is_none());
+        // Codex is asked for an ephemeral session, and only for a one-shot; an
+        // agent without such options takes no meta either way.
+        for (agent_type, one_shot, expected) in [
+            (AgentType::Codex, true, true),
+            (AgentType::Codex, false, false),
+            (AgentType::OpenCode, true, false),
+        ] {
+            let req = new_session_request_for(
+                agent_type,
+                &cwd,
+                Vec::new(),
+                &ClaudeSessionOptions::new(false),
+                one_shot,
+            );
+            let ephemeral = req
+                .meta
+                .as_ref()
+                .is_some_and(|meta| meta["codex"]["ephemeral"] == serde_json::json!(true));
+            assert_eq!(ephemeral, expected, "{agent_type:?} one_shot={one_shot}");
+            assert_eq!(req.meta.is_some(), expected);
+        }
+    }
+
+    /// codex-acp 2.17.0's answer for a thread with no rollout, verbatim. Only
+    /// Codex's lost session is the empty chat's; a busy one never is.
+    #[test]
+    fn a_codex_session_never_saved_is_told_from_the_other_failures() {
+        let missing: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32002,
+            "message": "Session not found: 019a0000-0000-7000-8000-000000000000",
+            "data": { "sessionId": "019a0000-0000-7000-8000-000000000000" }
+        }))
+        .unwrap();
+        let code = classify_session_load_error(&missing).expect("classified");
+        assert_eq!(code, "resource_not_found");
+        assert!(codex_session_never_saved(AgentType::Codex, code));
+        assert!(!codex_session_never_saved(AgentType::ClaudeCode, code));
+        assert!(!codex_session_never_saved(AgentType::Codex, "session_busy"));
     }
 
     /// The `loadSession` capability gate hands the failure ladder a synthetic

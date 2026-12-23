@@ -5472,6 +5472,9 @@ pub fn grok_launch_permission_mode_for_env(
 /// launch-time channel that makes the user's own config mean anything, exactly
 /// like [`grok_launch_permission_mode`] above.
 ///
+/// From codex-acp 2.17.0 (#920) that covers the turns of a `/goal` too, which
+/// earlier adapters ran under codex's own thread settings.
+///
 /// ## What the presets mean, per adapter generation
 ///
 /// | preset | ≤1.6.2 | 1.7.0–1.13.x | ≥2.0.0 |

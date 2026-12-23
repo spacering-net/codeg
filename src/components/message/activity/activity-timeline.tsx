@@ -604,6 +604,7 @@ function CodegToolStepView({ step }: { step: ToolStep }) {
     case "todo":
     case "completion":
     case "network":
+    case "sleep":
       return <GenericRow step={step} />
     case "agent":
       return <AgentRow step={step} />

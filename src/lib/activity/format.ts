@@ -35,6 +35,20 @@ export function splitPathForDisplay(path: string): {
   return { dir: trimmed.slice(0, index + 1), name: trimmed.slice(index + 1) }
 }
 
+/** A set length of time without its empty units: `2.5s`, `20s`, `1m 30s`, `1h`. */
+export function formatSpan(ms: number): string {
+  const total = Math.max(0, ms)
+  const hours = Math.floor(total / 3_600_000)
+  const minutes = Math.floor((total % 3_600_000) / 60_000)
+  const seconds = (total % 60_000) / 1000
+  const units = [
+    hours > 0 ? `${hours}h` : "",
+    minutes > 0 ? `${minutes}m` : "",
+    seconds > 0 ? `${Number(seconds.toFixed(1))}s` : "",
+  ].filter(Boolean)
+  return units.join(" ") || "0s"
+}
+
 /** Number of lines in a block of text, not counting one trailing newline. */
 export function countLines(text: string): number {
   if (!text) return 0

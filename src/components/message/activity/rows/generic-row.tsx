@@ -4,6 +4,7 @@ import { memo, useMemo } from "react"
 import { useTranslations } from "next-intl"
 
 import { MessageResponse } from "@/components/ai-elements/message"
+import { normalizeCommandOutput } from "@/lib/activity/command"
 import { tryParseJson } from "@/lib/activity/json"
 import type { ActivityStep } from "@/lib/activity/types"
 import { parseTodosFromJson } from "@/lib/plan-parse"
@@ -40,6 +41,13 @@ function argumentsText(input: string | null): string | null {
   return Object.keys(shown).length > 0 ? JSON.stringify(shown, null, 2) : null
 }
 
+/** What a sleep's result adds to its line: that it woke early, or why it
+ *  failed. A sleep that ran its time only says "Sleep completed." */
+function sleepNote(output: string | null): string | null {
+  const text = output ? normalizeCommandOutput(output).trim() : ""
+  return text === "Sleep completed." ? null : text
+}
+
 /**
  * Any other tool call: its name and the argument that says what it was for,
  * opening to the arguments and the result. Also hosts skills, todo updates
@@ -62,8 +70,16 @@ export const GenericRow = memo(function GenericRow({
     force:
       (failed && !recoveredKeys.has(step.key)) || tool.status === "awaiting",
   })
-  const args = useMemo(() => argumentsText(part.input), [part.input])
-  const result = part.errorText ?? part.output ?? null
+  // A sandbox's network request and a sleep have one argument, which their
+  // line already names: there is nothing more of it to open.
+  const isNetwork = tool.kind === "network"
+  const isSleep = tool.kind === "sleep"
+  const args = useMemo(
+    () => (isNetwork || isSleep ? null : argumentsText(part.input)),
+    [isNetwork, isSleep, part.input]
+  )
+  const output = part.errorText ?? part.output ?? null
+  const result = isSleep ? sleepNote(output) : output
   const todos = useMemo(
     () =>
       tool.kind === "todo" && part.input ? parseTodosFromJson(part.input) : [],
@@ -76,9 +92,6 @@ export const GenericRow = memo(function GenericRow({
       typeof parsed?.[key] === "string" ? (parsed[key] as string).trim() : ""
     return { result: text("result"), progress: text("task_progress") }
   }, [isCompletion, part.input])
-  // A sandbox's network request has one argument, the host, which its line
-  // already names: there is nothing more to open.
-  const isNetwork = tool.kind === "network"
   const expandable =
     !isNetwork &&
     (!!args || !!result?.trim() || todos.length > 0 || !!completion?.result)
@@ -133,6 +146,20 @@ export const GenericRow = memo(function GenericRow({
                 {tool.target.text}
               </span>
             ) : null}
+          </>
+        )
+      case "sleep":
+        return (
+          <>
+            <span className="shrink-0 font-medium text-activity-secondary">
+              {t("row.sessionWait")}
+            </span>
+            <span
+              className="shrink-0 font-mono text-[0.8125rem] text-activity-secondary"
+              dir="ltr"
+            >
+              {tool.detail}
+            </span>
           </>
         )
       case "completion":
