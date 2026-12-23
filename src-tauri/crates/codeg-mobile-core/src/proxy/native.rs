@@ -1,6 +1,7 @@
 //! The app's own paths on every listener (`/__codeg_native/…`): answered by
 //! the app, never forwarded to the computer. This is how the computer's page
-//! reaches the app; it gets no Tauri IPC.
+//! reaches the app; it gets no Tauri IPC. Its requests to `v1/` arrive on
+//! the app's own port ([`super::app_port`]), or here from where that is shut.
 //!
 //! - `GET /__codeg_native/enter?k=<code>&to=<path>`: sets the session cookie
 //!   and moves on to `to` (the only path taken without the cookie).

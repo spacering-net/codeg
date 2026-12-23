@@ -16,8 +16,11 @@
 //! knows, and [`Proxy::revive`] rebinds any the system took away while the
 //! app was in the background (iOS reclaims listening sockets of suspended
 //! apps). What happens to the app meanwhile reaches the page as events
-//! ([`Proxy::notify`], `GET /__codeg_native/v1/events`).
+//! ([`Proxy::notify`], `GET /__codeg_native/v1/events`). What the page asks of
+//! the app goes to a port of the app's own ([`app_port`]), where it does not
+//! wait behind what the page asks of a computer that does not answer.
 
+mod app_port;
 mod cache;
 pub mod cookies;
 mod events;
@@ -334,6 +337,12 @@ struct ListenerHandle {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// The app's own port ([`app_port`]).
+struct AppPort {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
 struct EnterCode {
     host_id: String,
     expires: Instant,
@@ -361,6 +370,7 @@ struct Inner {
     clients: Clients,
     cache: StaticCache,
     listeners: Mutex<HashMap<String, ListenerHandle>>,
+    app_port: Mutex<Option<AppPort>>,
     enter_codes: Mutex<HashMap<String, EnterCode>>,
     forget_codes: Mutex<HashMap<String, ForgetCode>>,
     events: events::Hub,
@@ -404,6 +414,7 @@ impl Proxy {
                 clients: Clients::new(),
                 cache,
                 listeners: Mutex::new(HashMap::new()),
+                app_port: Mutex::new(None),
                 enter_codes: Mutex::new(HashMap::new()),
                 forget_codes: Mutex::new(HashMap::new()),
                 events: events::Hub::default(),
@@ -518,7 +529,64 @@ impl Proxy {
         shared: Arc<ListenerShared>,
     ) -> tokio::task::JoinHandle<()> {
         tracing::info!(target: "codeg_mobile::proxy", "listening on 127.0.0.1:{}", shared.port);
-        tokio::spawn(accept_loop(listener, self.inner.clone(), shared))
+        let inner = self.inner.clone();
+        tokio::spawn(accept_loop(listener, shared.port, move |req| {
+            handle(inner.clone(), shared.clone(), req)
+        }))
+    }
+
+    /// Opens the app's own port ([`app_port`]). Returns the script that has
+    /// a page use it, to run in every page before the page's own.
+    pub async fn open_app_port(&self) -> std::io::Result<String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let task = self.spawn_app_port(listener, port);
+        if let Some(old) = lock(&self.inner.app_port).replace(AppPort { port, task }) {
+            old.task.abort();
+        }
+        Ok(app_port::page_script(port))
+    }
+
+    fn spawn_app_port(&self, listener: TcpListener, port: u16) -> tokio::task::JoinHandle<()> {
+        let inner = self.inner.clone();
+        tokio::spawn(accept_loop(listener, port, move |req| {
+            app_port::handle(inner.clone(), port, req)
+        }))
+    }
+
+    /// Binds the app's own port again when the system took it away: the
+    /// pages know it by its number. Without it they ask their own listener.
+    async fn revive_app_port(&self) {
+        let Some((port, finished)) = lock(&self.inner.app_port)
+            .as_ref()
+            .map(|app| (app.port, app.task.is_finished()))
+        else {
+            return;
+        };
+        if !finished && accepts_connections(port).await {
+            return;
+        }
+        let Some(old) = lock(&self.inner.app_port)
+            .as_mut()
+            .map(|app| std::mem::replace(&mut app.task, tokio::spawn(async {})))
+        else {
+            return;
+        };
+        // Wait for the old socket to close, so the port is free.
+        old.abort();
+        let _ = old.await;
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => {
+                let task = self.spawn_app_port(listener, port);
+                if let Some(app) = lock(&self.inner.app_port).as_mut() {
+                    std::mem::replace(&mut app.task, task).abort();
+                }
+            }
+            // Tried again the next time the app comes back.
+            Err(err) => {
+                tracing::warn!(target: "codeg_mobile::proxy", "the app's port {port}: {err}")
+            }
+        }
     }
 
     /// Stops the listener of a computer that was removed.
@@ -587,6 +655,7 @@ impl Proxy {
         if let Some(dir) = self.inner.hooks.share_dir() {
             share::sweep(&dir, &self.open_files()).await;
         }
+        self.revive_app_port().await;
         let snapshot: Vec<(String, Arc<ListenerShared>, bool)> = lock(&self.inner.listeners)
             .iter()
             .map(|(id, h)| (id.clone(), h.shared.clone(), h.task.is_finished()))
@@ -705,18 +774,20 @@ fn is_transient(err: &std::io::Error) -> bool {
     matches!(err.raw_os_error(), Some(23 | 24))
 }
 
-async fn accept_loop(listener: TcpListener, inner: Arc<Inner>, shared: Arc<ListenerShared>) {
+async fn accept_loop<F, A>(listener: TcpListener, port: u16, answer: F)
+where
+    F: Fn(Request<Incoming>) -> A + Clone + Send + 'static,
+    A: Future<Output = Response<Body>> + Send + 'static,
+{
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let _ = stream.set_nodelay(true);
-                let inner = inner.clone();
-                let shared = shared.clone();
+                let answer = answer.clone();
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |req| {
-                        let inner = inner.clone();
-                        let shared = shared.clone();
-                        async move { Ok::<_, Infallible>(handle(inner, shared, req).await) }
+                        let answered = answer(req);
+                        async move { Ok::<_, Infallible>(answered.await) }
                     });
                     if let Err(err) = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -728,14 +799,13 @@ async fn accept_loop(listener: TcpListener, inner: Arc<Inner>, shared: Arc<Liste
                 });
             }
             Err(err) if is_transient(&err) => {
-                tracing::debug!(target: "codeg_mobile::proxy", "accept on {}: {err}", shared.port);
+                tracing::debug!(target: "codeg_mobile::proxy", "accept on {port}: {err}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Err(err) => {
                 tracing::warn!(
                     target: "codeg_mobile::proxy",
-                    "the listener on {} stopped: {err}",
-                    shared.port
+                    "the listener on {port} stopped: {err}"
                 );
                 return;
             }

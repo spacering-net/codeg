@@ -95,8 +95,13 @@ pub(crate) fn is_launcher(url: &url::Url) -> bool {
 
 fn create_main_window(app: &tauri::AppHandle, state: MobileState) -> tauri::Result<()> {
     let opener = app.clone();
+    // Without a port of the app's own, the pages ask it on their computer's.
+    let app_port = tauri::async_runtime::block_on(state.proxy().open_app_port())
+        .inspect_err(|err| log::warn!("could not open the app's own port: {err}"))
+        .unwrap_or_default();
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .initialization_script(native_marker_script())
+        .initialization_script(app_port)
         // The Safari / Chrome inspector in development builds only.
         .devtools(cfg!(debug_assertions))
         .on_navigation(move |url| {

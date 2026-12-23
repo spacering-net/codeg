@@ -1326,3 +1326,150 @@ async fn a_page_asks_for_another_way_to_its_computer() {
     assert_eq!(asked.await.status(), 204);
     assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 1);
 }
+
+/// A page's request to the app's own port, as the WebView sends it.
+fn to_app(
+    s: &Setup,
+    method: reqwest::Method,
+    app: &str,
+    path: &str,
+    origin_port: u16,
+) -> reqwest::RequestBuilder {
+    s.client
+        .request(method, format!("{app}{path}"))
+        .header("sec-fetch-site", "same-site")
+        .header("sec-fetch-mode", "cors")
+        .header("origin", guard::own_origin(origin_port))
+}
+
+/// The address the script sends the page's requests to.
+async fn open_app_port(proxy: &Proxy) -> String {
+    let script = proxy.open_app_port().await.unwrap();
+    let start = script.find("http://127.0.0.1:").unwrap();
+    script[start..].split('"').next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn the_apps_own_port_answers_the_page_about_its_computer() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    let own = guard::own_origin(s.port);
+
+    // The WebView asks first, without the cookie.
+    let asked = to_app(
+        &s,
+        reqwest::Method::OPTIONS,
+        &app,
+        "/__codeg_native/v1/open-external",
+        s.port,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(asked.status(), 204);
+    assert_eq!(asked.headers()["access-control-allow-origin"], own.as_str());
+    assert_eq!(asked.headers()["access-control-allow-credentials"], "true");
+    assert_eq!(asked.headers()["access-control-allow-headers"], "content-type");
+
+    let info = to_app(&s, reqwest::Method::GET, &app, "/__codeg_native/v1/info", s.port)
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(info.status(), 200);
+    assert_eq!(info.headers()["access-control-allow-origin"], own.as_str());
+    let info: serde_json::Value = info.json().await.unwrap();
+    assert_eq!(info["host"]["id"], HOST_ID);
+
+    let switched = to_app(
+        &s,
+        reqwest::Method::POST,
+        &app,
+        "/__codeg_native/v1/switcher",
+        s.port,
+    )
+    .header("cookie", &session)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(switched.status(), 204);
+    assert_eq!(s.hooks.switcher.load(Ordering::SeqCst), 1);
+
+    // Nothing of the computer's is there.
+    let other = to_app(&s, reqwest::Method::GET, &app, "/api/echo", s.port)
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), 404);
+}
+
+#[tokio::test]
+async fn the_apps_own_port_refuses_strangers() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    let path = "/__codeg_native/v1/switcher";
+    let post = |origin_port| to_app(&s, reqwest::Method::POST, &app, path, origin_port);
+
+    // Without the session, or from an origin that is no computer's page
+    // (which gets no leave to read an answer either).
+    let refused = post(s.port).send().await.unwrap();
+    assert_eq!(refused.status(), 403);
+    let stranger = post(1).header("cookie", &session).send().await.unwrap();
+    assert_eq!(stranger.status(), 403);
+    assert!(!stranger.headers().contains_key("access-control-allow-origin"));
+    // No `Origin` at all, another site, another name for the port.
+    let bare = s
+        .client
+        .post(format!("{app}{path}"))
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 403);
+    let elsewhere = s
+        .client
+        .post(format!("{app}{path}"))
+        .header("cookie", &session)
+        .header("origin", guard::own_origin(s.port))
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), 403);
+    let renamed = post(s.port)
+        .header("cookie", &session)
+        .header("host", "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed.status(), 403);
+    // The computer was removed.
+    s.proxy.stop(HOST_ID);
+    let removed = post(s.port).header("cookie", &session).send().await.unwrap();
+    assert_eq!(removed.status(), 403);
+    assert_eq!(s.hooks.switcher.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_apps_own_port_comes_back_under_its_number() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    lock(&s.proxy.inner.app_port).as_ref().unwrap().task.abort();
+    s.proxy.revive().await;
+    let res = to_app(
+        &s,
+        reqwest::Method::POST,
+        &app,
+        "/__codeg_native/v1/switcher",
+        s.port,
+    )
+    .header("cookie", &session)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(res.status(), 204);
+}
