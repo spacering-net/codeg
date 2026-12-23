@@ -176,6 +176,25 @@ describe("one agent, one server", () => {
     }
   })
 
+  it("shows a listed-only agent's switch as its file has it, on or off", () => {
+    const listed = buildModel(
+      inventory([
+        agent("pi", [entry("github", remote("http"), { enabled: false })]),
+        agent("open_claw", [entry("github", remote("http"))]),
+      ])
+    )
+    const switched = (id: string) =>
+      switchOf(
+        agentServerState(
+          listed.server("github")!,
+          listed.agent(id)!,
+          listed.rules
+        )
+      )
+    expect(switched("pi")).toEqual({ checked: false, action: null })
+    expect(switched("open_claw")).toEqual({ checked: true, action: null })
+  })
+
   it("leaves a file's other agents editable when one file is unreadable", () => {
     expect(model.agent("cline")!.editBlock).toMatchObject({
       kind: "file",

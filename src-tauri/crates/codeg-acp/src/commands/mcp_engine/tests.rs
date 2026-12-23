@@ -525,6 +525,38 @@ fn listed_only_agents_are_read_and_never_written() {
     }
 }
 
+/// Codeg writes neither file, but what it lists is what the agent does: both
+/// leave a server with `enabled: false` out.
+#[test]
+fn a_listed_only_agents_own_off_flag_is_read() {
+    let sandbox = Sandbox::new();
+    let servers = r#"{
+        "off": {"url": "https://a.test", "enabled": false, "timeout": 5},
+        "on": {"url": "https://b.test", "enabled": true},
+        "plain": {"url": "https://c.test"},
+        "odd": {"url": "https://d.test", "enabled": "false"}
+    }"#;
+    sandbox.write(
+        McpAppType::OpenClaw,
+        &format!(r#"{{"mcp": {{"servers": {servers}}}}}"#),
+    );
+    sandbox.write(McpAppType::Pi, &format!(r#"{{"mcpServers": {servers}}}"#));
+    for app in [McpAppType::Pi, McpAppType::OpenClaw] {
+        let off = sandbox.entry(app, "off");
+        assert!(!off.enabled, "{app:?}");
+        // The flag is the switch, not one of the entry's other fields.
+        assert_eq!(Value::Object(off.extra), json!({"timeout": 5}), "{app:?}");
+        assert!(sandbox.entry(app, "on").enabled, "{app:?}");
+        assert!(sandbox.entry(app, "plain").enabled, "{app:?}");
+        assert_eq!(
+            problem_codes(&sandbox.entry(app, "odd")),
+            [codes::INVALID_ENABLED_FLAG],
+            "{app:?}"
+        );
+        assert!(!sandbox.agent(app).writable, "{app:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_operation_on_a_listed_only_agent_is_refused() {
     let sandbox = Sandbox::new();

@@ -3053,9 +3053,9 @@ fn remove_deepseek_server_at(path: &Path, id: &str) -> Result<bool, AppCommandEr
 // ---------------------------------------------------------------------------
 // pi  (<PI_CODING_AGENT_DIR|~/.pi/agent>/mcp.json  →  top-level `mcpServers`)
 //
-// The odd one out: this file belongs to neither pi nor codeg but to a
-// THIRD-PARTY pi extension — pi itself has no MCP support, and the extension is
-// what reads `mcpServers` and mounts the servers. The schema it accepts is
+// The odd one out: until pi 0.99 this file belonged to neither pi nor codeg but
+// to a THIRD-PARTY pi extension, which read `mcpServers` and mounted the
+// servers; since then pi's built-in MCP client reads it. The schema it accepts is
 // Claude Code's (`command`/`args`/`env` | `url`/`headers`), which is codeg's
 // canonical shape, so no translation layer is needed (issue #653).
 //

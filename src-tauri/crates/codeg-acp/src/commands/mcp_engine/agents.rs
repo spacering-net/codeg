@@ -103,7 +103,13 @@ pub fn spec(app: McpAppType) -> AgentSpec {
         // (`mcp-server-enablement.json`), and an entry takes no key the
         // settings schema does not list.
         McpAppType::Gemini => (ALL_TRANSPORTS, CodegSession, DisableFlag::NONE, false),
-        McpAppType::OpenClaw => (ALL_TRANSPORTS, AgentFile, DisableFlag::NONE, true),
+        // Listed only, but its `enabled: false` is still what the page shows.
+        McpAppType::OpenClaw => (
+            ALL_TRANSPORTS,
+            AgentFile,
+            DisableFlag::enabled_false(),
+            true,
+        ),
         // `disabled: true`; OpenCode 2 has no SSE client.
         McpAppType::OpenCode => (NO_SSE, AgentFile, DisableFlag::disabled_true(), false),
         McpAppType::Cline => (
@@ -160,8 +166,15 @@ pub fn spec(app: McpAppType) -> AgentSpec {
         ),
         McpAppType::Antigravity => (ALL_TRANSPORTS, AgentFile, DisableFlag::NONE, false),
         McpAppType::Kiro => (NO_SSE, AgentFile, DisableFlag::disabled_true(), false),
-        // A third-party pi extension reads this file; pi itself has no MCP.
-        McpAppType::Pi => (ALL_TRANSPORTS, AgentFile, DisableFlag::NONE, true),
+        // Listed only, like OpenClaw. pi reads this file itself since 0.99
+        // (before that, only a third-party extension did) and leaves out a
+        // server with `enabled: false`.
+        McpAppType::Pi => (
+            ALL_TRANSPORTS,
+            AgentFile,
+            DisableFlag::enabled_false(),
+            true,
+        ),
         McpAppType::ZCode => (
             STDIO_ONLY,
             CodegSession,

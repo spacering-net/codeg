@@ -89,6 +89,7 @@ const TRANSPORTS: Record<string, McpAgentInventory["transports"]> = {
 
 const CAN_DISABLE = new Set([
   "codex",
+  "open_claw",
   "open_code",
   "cline",
   "hermes",
@@ -98,6 +99,7 @@ const CAN_DISABLE = new Set([
   "deepseek",
   "qoder",
   "kiro",
+  "pi",
   "zcode",
   "trae",
   "command_code",
