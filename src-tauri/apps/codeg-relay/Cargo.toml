@@ -2,7 +2,7 @@
 name = "codeg-relay"
 # Released on its own (`relay-v*` tags, .github/workflows/relay-release.yml):
 # not the product version every other member inherits.
-version = "0.1.5"
+version = "0.1.6"
 edition.workspace = true
 authors.workspace = true
 publish = false
