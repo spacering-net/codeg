@@ -838,10 +838,9 @@ mod tests {
         assert_eq!(sh_single_quote("trailing'"), "'trailing'\\'''");
     }
 
-    // `std::env::set_current_dir` and `std::env::set_var` are both
-    // process-global; parallel tests that either mutate or read them must
-    // serialize via this mutex to avoid flakes (e.g. `current_dir()` /
-    // `var()` returning whatever the racing test happened to set).
+    // `std::env::set_var` is process-global; parallel tests that either mutate
+    // or read the environment must serialize via this mutex to avoid flakes
+    // (e.g. `var()` returning whatever the racing test happened to set).
     // `lock().unwrap_or_else(PoisonError::into_inner)` keeps a panic in
     // one test from poisoning every later case.
     static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -854,7 +853,6 @@ mod tests {
 
     #[test]
     fn test_absolutize_relative_joins_cwd() {
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cwd = std::env::current_dir().expect("cwd");
         let rel = std::path::PathBuf::from("relative/path");
         assert_eq!(absolutize(&rel), cwd.join("relative/path"));
@@ -867,14 +865,19 @@ mod tests {
         // a script that git couldn't find when invoked from the user's
         // repo working dir. The script must always reference an absolute
         // path so it resolves identically regardless of git's CWD.
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let unique = format!("codeg-rel-test-{}", uuid::Uuid::new_v4());
         let tmp_root = std::env::temp_dir().join(&unique);
         std::fs::create_dir_all(&tmp_root).expect("create tmp root");
-        let prev_cwd = std::env::current_dir().expect("cwd");
-        std::env::set_current_dir(&tmp_root).expect("chdir");
 
-        let rel = std::path::PathBuf::from("data");
+        // Relative to the directory the tests run in: changing that one would
+        // change it for every test running beside this one, and a shell they
+        // start in a directory since removed complains on its stderr.
+        let cwd = std::env::current_dir().expect("cwd");
+        let up: std::path::PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        let rel = up
+            .join(tmp_root.strip_prefix("/").expect("absolute temp dir"))
+            .join("data");
+        assert!(rel.is_relative());
         std::fs::create_dir_all(&rel).expect("create rel dir");
         let binary = std::path::PathBuf::from("./codeg-server");
 
@@ -892,7 +895,7 @@ mod tests {
         // in the script must start with `/` so git resolves it the same
         // regardless of which repo it's invoked from.
         assert!(
-            !content.contains("'data'"),
+            !content.contains("'../"),
             "relative data-dir leaked into script:\n{content}"
         );
         assert!(
@@ -910,7 +913,6 @@ mod tests {
             "binary is not embedded as an absolute path:\n{content}"
         );
 
-        std::env::set_current_dir(&prev_cwd).expect("restore cwd");
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
 

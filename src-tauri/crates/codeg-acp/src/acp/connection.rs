@@ -8072,7 +8072,7 @@ const HERMES_SYNTHESIZED_OPTION_IDS: &[&str] = &[HERMES_MODEL_OPTION_ID, HERMES_
 
 /// Hermes lists its models in the session reply's legacy `models` (verified
 /// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3 to 0.23.6,
-/// 1.0.3, 1.0.4 and 1.0.8): every signed-in provider's models and every named
+/// 1.0.3, 1.0.4, 1.0.8 and 1.1.0): every signed-in provider's models and every named
 /// endpoint's (`providers:` in config.yaml, codeg's own `custom:codeg` among
 /// them), with `provider:model` ids — `openrouter:anthropic/claude-opus-5.5`,
 /// `custom:codeg:glm-5.2`. Through
