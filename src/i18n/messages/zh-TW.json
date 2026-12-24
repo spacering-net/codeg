@@ -950,7 +950,9 @@
       },
       "assistantsMoved": "助手：在左側欄的「助手」分組裡管理",
       "assistantsMovedHint": "會話裡 @ 的個人助手，各有自己的智能體和常駐指令。",
-      "assistantsMovedOpen": "開啟"
+      "assistantsMovedOpen": "開啟",
+      "sessionMessaging": "會話間通訊",
+      "sessionMessagingHint": "允許智慧體建立獨立會話並互傳訊息。已開啟的會話重新連線後就能使用這些工具。"
     },
     "actions": {
       "saveSystemInstructions": "儲存系統級提示詞",
@@ -4049,7 +4051,17 @@
         "jumpToPreviousUserMessage": "跳轉到上一條使用者訊息",
         "showMore": "展開",
         "showLess": "收合",
-        "resizeWidth": "拖曳調整聊天區域寬度 · 雙擊恢復預設"
+        "resizeWidth": "拖曳調整聊天區域寬度 · 雙擊恢復預設",
+        "sessionMessageSource": "來自工作階段：{session}",
+        "sessionDelegationResult": "委派結果",
+        "sessionDirectedReply": "定向回覆",
+        "sessionResultCount": "收到 {count} 個委派結果",
+        "sessionReplyCount": "收到 {count} 則定向回覆",
+        "sessionExpandAll": "全部展開",
+        "sessionCollapseAll": "全部收合",
+        "sessionResultCompleted": "完成",
+        "sessionResultInterrupted": "中斷",
+        "sessionResultFailed": "失敗"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小時",
@@ -4360,6 +4372,13 @@
           "viaChatChannel": "來自聊天頻道",
           "byPolicy": "由執行的權限原則決定",
           "byAssistant": "由助理代答"
+        },
+        "sessionCall": {
+          "sendTo": "傳訊息給工作階段：{session}",
+          "send": "傳送工作階段訊息",
+          "create": "建立工作階段",
+          "current": "查看目前工作階段",
+          "list": "尋找工作階段"
         }
       },
       "messageNav": {
@@ -4375,7 +4394,8 @@
         "expand": "展開",
         "currentMessage": "目前訊息",
         "scrollToCurrent": "捲動到目前訊息（#{ordinal}）",
-        "total": "共 {count} 則"
+        "total": "共 {count} 則",
+        "running": "進行中"
       },
       "replyArtifacts": {
         "title": "變更檔案",
@@ -15267,5 +15287,24 @@
     "editOrder": "編輯順序",
     "done": "完成",
     "chooseAgent": "選擇一個智能體查看詳情。"
+  },
+  "SessionProgress": {
+    "progress": "工作階段進度",
+    "brief": "接手筆記"
+  },
+  "SessionDigest": {
+    "title": "工作階段摘要",
+    "now": "正在進行",
+    "news": "最新進展",
+    "needsYou": "待你回答",
+    "suggestions": "建議",
+    "recommended": "推薦",
+    "dismiss": "回絕 {title}",
+    "updatedAt": "更新於 {time}",
+    "pendingCount": "{count} 項待答",
+    "inProgress": "進行中",
+    "answerWhenReady": "工作階段連線後，等待目前回合和訊息佇列處理完即可回答。",
+    "sendFailed": "回答未傳送，請重試。",
+    "actionFailed": "操作未儲存，請重試。"
   }
 }

@@ -69,6 +69,7 @@ import {
   ExtensionSessionMenuItems,
 } from "@/components/extensions/mounts/session-actions"
 import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
+import { SessionDigestSummary } from "@/components/chat/session-digest-panel"
 
 interface ConversationDetailHeaderProps {
   tabId: string
@@ -82,6 +83,7 @@ interface ConversationDetailHeaderProps {
   folderPath: string | undefined
   title: string
   status: ConversationStatus | undefined
+  onOpenProgress?: () => void
 }
 
 /**
@@ -106,6 +108,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   folderPath,
   title,
   status,
+  onOpenProgress,
 }: ConversationDetailHeaderProps) {
   const t = useTranslations("Folder.conversationCard")
   const ime = useImeGuard()
@@ -280,7 +283,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
     // `@container` (extensions on only): the extension header buttons fold
     // into one menu when this row is narrow (extensions plan §8.5).
     <div
-      className={`${extensionsOn ? "@container " : ""}flex h-10 shrink-0 items-center gap-2 border-b border-border/50 px-3`}
+      className={`${extensionsOn ? "@container " : ""}flex min-h-10 shrink-0 items-center gap-2 border-b border-border/50 px-3 py-1`}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {/* Folder selector — replaces the old folder-name breadcrumb. Switches
@@ -294,10 +297,14 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
             fully visible — but grows only as far as its own text
             (`max-w-max`), so the tags follow it instead of the far edge. */}
         <span
-          className="min-w-0 max-w-max flex-1 truncate text-sm text-foreground/90"
+          className="min-w-0 max-w-max flex-1 text-sm text-foreground/90"
           title={title}
         >
-          {displayTitle}
+          <span className="block max-w-max truncate">{displayTitle}</span>
+          <SessionDigestSummary
+            conversationId={conversationId}
+            onOpen={onOpenProgress}
+          />
         </span>
         {/* Capped at half the row so a long tag list squeezes its own chips
             (they truncate) before it squeezes the title. */}

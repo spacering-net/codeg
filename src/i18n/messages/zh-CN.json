@@ -950,7 +950,9 @@
       },
       "assistantsMoved": "助手：在左侧栏的「助手」分组里管理",
       "assistantsMovedHint": "会话里 @ 的个人助手，各有自己的智能体和常驻指令。",
-      "assistantsMovedOpen": "打开"
+      "assistantsMovedOpen": "打开",
+      "sessionMessaging": "会话间通信",
+      "sessionMessagingHint": "允许智能体创建独立会话并互发消息。已打开的会话重新连接后可使用这些工具。"
     },
     "actions": {
       "dragSort": "拖拽排序",
@@ -4049,7 +4051,17 @@
         "jumpToPreviousUserMessage": "跳转到上一条用户消息",
         "showMore": "展开",
         "showLess": "收起",
-        "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认"
+        "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认",
+        "sessionMessageSource": "来自会话 {session}",
+        "sessionDelegationResult": "委托结果",
+        "sessionDirectedReply": "定向回复",
+        "sessionResultCount": "收到 {count} 个委托结果",
+        "sessionReplyCount": "收到 {count} 条定向回复",
+        "sessionExpandAll": "全部展开",
+        "sessionCollapseAll": "全部收起",
+        "sessionResultCompleted": "完成",
+        "sessionResultInterrupted": "中断",
+        "sessionResultFailed": "失败"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小时",
@@ -4360,6 +4372,13 @@
           "viaChatChannel": "来自聊天频道",
           "byPolicy": "由运行的权限策略决定",
           "byAssistant": "由助手代答"
+        },
+        "sessionCall": {
+          "sendTo": "发消息给会话：{session}",
+          "send": "发送会话消息",
+          "create": "创建会话",
+          "current": "查看当前会话",
+          "list": "查找会话"
         }
       },
       "messageNav": {
@@ -4375,7 +4394,8 @@
         "expand": "展开",
         "currentMessage": "当前消息",
         "scrollToCurrent": "滚动到当前消息（#{ordinal}）",
-        "total": "共 {count} 条"
+        "total": "共 {count} 条",
+        "running": "进行中"
       },
       "replyArtifacts": {
         "title": "改动文件",
@@ -15267,5 +15287,24 @@
     "editOrder": "编辑顺序",
     "done": "完成",
     "chooseAgent": "选择一个智能体查看详情。"
+  },
+  "SessionProgress": {
+    "progress": "会话进度",
+    "brief": "接手笔记"
+  },
+  "SessionDigest": {
+    "title": "会话摘要",
+    "now": "正在进行",
+    "news": "最新进展",
+    "needsYou": "待你回答",
+    "suggestions": "建议",
+    "recommended": "推荐",
+    "dismiss": "回绝 {title}",
+    "updatedAt": "更新于 {time}",
+    "pendingCount": "{count} 项待答",
+    "inProgress": "进行中",
+    "answerWhenReady": "会话连接后，等待当前轮和消息队列处理完即可回答。",
+    "sendFailed": "回答未发送，请重试。",
+    "actionFailed": "操作未保存，请重试。"
   }
 }

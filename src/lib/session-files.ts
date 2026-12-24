@@ -2,6 +2,10 @@ import type { ContentBlock, MessageTurn } from "./types"
 import { normalizeToolName } from "./tool-call-normalization"
 import { estimateChangedLineStats } from "./line-change-stats"
 import { generateUnifiedDiff } from "./unified-diff-generator"
+import {
+  parseSessionMessageBatch,
+  parseSessionMessageText,
+} from "./session-message-text"
 
 export type FileOperation = "read" | "edit" | "write" | "apply_patch"
 
@@ -740,7 +744,13 @@ function computeLineDiff(
 function extractUserMessage(turn: MessageTurn): string {
   for (const block of turn.blocks) {
     if (block.type === "text" && block.text) {
-      const text = block.text.trim()
+      // Use only result text for the same bounded preview as a single prompt.
+      const batch = parseSessionMessageBatch(block.text)
+      const raw =
+        batch?.items.map((item) => item.text).join("\n\n") ??
+        parseSessionMessageText(block.text)?.text ??
+        block.text
+      const text = raw.trim()
       if (text.length > 80) return `${text.slice(0, 77)}...`
       return text
     }

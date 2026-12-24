@@ -87,10 +87,20 @@ fn command_names(commands: &'static str) -> impl Iterator<Item = &'static str> {
         .filter(|name| !name.is_empty())
 }
 
+/// Session messaging and digest commands.
+mod group_session_messaging {
+    command_group! {
+        crate::commands::session_digest::session_brief_read,
+        crate::commands::session_digest::session_digest_action,
+        crate::commands::acp::acp_pending_session_reply_prompts,
+    }
+}
+
 groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
     group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
+    group_session_messaging,
 ];
 
 /// `crate::commands::browser`

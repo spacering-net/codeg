@@ -585,6 +585,28 @@ pub async fn get_folder_conversation_with_text(
     ))
 }
 
+/// Authorize an MCP-initiated control action on a session: only the caller's
+/// own conversation, or a direct delegation child of it, may be driven.
+pub async fn authorize_session_control(
+    conn: &sea_orm::DatabaseConnection,
+    caller_id: i32,
+    session_id: i32,
+) -> Result<(), String> {
+    crate::db::service::conversation_service::get_by_id(conn, caller_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let target = crate::db::service::conversation_service::get_by_id(conn, session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if target.id != caller_id
+        && (target.parent_id != Some(caller_id)
+            || target.kind != crate::db::entities::conversation::ConversationKind::Delegate)
+    {
+        return Err("You can only control your own session or a direct delegation child".into());
+    }
+    Ok(())
+}
+
 /// Emit a `conversation://changed` Upsert for `conversation_id` so every
 /// client's sidebar inserts-or-replaces the row in real time. Re-fetches the
 /// fresh summary via `get_by_id`, which filters out soft-deleted rows — so an

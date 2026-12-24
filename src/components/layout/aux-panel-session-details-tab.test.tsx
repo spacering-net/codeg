@@ -50,6 +50,9 @@ vi.mock("./session-details-insights", () => ({
     return <div data-testid="session-insights" />
   },
 }))
+vi.mock("./session-progress", () => ({
+  SessionProgress: () => <div data-testid="session-progress" />,
+}))
 
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: vi.fn(),
