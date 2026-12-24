@@ -165,7 +165,8 @@ pub trait NativeHooks: Send + Sync + 'static {
 
     /// The capabilities of this build of the app on top of the proxy's own
     /// ([`FEATURES`]): `reconnect`, `open-external`, `share-file`,
-    /// `save-file`, `haptics`, `theme`, `insets`, `push`.
+    /// `save-file`, `haptics`, `theme`, `insets`, `push`, `microphone`,
+    /// `keep-awake`.
     fn features(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -195,6 +196,12 @@ pub trait NativeHooks: Send + Sync + 'static {
 
     /// The page's theme: the system's bars follow it.
     fn set_theme(&self, _dark: bool) {}
+
+    /// Keeps the screen on, or lets it go off again. Resolves once that is
+    /// done, so that an "off" sent after an "on" also takes effect after it.
+    fn keep_awake(&self, _on: bool) -> HookFuture<()> {
+        Box::pin(async {})
+    }
 
     /// What the system's bars cover now, if the app can tell.
     fn insets(&self) -> HookFuture<Option<Insets>> {

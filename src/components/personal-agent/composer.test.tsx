@@ -29,7 +29,15 @@ const link = vi.hoisted(() => ({ down: false }))
 vi.mock("@/hooks/use-web-link", () => ({ useWebLinkDown: () => link.down }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
+  usePersonalAgentSwitch: () => ({ switching: false, to: null }),
 }))
+// Voice input off: dictating to the box is in `composer-voice.test.tsx`.
+vi.mock("@/lib/voice/use-composer-voice", async () => {
+  const { fakeVoice } =
+    await import("@/components/chat/composer/voice/fake-voice")
+  const off = fakeVoice({ visible: false })
+  return { useComposerVoice: () => off }
+})
 
 // The editor and the attachment plumbing are the conversation box's own,
 // tested there: a plain text field stands in for the editor.

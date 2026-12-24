@@ -21,13 +21,17 @@
 //! There is no deadline. The caller ends a run it no longer wants by
 //! cancelling its token, and a run whose future is dropped takes its agent
 //! process with it.
+//!
+//! A caller that knows the agent before it knows the prompt does the two
+//! halves of [`run`] itself: [`open`] the session, then
+//! [`OneShotSession::prompt`] it. One it no longer needs is just dropped.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -35,7 +39,9 @@ pub use crate::acp::generation_paths::GenerationPaths;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionAnswer;
-use crate::acp::types::{AcpEvent, ConnectionStatus, PermissionOptionInfo, PromptInputBlock};
+use crate::acp::types::{
+    AcpEvent, ConnectionStatus, EventEnvelope, PermissionOptionInfo, PromptInputBlock,
+};
 use crate::acp::SessionState;
 use crate::cli_run::policy::{decide_permission, PermissionDecision, PermissionPolicy};
 use crate::db::AppDatabase;
@@ -156,10 +162,55 @@ pub async fn run(
         config_values,
         prompt,
     } = request;
-    let runtime_env =
+    let session = open(
+        manager,
+        db,
+        data_dir,
+        agent_type,
+        mode_id,
+        config_values,
+        cancel,
+    )
+    .await?;
+    session.prompt(prompt, cancel).await
+}
+
+/// A session waiting for its one prompt. Dropping it ends the agent.
+pub struct OneShotSession {
+    guard: DisconnectOnDrop,
+    state: Arc<RwLock<SessionState>>,
+    rx: broadcast::Receiver<Arc<EventEnvelope>>,
+    turns_before: u64,
+}
+
+/// The first half of [`run`]: start the agent. It may still be on its
+/// handshake when this returns; a prompt sent by then waits for it.
+///
+/// Let `cancel` end this rather than dropping it: it looks at the token once
+/// the process has started, and takes the process down.
+pub async fn open(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    data_dir: &Path,
+    agent_type: AgentType,
+    mode_id: Option<String>,
+    config_values: BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<OneShotSession, OneShotError> {
+    let mut runtime_env =
         crate::commands::acp::build_session_runtime_env(db, agent_type, None, data_dir)
             .await
             .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
+    // With these the agent runs its tools without asking, and there would be
+    // no request to refuse. Off, not removed: a custom agent's recipe may set
+    // them too.
+    for allows_all in [
+        "CURSOR_FORCE",
+        crate::acp::connection::KIRO_TRUST_ALL_TOOLS_ENV,
+        crate::acp::connection::ANTIGRAVITY_SKIP_PERMISSIONS_ENV,
+    ] {
+        runtime_env.insert(allows_all.to_string(), "0".to_string());
+    }
     crate::commands::acp::verify_agent_installed(agent_type)
         .await
         .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
@@ -185,80 +236,124 @@ pub async fn run(
         )
         .await
         .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
-    let _guard = DisconnectOnDrop {
+    let guard = DisconnectOnDrop {
         manager: manager.clone_ref(),
-        connection_id: connection_id.clone(),
+        connection_id,
     };
     // A stop that came while the agent was starting: never send it the prompt.
     if cancel.is_cancelled() {
         return Err(OneShotError::Cancelled);
     }
-    let Some(state) = manager.get_state(&connection_id).await else {
-        return Err(OneShotError::Failed(
-            "the agent process ended while it was starting".to_string(),
-        ));
-    };
-    // Subscribed under the read lock, so no event can slip between reading the
-    // turn count and registering (see `ConnectionEventStream::subscribe`).
-    let (mut rx, turns_before) = {
-        let s = state.read().await;
-        (s.event_stream().subscribe(), s.turns_completed)
-    };
-    manager
-        .send_prompt(
-            &connection_id,
-            vec![PromptInputBlock::Text { text: prompt }],
-            // Codeg's own prompt on a hidden session: no extension sees it.
-            crate::acp::prompt_admission::PromptSource::internal(),
-        )
-        .await
-        .and_then(crate::acp::types::PromptSendOutcome::into_result)
-        .map_err(|e| OneShotError::Failed(e.to_string()))?;
+    OneShotSession::attach(guard).await
+}
 
-    let mut last_error: Option<String> = None;
-    loop {
-        let next = tokio::select! {
-            _ = cancel.cancelled() => return Err(OneShotError::Cancelled),
-            next = tokio::time::timeout(LIVENESS_INTERVAL, rx.recv()) => next,
+impl OneShotSession {
+    async fn attach(guard: DisconnectOnDrop) -> Result<Self, OneShotError> {
+        let Some(state) = guard.manager.get_state(&guard.connection_id).await else {
+            return Err(OneShotError::Failed(
+                "the agent process ended while it was starting".to_string(),
+            ));
         };
-        let step = match next {
-            Ok(Ok(envelope)) => {
-                on_event(manager, &connection_id, &envelope.payload, &mut last_error).await
-            }
-            // Fell behind, or heard nothing for a while: the state says whether
-            // the turn is over, and holds any permission card still waiting.
-            Ok(Err(RecvError::Lagged(_))) | Err(_) => {
-                match check_state(
-                    manager,
-                    &connection_id,
-                    &state,
-                    turns_before,
-                    &mut last_error,
-                )
-                .await
-                {
-                    Some(step) => step,
-                    None => continue,
-                }
-            }
-            Ok(Err(RecvError::Closed)) => Step::Ended,
+        // Subscribed under the read lock, so no event can slip between reading the
+        // turn count and registering (see `ConnectionEventStream::subscribe`).
+        let (rx, turns_before) = {
+            let s = state.read().await;
+            (s.event_stream().subscribe(), s.turns_completed)
         };
-        match step {
-            Step::Continue => {}
-            Step::TurnEnded(stop_reason) => {
-                return answer(&state, &stop_reason, last_error).await;
-            }
-            Step::Ended => {
-                // The connection can end right after the turn did, with the
-                // `TurnComplete` still unread behind its `Disconnected`.
-                let s = state.read().await;
-                if s.turns_completed > turns_before && !s.turn_in_flight {
-                    drop(s);
-                    return answer(&state, "end_turn", last_error).await;
+        Ok(Self {
+            guard,
+            state,
+            rx,
+            turns_before,
+        })
+    }
+
+    /// A session on a connection of
+    /// [`ConnectionManager::insert_test_connection_live`], for tests that play
+    /// the agent themselves.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn on_test_connection(
+        manager: &ConnectionManager,
+        connection_id: &str,
+    ) -> Result<Self, OneShotError> {
+        Self::attach(DisconnectOnDrop {
+            manager: manager.clone_ref(),
+            connection_id: connection_id.to_string(),
+        })
+        .await
+    }
+
+    /// The second half of [`run`]: send the prompt and wait for the answer.
+    /// The session ends with it, also when the returned future is dropped.
+    pub async fn prompt(
+        self,
+        prompt: String,
+        cancel: &CancellationToken,
+    ) -> Result<String, OneShotError> {
+        let Self {
+            guard,
+            state,
+            mut rx,
+            turns_before,
+        } = self;
+        let manager = &guard.manager;
+        let connection_id = guard.connection_id.clone();
+        manager
+            .send_prompt(
+                &connection_id,
+                vec![PromptInputBlock::Text { text: prompt }],
+                // Codeg's own prompt on a hidden session: no extension sees it.
+                crate::acp::prompt_admission::PromptSource::internal(),
+            )
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result)
+            .map_err(|e| OneShotError::Failed(e.to_string()))?;
+
+        let mut last_error: Option<String> = None;
+        loop {
+            let next = tokio::select! {
+                _ = cancel.cancelled() => return Err(OneShotError::Cancelled),
+                next = tokio::time::timeout(LIVENESS_INTERVAL, rx.recv()) => next,
+            };
+            let step = match next {
+                Ok(Ok(envelope)) => {
+                    on_event(manager, &connection_id, &envelope.payload, &mut last_error).await
                 }
-                return Err(OneShotError::Failed(last_error.unwrap_or_else(|| {
-                    "the agent process ended before it answered".to_string()
-                })));
+                // Fell behind, or heard nothing for a while: the state says whether
+                // the turn is over, and holds any permission card still waiting.
+                Ok(Err(RecvError::Lagged(_))) | Err(_) => {
+                    match check_state(
+                        manager,
+                        &connection_id,
+                        &state,
+                        turns_before,
+                        &mut last_error,
+                    )
+                    .await
+                    {
+                        Some(step) => step,
+                        None => continue,
+                    }
+                }
+                Ok(Err(RecvError::Closed)) => Step::Ended,
+            };
+            match step {
+                Step::Continue => {}
+                Step::TurnEnded(stop_reason) => {
+                    return answer(&state, &stop_reason, last_error).await;
+                }
+                Step::Ended => {
+                    // The connection can end right after the turn did, with the
+                    // `TurnComplete` still unread behind its `Disconnected`.
+                    let s = state.read().await;
+                    if s.turns_completed > turns_before && !s.turn_in_flight {
+                        drop(s);
+                        return answer(&state, "end_turn", last_error).await;
+                    }
+                    return Err(OneShotError::Failed(last_error.unwrap_or_else(|| {
+                        "the agent process ended before it answered".to_string()
+                    })));
+                }
             }
         }
     }
@@ -484,6 +579,11 @@ impl Drop for DisconnectOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::connection::ConnectionCommand;
+    use crate::acp::emit::emit_with_state;
+    use crate::acp::types::TurnCompletionOrigin;
+    use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
+    use crate::db::test_helpers::fresh_in_memory_db;
 
     #[test]
     fn claude_sessions_get_no_tools_no_history_and_their_own_prompt() {
@@ -568,6 +668,123 @@ mod tests {
             Err(OneShotError::Failed(
                 "the agent ended its turn without an answer (end_turn)".to_string()
             ))
+        );
+    }
+
+    /// Wait for a dropped session's connection to be gone: the drop hands the
+    /// disconnect to a task.
+    async fn gone(manager: &ConnectionManager, connection_id: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while manager.get_state(connection_id).await.is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the connection is let go");
+    }
+
+    #[tokio::test]
+    async fn an_open_session_answers_its_prompt_and_ends() {
+        let manager = ConnectionManager::new();
+        let mut commands = manager
+            .insert_test_connection_live("conn", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("conn").await.expect("connected");
+        let session = OneShotSession::on_test_connection(&manager, "conn")
+            .await
+            .expect("opens");
+
+        let agent = tokio::spawn(async move {
+            let command = commands.recv().await;
+            let Some(ConnectionCommand::Prompt { blocks, .. }) = command else {
+                panic!("the prompt comes first");
+            };
+            for event in [
+                AcpEvent::ContentDelta {
+                    text: "fix: a".to_string(),
+                    parent_tool_use_id: None,
+                },
+                AcpEvent::TurnComplete {
+                    origin: TurnCompletionOrigin::Prompt,
+                    session_id: "s".to_string(),
+                    stop_reason: "end_turn".to_string(),
+                    agent_type: "claude_code".to_string(),
+                },
+            ] {
+                emit_with_state(&state, &EventEmitter::Noop, event).await;
+            }
+            let ended = matches!(commands.recv().await, Some(ConnectionCommand::Disconnect));
+            (blocks, ended)
+        });
+        assert_eq!(
+            session
+                .prompt("write it".to_string(), &CancellationToken::new())
+                .await,
+            Ok("fix: a".to_string())
+        );
+        let (blocks, ended) = agent.await.expect("the agent ran");
+        assert_eq!(
+            blocks,
+            vec![PromptInputBlock::Text {
+                text: "write it".to_string()
+            }]
+        );
+        assert!(ended, "the session ends with its answer");
+        gone(&manager, "conn").await;
+    }
+
+    #[tokio::test]
+    async fn a_session_dropped_unused_ends_its_agent() {
+        let manager = ConnectionManager::new();
+        let mut commands = manager
+            .insert_test_connection_live("conn", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let session = OneShotSession::on_test_connection(&manager, "conn")
+            .await
+            .expect("opens");
+        drop(session);
+        assert!(matches!(
+            commands.recv().await,
+            Some(ConnectionCommand::Disconnect)
+        ));
+        gone(&manager, "conn").await;
+    }
+
+    #[tokio::test]
+    async fn a_run_reports_an_agent_that_cannot_start() {
+        let db = fresh_in_memory_db().await;
+        let agent_type = AgentType::custom("one-shot-disabled").expect("a valid id");
+        // Disabled in the settings: refused before anything is started.
+        agent_setting_service::ensure_defaults(
+            &db.conn,
+            &[AgentDefaultInput {
+                agent_type,
+                registry_id: "one-shot-disabled".to_string(),
+                default_sort_order: 0,
+            }],
+        )
+        .await
+        .expect("a settings row");
+        agent_setting_service::update_preferences(&db.conn, agent_type, false, None)
+            .await
+            .expect("disabled");
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let result = run(
+            &ConnectionManager::new(),
+            &db,
+            data_dir.path(),
+            OneShotRequest {
+                agent_type,
+                mode_id: None,
+                config_values: BTreeMap::new(),
+                prompt: "write it".to_string(),
+            },
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(OneShotError::Unavailable(m)) if m.contains("disabled")),
+            "{result:?}"
         );
     }
 }

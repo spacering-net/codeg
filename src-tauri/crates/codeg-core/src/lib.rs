@@ -24,6 +24,7 @@ pub mod parsers;
 pub mod personal_agent;
 pub mod process_tree;
 pub mod runtime_lock;
+pub mod voice;
 pub mod web;
 pub mod workspace_transfer;
 

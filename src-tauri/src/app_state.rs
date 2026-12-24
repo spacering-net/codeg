@@ -96,6 +96,8 @@ pub struct AppState {
     /// The upgrade UI subscribes to it and re-syncs from a snapshot on mount,
     /// so download progress survives settings-page navigation and reloads.
     pub update_state: crate::update::AppUpdateStateHandle,
+    /// Voice input: recordings, models and settings.
+    pub voice: Arc<crate::voice::VoiceService>,
     /// Headless `codeg-cli` runs. Built in both runtimes at startup; its
     /// routes are served under `/api` and on the loopback listener.
     pub cli_runs: Arc<crate::cli_run::service::CliRunService>,
@@ -318,6 +320,7 @@ impl AppState {
         ) = build_delegation_stack(&connection_manager, db.conn.clone(), data_dir.clone());
 
         Self {
+            voice: crate::voice::VoiceService::new(db.conn.clone(), emitter.clone()),
             db,
             connection_manager,
             terminal_manager,

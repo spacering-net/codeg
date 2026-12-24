@@ -15,6 +15,10 @@
 	<string>Codeg connects to Codeg on your computer over your local network.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Codeg scans the pairing code your computer shows to add it.</string>
+	<!-- Voice input. Without it WebKit gives the pages no
+	     `navigator.mediaDevices` at all. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Codeg records what you say for voice input. The recording goes to the Codeg computer you are connected to.</string>
 	<!-- The share sheet offers "Save Image" for an image a page shares. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Codeg saves the images you choose to save to your photo library.</string>

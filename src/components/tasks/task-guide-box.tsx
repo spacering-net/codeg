@@ -38,6 +38,7 @@ import {
 } from "./task-message-composer"
 import { guideMode, guideModeSends, type GuideMode } from "./task-guide-mode"
 import { guideDrafts } from "./task-guide-drafts"
+import { useDictationSend } from "./use-dictation-send"
 import {
   canContinueSession,
   TaskRequeueSessionSelect,
@@ -92,6 +93,8 @@ interface TaskGuideBoxProps {
   /** The task is no longer on the board (deleted, or out of view): `task` is
    *  the last row seen, and nothing takes the text. */
   gone?: boolean
+  /** `false` while the host closes but still shows the box. */
+  open?: boolean
   /** The session's agent when the host already knows it (the session viewer
    *  resolved it); otherwise the task's own setting / folder default. */
   agentType?: AgentType | null
@@ -124,6 +127,7 @@ interface TaskGuideBoxProps {
 export function TaskGuideBox({
   task,
   gone = false,
+  open = true,
   agentType,
   autoFocus,
   onSent,
@@ -138,6 +142,7 @@ export function TaskGuideBox({
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const { shortcuts } = useShortcutSettings()
   const composerRef = useRef<TaskMessageComposerHandle>(null)
+  const dictation = useDictationSend()
   // Seeded once, from a draft an earlier box for this task left behind.
   const [draft] = useState(() => guideDrafts.get(task.id) ?? null)
   const initialText = draft?.text ?? ""
@@ -334,6 +339,7 @@ export function TaskGuideBox({
         ref={composerRef}
         agentType={target.agentType}
         folderPath={target.folderPath}
+        voiceOwner={open ? `task-guide:${task.id}` : null}
         defaultText={initialText}
         placeholder={placeholder}
         ariaLabel={t("actionGuide")}
@@ -342,6 +348,7 @@ export function TaskGuideBox({
         newlineShortcut={shortcuts.newline_in_message}
         onChange={changeText}
         onAttachmentsChange={setAttachments}
+        onDictation={dictation.onDictation}
         onSubmit={() => void submit()}
       />
       {error && error.mode === mode ? (
@@ -409,8 +416,11 @@ export function TaskGuideBox({
           <Button
             type="button"
             size="sm"
-            onClick={() => void submit()}
-            disabled={submitting || !hasContent(text, attachments > 0)}
+            onClick={() => dictation.send(() => void submit())}
+            disabled={
+              submitting ||
+              (!dictation.dictating && !hasContent(text, attachments > 0))
+            }
           >
             {t(SEND_KEYS[mode as keyof typeof SEND_KEYS])}
           </Button>

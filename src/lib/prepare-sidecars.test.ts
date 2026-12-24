@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -33,6 +34,16 @@ function prepare({
   shared = false,
   target = "x86_64-unknown-linux-gnu",
   metadata = "valid",
+  // What speech.yml built, by file name, passed as `--speech-from`; `stale`
+  // is a library an earlier staging left.
+  engine,
+  stale,
+}: {
+  shared?: boolean
+  target?: string
+  metadata?: string
+  engine?: string[]
+  stale?: string
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "codeg-sidecar-output-"))
   roots.push(root)
@@ -75,9 +86,22 @@ childProcess.execFileSync = (command, args) => {
 syncBuiltinESMExports()
 `
   )
+  const args = ["--target", target]
+  if (engine) {
+    const artifact = join(root, "artifact")
+    mkdirSync(artifact)
+    // As a workflow artifact arrives: without the executable bit.
+    for (const file of engine)
+      writeFileSync(join(artifact, file), `engine:${file}`, { mode: 0o644 })
+    args.push("--speech-from", artifact)
+  }
+  if (stale) {
+    mkdirSync(join(crate, "binaries", "codeg-speech"), { recursive: true })
+    writeFileSync(join(crate, "binaries", "codeg-speech", stale), "old")
+  }
   const result = spawnSync(
     process.execPath,
-    ["--import", pathToFileURL(preload).href, entry, "--target", target],
+    ["--import", pathToFileURL(preload).href, entry, ...args],
     {
       cwd: root,
       env: {
@@ -153,4 +177,143 @@ describe("sidecar Cargo output staging", () => {
       expect(existsSync(join(crate, "binaries"))).toBe(false)
     }
   )
+})
+
+describe("speech engine staging", () => {
+  it("stages none unless asked, and leaves what is there", () => {
+    const { result, crate, commands } = prepare({ stale: "libold.so" })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(readdirSync(join(crate, "binaries", "codeg-speech"))).toEqual([
+      "libold.so",
+    ])
+    expect(readFileSync(commands, "utf8")).not.toContain("codeg-speech")
+  })
+
+  // macOS does the same, but a macOS target also signs the helper's app.
+  it("stages one file as a sidecar for Windows on ARM", () => {
+    const target = "aarch64-pc-windows-msvc"
+    const engine = ["codeg-speech.exe"]
+    const { result, crate } = prepare({ target, engine })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    const staged = join(crate, "binaries", `codeg-speech-${target}.exe`)
+    expect(readFileSync(staged, "utf8")).toBe("engine:codeg-speech.exe")
+    expect(existsSync(join(crate, "binaries", "codeg-speech"))).toBe(false)
+  })
+
+  it.each([
+    ["x86_64-unknown-linux-gnu", ["codeg-speech", "libggml.so.0"]],
+    ["aarch64-unknown-linux-gnu", ["codeg-speech", "libggml.so.0"]],
+    ["x86_64-pc-windows-msvc", ["codeg-speech.exe", "ggml.dll"]],
+  ])("stages a directory with its libraries for %s", (target, engine) => {
+    const { result, crate } = prepare({ target, engine, stale: "libold.so" })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    const dir = join(crate, "binaries", "codeg-speech")
+    // Whole: a library of an older build would be loaded with the others.
+    expect(readdirSync(dir).sort()).toEqual([...engine].sort())
+    if (process.platform !== "win32" && target.includes("linux")) {
+      expect(statSync(join(dir, "codeg-speech")).mode & 0o111).toBe(0o111)
+    }
+  })
+
+  it("fails on an artifact without the program", () => {
+    const { result } = prepare({ engine: ["libggml.so.0"] })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain("no codeg-speech in")
+  })
+})
+
+describe("speech engine build", () => {
+  const script = new URL(
+    "../../src-tauri/scripts/build-speech.mjs",
+    import.meta.url
+  ).href
+
+  it("ships each library once, under the name it is loaded by", async () => {
+    const { shippedLibraries } = await import(/* @vite-ignore */ script)
+    expect(
+      shippedLibraries([
+        "libggml-base.so",
+        "libggml-base.so.0",
+        "libggml-base.so.0.9.8",
+        "libggml-cpu-haswell.so",
+        "libggml-vulkan.so",
+        "libggml.so",
+        "libggml.so.0",
+        "libggml.so.0.9.8",
+        "libtranscribe.so",
+        "libtranscribe.so.0.6",
+        "libtranscribe.so.0.6.0",
+      ])
+    ).toEqual([
+      "libggml-base.so.0",
+      "libggml-cpu-haswell.so",
+      "libggml-vulkan.so",
+      "libggml.so.0",
+      "libtranscribe.so.0.6",
+    ])
+    expect(
+      shippedLibraries(["ggml-cpu-x64.dll", "ggml.dll", "transcribe.dll"])
+    ).toEqual(["ggml-cpu-x64.dll", "ggml.dll", "transcribe.dll"])
+  })
+
+  it("builds again for a new dependency, not for a new version of codeg", async () => {
+    const { lockedPackages } = await import(/* @vite-ignore */ script)
+    const lock = (own: string, serde: string, other: string) => `version = 4
+
+[[package]]
+name = "codeg-speech"
+version = "${own}"
+dependencies = [
+ "codeg-protocol",
+ "syn 2.0.1",
+]
+
+[[package]]
+name = "codeg-protocol"
+version = "${own}"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde"
+version = "${serde}"
+source = "registry"
+checksum = "abc"
+
+[[package]]
+name = "syn"
+version = "1.0.0"
+source = "registry"
+checksum = "one"
+
+[[package]]
+name = "syn"
+version = "2.0.1"
+source = "registry"
+checksum = "two"
+
+[[package]]
+name = "unrelated"
+version = "${other}"
+source = "registry"
+checksum = "def"
+`
+    const packages = lockedPackages(
+      lock("0.1.0", "1.0.0", "1.0.0"),
+      "codeg-speech"
+    )
+    expect(packages).toEqual([
+      "codeg-protocol",
+      "codeg-speech",
+      "serde 1.0.0 registry abc",
+      "syn 2.0.1 registry two",
+    ])
+    expect(
+      lockedPackages(lock("0.2.0", "1.0.0", "2.0.0"), "codeg-speech")
+    ).toEqual(packages)
+    expect(
+      lockedPackages(lock("0.1.0", "1.0.1", "1.0.0"), "codeg-speech")
+    ).not.toEqual(packages)
+  })
 })

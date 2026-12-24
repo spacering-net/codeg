@@ -14,6 +14,7 @@ import { useReferenceSearch } from "@/components/chat/composer/use-reference-sea
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { docToPromptBlocks } from "@/components/chat/composer/to-prompt-blocks"
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
+import { VoiceBar, VoiceButton } from "@/components/chat/composer/voice"
 import {
   AgentConfigSection,
   effectiveSelections,
@@ -32,8 +33,11 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { FolderSelect } from "@/components/shared/folder-select"
-import { cn } from "@/lib/utils"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { cn, randomUUID } from "@/lib/utils"
 import { automationComputeNextRun } from "@/lib/api"
+import { useVoiceShortcut } from "@/lib/voice/shortcut"
+import { useComposerVoice } from "@/lib/voice/use-composer-voice"
 import type {
   AgentType,
   Automation,
@@ -141,6 +145,20 @@ export function AutomationEditor({
     () => folders.find((f) => f.id === folderId)?.path ?? null,
     [folders, folderId]
   )
+
+  const phone = useMobileUi()
+  // The editor mounts anew for each automation, and for each new one.
+  const [voiceOwner] = useState(
+    () =>
+      `automation:${automation && "id" in automation ? automation.id : randomUUID()}`
+  )
+  const folderName = folders.find((f) => f.id === folderId)?.name
+  const voice = useComposerVoice({
+    editorRef,
+    ownerKey: voiceOwner,
+    hints: folderName ? [folderName] : [],
+  })
+  useVoiceShortcut(voice, composerBoxRef)
 
   // Task boards bind to project roots only — the enqueue action narrows the
   // folder choice accordingly (sessions can still target any folder).
@@ -265,7 +283,6 @@ export function AutomationEditor({
       // Capture friendly labels for the chosen agent/folder/mode/options so the
       // detail page renders names, not raw value ids — and keeps doing so if the
       // agent is later uninstalled or the folder removed.
-      const folderName = folders.find((f) => f.id === folderId)?.name
       // If the saved agent is unavailable on this device, AgentSelector shows a
       // substitute via onFallback. That swap is display-only: persisting it would
       // silently change the automation's agent (and invalidate its per-agent
@@ -394,6 +411,9 @@ export function AutomationEditor({
           defaultText={automation?.config?.display_text ?? ""}
           placeholder={t("promptPlaceholder")}
           ariaLabel={t("prompt")}
+          disabled={voice.sendPending}
+          // A phone has no pointer coming near the microphone first.
+          onFocus={phone ? voice.prewarm : undefined}
           referenceSearch={referenceSearch}
           mentionUiLabels={mentionUiLabels}
           tabLabels={referenceGroupLabels}
@@ -407,27 +427,36 @@ export function AutomationEditor({
           onExternalMenuKeyDown={invocations.onKeyDown}
           className="max-h-[18rem] min-h-[7.5rem]"
         />
-        <div className="px-2 pb-2 pt-1">
-          <AgentConfigSection
-            agentType={agentOptions.snapshotAgentType}
-            snapshot={agentOptions.snapshot}
-            loading={agentOptions.loading}
-            stale={!agentOptions.current}
-            error={agentOptions.error}
-            onReload={agentOptions.reload}
-            modeId={modeId}
-            configValues={configValues}
-            layout="inline"
-            onModeChange={setModeId}
-            onConfigChange={(optionId, valueId) =>
-              setConfigValues((prev) => {
-                const next = { ...prev }
-                if (valueId === null) delete next[optionId]
-                else next[optionId] = valueId
-                return next
-              })
-            }
-          />
+        <div className="flex items-center gap-1 px-2 pb-2 pt-1">
+          {voice.phase === "idle" ? (
+            <>
+              <div className="min-w-0 flex-1">
+                <AgentConfigSection
+                  agentType={agentOptions.snapshotAgentType}
+                  snapshot={agentOptions.snapshot}
+                  loading={agentOptions.loading}
+                  stale={!agentOptions.current}
+                  error={agentOptions.error}
+                  onReload={agentOptions.reload}
+                  modeId={modeId}
+                  configValues={configValues}
+                  layout="inline"
+                  onModeChange={setModeId}
+                  onConfigChange={(optionId, valueId) =>
+                    setConfigValues((prev) => {
+                      const next = { ...prev }
+                      if (valueId === null) delete next[optionId]
+                      else next[optionId] = valueId
+                      return next
+                    })
+                  }
+                />
+              </div>
+              <VoiceButton voice={voice} />
+            </>
+          ) : (
+            <VoiceBar voice={voice} />
+          )}
         </div>
       </div>
 
@@ -667,7 +696,10 @@ export function AutomationEditor({
         </Button>
         <Button
           type="button"
-          onClick={submit}
+          onClick={() => {
+            const save = () => void submit()
+            if (!voice.interceptSend(save)) save()
+          }}
           disabled={saving || folderPathResolving}
         >
           {t("save")}

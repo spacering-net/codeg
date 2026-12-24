@@ -712,6 +712,19 @@ impl MobileState {
         }
     }
 
+    /// In front again. After one of the system's questions (the microphone's)
+    /// over the page, iOS says only this: it called [`Self::suspend`] for the
+    /// question, but the app never was in the background to be [`revived`].
+    ///
+    /// [`revived`]: Self::revive
+    // Called on iOS's lifecycle events only.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn in_front(&self) {
+        if let Some(tunnel) = self.active_tunnel() {
+            tunnel.set_presence(true);
+        }
+    }
+
     /// Going to the background: the computer sends push notifications again
     /// (it holds them while the page is visible).
     // Called on the phones' lifecycle events only.

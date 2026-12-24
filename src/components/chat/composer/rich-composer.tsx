@@ -26,6 +26,7 @@ import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { useVisibleMentionTabs } from "@/lib/mention-panel-prefs"
 import { cn } from "@/lib/utils"
 
+import { beginDictation, type DictationAnchor } from "./dictation"
 import { buildComposerExtensions } from "./editor-config"
 import {
   decidePastedContent,
@@ -95,6 +96,9 @@ export interface RichComposerHandle {
   insertTextAtCursor: (text: string) => void
   /** Insert an inline reference badge at the current selection. */
   insertReference: (attrs: ReferenceAttrs) => void
+  /** Hold the selection as the place a dictated text goes to (null until
+   *  initialized). Release it when done. */
+  beginDictation: (keepsSelection?: boolean) => DictationAnchor | null
   /** Escape hatch to the underlying editor (null until initialized). */
   getEditor: () => Editor | null
 }
@@ -555,7 +559,9 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             // Only consume the key once a handler actually runs; otherwise let
             // the editor apply its default (Enter splits the paragraph).
             if (!onSubmitRef.current) return false
-            onSubmitRef.current()
+            // Held down: one press sends once. What it sent may be waiting for
+            // a dictation, which must not be undone by the key's repeats.
+            if (!event.repeat) onSubmitRef.current()
             return true
           }
           if (action === "newline") {
@@ -688,6 +694,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
         insertReference: (attrs) => {
           editor?.chain().focus().insertReference(attrs).run()
         },
+        beginDictation: (keepsSelection) =>
+          editor ? beginDictation(editor, keepsSelection) : null,
         getEditor: () => editor ?? null,
       }),
       [editor, known]

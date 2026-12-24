@@ -59,9 +59,20 @@ vi.mock("@/lib/transport", async () =>
 )
 vi.mock("@/hooks/use-shortcut-settings", () => ({
   useShortcutSettings: () => ({
-    shortcuts: { send_message: "enter", newline_in_message: "shift+enter" },
+    shortcuts: {
+      send_message: "enter",
+      newline_in_message: "shift+enter",
+      voice_input: "mod+shift+d",
+    },
   }),
 }))
+// Dictating itself is `message-input.voice.test.tsx`'s. Here voice input is
+// off.
+vi.mock("@/lib/voice/use-composer-voice", async () => {
+  const { fakeVoice } = await import("./composer/voice/fake-voice")
+  const off = fakeVoice({ visible: false })
+  return { useComposerVoice: () => off }
+})
 vi.mock("@/hooks/use-agent-skills", () => ({ useAgentSkills: () => [] }))
 vi.mock("@/hooks/use-built-in-experts", () => ({ useBuiltInExperts: () => [] }))
 vi.mock("@/hooks/use-built-in-science", () => ({ useBuiltInScience: () => [] }))

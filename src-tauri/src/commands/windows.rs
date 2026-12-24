@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use sea_orm::DatabaseConnection;
 use tauri::{
+    webview::{PermissionKind, PermissionResponse},
     window::{Effect, EffectState, EffectsBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
 };
@@ -228,6 +229,61 @@ fn should_use_dark_background() -> bool {
     }
 }
 
+/// Scheme and host tauri serves codeg's own pages from in a release build.
+const APP_PAGE_ORIGIN: (&str, &str) = if cfg!(target_os = "windows") {
+    ("http", "tauri.localhost")
+} else {
+    ("tauri", "localhost")
+};
+
+/// Whether `page` is one of codeg's own: served from the app itself, or from
+/// `dev_url`, the dev server, when this is a build that uses one.
+fn is_app_page(page: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    let (scheme, host) = APP_PAGE_ORIGIN;
+    let from_app =
+        page.scheme() == scheme && page.host_str() == Some(host) && page.port().is_none();
+    from_app || dev_url.is_some_and(|dev| page.origin() == dev.origin())
+}
+
+/// The microphone, for codeg's own pages, is given without the engine asking:
+/// the person has pressed the microphone button, and on macOS has answered the
+/// system's own question. Everything else is left to the engine.
+fn app_window_permission(kind: PermissionKind, own_page: bool) -> PermissionResponse {
+    match kind {
+        PermissionKind::Microphone if own_page => PermissionResponse::Allow,
+        _ => PermissionResponse::Default,
+    }
+}
+
+/// Answer the permission requests of an app window's page. Set on every
+/// platform: wry grants camera and microphone to a macOS window without a
+/// handler, whatever page it is on.
+///
+/// The page is the window's top one; tauri does not say which frame asked. A
+/// frame of another origin (an extension's page, an HTML preview) is refused
+/// by the engine before it gets here, as long as its `allow` attribute does
+/// not name `microphone` — so none may.
+fn answer_permission_requests<'a, R, M>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M>
+where
+    R: tauri::Runtime,
+    M: tauri::Manager<R>,
+{
+    builder.on_permission_request(|webview, kind| {
+        let dev_url = if tauri::is_dev() {
+            webview.config().build.dev_url.as_ref()
+        } else {
+            None
+        };
+        let own_page = webview.url().is_ok_and(|page| is_app_page(&page, dev_url));
+        app_window_permission(kind, own_page)
+    })
+}
+
+/// What the windows a person works in share (not the pet's, nor the marks an
+/// agent's computer use puts on screen): their chrome, first background and
+/// the answer to their page's permission requests.
 pub(crate) fn apply_platform_window_style<'a, R, M>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M>
@@ -235,6 +291,8 @@ where
     R: tauri::Runtime,
     M: tauri::Manager<R>,
 {
+    let builder = answer_permission_requests(builder);
+
     #[cfg(target_os = "macos")]
     {
         let builder = if should_use_dark_background() {
@@ -289,6 +347,30 @@ pub(crate) fn post_window_setup(window: &tauri::WebviewWindow) {
     crate::webview_visibility::watch(window);
     #[cfg(target_os = "windows")]
     renderer_recovery::watch(window);
+    #[cfg(target_os = "linux")]
+    enable_media_stream(window);
+}
+
+/// WebKitGTK may leave `navigator.mediaDevices` out of a page unless told
+/// otherwise (it depends on the version), and voice input records through it.
+/// Browser tabs do not come through here and keep the engine's default. The
+/// page's first load is still under way: this runs as soon as the window is
+/// built, and the setting is read when a document is created.
+#[cfg(target_os = "linux")]
+fn enable_media_stream(window: &tauri::WebviewWindow) {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+
+    let asked = window.with_webview(|platform| {
+        if let Some(settings) = platform.inner().settings() {
+            settings.set_enable_media_stream(true);
+        }
+    });
+    if let Err(err) = asked {
+        tracing::warn!(
+            "[window] {}: cannot turn microphone capture on: {err}",
+            window.label()
+        );
+    }
 }
 
 /// What brings an app window back when its WebView2 renderer process dies.
@@ -594,6 +676,7 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
         Some("collaboration") => "settings/collaboration",
         Some("browser") => "settings/browser",
         Some("computer-use") => "settings/computer-use",
+        Some("voice") => "settings/voice",
         Some("version-control") => "settings/version-control",
         Some("shortcuts") => "settings/shortcuts",
         Some("system") => "settings/system",
@@ -3501,6 +3584,75 @@ pub fn set_tray_locale(
 }
 
 #[cfg(test)]
+mod permission_request_tests {
+    use tauri::webview::{PermissionKind, PermissionResponse};
+    use tauri::Url;
+
+    use super::{app_window_permission, is_app_page, APP_PAGE_ORIGIN};
+
+    fn url(raw: &str) -> Url {
+        Url::parse(raw).unwrap()
+    }
+
+    fn app_url(path: &str) -> Url {
+        let (scheme, host) = APP_PAGE_ORIGIN;
+        url(&format!("{scheme}://{host}{path}"))
+    }
+
+    #[test]
+    fn only_codegs_own_pages_are_its_own() {
+        assert!(is_app_page(
+            &app_url("/workspace?remoteConnectionId=1"),
+            None
+        ));
+
+        for other in [
+            "https://example.com/",
+            "https://tauri.localhost.example.com/",
+            "http://tauri.localhost:8080/",
+            "http://localhost:3000/workspace",
+            "about:blank",
+        ] {
+            assert!(!is_app_page(&url(other), None), "{other}");
+        }
+    }
+
+    #[test]
+    fn dev_server_counts_when_there_is_one() {
+        let dev = url("http://localhost:3000/");
+        assert!(is_app_page(
+            &url("http://localhost:3000/settings"),
+            Some(&dev)
+        ));
+        assert!(!is_app_page(&url("http://localhost:5173/"), Some(&dev)));
+    }
+
+    #[test]
+    fn only_the_microphone_of_an_own_page_is_allowed() {
+        assert_eq!(
+            app_window_permission(PermissionKind::Microphone, true),
+            PermissionResponse::Allow
+        );
+        assert_eq!(
+            app_window_permission(PermissionKind::Microphone, false),
+            PermissionResponse::Default
+        );
+        for kind in [
+            PermissionKind::Camera,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Geolocation,
+            PermissionKind::Other,
+        ] {
+            assert_eq!(
+                app_window_permission(kind, true),
+                PermissionResponse::Default,
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod owner_window_tests {
     use super::{AuxWindowState, SettingsWindowState};
 
@@ -3690,6 +3842,7 @@ mod settings_route_tests {
             "collaboration",
             "browser",
             "computer-use",
+            "voice",
             "version-control",
             "shortcuts",
             "system",

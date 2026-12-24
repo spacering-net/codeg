@@ -36,6 +36,7 @@ import {
   TaskMessageComposer,
   type TaskMessageComposerHandle,
 } from "./task-message-composer"
+import { useDictationSend } from "./use-dictation-send"
 import type { WorkTask } from "@/lib/types"
 
 interface TaskFollowUpDialogProps {
@@ -71,6 +72,7 @@ export function TaskFollowUpDialog({
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const { shortcuts } = useShortcutSettings()
   const composerRef = useRef<TaskMessageComposerHandle>(null)
+  const dictation = useDictationSend()
   const [text, setText] = useState("")
   // Mirrors the composer's attachment count, so an image-only follow-up still
   // enables the send — the text alone would read as empty.
@@ -157,6 +159,7 @@ export function TaskFollowUpDialog({
           ref={composerRef}
           agentType={target.agentType}
           folderPath={target.folderPath}
+          voiceOwner={open ? `task-follow-up:${task.id}` : null}
           defaultText={text}
           placeholder={t(scenario.placeholderKey)}
           ariaLabel={t("actionFollowUp")}
@@ -165,6 +168,7 @@ export function TaskFollowUpDialog({
           newlineShortcut={shortcuts.newline_in_message}
           onChange={setText}
           onAttachmentsChange={setAttachments}
+          onDictation={dictation.onDictation}
           onSubmit={() => void submit()}
         />
 
@@ -218,9 +222,11 @@ export function TaskFollowUpDialog({
           </Button>
           <Button
             type="button"
-            onClick={() => void submit()}
+            onClick={() => dictation.send(() => void submit())}
             disabled={
-              submitting || !canSubmitFollowUp(intent, text, attachments > 0)
+              submitting ||
+              (!dictation.dictating &&
+                !canSubmitFollowUp(intent, text, attachments > 0))
             }
           >
             {t("followUpSubmit")}

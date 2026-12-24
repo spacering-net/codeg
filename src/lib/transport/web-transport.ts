@@ -1,4 +1,4 @@
-import { WS_READY_CHANNEL } from "./constants"
+import { BINARY_ARGS_HEADER, WS_READY_CHANNEL } from "./constants"
 import type { AttachTransportHost } from "./web-event-stream"
 import { WebEventStream } from "./web-event-stream"
 import type { AppCommandError } from "../types"
@@ -282,10 +282,30 @@ export class WebTransport implements Transport {
     }
   }
 
-  async call<T>(
+  call<T>(
     command: string,
     args?: Record<string, unknown>,
     options?: CallOptions
+  ): Promise<T> {
+    return this.exchange(command, args, undefined, options)
+  }
+
+  callBinary<T>(
+    command: string,
+    args: Record<string, unknown>,
+    body: Uint8Array,
+    options?: CallOptions
+  ): Promise<T> {
+    return this.exchange(command, args, body, options)
+  }
+
+  /** One call. `binary`: the body, with the arguments in a header; without
+   *  it the arguments are the (JSON) body. */
+  private async exchange<T>(
+    command: string,
+    args: Record<string, unknown> | undefined,
+    binary: Uint8Array | undefined,
+    options: CallOptions | undefined
   ): Promise<T> {
     // Cancelled before it was sent: nothing is sent.
     const cancel = options?.signal
@@ -299,7 +319,7 @@ export class WebTransport implements Transport {
     if (hold) await hold
     let res: Response
     try {
-      res = await this.request(command, args, options)
+      res = await this.request(command, args, binary, options)
     } finally {
       startUpSettled(command)
     }
@@ -357,11 +377,12 @@ export class WebTransport implements Transport {
   private async request(
     command: string,
     args: Record<string, unknown> | undefined,
+    binary: Uint8Array | undefined,
     options: CallOptions | undefined
   ): Promise<Response> {
     for (;;) {
       const early = isNativeShell() && !this.link.everReady && !this.destroyed
-      const res = await this.send(command, args, options)
+      const res = await this.send(command, args, binary, options)
       const unsent =
         res.status === 502 && res.headers.get(NATIVE_UNSENT_HEADER) !== null
       if (!early || !unsent) return res
@@ -396,6 +417,7 @@ export class WebTransport implements Transport {
   private async send(
     command: string,
     args: Record<string, unknown> | undefined,
+    binary: Uint8Array | undefined,
     options: CallOptions | undefined
   ): Promise<Response> {
     const cancel = options?.signal
@@ -419,30 +441,32 @@ export class WebTransport implements Transport {
     const onCancel = () => controller.abort()
     cancel?.addEventListener("abort", onCancel, { once: true })
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
+      "Content-Type": binary ? "application/octet-stream" : "application/json",
       ...codegAuthHeaders(token),
       [CALL_TIMEOUT_HEADER]: String(effectiveTimeoutMs),
     }
-    const body = JSON.stringify(args ?? {})
+    const json = JSON.stringify(args ?? {})
+    if (binary) headers[BINARY_ARGS_HEADER] = encodeURIComponent(json)
     try {
       // Inside the relay Shell a call that may outlast what a browser lets
       // its service worker hold goes over the Shell's port, if the Shell
-      // can carry it (`shell-http.ts`).
-      const shell = wantsShellHttp(effectiveTimeoutMs)
-        ? await shellHttpLink()
-        : null
+      // can carry it (`shell-http.ts`; JSON only).
+      const shell =
+        !binary && wantsShellHttp(effectiveTimeoutMs)
+          ? await shellHttpLink()
+          : null
       return shell
         ? await shellHttp(shell, {
             method: "POST",
             path: `/api/${command}`,
             headers: Object.entries(headers),
-            body,
+            body: json,
             signal: controller.signal,
           })
         : await fetch(`${this.baseUrl}/api/${command}`, {
             method: "POST",
             headers,
-            body,
+            body: binary ? (binary as BodyInit) : json,
             signal: controller.signal,
           })
     } catch (err) {

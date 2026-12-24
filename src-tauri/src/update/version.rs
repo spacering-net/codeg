@@ -23,6 +23,11 @@ pub const UPDATE_MANIFEST_URL: &str =
 pub const RELEASE_DOWNLOAD_BASE: &str =
     "https://github.com/spacering-net/codeg/releases/latest/download";
 
+/// The release assets of one version, whatever the latest is by now.
+pub fn release_base(version: &str) -> String {
+    format!("https://github.com/spacering-net/codeg/releases/download/v{version}")
+}
+
 /// Short-timeout client for the small manifest fetch. Proxy env vars are
 /// sampled at build time, so `init_proxy_from_db` must run before the first
 /// request — both startup paths already do that.

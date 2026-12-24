@@ -75,7 +75,9 @@ export interface UseMessageQueueReturn {
   /** Prioritize a still-queued item using its latest draft and mode. */
   moveToFront: (id: string) => void
   /** Save an edit of a row. An edit drops the row's held prompt: what the
-   *  user changed is sent, and admitted, afresh. */
+   *  user changed is sent, and admitted, afresh. A row that went out while its
+   *  edit waited for a dictated text comes back with the edit: the correction
+   *  is not lost with it. */
   updateItem: (id: string, draft: PromptDraft) => void
   /** Turn a still-queued row into a held prompt (a queued steer the backend
    *  admitted and rerouted): it shows `draft`, the display copy, and sends
@@ -104,6 +106,8 @@ export interface UseMessageQueueReturn {
 export function useMessageQueue(): UseMessageQueueReturn {
   const [queue, setQueue] = useState<QueuedMessage[]>([])
   const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  /** The row being edited as it was: it may go out before the edit is saved. */
+  const editedRef = useRef<QueuedMessage | undefined>(undefined)
   // Authoritative copy of the queue, updated SYNCHRONOUSLY by every mutation
   // (before the React state commit). Reads that must observe the same-tick
   // result of a mutation — the direct-send queue routing — go through this
@@ -201,8 +205,14 @@ export function useMessageQueue(): UseMessageQueueReturn {
 
   const updateItem = useCallback(
     (id: string, draft: PromptDraft) => {
+      const current = queueRef.current
+      const gone = !current.some((item) => item.id === id)
+      const rows =
+        gone && editedRef.current?.id === id
+          ? [...current, editedRef.current]
+          : current
       commit(
-        queueRef.current.map((item) =>
+        rows.map((item) =>
           item.id === id ? withoutPromptHandle({ ...item, draft }) : item
         )
       )
@@ -243,6 +253,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
   const getQueueLength = useCallback(() => queueRef.current.length, [])
 
   const startEditing = useCallback((id: string) => {
+    editedRef.current = queueRef.current.find((item) => item.id === id)
     setEditingItemId(id)
   }, [])
 

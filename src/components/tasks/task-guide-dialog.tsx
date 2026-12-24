@@ -45,6 +45,7 @@ export function TaskGuideDialog({
         <TaskGuideBox
           task={task}
           gone={gone}
+          open={open}
           autoFocus
           onSent={() => onOpenChange(false)}
           footerStart={

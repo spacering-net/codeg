@@ -40,6 +40,7 @@ import {
   workTaskTemplateSave,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { randomUUID } from "@/lib/utils"
 import type {
   AgentType,
   WorkTask,
@@ -49,6 +50,7 @@ import type {
   WorkTaskTemplate,
 } from "@/lib/types"
 import { TaskConversationSelection } from "./task-conversation-selection"
+import { useDictationSend } from "./use-dictation-send"
 import { taskConversationSettling } from "./use-open-task-conversation"
 
 /** How an edit treats the task's selector tuple (see `workTaskUpdate`). */
@@ -254,6 +256,10 @@ function TaskEditorBody({
     useScrollbarSafeDismiss()
 
   const composerRef = useRef<TaskMessageComposerHandle>(null)
+  const dictation = useDictationSend()
+  // This body lives as long as the dialog is open, so a new task has an id of
+  // its own each time.
+  const [voiceOwner] = useState(() => `task-editor:${task?.id ?? randomUUID()}`)
 
   useEffect(() => {
     let cancelled = false
@@ -621,12 +627,14 @@ function TaskEditorBody({
           ref={composerRef}
           agentType={agentType}
           folderPath={folderPath}
+          voiceOwner={voiceOwner}
           defaultText={composerSeed.text}
           defaultBlocks={composerSeed.blocks}
           placeholder={t("promptPlaceholder")}
           ariaLabel={t("promptLabel")}
           onChange={setPrompt}
           onAttachmentsChange={setAttachmentCount}
+          onDictation={dictation.onDictation}
           editorClassName="max-h-[14rem] min-h-[6rem]"
           // The bar below probes with these; so must the composer, or the two
           // stop sharing one probe and the agent is spawned twice.
@@ -812,9 +820,11 @@ function TaskEditorBody({
                 disabled={
                   templateBusy ||
                   !title.trim() ||
-                  (!prompt.trim() && attachmentCount === 0)
+                  (!prompt.trim() &&
+                    attachmentCount === 0 &&
+                    !dictation.dictating)
                 }
-                onClick={() => void saveTemplate()}
+                onClick={() => dictation.send(() => void saveTemplate())}
               >
                 <BookmarkPlus className="size-3.5" aria-hidden="true" />
                 {t("templateSaveCurrent")}
@@ -834,7 +844,7 @@ function TaskEditorBody({
           </Button>
           <Button
             type="button"
-            onClick={submit}
+            onClick={() => dictation.send(() => void submit())}
             // A create saves what the selectors show, so it waits until they
             // show this folder's settings (the probe is awaited at save).
             disabled={saving || createAwaitsSettings}

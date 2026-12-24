@@ -22,6 +22,7 @@ import {
   reopenNativeRoute,
   resetNativeShellForTests,
   saveFileNatively,
+  setKeepAwake,
   setNativePush,
   shareFileNatively,
   subscribeNativeEvents,
@@ -105,6 +106,7 @@ describe("in a browser", () => {
     expect(openExternalNatively("https://example.com/")).toBe(false)
     expect(await saveFileNatively(new Blob(["x"]), "a.txt")).toBeNull()
     nativeHaptic("light")
+    await setKeepAwake(true)
     subscribeNativeEvents(() => {})
     expect(fetchMock).not.toHaveBeenCalled()
     expect(FakeEventSource.instances).toHaveLength(0)
@@ -202,6 +204,44 @@ describe("in the mobile app", () => {
       ([, init]) => JSON.parse((init as RequestInit).body as string).kind
     )
     expect(kinds).toEqual(["warning"])
+  })
+
+  it("keeps the screen on in the order asked, only when offered", async () => {
+    const fetchMock = stubApp(["keep-awake"])
+    // The app takes its time over the first one.
+    let answer: () => void = () => {}
+    const slow = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.body === '{"on":true}') await slow
+      return base(url, init)
+    })
+    const sent = () =>
+      callsTo(fetchMock, "/v1/keep-awake").map(
+        ([, init]) => JSON.parse((init as RequestInit).body as string).on
+      )
+    void setKeepAwake(true)
+    const off = setKeepAwake(false)
+    await vi.waitFor(() => expect(sent()).toEqual([true]))
+    answer()
+    await off
+    expect(sent()).toEqual([true, false])
+
+    resetNativeShellForTests()
+    const older = stubApp(["haptics"])
+    await setKeepAwake(true)
+    expect(callsTo(older, "/v1/keep-awake")).toHaveLength(0)
+  })
+
+  it("does not fail when the app cannot be asked for the screen", async () => {
+    const fetchMock = stubApp(["keep-awake"])
+    await loadNativeShellInfo()
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await expect(setKeepAwake(true)).resolves.toBeUndefined()
+    await setKeepAwake(false)
+    expect(callsTo(fetchMock, "/v1/keep-awake")).toHaveLength(2)
   })
 
   it("puts the app's insets on the page", () => {

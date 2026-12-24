@@ -30,6 +30,9 @@ COPY dist/${TARGETARCH}/codeg-mcp /usr/local/bin/codeg-mcp
 # codeg-cli: `docker exec <container> codeg-cli run …` finds this server through
 # its discovery file under CODEG_DATA_DIR (/data/cli).
 COPY dist/${TARGETARCH}/codeg-cli /usr/local/bin/codeg-cli
+# Voice input's speech engine: the program and the libraries it loads from
+# its own directory. The server looks for `codeg-speech/` beside itself.
+COPY dist/${TARGETARCH}/codeg-speech /usr/local/bin/codeg-speech
 COPY dist/web /app/web
 
 ENV CODEG_STATIC_DIR=/app/web

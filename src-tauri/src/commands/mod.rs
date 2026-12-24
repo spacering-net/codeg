@@ -133,6 +133,9 @@ pub use codeg_core::commands::token_usage;
 pub mod turn_window;
 pub mod usage_limits;
 pub mod version_control;
+pub mod voice;
+#[cfg(feature = "tauri-runtime")]
+pub mod voice_mic;
 #[cfg(feature = "tauri-runtime")]
 pub mod windows;
 pub use codeg_work::commands::work_task;

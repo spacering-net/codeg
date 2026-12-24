@@ -1,0 +1,48 @@
+[package]
+name = "codeg-speech"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg's speech recognition on this machine, as a process of its own"
+
+[[bin]]
+name = "codeg-speech"
+path = "src/main.rs"
+
+[features]
+default = []
+# The real engine (C++, built with cmake). Without it the program is the
+# stand-in the tests use, and everyday builds, tests and lints of the
+# workspace need no C++ toolchain. Releases build with it.
+engine = ["dep:transcribe-cpp", "dep:log"]
+
+[dependencies]
+codeg-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# What the engine library logs through.
+log = { version = "0.4", optional = true }
+
+# Every platform as Handy (same library, same author) ships it.
+# Apple Silicon: one file with Metal.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"], optional = true }
+
+# Intel Macs: CPU only. Some of their AMD cards never finish compiling the
+# Metal shaders.
+[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, optional = true }
+
+# Windows x64 and Linux: libraries beside the program, a CPU one per
+# generation of processors and one for Vulkan, picked at run time.
+[target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends", "vulkan"], optional = true }
+
+# Windows on ARM: one file, CPU only. CI builds it with clang-cl and
+# `-DGGML_NATIVE=OFF`.
+[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

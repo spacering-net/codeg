@@ -891,7 +891,10 @@ export class ShellController {
     frame.name = APP_FRAME_NAME
     frame.title = this.hostName
     frame.className = "app-frame"
-    frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen")
+    frame.setAttribute(
+      "allow",
+      "clipboard-read; clipboard-write; fullscreen; microphone"
+    )
     frame.addEventListener("load", () => {
       setTimeout(() => {
         if (this.frame === frame) this.revealFrame()

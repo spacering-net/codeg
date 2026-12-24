@@ -248,6 +248,14 @@ async function running() {
   return { ...shell, tunnel }
 }
 
+describe("App frame", () => {
+  it("may use the microphone, for voice input", async () => {
+    const { view } = await running()
+    const allowed = view.frames[0]!.getAttribute("allow")!.split("; ")
+    expect(allowed).toContain("microphone")
+  })
+})
+
 describe("App frame while it starts", () => {
   it("covers a new frame until its App says hello", async () => {
     const { view } = await running()

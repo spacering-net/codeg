@@ -127,6 +127,19 @@ export interface Transport {
   ): Promise<T>
 
   /**
+   * Invoke a backend command whose input is raw bytes, which JSON would
+   * triple in size: `body` is sent as it is, the arguments go beside it (the
+   * `x-codeg-args` header, `commands::voice::parse_binary_args`). Undefined
+   * for a remote-desktop window's transport, whose proxy carries only JSON.
+   */
+  callBinary?<T>(
+    command: string,
+    args: Record<string, unknown>,
+    body: Uint8Array,
+    options?: CallOptions
+  ): Promise<T>
+
+  /**
    * Subscribe to a backend event stream (replaces Tauri's listen()).
    * Returns an unsubscribe function.
    */

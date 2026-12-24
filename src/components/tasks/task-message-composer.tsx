@@ -32,14 +32,23 @@ import { useComposerAttachments } from "@/components/chat/composer/use-composer-
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
+import { VoiceBar, VoiceButton } from "@/components/chat/composer/voice"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useTranslations } from "next-intl"
+import { basenameOf } from "@/lib/folder-links"
 import type {
   AgentType,
   AvailableCommandInfo,
   PromptCapabilitiesInfo,
   PromptInputBlock,
 } from "@/lib/types"
+import { isUnderWay } from "@/lib/voice/session"
+import { useVoiceShortcut } from "@/lib/voice/shortcut"
+import {
+  useComposerVoice,
+  type ComposerVoice,
+} from "@/lib/voice/use-composer-voice"
 
 /**
  * What a task agent is assumed to accept before its probe has answered.
@@ -84,6 +93,11 @@ export interface TaskMessageComposerProps {
   agentType: AgentType
   /** Working directory the references, commands and file pickers resolve in. */
   folderPath: string | null
+  /** What the box is for, unique in the app (`task-restart:7`): where a
+   *  dictated text belongs. `null` once the host closes, though the box still
+   *  shows while that is animated: a recording ends then, and nothing is sent
+   *  any more. */
+  voiceOwner: string | null
   /** Content on mount; read once (the editor is uncontrolled afterwards). */
   defaultText: string
   /** A stored prompt to seed instead of `defaultText` — prose, inline
@@ -102,6 +116,9 @@ export interface TaskMessageComposerProps {
   /** Notifies the host when the attached set changes, so a send button can
    *  enable on an image-only note. */
   onAttachmentsChange?: (count: number) => void
+  /** Tells the host of a dictation under way, `null` once it is over: for
+   *  send buttons outside of the box (see `useDictationSend`). */
+  onDictation?: (interceptSend: ComposerVoice["interceptSend"] | null) => void
   /** Extra controls in the bottom bar, right of the "+" (the task editor's
    *  mode/model selectors). */
   bottomBarExtra?: ReactNode
@@ -137,6 +154,7 @@ export function TaskMessageComposer({
   ref,
   agentType,
   folderPath,
+  voiceOwner,
   defaultText,
   defaultBlocks,
   placeholder,
@@ -147,6 +165,7 @@ export function TaskMessageComposer({
   onChange,
   onSubmit,
   onAttachmentsChange,
+  onDictation,
   bottomBarExtra,
   probeConfigValues,
   editorClassName = "max-h-[12rem] min-h-[4.5rem]",
@@ -155,6 +174,22 @@ export function TaskMessageComposer({
   const editorRef = useRef<RichComposerHandle>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const chromeFocus = useComposerChromeFocus(editorRef)
+  const phone = useMobileUi()
+  const voice = useComposerVoice({
+    editorRef,
+    ownerKey: voiceOwner ?? "",
+    hints: folderPath ? [basenameOf(folderPath)] : [],
+    active: voiceOwner !== null,
+  })
+  useVoiceShortcut(voice, containerRef)
+
+  const { interceptSend } = voice
+  const dictating = isUnderWay(voice.phase)
+  useEffect(() => {
+    if (!dictating || !onDictation) return
+    onDictation(interceptSend)
+    return () => onDictation(null)
+  }, [dictating, interceptSend, onDictation])
 
   const { groupLabels, uiLabels, primaryAssistantName } =
     useComposerMentionLabels()
@@ -190,6 +225,8 @@ export function TaskMessageComposer({
   const attach = useComposerAttachments({
     editorRef,
     containerRef,
+    // Nothing is added to a message whose send waits for its text.
+    disabled: voice.sendPending,
     promptCapabilities,
     defaultPath: folderPath,
     logLabel: "TaskComposer",
@@ -343,6 +380,7 @@ export function TaskMessageComposer({
         placeholder={placeholder}
         ariaLabel={ariaLabel}
         autoFocus={autoFocus}
+        disabled={voice.sendPending}
         referenceSearch={referenceSearch}
         mentionUiLabels={uiLabels}
         tabLabels={groupLabels}
@@ -356,7 +394,17 @@ export function TaskMessageComposer({
           onChange(text)
           invocations.detect()
         }}
-        onSubmit={onSubmit}
+        // The key press takes the send of this render with it, as a click on a
+        // host's button does.
+        onSubmit={
+          onSubmit
+            ? () => {
+                if (!interceptSend(onSubmit)) onSubmit()
+              }
+            : undefined
+        }
+        // A phone has no pointer coming near the microphone first.
+        onFocus={phone ? voice.prewarm : undefined}
         onPasteFiles={attach.handlePasteFiles}
         onDropFiles={attach.handleEditorDrop}
         isExternalMenuOpen={invocations.isOpen}
@@ -368,14 +416,21 @@ export function TaskMessageComposer({
           while probing, chips once it lands), and only centering keeps the "+"
           on the same axis as all of them. */}
       <div className="flex items-center justify-between gap-1 px-2 pb-2">
-        <div className="flex min-w-0 items-center gap-1">
-          <ComposerAddMenu
-            attachments={attach}
-            shortcuts={shortcuts}
-            slashCommands={availableCommands}
-          />
-          {bottomBarExtra}
-        </div>
+        {voice.phase === "idle" ? (
+          <>
+            <div className="flex min-w-0 items-center gap-1">
+              <ComposerAddMenu
+                attachments={attach}
+                shortcuts={shortcuts}
+                slashCommands={availableCommands}
+              />
+              {bottomBarExtra}
+            </div>
+            <VoiceButton voice={voice} />
+          </>
+        ) : (
+          <VoiceBar voice={voice} />
+        )}
       </div>
       {attach.isDragActive ? (
         <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">

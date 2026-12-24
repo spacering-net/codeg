@@ -91,6 +91,7 @@ groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
     group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
+    voice,
 ];
 
 /// `crate::commands::browser`
@@ -1115,6 +1116,28 @@ mod direct {
         crate::commands::direct_devices::direct_devices_pairing_cancel,
         crate::commands::direct_devices::direct_devices_list_approvals,
         crate::commands::direct_devices::direct_devices_decide_approval,
+    }
+}
+
+/// `crate::commands::voice`, `crate::commands::voice_mic`, voice input
+mod voice {
+    command_group! {
+        crate::commands::voice::voice_get_status,
+        crate::commands::voice::voice_get_settings,
+        crate::commands::voice::voice_set_settings,
+        crate::commands::voice::voice_model_download,
+        crate::commands::voice::voice_model_cancel,
+        crate::commands::voice::voice_model_delete,
+        crate::commands::voice::voice_prepare,
+        crate::commands::voice::voice_cloud_test,
+        crate::commands::voice::voice_start,
+        crate::commands::voice::voice_append,
+        crate::commands::voice::voice_finish,
+        crate::commands::voice::voice_polish_prepare,
+        crate::commands::voice::voice_polish,
+        crate::commands::voice::voice_cancel,
+        crate::commands::voice_mic::voice_mic_permission,
+        crate::commands::voice_mic::voice_open_mic_settings,
     }
 }
 

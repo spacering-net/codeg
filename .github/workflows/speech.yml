@@ -1,0 +1,335 @@
+name: Speech engine
+
+# Builds `codeg-speech`, the speech recognition program, with its C++ engine
+# for the six platforms, runs each once on a real recording, and leaves them
+# as the artifacts `codeg-speech-<target>`. Publishes nothing and needs no
+# secret. release.yml calls it and puts the artifacts into what it ships.
+#
+# The engine changes rarely and takes long to build, so a result is cached
+# under a hash of all it is made from (`build-speech.mjs --cache-key`), and
+# only after its tests passed: a release that finds it there repeats neither.
+# A tag's run sees its own caches and the default branch's, nothing else,
+# which is why a push to main builds too.
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "ci/voice-**"
+    # What goes into the cache key.
+    paths:
+      - ".cargo/config.toml"
+      - ".github/workflows/speech.yml"
+      - "src-tauri/Cargo.lock"
+      - "src-tauri/apps/codeg-speech/**"
+      - "src-tauri/crates/codeg-protocol/Cargo.toml"
+      - "src-tauri/crates/codeg-protocol/src/speech.rs"
+      - "src-tauri/scripts/build-speech.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        name: Hash the engine's sources
+        run: |
+          set -euo pipefail
+          key="$(node src-tauri/scripts/build-speech.mjs --cache-key)"
+          test -n "$key"
+          echo "key=${key}" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: key
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "macOS x64"
+            runner: "macos-latest"
+            target: "x86_64-apple-darwin"
+          - name: "macOS arm64"
+            runner: "macos-latest"
+            target: "aarch64-apple-darwin"
+          - name: "Linux x64"
+            runner: "ubuntu-22.04"
+            target: "x86_64-unknown-linux-gnu"
+          - name: "Linux arm64"
+            runner: "ubuntu-22.04-arm"
+            target: "aarch64-unknown-linux-gnu"
+          - name: "Windows x64"
+            runner: "windows-2022"
+            target: "x86_64-pc-windows-msvc"
+          - name: "Windows arm64"
+            runner: "windows-11-arm"
+            target: "aarch64-pc-windows-msvc"
+    runs-on: ${{ matrix.runner }}
+    env:
+      # Two small models for the test, at fixed revisions (the same files
+      # codeg downloads: crates/codeg-core/src/voice/models/catalog.rs).
+      MODEL_URL: https://huggingface.co/handy-computer/SenseVoiceSmall-gguf/resolve/ff8f085a8fa2e5ccae0e849ef19ebc6dc18e608b/SenseVoiceSmall-Q8_0.gguf
+      MODEL_SHA256: 6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29
+      VAD_URL: https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf
+      VAD_SHA256: 0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: built
+        name: Look for this engine already built
+        uses: actions/cache/restore@v4
+        with:
+          path: dist/codeg-speech
+          key: codeg-speech-${{ matrix.target }}-${{ needs.key.outputs.key }}
+
+      - name: Install Rust stable
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # ── What the GPU backend is compiled with (Linux, Windows x64) ──
+      # As Handy builds the same engine. Vulkan is loaded at run time by a
+      # library of its own: nothing here is needed on the user's machine.
+
+      - name: Install the Vulkan SDK (Linux x64)
+        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          set -euo pipefail
+          wget -qO- https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo tee /etc/apt/trusted.gpg.d/lunarg.asc > /dev/null
+          sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-1.3.290-jammy.list https://packages.lunarg.com/vulkan/1.3.290/lunarg-vulkan-1.3.290-jammy.list
+          sudo apt-get update
+          sudo apt-get install -y vulkan-sdk
+
+      - name: Install the Vulkan SDK (Linux arm64)
+        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'aarch64-unknown-linux-gnu'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.335.0
+          cache: true
+
+      - name: Install the Vulkan loader (Linux arm64)
+        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev
+
+      - name: Install the Vulkan SDK (Windows x64)
+        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      # The SDK as installed above has no SPIRV-HeadersConfig.cmake, which
+      # ggml-vulkan asks for.
+      - name: Install SPIRV-Headers (Windows x64)
+        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$prefix"
+
+      # ggml has no ARM CPU backend for MSVC, so clang-cl, and Ninja since the
+      # Visual Studio generator picks its own compiler. GGML_NATIVE=OFF must
+      # stay: a static build otherwise tunes itself to the build machine's
+      # CPU and crashes on others. OpenMP would need a runtime library beside
+      # the one file, and so would the C runtime, which CMake links as a DLL
+      # unless told what `.cargo/config.toml` tells Rust.
+      - name: Configure clang-cl (Windows arm64)
+        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'aarch64-pc-windows-msvc'
+        shell: bash
+        run: |
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CC=clang-cl"
+            echo "CXX=clang-cl"
+            echo "CMAKE_C_COMPILER=clang-cl"
+            echo "CMAKE_CXX_COMPILER=clang-cl"
+            echo "CMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc"
+            echo "CMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc"
+            # A dash: Git Bash takes "/EHsc" for a path and rewrites it.
+            echo "CL=-EHsc"
+            echo "RC=llvm-rc"
+            echo "TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
+          } >> "$GITHUB_ENV"
+
+      - name: Enable long paths (Windows)
+        if: steps.built.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: node src-tauri/scripts/build-speech.mjs --target ${{ matrix.target }} --out dist/codeg-speech
+
+      # What the program and its libraries link must be the system's or lie
+      # beside them; the build machine has more installed than a user does.
+      - name: Check what it links
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Vulkan SDK sets it, and a user has no such thing: the libraries
+          # must be found by what the files themselves say.
+          unset LD_LIBRARY_PATH
+          cd dist/codeg-speech
+          ls -la
+          bad=0
+          case "${{ matrix.target }}" in
+            *linux*)
+              for file in codeg-speech *.so*; do
+                missing="$(ldd "./$file" | grep 'not found' || true)"
+                if [ -n "$missing" ]; then
+                  echo "FATAL: $file: $missing"
+                  bad=1
+                fi
+              done
+              # Only the Vulkan library may need Vulkan: without it that one
+              # does not load, and the CPU is used.
+              for file in codeg-speech *.so*; do
+                if [ "$file" != libggml-vulkan.so ] && readelf -d "$file" | grep -q 'libvulkan'; then
+                  echo "FATAL: $file links libvulkan"
+                  bad=1
+                fi
+              done
+              ldd ./codeg-speech | grep -E 'libtranscribe\.so.* => .*/codeg-speech/'
+              ;;
+            *windows*)
+              for file in *.exe *.dll; do
+                [ -f "$file" ] || continue
+                dlls="$(llvm-objdump -p "$file" | tr -d '\r' | sed -n 's/^ *DLL Name: *//p' | tr 'A-Z' 'a-z')"
+                test -n "$dlls"
+                for dll in $dlls; do
+                  case "$dll" in
+                    vcruntime*|msvcp*|vcomp*|concrt*|libomp*)
+                      if [ -z "$(find . -iname "$dll")" ]; then
+                        echo "FATAL: $file needs $dll, which is not packed"
+                        bad=1
+                      fi
+                      ;;
+                  esac
+                done
+              done
+              ;;
+            *apple-darwin*)
+              outside="$(otool -L codeg-speech | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)' || true)"
+              if [ -n "$outside" ]; then
+                echo "FATAL: codeg-speech links outside the system: $outside"
+                bad=1
+              fi
+              ;;
+          esac
+          exit "$bad"
+
+      # ── The test: a real recording through a real model ──
+      # A stand-in without the engine refuses the arguments.
+
+      - id: models
+        name: Restore the test's models
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: models
+          key: codeg-speech-test-models-${{ env.MODEL_SHA256 }}-${{ env.VAD_SHA256 }}
+          enableCrossOsArchive: true
+
+      - name: Download the test's models
+        if: steps.built.outputs.cache-hit != 'true' && steps.models.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p models
+          curl -fL --retry 5 --retry-all-errors -o models/asr.gguf "$MODEL_URL"
+          curl -fL --retry 5 --retry-all-errors -o models/vad.gguf "$VAD_URL"
+
+      - name: Check the test's models
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sum() { openssl dgst -sha256 "$1" | tr -d '\r' | awk '{print $NF}'; }
+          test "$(sum models/asr.gguf)" = "$MODEL_SHA256"
+          test "$(sum models/vad.gguf)" = "$VAD_SHA256"
+
+      - name: Keep the test's models
+        if: steps.built.outputs.cache-hit != 'true' && steps.models.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: models
+          key: codeg-speech-test-models-${{ env.MODEL_SHA256 }}-${{ env.VAD_SHA256 }}
+          enableCrossOsArchive: true
+
+      # The time it prints is the reference for how fast a CPU of this kind
+      # is: 4 threads, 3.9 seconds of speech.
+      - name: Recognise a sentence (CPU)
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          time dist/codeg-speech/codeg-speech --self-test --cpu \
+            --model models/asr.gguf --vad models/vad.gguf \
+            --wav src-tauri/apps/codeg-speech/testdata/self-test.wav | tee out.txt
+          grep -iE '^text: .*(warning|backend)' out.txt
+
+      # The runners have no usable GPU: on Linux and Windows this shows that
+      # the Vulkan library does no harm there and the CPU takes over. Metal on
+      # a virtual Mac is no fair test, so its failure is only shown.
+      - name: Recognise a sentence (whatever backend it picks)
+        if: steps.built.outputs.cache-hit != 'true'
+        continue-on-error: ${{ matrix.target == 'aarch64-apple-darwin' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          time dist/codeg-speech/codeg-speech --self-test \
+            --model models/asr.gguf --vad models/vad.gguf \
+            --wav src-tauri/apps/codeg-speech/testdata/self-test.wav | tee out.txt
+          grep -iE '^text: .*(warning|backend)' out.txt
+
+      # Windows user names are often not ASCII, and both the program and its
+      # models live under them.
+      - name: Recognise a sentence from a Chinese path (Windows)
+        if: steps.built.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "语音 引擎"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item -Recurse dist/codeg-speech (Join-Path $dir "程序")
+          Copy-Item models/asr.gguf (Join-Path $dir "模型.gguf")
+          Copy-Item models/vad.gguf (Join-Path $dir "断句.gguf")
+          Copy-Item src-tauri/apps/codeg-speech/testdata/self-test.wav (Join-Path $dir "录音.wav")
+          $out = & (Join-Path $dir "程序/codeg-speech.exe") --self-test `
+            --model (Join-Path $dir "模型.gguf") --vad (Join-Path $dir "断句.gguf") `
+            --wav (Join-Path $dir "录音.wav") | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "the self-test failed with $LASTEXITCODE" }
+          if ($out -notmatch "(?im)^text: .*(warning|backend)") { throw "not the sentence that was spoken" }
+
+      - name: Keep this engine for the next release
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dist/codeg-speech
+          key: codeg-speech-${{ matrix.target }}-${{ needs.key.outputs.key }}
+
+      # Artifacts lose the executable bit; whoever takes one sets it again
+      # (prepare-sidecars.mjs, release.yml's packaging).
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeg-speech-${{ matrix.target }}
+          path: dist/codeg-speech
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

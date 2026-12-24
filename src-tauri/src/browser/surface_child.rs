@@ -1070,7 +1070,13 @@ fn configure_child<'a>(
             let app = app.clone();
             let id = tab_id.to_string();
             move |title| hooks::title_changed(&app, &id, title)
-        });
+        })
+        // Not left unset: wry grants camera and microphone to any macOS page
+        // when there is no handler, and once codeg itself may record (voice
+        // input) that would let every site do so without a word. With one,
+        // `Default` is WebKit's own question about the site there, and
+        // WebView2's on Windows; WebKitGTK has none and refuses.
+        .with_permission_handler(|_| wry::PermissionResponse::Default);
     builder = match kind {
         ChildKind::Page => {
             #[cfg(not(target_os = "linux"))]

@@ -49,6 +49,7 @@ describe("settingsNavItemsFor", () => {
       "/settings/quick-messages",
       "/settings/browser",
       "/settings/computer-use",
+      "/settings/voice",
       "/settings/shortcuts",
       "/settings/version-control",
       "/settings/chat-channels",

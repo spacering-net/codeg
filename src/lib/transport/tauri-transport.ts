@@ -26,6 +26,24 @@ export class TauriTransport implements Transport {
     return invoke(command, args)
   }
 
+  async callBinary<T>(
+    command: string,
+    args: Record<string, unknown>,
+    body: Uint8Array,
+    options?: CallOptions
+  ): Promise<T> {
+    void options
+    const [{ invoke }, { BINARY_ARGS_HEADER }] = await Promise.all([
+      import("@tauri-apps/api/core"),
+      import("./constants"),
+    ])
+    return invoke(command, body, {
+      headers: {
+        [BINARY_ARGS_HEADER]: encodeURIComponent(JSON.stringify(args)),
+      },
+    })
+  }
+
   // Tauri registers a callback before awaiting the native listener. The
   // listener's registration eval can arrive after its invoke response; cleanup
   // then cannot find handlerId in the event registry. A rejected listen never

@@ -14,6 +14,8 @@ The app does not track you and has no analytics or advertising SDKs. The only da
 
 **Camera.** The camera is used only to scan pairing codes. Images are processed on your device and never leave it.
 
+**Microphone.** The microphone is used only while you record for voice input. The recording is sent to the Codeg computer you are connected to, which turns it into text itself, or sends it to the cloud speech recognition provider set up on it. The app does not keep recordings.
+
 If you contact the developer for support, information you provide in that communication may be used to respond to your request.
 
 Contact: https://github.com/spacering-net/codeg/issues

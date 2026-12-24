@@ -287,11 +287,13 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
         headers.insert("x-codeg-timeout-ms", HeaderValue::from_static("5000"));
+        // The arguments of a call whose body is audio.
+        headers.insert("x-codeg-args", HeaderValue::from_static("%7B%7D"));
         headers.insert("cookie", HeaderValue::from_static("codeg_native_41000=s"));
         headers.insert("authorization", HeaderValue::from_static("Bearer x"));
         headers.insert("origin", HeaderValue::from_static("http://127.0.0.1:41000"));
         let names: Vec<String> = request_headers(&headers).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["content-type", "x-codeg-timeout-ms"]);
+        assert_eq!(names, ["content-type", "x-codeg-timeout-ms", "x-codeg-args"]);
     }
 
     #[test]

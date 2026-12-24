@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "binaries/codeg-mcp",
+      "binaries/codeg-computer-helper",
+      "binaries/codeg-cli",
+      "binaries/codeg-speech"
+    ],
+    "resources": {
+      "apps/codeg-speech/NOTICE.md": "codeg-speech-NOTICE.md"
+    }
+  }
+}

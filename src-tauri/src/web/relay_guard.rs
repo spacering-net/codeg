@@ -516,6 +516,10 @@ mod tests {
                 "handlers::forge::WEBHOOK_BODY_LIMIT",
                 crate::web::handlers::forge::WEBHOOK_BODY_LIMIT,
             ),
+            (
+                "handlers::voice::VOICE_APPEND_BODY_LIMIT",
+                crate::web::handlers::voice::VOICE_APPEND_BODY_LIMIT,
+            ),
         ];
 
         let limits = body_limits_in_router();

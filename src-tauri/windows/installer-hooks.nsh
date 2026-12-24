@@ -15,8 +15,12 @@
 ; runs goes with it (the driver lives in the user's cache, not here, but is
 ; the helper's child and has no business outliving it).
 ;
-; Stop the companion and helper processes running from $INSTDIR before the
-; installer writes new binaries (or removes the existing ones on uninstall)
+; codeg-speech.exe, voice input's engine, is codeg's own child too and ends
+; with it, as loosely. On x64 it lies in codeg-speech\ with the libraries it
+; loads, on ARM it is one file beside codeg.exe.
+;
+; Stop the companion, helper and engine processes running from $INSTDIR
+; before the installer writes new binaries (or removes the existing ones on uninstall)
 ; — only those: a codeg-server installed in a folder of its own runs copies
 ; under the same names, and they are not this installer's to stop.
 ; The installer finds them itself, through the Windows API: it lists the
@@ -65,6 +69,11 @@
 ; its companion. Silent and passive installs, the updater's included, close it
 ; without asking. An install stopped later on, at some other file, leaves a
 ; moved file where it is; the next install deletes it and writes the new one.
+;
+; The engine loads every backend library it finds beside it, so those of the
+; version before are deleted ahead of the install: one the new version no
+; longer has would be loaded along with its own. One still in use is moved
+; aside like a sidecar, under a name the engine does not load.
 ;
 ; codeg-cli.exe, the command-line client, is never stopped: a codeg-cli that
 ; runs is the user's own command, a review a CI job is waiting for, say. One
@@ -135,10 +144,10 @@
   ${EndIf}
 !macroend
 
-; Ends the codeg-mcp and codeg-computer-helper processes running from
-; $INSTDIR, and the processes they started.
+; Ends the codeg-mcp, codeg-computer-helper and codeg-speech processes
+; running from $INSTDIR, and the processes they started.
 !macro CODEG_STOP_SIDECARS
-  DetailPrint "Stopping codeg-mcp and codeg-computer-helper processes running from $INSTDIR..."
+  DetailPrint "Stopping codeg-mcp, codeg-computer-helper and codeg-speech processes running from $INSTDIR..."
   System::Call 'kernel32::GetCurrentProcessId() i .r4'
   System::Call 'kernel32::CreateToolhelp32Snapshot(i ${CODEG_TH32CS_SNAPPROCESS}, i 0) p .r0'
   ${If} $0 P<> -1
@@ -149,17 +158,20 @@
         System::Call '*$1(i, i, i .r3, p, i, i, i, i, i, &w260 .r5)'
         ${If} $5 == "codeg-mcp.exe"
         ${OrIf} $5 == "codeg-computer-helper.exe"
+        ${OrIf} $5 == "codeg-speech.exe"
           System::Call 'kernel32::OpenProcess(i ${CODEG_PROCESS_STOP_ACCESS}, i 0, i r3) p .r6'
           ${If} $6 P<> 0
             System::Call 'kernel32::QueryFullProcessImageNameW(p r6, i 0, w .r7, *i ${NSIS_MAX_STRLEN}) i .r9'
             ${If} $9 <> 0
-            ${AndIf} $7 == "$INSTDIR\$5"
-              DetailPrint "Stopping $7 (process $3)"
-              System::Call 'kernel32::GetProcessTimes(p r6, *l .r8, *l, *l, *l) i .r9'
-              System::Call 'kernel32::TerminateProcess(p r6, i 1)'
-              System::Call 'kernel32::WaitForSingleObject(p r6, i 5000)'
-              ${If} $9 <> 0
-                !insertmacro CODEG_STOP_CHILDREN
+              ${If} $7 == "$INSTDIR\$5"
+              ${OrIf} $7 == "$INSTDIR\codeg-speech\$5"
+                DetailPrint "Stopping $7 (process $3)"
+                System::Call 'kernel32::GetProcessTimes(p r6, *l .r8, *l, *l, *l) i .r9'
+                System::Call 'kernel32::TerminateProcess(p r6, i 1)'
+                System::Call 'kernel32::WaitForSingleObject(p r6, i 5000)'
+                ${If} $9 <> 0
+                  !insertmacro CODEG_STOP_CHILDREN
+                ${EndIf}
               ${EndIf}
             ${EndIf}
             System::Call 'kernel32::CloseHandle(p r6)'
@@ -198,6 +210,22 @@
   ${EndIf}
 !macroend
 
+; The engine's libraries of the version before: deleted, or moved aside where
+; one is still in use (see above).
+!macro CODEG_CLEAR_SPEECH_LIBRARIES
+  System::Call 'kernel32::GetTickCount() i .R8'
+  FindFirst $R6 $R7 "$INSTDIR\codeg-speech\*.dll"
+  ${DoWhile} $R7 != ""
+    ClearErrors
+    Delete "$INSTDIR\codeg-speech\$R7"
+    ${If} ${Errors}
+      Rename "$INSTDIR\codeg-speech\$R7" "$INSTDIR\codeg-speech\$R7.$R8.old"
+    ${EndIf}
+    FindNext $R6 $R7
+  ${Loop}
+  FindClose $R6
+!macroend
+
 !macro CODEG_DELETE_ASIDE
   ; Not while codeg.exe is missing: then the one moved aside can be the only
   ; copy left (see CODEG_RESTORE_APP).
@@ -207,6 +235,8 @@
   Delete "$INSTDIR\codeg-mcp.exe.*.old"
   Delete "$INSTDIR\codeg-computer-helper.exe.*.old"
   Delete "$INSTDIR\codeg-cli.exe.*.old"
+  Delete "$INSTDIR\codeg-speech.exe.*.old"
+  Delete "$INSTDIR\codeg-speech\*.old"
   Delete "$INSTDIR\bin\codeg-cli.exe.*.old"
 !macroend
 
@@ -357,6 +387,9 @@ FunctionEnd
     !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-mcp.exe"
     !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-computer-helper.exe"
     !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-cli.exe"
+    !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-speech.exe"
+    !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-speech\codeg-speech.exe"
+    !insertmacro CODEG_CLEAR_SPEECH_LIBRARIES
   ${EndIf}
   ${If} $UpdateMode = 1
     !insertmacro CODEG_CLEAR_APP_FOR_CHECK

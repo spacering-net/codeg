@@ -299,4 +299,29 @@ describe("TaskRestartDialog", () => {
     rerender(view(true, task({ id: 8 })))
     expect(composerSeed).toBe("")
   })
+
+  it("restarts with a dictated note once its text is in", async () => {
+    const user = userEvent.setup()
+    const pending: (() => void)[] = []
+    mount(task())
+    act(() =>
+      composerProps?.onDictation?.((send) => {
+        pending.push(send)
+        return true
+      })
+    )
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(pending).toHaveLength(1)
+    expect(workTaskRetry).not.toHaveBeenCalled()
+
+    editorText = "run pnpm install first"
+    await act(async () => pending[0]())
+    expect(workTaskRetry).toHaveBeenCalledTimes(1)
+    expect(workTaskRetry).toHaveBeenCalledWith(
+      7,
+      "run pnpm install first",
+      [],
+      false
+    )
+  })
 })

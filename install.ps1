@@ -274,7 +274,8 @@ if ($PathConflicts.Count -gt 0) {
 $Changing = @(
     (Join-Path $InstallDir "codeg-server.exe"),
     (Join-Path $InstallDir "codeg-mcp.exe"),
-    (Join-Path $InstallDir "codeg-computer-helper.exe")
+    (Join-Path $InstallDir "codeg-computer-helper.exe"),
+    (Join-Path (Join-Path $InstallDir "codeg-speech") "codeg-speech.exe")
 )
 if ($Cleanup) {
     # A codeg-cli is never stopped for this: a run in progress is the user's.
@@ -336,6 +337,15 @@ if ($HelperProcesses) {
     foreach ($p in $HelperProcesses) {
         try { & taskkill.exe /F /T /PID $p.Id 2>$null | Out-Null } catch {}
     }
+    Start-Sleep -Seconds 1
+}
+
+# codeg-speech.exe, voice input's engine, likewise ends with its codeg-server,
+# and holds its libraries until it has.
+$SpeechProcesses = Get-RunningFrom "codeg-speech"
+if ($SpeechProcesses) {
+    Write-Host "Stopping running codeg-speech process(es)..."
+    $SpeechProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 1
 }
 
@@ -462,6 +472,19 @@ if (Test-Path $WebSrc) {
     Copy-Item $WebSrc -Destination $WebDir -Recurse
 }
 
+# codeg-speech\: voice input's engine, the program and the libraries it loads
+# from its own folder, when the release ships it. Replaced whole, since the
+# engine loads every backend library it finds there and would load an old one
+# too; a release without it (a downgrade) has no use for the one left there.
+$SpeechSrc = Join-Path $ArtifactDir "codeg-speech"
+$SpeechDir = Join-Path $InstallDir "codeg-speech"
+$SpeechInstalled = $false
+if (Test-Path -LiteralPath $SpeechDir) { Remove-Item -LiteralPath $SpeechDir -Recurse -Force }
+if (Test-Path -LiteralPath $SpeechSrc -PathType Container) {
+    Copy-Item -LiteralPath $SpeechSrc -Destination $SpeechDir -Recurse
+    $SpeechInstalled = $true
+}
+
 # ── Add to PATH ──
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -585,6 +608,9 @@ if ($CliStatus -eq "installed") {
     Write-Host "codeg-cli    installed to $CliDst"
 } elseif ($CliStatus -eq "removed") {
     Write-Host "codeg-cli    removed: this release has none"
+}
+if ($SpeechInstalled) {
+    Write-Host "codeg-speech installed to $SpeechDir\"
 }
 Write-Host "Version: $InstalledVer"
 

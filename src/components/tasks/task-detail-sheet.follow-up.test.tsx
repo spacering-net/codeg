@@ -361,4 +361,35 @@ describe("task drawer follow-up", () => {
     // The block would reach the agent with neither bytes nor a uri.
     expect(workTaskReturn).not.toHaveBeenCalled()
   })
+
+  it("sends a dictated follow-up once its text is in", async () => {
+    const user = userEvent.setup()
+    const pending: (() => void)[] = []
+    mount(task())
+    await user.click(screen.getByRole("button", { name: /follow up/i }))
+    await screen.findByTestId("follow-up-composer")
+    const send = screen.getByRole("button", { name: /^send$/i })
+    expect(send).toBeDisabled()
+    act(() =>
+      composerProps?.onDictation?.((submit) => {
+        pending.push(submit)
+        return true
+      })
+    )
+    // Empty, but not for long.
+    expect(send).toBeEnabled()
+    await user.click(send)
+    expect(pending).toHaveLength(1)
+    expect(workTaskReturn).not.toHaveBeenCalled()
+
+    editorText = "look at the retry path"
+    await act(async () => pending[0]())
+    expect(workTaskReturn).toHaveBeenCalledTimes(1)
+    expect(workTaskReturn).toHaveBeenCalledWith(
+      7,
+      "look at the retry path",
+      "revise",
+      []
+    )
+  })
 })

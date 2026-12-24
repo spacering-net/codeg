@@ -31,6 +31,8 @@ pub use codeg_core::process_tree;
 pub use codeg_core::runtime_lock;
 pub use codeg_acp::text_generation;
 pub use codeg_acp::terminal;
+pub use codeg_core::voice;
+pub mod voice_polish;
 pub use codeg_core::web;
 pub mod work_task;
 pub use codeg_core::workspace_transfer;

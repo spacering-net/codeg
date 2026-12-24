@@ -1,4 +1,5 @@
 /* Permission prompts; the English text is also in Info.ios.plist. */
 "NSCameraUsageDescription" = "Codeg escanea el código de vinculación que muestra tu ordenador para añadirlo.";
 "NSLocalNetworkUsageDescription" = "Codeg se conecta a Codeg en tu ordenador a través de tu red local.";
+"NSMicrophoneUsageDescription" = "Codeg graba lo que dices para la entrada de voz. La grabación se envía al ordenador con Codeg al que estás conectado.";
 "NSPhotoLibraryAddUsageDescription" = "Codeg guarda en tu fototeca las imágenes que eliges guardar.";

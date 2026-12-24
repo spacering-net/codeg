@@ -12,6 +12,7 @@
 
 pub mod install;
 pub mod runtime;
+pub mod speech;
 pub mod state;
 pub mod verify;
 pub mod version;

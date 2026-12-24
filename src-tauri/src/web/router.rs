@@ -1074,6 +1074,26 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/delete_commit_message_settings",
             post(handlers::commit_message::delete_commit_message_settings),
         )
+        // ─── Voice input ───
+        .route("/voice_get_status", post(handlers::voice::voice_get_status))
+        .route("/voice_get_settings", post(handlers::voice::voice_get_settings))
+        .route("/voice_set_settings", post(handlers::voice::voice_set_settings))
+        .route("/voice_model_download", post(handlers::voice::voice_model_download))
+        .route("/voice_model_cancel", post(handlers::voice::voice_model_cancel))
+        .route("/voice_model_delete", post(handlers::voice::voice_model_delete))
+        .route("/voice_prepare", post(handlers::voice::voice_prepare))
+        .route("/voice_cloud_test", post(handlers::voice::voice_cloud_test))
+        .route("/voice_start", post(handlers::voice::voice_start))
+        .route(
+            "/voice_append",
+            // See `VOICE_APPEND_BODY_LIMIT`.
+            post(handlers::voice::voice_append)
+                .layer(DefaultBodyLimit::max(handlers::voice::VOICE_APPEND_BODY_LIMIT)),
+        )
+        .route("/voice_finish", post(handlers::voice::voice_finish))
+        .route("/voice_polish_prepare", post(handlers::voice::voice_polish_prepare))
+        .route("/voice_polish", post(handlers::voice::voice_polish))
+        .route("/voice_cancel", post(handlers::voice::voice_cancel))
         .route(
             "/work_task_generate_pr_text",
             post(handlers::pr_text::work_task_generate_pr_text),

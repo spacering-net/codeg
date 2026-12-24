@@ -4698,6 +4698,7 @@ export type SettingsSection =
   | "collaboration"
   | "browser"
   | "computer-use"
+  | "voice"
   | "version-control"
   | "shortcuts"
   | "system"

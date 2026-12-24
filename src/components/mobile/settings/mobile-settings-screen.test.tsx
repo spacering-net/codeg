@@ -232,6 +232,7 @@ describe("MobileSettingsScreen", () => {
       NAV.version_control,
       NAV.browser,
       NAV.computer_use,
+      NAV.voice,
     ])
     expect(groupRows(M.system)).toEqual([
       NAV.remote_access,

@@ -40,6 +40,22 @@ describe("useMessageQueue bounce FIFO ordering", () => {
     })
   })
 
+  it("keeps the edit of an item that was sent before it was saved", () => {
+    const { result } = renderHook(() => useMessageQueue())
+    act(() => {
+      result.current.enqueue(draft("A"), "plan")
+      result.current.enqueue(draft("B"), null)
+    })
+    const { id } = result.current.queue[0]
+    act(() => {
+      result.current.startEditing(id)
+      result.current.dequeue()
+      result.current.updateItem(id, draft("edited A"))
+    })
+    expect(texts(result.current.queue)).toEqual(["B", "edited A"])
+    expect(result.current.queue[1].modeId).toBe("plan")
+  })
+
   it("does not resurrect a removed item when an insertion reply arrives late", () => {
     const { result } = renderHook(() => useMessageQueue())
     act(() => {

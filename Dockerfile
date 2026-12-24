@@ -136,7 +136,18 @@ COPY src-tauri/ ./
 RUN cargo build --release --no-default-features --features server-bin --bin codeg-server \
  && cargo build --release -p codeg-mcp -p codeg-cli
 
-# Stage 3: Runtime
+# Stage 3: voice input's speech engine (C++, so cmake and a C++ compiler; the
+# script is node). For the CPU only: without the GPU backend it needs no
+# Vulkan SDK here. It comes with a library for each generation of processors
+# and picks one when it starts, so the image runs on any machine, whatever
+# built it.
+FROM rust:slim-bookworm AS speech
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make g++ nodejs && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/src-tauri
+COPY src-tauri/ ./
+RUN node scripts/build-speech.mjs --no-vulkan --out /out/codeg-speech
+
+# Stage 4: Runtime
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y \
     libsqlite3-0 \
@@ -161,6 +172,8 @@ COPY --from=backend /app/src-tauri/target/release/codeg-mcp /usr/local/bin/codeg
 # codeg-cli: `docker exec <container> codeg-cli run …` finds this server through
 # its discovery file under CODEG_DATA_DIR (/data/cli).
 COPY --from=backend /app/src-tauri/target/release/codeg-cli /usr/local/bin/codeg-cli
+# The server looks for the speech engine in `codeg-speech/` beside itself.
+COPY --from=speech /out/codeg-speech /usr/local/bin/codeg-speech
 COPY --from=frontend /app/out /app/web
 
 ENV CODEG_STATIC_DIR=/app/web
