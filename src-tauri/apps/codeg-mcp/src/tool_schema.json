@@ -1,7 +1,7 @@
 [
   {
     "name": "delegate_to_agent",
-    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Asynchronous: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out several when the work splits. Children keep running after your turn ends or is interrupted: poll the task_ids you have, and continue interrupted ones with resume_delegation instead of re-delegating. Where steer_delegation is offered, correct a still-running task with it rather than canceling. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` is an explicit request to delegate to that agent — one call per agent named.",
+    "description": "Hand a self-contained sub-task to another local agent in its own session. Asynchronous: returns a task_id at once - collect with get_delegation_status, stop with cancel_delegation, resume with resume_delegation, steer a running one with steer_delegation. Children keep running after your turn ends. The sub-agent cannot see this conversation, so `task` must carry everything. A `@AgentName` mention orders one.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -33,22 +33,22 @@
             "command_code",
             "minimax_code"
           ],
-          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
+          "description": "Agent to run it; for a mention, that slug."
         },
         "task": {
           "type": "string",
-          "description": "Complete prompt: goal, background, absolute paths, constraints, and what to return."
+          "description": "Complete prompt: goal, background, paths, constraints, what to return."
         },
         "working_dir": {
           "type": "string",
-          "description": "Absolute path to run in. Defaults to this session's directory."
+          "description": "Run dir; defaults to this session's."
         }
       }
     }
   },
   {
     "name": "get_delegation_status",
-    "description": "Get delegated tasks' state and results. Returns {\"tasks\":[...]}, one entry per id with task_id and status: running, completed (with the result text), failed, canceled, or unknown. A wait returns when any task finishes or becomes blocked_on the user (a permission, question or plan waiting in Codeg) — tell the user, then wait again. A canceled or interrupted task can be continued with resume_delegation. Prefer waiting to repeated polling, and between calls say nothing — no 'still running' messages.",
+    "description": "Get delegated tasks' state: {\"tasks\":[...]}, one entry per id with task_id and status - running, completed (with the result text), failed, canceled, or unknown. A wait returns when a task finishes or turns blocked_on the user (a permission, question or plan waiting in Codeg) - tell the user, then wait again. Prefer waiting to polling; between calls say nothing.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -66,14 +66,14 @@
         "wait_ms": {
           "type": "integer",
           "minimum": 0,
-          "description": "Omit for a snapshot; >0 waits up to that many ms (max 60000); 0 waits until a task finishes."
+          "description": "Omit for a snapshot; >0 waits up to that ms (max 60000); 0 waits till a task finishes."
         }
       }
     }
   },
   {
     "name": "cancel_delegation",
-    "description": "Stop a delegated task and its sub-agent. Only when you no longer want the result — long runs are normal, so prefer waiting. A finished task returns its result instead.",
+    "description": "Stop a delegated task and its sub-agent. Only when you no longer want the result - long runs are normal, prefer waiting. A finished task returns its result instead.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -88,7 +88,7 @@
   },
   {
     "name": "resume_delegation",
-    "description": "Continue an interrupted delegated task — canceled, or cut off by a crash or app restart — in its original session, with its earlier context and work intact, under the same task_id (collect it with get_delegation_status). Use this rather than re-delegating interrupted work. It carries no new instructions: follow-up on a completed or failed task is a new delegate_to_agent call.",
+    "description": "Continue an interrupted delegated task - canceled, or cut off by a crash or restart - in its original session, context and work intact, under the same task_id. Use this rather than re-delegating. It carries no instructions: following up is a new delegate_to_agent call.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -108,7 +108,7 @@
   },
   {
     "name": "steer_delegation",
-    "description": "Send a message into a delegated task that is still running — a correction or new information, e.g. from the user — so it adjusts without starting over. One-way: it cannot answer. The reply says whether it reached the running turn or was queued for its next check; a task no longer running is refused.",
+    "description": "Send a message into a delegated task still running - a correction or new information, e.g. from the user - so it adjusts without starting over. One-way: it cannot answer; a task no longer running is refused.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -128,7 +128,7 @@
   },
   {
     "name": "check_user_feedback",
-    "description": "Read messages sent while you work — by the user, or by the agent that delegated your task — corrections or new requirements you otherwise never see. Instant and non-blocking. Call at checkpoints: before implementing, before a significant decision, after finishing a sub-task. Treat returned messages as high-priority steering. If the result is empty (no feedback), carry on, and do not call again until the next checkpoint.",
+    "description": "Read messages sent while you work - from the user or your delegating agent - corrections and new requirements you otherwise never see. Instant and non-blocking. Call at checkpoints: before implementing, before a big decision, after a sub-task. Treat them as high-priority steering. On an empty result carry on; do not call again until the next checkpoint.",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -136,7 +136,7 @@
   },
   {
     "name": "ask_user_question",
-    "description": "Ask the user 1-4 multiple-choice questions and block until they answer. Only for a decision that is genuinely theirs and can't be settled from the request, the code or sensible defaults — not for open-ended questions or 'should I proceed?'. The user can always type their own answer, so don't add an 'Other' option; put a recommended option first, labelled ' (Recommended)'. Once answered, act on it: do not call again to confirm you may proceed.",
+    "description": "Ask the user 1-4 multiple-choice questions and block until they answer. Only for a decision that is genuinely theirs, not settled by the request, the code or defaults - not 'should I proceed?'. The user can always type an answer, so no 'Other' option; put the recommended option first, labelled ' (Recommended)'. Once answered, act on it; do not call again to confirm.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -312,7 +312,7 @@
   },
   {
     "name": "get_session_info",
-    "description": "Look up a codeg session the user referenced, e.g. `[Fix auth](codeg://session/214)`: title, agent, status, folder, branch, model, message count, token usage, and optionally its recent messages. Such a mention points you at that session — call this whenever what happened there matters (one call per session). Read-only; a session that is gone returns found: false.",
+    "description": "Look up a codeg session, e.g. `[Fix auth](codeg://session/214)`: title, agent, status, folder, branch, model, usage, and optionally recent messages. Call it whenever what happened in a referenced session matters. Read-only; a gone session returns found: false.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -321,19 +321,19 @@
       "properties": {
         "session_id": {
           "type": "integer",
-          "description": "The number in `codeg://session/<number>` (codeg's conversation id, not the agent's)."
+          "description": "The number in `codeg://session/<number>`."
         },
         "max_messages": {
           "type": "integer",
           "minimum": 0,
-          "description": "Recent turns to include. Default 20; 0 for metadata only; max 200."
+          "description": "Recent turns; default 20, 0 = metadata only, max 200."
         }
       }
     }
   },
   {
     "name": "create_automation",
-    "description": "Save a codeg automation: a prompt and a project that codeg runs unattended on a cron schedule, or on demand. For work that should repeat or happen at a set time ('every morning', 'nightly'), not work to do now. Each run starts fresh without this chat, so `prompt` must be self-contained. Saving doesn't run it; returns the id and next fire time.",
+    "description": "Save a codeg automation: a prompt and a project codeg runs unattended on a cron schedule, or on demand. For work that should repeat or happen at a set time, not now. Each run starts fresh, so `prompt` must be self-contained. Saving doesn't run it.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -382,7 +382,7 @@
   },
   {
     "name": "create_work_task",
-    "description": "Queue a task card on codeg's to-dos: an agent later does it on its own branch/worktree and hands it back for review. For work the user wants parked ('add a task to…', 'put this on the board'), not what they asked you to do now. The executing agent can't see this chat, so `prompt` is the full briefing. Returns the task id.",
+    "description": "Queue a task card on codeg's to-dos: an agent later does it on its own branch/worktree and hands it back for review. For work the user wants parked, not what they asked now. The executing agent can't see this chat, so `prompt` is the full briefing.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1469,7 +1469,7 @@
   },
   {
     "name": "dispatch",
-    "description": "Start a work session; returns its id at once, results come as events. task: board task in the project's worktree (code changes); chat: no project; session: the project's checkout (reading, or in-place changes the owner asked for). What to do is the owner's own words, handed over through `sources` as they wrote them; you decide only how it runs. If it needs the owner's confirmation the answer says so; do not re-dispatch. Work for another assistant goes to bot_message; more for a dispatch of yours goes to dispatch_followup.",
+    "description": "Start a work session; returns its id at once, results come as events. task: board task in the project's worktree (code changes); chat: no project; session: the project's checkout. What to do is the owner's own words, handed over through `sources`; you decide only how it runs. A task needing confirmation says so - do not re-dispatch. Work for another assistant goes to bot_message; more for one of yours to dispatch_followup.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1539,7 +1539,7 @@
   },
   {
     "name": "dispatch_followup",
-    "description": "Continue your dispatch, whatever state it is in. While its work runs, this reaches it now: steered into the running turn, or the turn is stopped and this goes out as its next turn in the same session. A task not started yet keeps your message as a note for its run. A task in review gets a new round (`intent`), a failed one a retry, a stopped conversation resumes. With `sources`: the owner's new words (and `message` as your notes) go to the work the same way. The answer says what happened, or why not.",
+    "description": "Continue your dispatch, whatever state it is in. While its work runs this reaches it now: steered into the running turn, or the turn stops and it goes out as the next turn. A not-yet-started task keeps the message as a note; a task in review gets a new round (`intent`), a failed one a retry, a stopped conversation resumes. `sources` carries the owner's new words (`message` is your notes). The answer says what happened, or why not.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1945,7 +1945,7 @@
   },
   {
     "name": "bot_message",
-    "description": "Message another assistant from bot_list. To hand on the owner's request, name its inputs in `sources`: they go along as the owner wrote them, and `text` is only your notes, going along with them marked as yours: what the receiver cannot know (which part is its, what you understood or found), not how to do the work. Returns at once; replies arrive as <codeg-message>.",
+    "description": "Message another assistant from bot_list. To hand on the owner's request, name its inputs in `sources`: they go along as the owner wrote them, and `text` is only your notes marked as yours - what the receiver cannot know, not how to do the work. Returns at once; replies arrive as <codeg-message>.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1991,7 +1991,7 @@
   },
   {
     "name": "prefs_update",
-    "description": "Change a setting. auto|ask keys: act at once, or the owner confirms first; level_*: how urgent each kind of news is; rule_*: codeg's proposal cards (thresholds in rule_*_hours/_days/_minutes/_count); *_via: how news of that urgency reaches the owner. Keys: reply_length short|medium|long; cards prefer|decisions|never; when_unsure assume|ask; chat_changes apply|show; confirm_dispatch never|code|always; auto|ask: followups,messages,interrupt_retry,accept_revise,forge_comment,issue_close,pr_merge,routine_dispatch,plans,pr_conflict,review_feedback,outsider_comments; exec_questions,exec_plans assistant|owner; tidy auto|draft|off; ci_failure fix|ask|tell; wrap auto|ask|off; weekly_review brief|wrap|off; on|off: auto_accept,flush,presence,proactive,brief,brief_needs,brief_night,brief_bots,brief_schedule,brief_loose,brief_yesterday,wrap_tonight,keep_awake,menubar,dock_badge,history_sessions,history_tasks,reactions,rule_failed,rule_review,rule_session,rule_pr_review,rule_uncommitted,rule_idle,rule_behind,rule_repeat,rule_suggest,rule_undo,rule_idle_bot; loop_rounds 0-1000 (0 unlimited); retry_rounds,accept_rounds,ci_rounds 0-10; pr_checks_wait_hours 1-48; pr_review_wait_days 1-14; rule_failed_hours,rule_review_hours,rule_uncommitted_hours 0-720; rule_session_minutes 0-1440; rule_pr_review_days,rule_idle_days 0-90; rule_repeat_count 2-20; time_zone system|IANA name; urgent_via system_attention|system|in_page; normal_via system|in_page|today; low_via today|digest; focus_wait 0-60; quiet_hours auto|fixed|none; quiet_from,quiet_to,morning_at,brief_at HH:MM; quiet_lets reminders|urgent; morning,brief_time hours|fixed; brief_suggestions 0-5; projects \"all\"|\"only\"|{\"add\":id}|{\"remove\":id}|[ids]; urgent|normal|low: level_reminder,level_forwarded,level_approval,level_waiting,level_question,level_confirm,level_stuck,level_done,level_reply,level_exchange,level_changed,level_answered,level_acceptance,level_forge,level_pr_ready,level_pr,level_routine,level_routine_paused,level_used_up,level_memory,level_plan,level_plan_stuck,level_proposal,level_proposal_low,level_brief; automation_level standard|ask_more; disturb_level quiet|standard|more. Yours: auto_compact_percent 0-100; compact_command string|null; handoff_budget_chars 4000-200000; dispatch_concurrency 0-64; skill_enabled true|false; brain {agent_type, options}.",
+    "description": "Change a setting. auto|ask keys: act at once, or the owner confirms first; level_*: news urgency; rule_*: codeg's proposal cards (thresholds in rule_*_hours/_days/_minutes/_count); *_via: how news reaches the owner. Keys: reply_length short|medium|long; cards prefer|decisions|never; when_unsure assume|ask; chat_changes apply|show; confirm_dispatch never|code|always; auto|ask: followups,messages,interrupt_retry,accept_revise,forge_comment,issue_close,pr_merge,routine_dispatch,plans,pr_conflict,review_feedback,outsider_comments; exec_questions,exec_plans assistant|owner; tidy auto|draft|off; ci_failure fix|ask|tell; wrap auto|ask|off; weekly_review brief|wrap|off; on|off: auto_accept,flush,presence,proactive,brief,brief_needs,brief_night,brief_bots,brief_schedule,brief_loose,brief_yesterday,wrap_tonight,keep_awake,menubar,dock_badge,history_sessions,history_tasks,reactions,rule_failed,rule_review,rule_session,rule_pr_review,rule_uncommitted,rule_idle,rule_behind,rule_repeat,rule_suggest,rule_undo,rule_idle_bot; loop_rounds 0-1000 (0 unlimited); retry_rounds,accept_rounds,ci_rounds 0-10; pr_checks_wait_hours 1-48; pr_review_wait_days 1-14; rule_failed_hours,rule_review_hours,rule_uncommitted_hours 0-720; rule_session_minutes 0-1440; rule_pr_review_days,rule_idle_days 0-90; rule_repeat_count 2-20; time_zone system|IANA name; urgent_via system_attention|system|in_page; normal_via system|in_page|today; low_via today|digest; focus_wait 0-60; quiet_hours auto|fixed|none; quiet_from,quiet_to,morning_at,brief_at HH:MM; quiet_lets reminders|urgent; morning,brief_time hours|fixed; brief_suggestions 0-5; projects \"all\"|\"only\"|{\"add\":id}|{\"remove\":id}|[ids]; urgent|normal|low: level_reminder,level_forwarded,level_approval,level_waiting,level_question,level_confirm,level_stuck,level_done,level_reply,level_exchange,level_changed,level_answered,level_acceptance,level_forge,level_pr_ready,level_pr,level_routine,level_routine_paused,level_used_up,level_memory,level_plan,level_plan_stuck,level_proposal,level_proposal_low,level_brief; automation_level standard|ask_more; disturb_level quiet|standard|more. Yours: auto_compact_percent 0-100; compact_command string|null; handoff_budget_chars 4000-200000; dispatch_concurrency 0-64; skill_enabled true|false; brain {agent_type, options}.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -2249,7 +2249,7 @@
   },
   {
     "name": "overview",
-    "description": "Read-only: each assistant's state and work, all that waits on the owner, and what runs. Call first when asked how things stand; copy ids and links as given.",
+    "description": "Read-only: each assistant's state and work, all that waits on the owner, and what runs. Call first when asked how things stand.",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -2495,7 +2495,7 @@
   },
   {
     "name": "history_search",
-    "description": "Read-only search of timelines, assistant messages, conversations and board tasks. All words must match (substrings, CJK too); 1-2 char queries: last 90 days only. Hits link sessions (get_session_info reads more).",
+    "description": "Read-only search of timelines, assistant messages, conversations and board tasks. All words must match (substrings, CJK too); 1-2 char queries: last 90 days only. Hits link sessions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2702,7 +2702,7 @@
   },
   {
     "name": "routine_update",
-    "description": "Change a routine (fields as in routine_create; `cron`/`event` replace each other) or apply `action`; run_now starts a run right away. Done at once with an undo card (run_now has none) unless the owner sees changes first. Use `suggest: true` for a change or run the owner did not ask for.",
+    "description": "Change a routine (fields as in routine_create; `cron`/`event` replace each other) or apply `action`; run_now starts a run at once. Done at once with an undo card (run_now has none) unless the owner sees changes first. Use `suggest: true` for an unasked change or run.",
     "inputSchema": {
       "type": "object",
       "properties": {
