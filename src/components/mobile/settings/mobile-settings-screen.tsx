@@ -292,8 +292,9 @@ export function MobileSettingsScreen() {
   const { unseenFailures } = useAutomationsView()
   // Kept, hidden, behind another tab or a pushed screen: the menus and
   // popovers below portal to the page's body, where hiding this tab does not
-  // reach — so they go while it is hidden (the account and the status items
-  // are mounted again, closed, when it is back), and its dialogs close.
+  // reach — so they go while it is hidden (the status items are mounted
+  // again, closed, when it is back), and its dialogs close. The account's
+  // card stays, and hides its own: mounted again, it would load again.
   const hidden = useOverlayHostHidden()
   const { setFolderDialogOpen, setCloneOpen } = quick
   useEffect(() => {
@@ -346,7 +347,7 @@ export function MobileSettingsScreen() {
           {/* This computer's account — read-only where it cannot be
               managed from here (a relay, the app) — in every mode. */}
           <div className="min-h-[4.375rem] px-4 pt-4">
-            {hidden ? null : <MobileSrnAccountCard />}
+            <MobileSrnAccountCard />
           </div>
 
           <Section title={tMe("machine")}>

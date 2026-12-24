@@ -19,11 +19,12 @@
 // This page adds one rule of its own: through a relay, or inside the Codeg
 // app (which opens no tab to sign in in), it is read only whatever the
 // server says. The summary is read again on `srn://account-changed`, which
-// relayed sockets get too, and whenever the window comes back into focus.
+// relayed sockets get too, once a lost connection is back, and whenever the
+// window comes back into focus or the tab into view. What was read last stays up meanwhile: "loading" is only
+// for an account this phone knows nothing of (`kept-srn-account.ts`).
 
 import {
   useCallback,
-  useEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -41,19 +42,23 @@ import {
   Title,
   WARN_TEXT,
   displayNameOf,
+  useAccountReads,
 } from "@/components/settings/srn-account-card"
 import { Button } from "@/components/ui/button"
 import { srnAccountSummary } from "@/lib/api"
-import { subscribe } from "@/lib/platform"
 import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import { instanceSignInWay } from "@/lib/srn-account/instance"
 import { srnProblemOf, type SrnProblem } from "@/lib/srn-account/problems"
-import { SRN_ACCOUNT_CHANGED_EVENT } from "@/lib/srn-account/source"
-import type { SrnAccountSummary } from "@/lib/srn-account/types"
+import type {
+  SrnAccountState,
+  SrnAccountSummary,
+} from "@/lib/srn-account/types"
 import { useSrnProblemText } from "@/lib/srn-account/use-srn-problem-text"
 import { webSrnAccount } from "@/lib/srn-account/web-source"
 import { isNativeShell } from "@/lib/transport/detect"
 import { cn } from "@/lib/utils"
+
+import { keepSrnAccount, keptSrnAccount } from "./kept-srn-account"
 
 /** How this page could manage the account, before the server has a say:
  *  `readOnly` through a relay, in the Codeg app, or wherever a sign-in
@@ -75,7 +80,9 @@ const CARD = "overflow-hidden rounded-xl border border-border/60 bg-card"
 
 /** The summary, read now and again whenever the account may have changed. */
 function useAccountSummary() {
-  const [summary, setSummary] = useState<SrnAccountSummary | null>(null)
+  const [summary, setSummary] = useState<SrnAccountSummary | null>(
+    keptSrnAccount
+  )
   const [failure, setFailure] = useState<SrnProblem | null>(null)
   // Only the latest read is applied.
   const seqRef = useRef(0)
@@ -86,6 +93,7 @@ function useAccountSummary() {
       .then((next) => {
         if (seq !== seqRef.current) return
         setSummary(next)
+        keepSrnAccount(next)
         setFailure(null)
       })
       .catch((error: unknown) => {
@@ -93,26 +101,7 @@ function useAccountSummary() {
       })
   }, [])
 
-  useEffect(() => {
-    let disposed = false
-    let unsubscribe: (() => void) | undefined
-    subscribe(SRN_ACCOUNT_CHANGED_EVENT, () => refresh())
-      .then((off) => {
-        if (disposed) off()
-        else unsubscribe = off
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!disposed) refresh()
-      })
-    const onFocus = () => refresh()
-    window.addEventListener("focus", onFocus)
-    return () => {
-      disposed = true
-      unsubscribe?.()
-      window.removeEventListener("focus", onFocus)
-    }
-  }, [refresh])
+  useAccountReads(refresh)
 
   return { summary, failure, refresh }
 }
@@ -266,11 +255,36 @@ function ReadOnlyCard({
   )
 }
 
+/** The summary as the managing card's first state, so that it does not start
+ *  at "loading" over what is already known. Null for the statuses that need
+ *  what a summary leaves out (a pending sign-in's page, a problem). */
+function stateOfSummary(summary: SrnAccountSummary): SrnAccountState | null {
+  if (summary.status === "signedOut") return { status: "signedOut" }
+  if (summary.status !== "signedIn" || !summary.account) return null
+  return {
+    status: "signedIn",
+    account: summary.account,
+    online: {
+      status: summary.online?.status ?? "unchecked",
+      checking: summary.online?.checking ?? false,
+      checkedAt: null,
+      confirmedAt: null,
+      problem: null,
+    },
+  }
+}
+
 /** A page that could manage the account: the server decides. */
 function SummaryCard({ canManage }: { canManage: boolean }) {
   const { summary, failure, refresh } = useAccountSummary()
   if (canManage && summary && summary.manage !== "onComputer") {
-    return <InstanceAccountCard way="browser" variant="phone" />
+    return (
+      <InstanceAccountCard
+        way="browser"
+        variant="phone"
+        initial={stateOfSummary(summary)}
+      />
+    )
   }
   return <ReadOnlyCard summary={summary} failure={failure} refresh={refresh} />
 }

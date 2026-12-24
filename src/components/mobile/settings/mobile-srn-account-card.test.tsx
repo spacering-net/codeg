@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import enMessages from "@/i18n/messages/en.json"
 import type {
   SrnAccountState,
@@ -24,12 +25,17 @@ vi.mock("@/lib/remote-access/api", () => relayApi)
 
 const events = vi.hoisted(() => ({
   handlers: new Map<string, () => void>(),
+  reconnect: new Set<() => void>(),
 }))
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async (event: string, handler: () => void) => {
     events.handlers.set(event, handler)
     return () => events.handlers.delete(event)
   }),
+  onTransportReconnect: (callback: () => void) => {
+    events.reconnect.add(callback)
+    return () => events.reconnect.delete(callback)
+  },
 }))
 
 const env = vi.hoisted(() => ({
@@ -98,17 +104,28 @@ const signedInState: SrnAccountState = {
   relayScope: true,
 }
 
-function renderCard() {
-  return render(
+function cardUi(hidden = false) {
+  return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <MobileSrnAccountCard />
+      <OverlayHostHiddenProvider hidden={hidden}>
+        <MobileSrnAccountCard />
+      </OverlayHostHiddenProvider>
     </NextIntlClientProvider>
   )
 }
 
+function renderCard() {
+  return render(cardUi())
+}
+
+/** A read that does not answer. */
+const never = () => new Promise<never>(() => {})
+
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   events.handlers.clear()
+  events.reconnect.clear()
   env.way = "browser"
   env.relay = false
   env.native = false
@@ -218,6 +235,124 @@ describe("MobileSrnAccountCard", () => {
     act(() => changed?.())
     expect(await screen.findByText("Xintao")).toBeInTheDocument()
     expect(screen.queryByText(t.readOnly.signedOut)).toBeNull()
+  })
+
+  it("shows the summary's account while the managing card reads it", async () => {
+    api.srnAccountSummary.mockResolvedValue(summary("here"))
+    api.getSrnInstanceAccount.mockImplementation(never)
+    renderCard()
+
+    expect(await screen.findByText("Xintao")).toBeInTheDocument()
+    await waitFor(() =>
+      expect(api.getSrnInstanceAccount).toHaveBeenCalledTimes(1)
+    )
+    expect(screen.getByText("Xintao")).toBeInTheDocument()
+    expect(screen.queryByText(t.loading)).toBeNull()
+  })
+
+  it.each([["onComputer" as const], ["here" as const]])(
+    "reads again behind what it shows when the tab is back (%s)",
+    async (manage) => {
+      api.srnAccountSummary.mockResolvedValue(summary(manage))
+      api.getSrnInstanceAccount.mockResolvedValue(signedInState)
+      const view = renderCard()
+      expect(await screen.findByText("Xintao")).toBeInTheDocument()
+      const read =
+        manage === "here" ? api.getSrnInstanceAccount : api.srnAccountSummary
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+
+      view.rerender(cardUi(true))
+      let answer!: (value: unknown) => void
+      read.mockImplementation(
+        () => new Promise((resolve) => void (answer = resolve))
+      )
+      view.rerender(cardUi(false))
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(screen.getByText("Xintao")).toBeInTheDocument()
+      expect(screen.queryByText(t.loading)).toBeNull()
+
+      const renamed = { ...account, name: "Renamed" }
+      await act(async () =>
+        answer(
+          manage === "here"
+            ? { ...signedInState, account: renamed }
+            : { ...summary(manage), account: renamed }
+        )
+      )
+      expect(screen.getByText("Renamed")).toBeInTheDocument()
+    }
+  )
+
+  it("lets go of its menu while it is hidden", async () => {
+    api.srnAccountSummary.mockResolvedValue(summary("here"))
+    api.getSrnInstanceAccount.mockResolvedValue(signedInState)
+    const view = renderCard()
+    await userEvent.click(
+      await screen.findByRole("button", { name: t.actions.more })
+    )
+    expect(await screen.findByRole("menu")).toBeInTheDocument()
+
+    view.rerender(cardUi(true))
+    expect(screen.queryByRole("menu")).toBeNull()
+    view.rerender(cardUi(false))
+    expect(screen.queryByRole("menu")).toBeNull()
+    expect(
+      screen.getByRole("button", { name: t.actions.more })
+    ).toBeInTheDocument()
+  })
+
+  it("shows who was signed in when the app is opened again", async () => {
+    env.native = true
+    api.srnAccountSummary.mockResolvedValue(summary("onComputer"))
+    const first = renderCard()
+    expect(await screen.findByText(t.online.confirmed)).toBeInTheDocument()
+    first.unmount()
+
+    api.srnAccountSummary.mockImplementation(never)
+    const second = renderCard()
+    expect(screen.getByText("Xintao")).toBeInTheDocument()
+    expect(screen.queryByText(t.loading)).toBeNull()
+    // Confirmed then is not confirmed now.
+    expect(screen.queryByText(t.online.confirmed)).toBeNull()
+    second.unmount()
+
+    // Signed out on the computer: forgotten here too.
+    api.srnAccountSummary.mockResolvedValue(summary("onComputer", false))
+    const third = renderCard()
+    expect(await screen.findByText(t.readOnly.signedOut)).toBeInTheDocument()
+    third.unmount()
+    api.srnAccountSummary.mockImplementation(never)
+    renderCard()
+    expect(screen.getByText(t.loading)).toBeInTheDocument()
+  })
+
+  it("reads the account once the computer is reached after all", async () => {
+    env.native = true
+    api.srnAccountSummary.mockResolvedValueOnce(summary("onComputer"))
+    const first = renderCard()
+    expect(await screen.findByText("Xintao")).toBeInTheDocument()
+    first.unmount()
+    expect(events.reconnect.size).toBe(0)
+
+    // Opened again, the computer out of reach: who it was stays up.
+    api.srnAccountSummary.mockRejectedValueOnce(new Error("Failed to fetch"))
+    renderCard()
+    await waitFor(() => expect(api.srnAccountSummary).toHaveBeenCalledTimes(2))
+    expect(screen.getByText("Xintao")).toBeInTheDocument()
+
+    api.srnAccountSummary.mockResolvedValueOnce({
+      ...summary("onComputer"),
+      account: { ...account, name: "Renamed" },
+    })
+    act(() => events.reconnect.forEach((callback) => callback()))
+    expect(await screen.findByText("Renamed")).toBeInTheDocument()
+  })
+
+  it("keeps nothing in a browser", async () => {
+    api.srnAccountSummary.mockResolvedValue(summary("onComputer"))
+    renderCard()
+    expect(await screen.findByText("Xintao")).toBeInTheDocument()
+    expect(localStorage.length).toBe(0)
   })
 
   it("confirms signing out with the access token on a device", async () => {
