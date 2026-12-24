@@ -70,6 +70,8 @@ pub use codeg_acp::commands::inbox;
 pub use codeg_work::commands::forge;
 /// The `ui-render` skill and the agents it is enabled for (Skill Packs > UI).
 pub use codeg_harness::commands::generative_ui;
+/// Scan and install skills from a GitHub / Git repository (both runtimes).
+pub mod github_skills;
 /// The Harness browse commands (Discover) and the SpaceRing image proxy
 /// (both runtimes).
 pub use codeg_harness::commands::harness;

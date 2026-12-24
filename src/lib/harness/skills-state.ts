@@ -458,6 +458,11 @@ export interface BackupDeleteDialog {
   failure: SkillsFailure | null
 }
 
+export interface GithubImportDialog {
+  kind: "githubImport"
+  id: number
+}
+
 export type SkillsDialog =
   | SkillEditorDialog
   | SkillDeleteDialog
@@ -465,6 +470,7 @@ export type SkillsDialog =
   | SkillCopyDialog
   | BackupRestoreDialog
   | BackupDeleteDialog
+  | GithubImportDialog
 
 export const SKILLS_DIALOG = defineHarnessSlot<SkillsDialog | null>(
   "skills",
@@ -492,6 +498,11 @@ export function updateSkillsDialog<K extends SkillsDialog["kind"]>(
 
 export function closeSkillsDialog(slots: HarnessSlotStore, id: number): void {
   slots.set(SKILLS_DIALOG, (prev) => (prev && prev.id === id ? null : prev))
+}
+
+export function openGithubImportDialog(slots: HarnessSlotStore): void {
+  const id = ++lastDialog
+  slots.set(SKILLS_DIALOG, { kind: "githubImport", id })
 }
 
 function dialogOf<K extends SkillsDialog["kind"]>(

@@ -747,6 +747,8 @@ mod group_17 {
         crate::commands::custom_skills::custom_import_skill,
         crate::commands::custom_skills::custom_import_from_agent,
         crate::commands::custom_skills::custom_delete_skills,
+        crate::commands::github_skills::github_skills_scan,
+        crate::commands::github_skills::github_skills_install,
         crate::commands::office_tools::officecli_detect,
         crate::commands::office_tools::officecli_install,
         crate::commands::office_tools::officecli_uninstall,
