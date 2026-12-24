@@ -1413,6 +1413,16 @@ const AUTO_APPROVE_OPTION: SessionConfigOptionInfo = {
   kind: { type: "boolean", current_value: false },
 }
 
+/** Room for the settings chip's values, which it shows as many of as fit:
+ *  jsdom lays nothing out, and no width at all fits none. */
+function giveChipRoom() {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.dataset.slot === "settings-slot" ? 300 : 0
+    }
+  )
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: SETTINGS }))
   return screen.findByRole("dialog", { name: MSGS.agentSettings })
@@ -1471,7 +1481,10 @@ describe("MessageInput boolean config options", () => {
 })
 
 describe("MessageInput selector loading placeholder", () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
 
   it("shows a visible placeholder in the selector row while the session comes up", async () => {
     // Opening a historical conversation spends seconds with no selectors known.
@@ -1489,6 +1502,7 @@ describe("MessageInput selector loading placeholder", () => {
   })
 
   it("drops the placeholder as soon as the real options arrive", async () => {
+    giveChipRoom()
     const view = renderInput({
       configOptionsLoading: true,
       configOptions: [],
@@ -1527,7 +1541,10 @@ describe("MessageInput selector loading placeholder", () => {
 })
 
 describe("MessageInput settings popover", () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
 
   it("selects a config option and stays open for the next change", async () => {
     const user = userEvent.setup()
@@ -1629,6 +1646,7 @@ describe("MessageInput settings popover", () => {
   })
 
   it("selects a legacy mode from the popover", async () => {
+    giveChipRoom()
     const user = userEvent.setup()
     const onModeChange = vi.fn()
     const { container } = renderInput({
