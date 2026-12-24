@@ -1200,53 +1200,65 @@ pub async fn import_selected_sessions(
 
 /// A normalized, comparable view of a user turn's renderable content. Used to
 /// match the live in-flight prompt (`UserMessageBlock`s) against a parser-built
-/// user turn (`ContentBlock`s), whose two id namespaces never line up. Mirrors
-/// the frontend `userTurnContentKey`: only text and image carry identity, text
-/// is compared verbatim, images by `(mime_type, data)`, and block order is
-/// preserved so a rearrangement of the same pieces is not a match.
+/// user turn (`ContentBlock`s), whose two id namespaces never line up.
+///
+/// Block boundaries and whitespace runs do not count, because a parser does not
+/// keep them. A task launch sends its prompt as several text blocks; Codex
+/// history joins them into one and collapses repeated spaces, so a block by
+/// block comparison never matched and the viewer showed the prompt twice. Text
+/// is compared the way [`crate::acp::rewind::user_turn_text`] reads it, images
+/// by `(mime_type, data)` in their own order. The time gate and the ambiguity
+/// check in [`apply_in_flight_message_id`] keep an earlier look-alike out.
 #[derive(PartialEq)]
-enum UserContentSig {
-    Text(String),
-    Image { mime_type: String, data: String },
+struct UserContentSig {
+    text: String,
+    images: Vec<(String, String)>,
+}
+
+impl UserContentSig {
+    fn new(texts: Vec<&str>, images: Vec<(String, String)>) -> Self {
+        // Splitting each block on its own is the same as joining the blocks
+        // with a newline first: a block boundary is a word boundary.
+        let words: Vec<&str> = texts.iter().flat_map(|t| t.split_whitespace()).collect();
+        Self {
+            text: words.join(" "),
+            images,
+        }
+    }
 }
 
 fn sig_from_user_message_blocks(
     blocks: &[crate::acp::types::UserMessageBlock],
-) -> Vec<UserContentSig> {
-    blocks
-        .iter()
-        .map(|b| match b {
-            crate::acp::types::UserMessageBlock::Text { text } => {
-                UserContentSig::Text(text.clone())
-            }
+) -> UserContentSig {
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    for b in blocks {
+        match b {
+            crate::acp::types::UserMessageBlock::Text { text } => texts.push(text.as_str()),
             crate::acp::types::UserMessageBlock::Image { data, mime_type } => {
-                UserContentSig::Image {
-                    mime_type: mime_type.clone(),
-                    data: data.clone(),
-                }
+                images.push((mime_type.clone(), data.clone()))
             }
-        })
-        .collect()
+        }
+    }
+    UserContentSig::new(texts, images)
 }
 
 /// `Some(sig)` only for a plain user prompt (text/image blocks). Any other block
 /// type means this isn't a prompt we can match by content, so we return `None`
 /// and the caller leaves the turn untouched.
-fn sig_from_turn_blocks(blocks: &[ContentBlock]) -> Option<Vec<UserContentSig>> {
-    let mut sig = Vec::with_capacity(blocks.len());
+fn sig_from_turn_blocks(blocks: &[ContentBlock]) -> Option<UserContentSig> {
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
     for b in blocks {
         match b {
-            ContentBlock::Text { text } => sig.push(UserContentSig::Text(text.clone())),
+            ContentBlock::Text { text } => texts.push(text.as_str()),
             ContentBlock::Image {
                 data, mime_type, ..
-            } => sig.push(UserContentSig::Image {
-                mime_type: mime_type.clone(),
-                data: data.clone(),
-            }),
+            } => images.push((mime_type.clone(), data.clone())),
             _ => return None,
         }
     }
-    Some(sig)
+    Some(UserContentSig::new(texts, images))
 }
 
 /// How many USER turns [`apply_in_flight_message_id`]'s walk will compare
@@ -2706,6 +2718,38 @@ mod tests {
         assert_eq!(turns[2].id, "msg-live");
         assert_eq!(turns[0].id, "turn-0", "earlier identical-position turn intact");
         assert_eq!(turns[1].id, "turn-1");
+    }
+
+    #[test]
+    fn stamps_a_task_prompt_the_parser_joined_into_one_block() {
+        // A task launch: the prompt and the worktree guard are separate blocks,
+        // and the prompt has a nested list. Codex history holds one text block
+        // with the indent collapsed.
+        let pending = crate::acp::session_state::PendingUserMessage {
+            message_id: "msg-live".into(),
+            blocks: ["# Task\n- a\n  - nested", "-- Work task context --\nCommit."]
+                .map(|text| crate::acp::types::UserMessageBlock::Text { text: text.into() })
+                .to_vec(),
+        };
+        let mut turns = vec![user_text_turn(
+            "turn-0",
+            "# Task\n- a\n - nested\n-- Work task context --\nCommit.",
+            at(1),
+        )];
+        let stamped = apply_in_flight_message_id(&mut turns, &pending, Some(turn_started()));
+        assert_eq!(stamped.as_deref(), Some("msg-live"));
+        assert_eq!(turns[0].id, "msg-live");
+
+        // The same words with one more is another prompt.
+        let mut turns = vec![user_text_turn(
+            "turn-0",
+            "# Task\n- a\n - nested\n-- Work task context --\nCommit. Now",
+            at(1),
+        )];
+        assert_eq!(
+            apply_in_flight_message_id(&mut turns, &pending, Some(turn_started())),
+            None
+        );
     }
 
     #[test]
