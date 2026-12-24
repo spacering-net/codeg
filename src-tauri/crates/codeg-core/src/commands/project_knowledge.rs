@@ -471,7 +471,7 @@ fn plan_state(body: &str, kind: Kind) -> (Option<&'static str>, Option<&str>) {
         None | Some("todo" | "待办" | "待执行" | "pending") => "todo",
         Some("doing" | "进行" | "执行中" | "in progress" | "active") => "doing",
         Some("done" | "完成" | "已完成" | "completed") => "done",
-        Some("dropped" | "废弃" | "暂停" | "cancelled" | "wontfix") => "dropped",
+        Some("dropped" | "废弃" | "已废弃" | "暂停" | "cancelled" | "wontfix") => "dropped",
         Some(_) => "unknown",
     };
     (Some(state), label)
@@ -502,7 +502,7 @@ mod tests {
             ("done", &["done", "完成", "已完成", "completed"]),
             (
                 "dropped",
-                &["dropped", "废弃", "暂停", "cancelled", "wontfix"],
+                &["dropped", "废弃", "已废弃", "暂停", "cancelled", "wontfix"],
             ),
             ("unknown", &["等待评审", "Blocked: review"]),
         ] {
