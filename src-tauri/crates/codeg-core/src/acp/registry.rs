@@ -514,7 +514,7 @@ pub const PI_MIN_RUNTIME_VERSION: &str = "0.84.4";
 /// for when the installed copy's own package.json cannot be read. A runtime
 /// resolved to this value is marked unconfirmed (`codex_runtime`), so it never
 /// counts as the version a catalog was checked against. Move it with the pin.
-pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.179.0";
+pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.180.0";
 
 /// The npm package the built-in Claude Code entry runs — and the name the
 /// adapter reports as `agentInfo.name` at `initialize`, which is its
@@ -6455,9 +6455,50 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // to stop (17 ms measured). #925's Host sandbox mode is offered only
             // under `CODEX_ACP_EXTERNAL_SANDBOX=true`, and #927's minimum codex
             // (0.166.0) concerns only a `CODEX_PATH` of the user's own.
+            //
+            // 2.18.0 (2026-12-24) moves `@openai/codex` to ^0.180.0 (same
+            // bundled catalog) and the ACP SDK to ~2.16.0, and keeps the Node
+            // 20.3.0 floor. The earlier scenarios replay as on 2.17.0 bar
+            // timing; measured beyond them:
+            //
+            // (rrrr) **Output the stream missed** (#830): Codex starts
+            // streaming a command a moment after it starts running, so its
+            // first lines could be lost for good (`echo early-err >&2; sleep 3;
+            // echo late-err >&2; exit 3` showed `late-err` alone). 2.18.0 sends
+            // the full text as `content` on the frame that ends the command,
+            // and `connection::codex_recovered_output` puts it in place of what
+            // streamed.
+            //
+            // (ssss) **Stop ends the sub-agents** (#935): on 2.17.0 a child
+            // kept working after `session/cancel` and even started its first
+            // command seconds later. 2.18.0 interrupts it, says nothing about
+            // it on the wire and leaves no record of it in the parent's
+            // rollout, so `connection::interrupt_codex_subagent_launches`
+            // marks the capsules live, and the parser reads the end from the
+            // child's own rollout (`stamp_codex_subagent_ends`).
+            //
+            // (tttt) Per-call `token_usage` updates (#936) need
+            // `clientCapabilities.session.tokenUsage`, which codeg leaves
+            // undeclared: the schema crate has no such update, and codeg counts
+            // Codex tokens from the rollout, sub-agents included. Undeclared,
+            // `PromptResponse.usage` stays as it was. The standard
+            // `session/rewind` is ACP v2 only now; codeg sends AIR's
+            // `_session/rewind`, which is unchanged.
+            //
+            // (uuuu) Inert here. #928 fails a prompt whose updates the adapter
+            // dropped with `-32603` "Some Codex updates were lost. Check the
+            // session history before retrying.", shown as any failed turn; it
+            // used to end as a success. #875 lets a `CODEX_CONFIG` MCP entry
+            // without a transport add per-tool settings to a server codeg hands
+            // over. #933/#943 keep an open session usable when reopening it
+            // fails, #940 orders the standard `auth/status` updates, #937 and
+            // #938 correct error codes. Codex 0.180's automatic approval review
+            // by default for `workspace-write` does not reach codeg: the
+            // adapter still opens the same mode and reviewer for every
+            // `sandbox_mode` / `approval_policy` (measured).
             distribution: AgentDistribution::Npx {
-                version: "2.17.0",
-                package: "@agentclientprotocol/codex-acp@2.17.0",
+                version: "2.18.0",
+                package: "@agentclientprotocol/codex-acp@2.18.0",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
@@ -14789,8 +14830,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.17.0",
-            "@agentclientprotocol/codex-acp@2.17.0",
+            "2.18.0",
+            "@agentclientprotocol/codex-acp@2.18.0",
             Some("20.3.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.36", "pi-acp@0.0.36", Some("22.0.0"));

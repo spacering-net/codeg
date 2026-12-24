@@ -9722,7 +9722,9 @@ fn build_client_capabilities(
     // else — measured live on both, every other frame is unchanged. Its
     // companion `clientCapabilities.session.cursors` stays out: it would make
     // both adapters send `cursor_update`, which the schema crate cannot read,
-    // and codeg builds the cursor from the transcript instead.
+    // and codeg builds the cursor from the transcript instead. So does
+    // codex-acp 2.18.0's `session.tokenUsage`, for its `token_usage` updates;
+    // codeg counts Codex tokens from the rollout.
     //
     // deepseek-acp 0.14.0 implements three of them — `sessionRewind`,
     // `sessionFailure`, `recommendedValue` (its `protocol/air.ts`
@@ -20525,6 +20527,10 @@ async fn run_conversation_loop(
                                     // permission requests gated are closed
                                     // here for an agent that leaves them open
                                     // (see `stopped_call_reports`).
+                                    interrupt_codex_subagent_launches(
+                                        state, emitter, &cb_state,
+                                    )
+                                    .await;
                                     drain_permissions_on_stop_then_emit(
                                         perms,
                                         state,
@@ -20894,6 +20900,7 @@ async fn run_conversation_loop(
                 // flags must not reopen a cancelled turn.
                 let closed_codex_turn = std::mem::take(&mut codex_detached_turn);
                 if closed_codex_turn {
+                    interrupt_codex_subagent_launches(state, emitter, &cb_state).await;
                     emit_agent_initiated_turn_end(
                         state,
                         emitter,
@@ -23679,7 +23686,8 @@ fn hosted_terminal_exit_line(
 /// `append` is false for a call's FIRST chunk, so it REPLACES whatever the
 /// opening frame left on the card, and true for every chunk after — the same
 /// rule `poll_terminal_tool_call_output` applies via
-/// `TrackedTerminalToolCall::has_emitted_output`. The payload goes through
+/// `TrackedTerminalToolCall::has_emitted_output`. `tracked` holds how many
+/// bytes each call has been sent. The payload goes through
 /// `build_emit_payload` for the pipeline-wide ANSI-safe single-event cap.
 ///
 /// The exit line is appended on EVERY exit, `exit code: 0` included: for a
@@ -23689,13 +23697,27 @@ fn hosted_terminal_exit_line(
 /// The entry is created here rather than required up front, so a client that
 /// attached mid-turn (and so never saw the opening `terminal_info` frame) still
 /// gets the output instead of silently dropping it.
+///
+/// `recovered` is the command's whole output when the frame that ends it
+/// carries one (see [`codex_recovered_output`]). It REPLACES what streamed,
+/// which is part of it. The exception is a text over the single-event cap when
+/// the card already holds that much: only its tail could be sent, and that
+/// would take away more than the missing lines give back.
 fn hosted_terminal_chunk(
     agent_type: AgentType,
     meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    recovered: Option<&str>,
     tool_call_id: &str,
-    tracked: &mut HashMap<String, bool>,
+    tracked: &mut HashMap<String, usize>,
 ) -> Option<(String, bool)> {
-    let mut chunk = hosted_terminal_output_delta(agent_type, meta).unwrap_or_default();
+    let streamed = tracked.get(tool_call_id).copied().unwrap_or(0);
+    let recovered = recovered.filter(|text| {
+        text.len() <= MAX_SINGLE_EMIT_BYTES || streamed < MAX_SINGLE_EMIT_BYTES
+    });
+    let mut chunk = match recovered {
+        Some(text) => text.to_string(),
+        None => hosted_terminal_output_delta(agent_type, meta).unwrap_or_default(),
+    };
     if let Some(exit_line) = hosted_terminal_exit_line(agent_type, meta) {
         if !chunk.is_empty() && !chunk.ends_with('\n') {
             chunk.push('\n');
@@ -23705,10 +23727,43 @@ fn hosted_terminal_chunk(
     if chunk.is_empty() {
         return None;
     }
-    let has_emitted = tracked.entry(tool_call_id.to_string()).or_insert(false);
-    let append = *has_emitted;
-    *has_emitted = true;
+    let append = streamed > 0 && recovered.is_none();
+    tracked.insert(tool_call_id.to_string(), streamed + chunk.len());
     Some(build_emit_payload(&chunk, append))
+}
+
+/// The whole output of a codex command whose stream missed its beginning.
+///
+/// Codex starts streaming a command a moment after it starts running, so what
+/// it prints first (often the error that explains a failure) can be missing
+/// from the `terminal_output_delta` chunks. codex-acp 2.18.0 (#830) compares
+/// the two when the command ends and, when the stream came up short, sends the
+/// full text as the `content` of the frame that carries `terminal_exit`.
+/// `raw_output` outranks `content` on the card, so left there it would never
+/// show. A command that streamed nothing still sends its output as one chunk.
+fn codex_recovered_output(
+    agent_type: AgentType,
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    content: Option<&[ToolCallContent]>,
+) -> Option<String> {
+    let meta = meta?;
+    if agent_type != AgentType::Codex
+        || !meta.contains_key("terminal_exit")
+        || meta.contains_key("terminal_output_delta")
+    {
+        return None;
+    }
+    let text: String = content?
+        .iter()
+        .filter_map(|item| match item {
+            ToolCallContent::Content(c) => match &c.content {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 /// pi-acp titles a bash tool call `bashCommand(args) ?? toolName`. On the first
@@ -24051,21 +24106,76 @@ async fn settle_codex_subagent_launch(
     emit_with_state_gated(
         state,
         emitter,
-        AcpEvent::ToolCallUpdate {
-            tool_call_id: launch_id.clone(),
-            title: None,
-            status: None,
-            content: None,
-            raw_input: Some(codex_subagent_terminal_input(launch_input, kind)),
-            raw_output: None,
-            raw_output_append: None,
-            locations: None,
-            meta: None,
-            images: None,
-        },
+        codex_subagent_settle_event(&launch_id, launch_input, kind),
         |s| s.active_tool_calls.contains_key(&launch_id),
     )
     .await;
+}
+
+/// The update that stamps `kind` onto the launch capsule `launch_id`.
+fn codex_subagent_settle_event(launch_id: &str, launch_input: &str, kind: &str) -> AcpEvent {
+    AcpEvent::ToolCallUpdate {
+        tool_call_id: launch_id.to_string(),
+        title: None,
+        status: None,
+        content: None,
+        raw_input: Some(codex_subagent_terminal_input(launch_input, kind)),
+        raw_output: None,
+        raw_output_append: None,
+        locations: None,
+        meta: None,
+        images: None,
+    }
+}
+
+/// The first codex-acp whose `session/cancel` also stops the turn's sub-agents
+/// (#935). Before it they kept working after a Stop, out of the user's sight.
+const CODEX_STOP_ENDS_SUBAGENTS_MIN_VERSION: &str = "2.18.0";
+
+/// On a Stop, mark this turn's still-running codex sub-agents as interrupted.
+///
+/// codex-acp interrupts them with the turn but reports nothing about it
+/// (measured on 2.18.0), so without this their capsules would say the outcome
+/// is unknown. One that already reported how it ended keeps that. Runs BEFORE
+/// the `TurnComplete`, which takes the capsules off the live state; one that an
+/// earlier turn launched is read from its own rollout on reload.
+///
+/// Judged by the running adapter's version, not the pinned one: under an older
+/// one the children really do go on.
+async fn interrupt_codex_subagent_launches(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    cb_state: &CodeBuddyLiveState,
+) {
+    if cb_state.codex_subagent_launches.is_empty()
+        || !state
+            .read()
+            .await
+            .agent_info
+            .as_ref()
+            .is_some_and(|(_, version)| {
+                version_at_least(version, CODEX_STOP_ENDS_SUBAGENTS_MIN_VERSION)
+            })
+    {
+        return;
+    }
+    for (launch_id, launch_input) in cb_state.codex_subagent_launches.values() {
+        emit_with_state_gated(
+            state,
+            emitter,
+            codex_subagent_settle_event(launch_id, launch_input, "interrupted"),
+            |s| {
+                s.active_tool_calls.get(launch_id).is_some_and(|call| {
+                    call.input.as_ref().is_none_or(|input| {
+                        input
+                            .get(crate::parsers::codex::CODEX_SUBAGENT_STATE_KEY)
+                            .is_none()
+                    })
+                })
+            },
+        )
+        .await;
+    }
 }
 
 /// The `_meta` to seed codex's Plan-mode review card with, when a
@@ -25870,7 +25980,7 @@ struct CodeBuddyLiveState {
     /// `ToolCallOutputCache::remove_if_final`, and the whole map is cleared at
     /// turn start — a shell call whose turn was canceled never sees a final
     /// status, and its lifecycle cannot span turns anyway.
-    hosted_terminal_calls: HashMap<String, bool>,
+    hosted_terminal_calls: HashMap<String, usize>,
     /// The merged `_meta` of every claude / codex tool call on this connection
     /// — the AIR contract (claude-agent-acp 0.82.0, codex-acp 2.0.0) sends each
     /// `_meta` key once and expects the client to merge. See
@@ -32105,7 +32215,7 @@ async fn emit_conversation_update(
                 cb_state
                     .hosted_terminal_calls
                     .entry(tool_call_id.clone())
-                    .or_insert(false);
+                    .or_insert(0);
             }
             let hosted_stripped_content = hosted_shell.then(|| strip_terminal_blocks(&tc.content));
             let content_blocks: &[ToolCallContent] =
@@ -32681,7 +32791,7 @@ async fn emit_conversation_update(
                 cb_state
                     .hosted_terminal_calls
                     .entry(tool_call_id.clone())
-                    .or_insert(false);
+                    .or_insert(0);
             }
             let hosted_stripped_content = hosted_shell
                 .then(|| tcu.fields.content.as_deref().map(strip_terminal_blocks))
@@ -32689,6 +32799,8 @@ async fn emit_conversation_update(
             let content_blocks: Option<&[ToolCallContent]> = hosted_stripped_content
                 .as_deref()
                 .or(tcu.fields.content.as_deref());
+            let recovered_output =
+                codex_recovered_output(agent_type, tcu.meta.as_ref(), content_blocks);
             let own_raw_input = match &grok_use_tool {
                 Some((_, inner)) => {
                     json_value_to_text(&Some(inner.clone())).filter(|t| !t.trim().is_empty())
@@ -32764,7 +32876,9 @@ async fn emit_conversation_update(
                 // pi's empty opening frame is a `tool_call_update`.
                 .filter(|_| {
                     !pi_result_content_is_stringify_noise(agent_type, &tcu.fields.raw_output)
-                });
+                })
+                // Goes out as `raw_output` below, never as both.
+                .filter(|_| recovered_output.is_none());
             let images = extract_live_tool_call_images(
                 agent_type,
                 content_blocks,
@@ -32864,6 +32978,7 @@ async fn emit_conversation_update(
             let (raw_output, raw_output_append) = match hosted_terminal_chunk(
                 agent_type,
                 tcu.meta.as_ref(),
+                recovered_output.as_deref(),
                 &tool_call_id,
                 &mut cb_state.hosted_terminal_calls,
             ) {
@@ -52422,6 +52537,73 @@ mod tests {
         assert_eq!(settled[crate::parsers::codex::CODEX_SUBAGENT_STATE_KEY], "completed");
     }
 
+    /// What a Stop leaves on the capsules of two sub-agents, one of which had
+    /// reported back, under the adapter `version`.
+    async fn codex_capsule_states_after_stop(version: &str) -> Vec<Option<String>> {
+        let mut st = SessionState::new(
+            "conn-stop".to_string(),
+            AgentType::Codex,
+            None,
+            "win".to_string(),
+            None,
+        );
+        st.agent_info = Some(("codex-acp".to_string(), version.to_string()));
+        let state = Arc::new(RwLock::new(st));
+        let emitter = EventEmitter::Noop;
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+        let activity = |id: &str, kind: &str, child: &str| {
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id,
+                "_meta": {"jetbrains": {"air": {"subagent": true, "version": 1}}}, "kind": "other",
+                "rawInput": {"activityKind": kind, "agentPath": format!("/root/{child}"), "agentThreadId": child},
+                "status": "in_progress", "title": "subagent"})
+        };
+        for wire in [
+            activity("call_1", "started", "busy"),
+            activity("call_2", "started", "done"),
+            activity("end_2", "completed", "done"),
+        ] {
+            let update: SessionUpdate = serde_json::from_value(wire).expect("valid wire shape");
+            emit_conversation_update(
+                &state,
+                &emitter,
+                AgentType::Codex,
+                update,
+                None,
+                &mut cache,
+                &mut cb,
+            )
+            .await;
+        }
+        interrupt_codex_subagent_launches(&state, &emitter, &cb).await;
+        let guard = state.read().await;
+        ["call_1", "call_2"]
+            .iter()
+            .map(|id| {
+                guard.active_tool_calls[*id]
+                    .input
+                    .as_ref()
+                    .and_then(|input| input.get(crate::parsers::codex::CODEX_SUBAGENT_STATE_KEY))
+                    .and_then(|state| state.as_str())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_stop_interrupts_the_codex_sub_agents_still_running() {
+        let state = |s: &str| Some(s.to_string());
+        assert_eq!(
+            codex_capsule_states_after_stop("2.18.0").await,
+            vec![state("interrupted"), state("completed")]
+        );
+        // An older adapter leaves the child running.
+        assert_eq!(
+            codex_capsule_states_after_stop("2.17.0").await,
+            vec![None, state("completed")]
+        );
+    }
+
     #[tokio::test]
     async fn a_reannounced_id_forgets_its_earlier_activity_classification() {
         let mut cb = CodeBuddyLiveState::default();
@@ -52999,6 +53181,80 @@ mod tests {
             !cb.hosted_terminal_calls.contains_key("exec_1"),
             "a final status releases the entry"
         );
+    }
+
+    /// codex-acp 2.18.0's frames for a command whose first lines were printed
+    /// before Codex streamed, verbatim: the full text comes once, as `content`
+    /// on the frame that ends it.
+    #[tokio::test]
+    async fn codex_output_the_stream_missed_replaces_what_streamed() {
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+        let _ = pi_emit(
+            AgentType::Codex,
+            &mut cache,
+            &mut cb,
+            codex_open_command("call_5", "echo early-err >&2; sleep 3; echo late-err >&2; exit 3"),
+        )
+        .await;
+        let _ = pi_emit(
+            AgentType::Codex,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_5",
+                "_meta": {"terminal_output_delta": {"terminal_id": "call_5", "data": "late-err\n"}},
+            }),
+        )
+        .await;
+        let (content, _, raw_output, append) = pi_emit(
+            AgentType::Codex,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_5",
+                "status": "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "early-err\nlate-err\n"}}],
+                "_meta": {"terminal_exit": {"exit_code": 3, "signal": null, "terminal_id": "call_5"}},
+            }),
+        )
+        .await;
+        assert_eq!(
+            raw_output.as_deref(),
+            Some("early-err\nlate-err\n[terminal exited: exit code: 3]")
+        );
+        assert_eq!(append, Some(false), "it replaces the partial stream");
+        assert_eq!(content, None, "the same text is not sent twice");
+    }
+
+    #[test]
+    fn a_recovered_output_never_shortens_what_the_card_holds() {
+        let exit = meta_map(serde_json::json!({
+            "terminal_exit": {"exit_code": 0, "signal": null, "terminal_id": "c"}
+        }));
+        let long = "x".repeat(MAX_SINGLE_EMIT_BYTES + 10);
+        // The card already holds as much as one event can carry.
+        let mut tracked = HashMap::from([("c".to_string(), MAX_SINGLE_EMIT_BYTES)]);
+        assert_eq!(
+            hosted_terminal_chunk(AgentType::Codex, Some(&exit), Some(&long), "c", &mut tracked),
+            Some(("[terminal exited: exit code: 0]".to_string(), true))
+        );
+        // It holds less, so the text's tail is still more than what streamed.
+        let mut tracked = HashMap::from([("c".to_string(), 5)]);
+        let (payload, append) =
+            hosted_terminal_chunk(AgentType::Codex, Some(&exit), Some(&long), "c", &mut tracked)
+                .expect("output");
+        assert!(payload.starts_with(TRUNCATION_MARKER) && !append);
+        // A frame without terminal data opens no entry: the entries are what
+        // marks a call as a hosted shell.
+        let mut tracked = HashMap::new();
+        assert_eq!(
+            hosted_terminal_chunk(AgentType::Codex, None, None, "other", &mut tracked),
+            None
+        );
+        assert!(tracked.is_empty());
     }
 
     /// The narrow gate matters: codex ALSO reports `search` / `listFiles` as

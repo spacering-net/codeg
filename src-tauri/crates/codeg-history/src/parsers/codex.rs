@@ -453,14 +453,18 @@ impl CodexParser {
     /// Every round lands on the assistant turn current at its own timestamp,
     /// so a worker that keeps going while the parent moves on is billed
     /// beside the parent's work at the time, and on the right day.
+    ///
+    /// Returns how this thread's own children ended, for those whose rollout
+    /// says (see [`stamp_codex_subagent_ends`]).
     fn attribute_subagent_usage(
         &self,
         turns: &mut [MessageTurn],
         thread_id: &str,
         spawned: BTreeSet<String>,
-    ) {
+    ) -> HashMap<String, &'static str> {
+        let mut ended: HashMap<String, &'static str> = HashMap::new();
         if spawned.is_empty() {
-            return;
+            return ended;
         }
         // One walk names every thread's current rollout, however many
         // generations the lookups below go.
@@ -501,6 +505,9 @@ impl CodexParser {
                 continue;
             }
             seen.insert(child.clone());
+            if let Some(kind) = rollout.ended.filter(|_| parent == thread_id) {
+                ended.insert(child.clone(), kind);
+            }
             for (at, usage) in &rollout.rounds {
                 super::add_usage_to_turn_current_at(turns, *at, usage);
             }
@@ -511,6 +518,7 @@ impl CodexParser {
                     .map(|grandchild| (child.clone(), grandchild.clone())),
             );
         }
+        ended
     }
 
     /// [`read_child_rollout`] for `path`, from a cache that holds while the
@@ -553,8 +561,8 @@ impl CodexParser {
 
     /// What a sub-agent's rollout contributes to its parent's accounting: the
     /// parent its header declares, what each of its own round-trips spent
-    /// (metered exactly as a thread's own, see [`CodexRoundMeter`]), and the
-    /// threads it spawned in turn.
+    /// (metered exactly as a thread's own, see [`CodexRoundMeter`]), the
+    /// threads it spawned in turn, and how its last turn ended.
     fn read_child_rollout(&self, path: &Path) -> Result<CodexChildRollout, ParseError> {
         let mut read = CodexChildRollout::default();
         let mut meter = CodexRoundMeter::default();
@@ -580,6 +588,23 @@ impl CodexParser {
                     if let Some(activity) = codex_subagent_activity_record(payload_type, payload) {
                         if !inherited {
                             read.spawned.insert(activity.thread_id.to_string());
+                        }
+                    }
+                    if !inherited {
+                        match payload_type {
+                            "task_started" => read.ended = None,
+                            "task_complete" => {
+                                read.ended = payload
+                                    .get("error")
+                                    .is_none_or(serde_json::Value::is_null)
+                                    .then_some("completed");
+                            }
+                            "turn_aborted" => {
+                                read.ended = (payload.get("reason").and_then(|r| r.as_str())
+                                    == Some("interrupted"))
+                                .then_some("interrupted");
+                            }
+                            _ => {}
                         }
                     }
                     if payload_type != "token_count" {
@@ -5956,7 +5981,8 @@ impl CodexParser {
         let mut turns = group_into_turns(messages);
         reconcile_turn_usage(&mut turns, &recorded_round_usage);
         // After the reconcile, whose invariant is the thread's OWN counter.
-        self.attribute_subagent_usage(&mut turns, conversation_id, spawned_threads);
+        let ended = self.attribute_subagent_usage(&mut turns, conversation_id, spawned_threads);
+        stamp_codex_subagent_ends(&mut turns, &ended);
         super::relocate_orphaned_tool_results(&mut turns);
         super::structurize_read_tool_output(&mut turns);
         super::resolve_patch_line_numbers(&mut turns, cwd.as_deref());
@@ -6102,6 +6128,55 @@ struct CodexChildRollout {
     rounds: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
     /// The threads it spawned.
     spawned: BTreeSet<String>,
+    /// How its last turn ended, as a [`CODEX_SUBAGENT_STATE_KEY`] value.
+    /// `None` while one is running, and for an end that is neither (a failure).
+    ended: Option<&'static str>,
+}
+
+/// Say on each launch capsule how its sub-agent ended, for a child the parent's
+/// own records never reported on (`ended`: child thread id → state).
+///
+/// Codex reports a child back to the parent only while the parent listens. A
+/// Stop ends both at once (codex-acp 2.18.0 interrupts the children with the
+/// turn), and a child can also finish after its parent's last turn; either way
+/// only the child's rollout says so. A state the parent did record stands.
+fn stamp_codex_subagent_ends(turns: &mut [MessageTurn], ended: &HashMap<String, &'static str>) {
+    if ended.is_empty() {
+        return;
+    }
+    for block in turns.iter_mut().flat_map(|turn| turn.blocks.iter_mut()) {
+        let ContentBlock::ToolUse {
+            tool_name,
+            input_preview: Some(input),
+            ..
+        } = block
+        else {
+            continue;
+        };
+        if tool_name != "Agent" {
+            continue;
+        }
+        let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(input) else {
+            continue;
+        };
+        if fields.get(CODEX_SUBAGENT_LAUNCH_KEY) != Some(&serde_json::Value::Bool(true))
+            || fields.contains_key(CODEX_SUBAGENT_STATE_KEY)
+        {
+            continue;
+        }
+        let Some(kind) = fields
+            .get("agent_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| ended.get(id))
+        else {
+            continue;
+        };
+        fields.insert(
+            CODEX_SUBAGENT_STATE_KEY.to_string(),
+            serde_json::Value::String((*kind).to_string()),
+        );
+        *input = serde_json::Value::Object(fields).to_string();
+    }
 }
 
 /// Reduces a thread's `token_count` events to what each round-trip spent.
@@ -9048,6 +9123,123 @@ mod tests {
             ord,
             serde_json::json!({"type": "agent_message", "message": text}),
         )
+    }
+
+    /// The state the launch capsule shows for a child whose own rollout holds
+    /// `child_events` after its header, the parent having recorded only the
+    /// launch (as after a Stop) plus `parent_events`.
+    fn launched_child_state(
+        child_events: &[serde_json::Value],
+        parent_events: &[serde_json::Value],
+    ) -> Option<String> {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let parent = "01a0e600-0000-7000-8000-000000000001";
+        let child = "01a0e601-0000-7000-8000-000000000002";
+        let at = |ord: u64| format!("2026-09-21T02:00:{ord:02}.000Z");
+        let response = |ord: u64, payload: serde_json::Value| {
+            serde_json::json!({"timestamp": at(ord), "ordinal": ord,
+                "type": "response_item", "payload": payload})
+            .to_string()
+        };
+        let mut parent_lines = vec![
+            header_line(0, parent, serde_json::json!({})),
+            prompt_line(1, "delegate it"),
+            response(
+                2,
+                serde_json::json!({"type": "function_call", "name": "spawn_agent",
+                    "namespace": "collaboration", "call_id": "call_1",
+                    "arguments": "{\"message\": \"work\", \"task_name\": \"worker\"}"}),
+            ),
+            event_line(
+                &at(3),
+                3,
+                serde_json::json!({"type": "item_completed", "item": {
+                    "type": "SubAgentActivity", "id": "call_1", "kind": "started",
+                    "agent_thread_id": child, "agent_path": "/root/worker"}}),
+            ),
+            response(
+                4,
+                serde_json::json!({"type": "function_call_output", "call_id": "call_1",
+                    "output": "{\"task_name\":\"/root/worker\"}"}),
+            ),
+        ];
+        for (i, event) in parent_events.iter().enumerate() {
+            let ord = 5 + i as u64;
+            parent_lines.push(event_line(&at(ord), ord, event.clone()));
+        }
+        let mut child_lines = vec![header_line(
+            0,
+            child,
+            serde_json::json!({"parent_thread_id": parent}),
+        )];
+        for (i, event) in child_events.iter().enumerate() {
+            let ord = 1 + i as u64;
+            child_lines.push(event_line(&at(ord), ord, event.clone()));
+        }
+        write_rollout(
+            &sessions_dir,
+            &format!("rollout-2026-09-21T10-00-00-{parent}.jsonl"),
+            &parent_lines,
+        );
+        write_rollout(
+            &sessions_dir,
+            &format!("rollout-2026-09-21T10-00-01-{child}.jsonl"),
+            &child_lines,
+        );
+        let detail = CodexParser::with_base_dir(sessions_dir)
+            .get_conversation(parent)
+            .expect("parent parses");
+        let input = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .find_map(|block| match block {
+                ContentBlock::ToolUse {
+                    tool_name,
+                    input_preview: Some(input),
+                    ..
+                } if tool_name == "Agent" => {
+                    serde_json::from_str::<serde_json::Value>(input).ok()
+                }
+                _ => None,
+            })
+            .expect("launch capsule present");
+        assert_eq!(input["agent_id"], child);
+        input
+            .get(super::CODEX_SUBAGENT_STATE_KEY)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    #[test]
+    fn a_launch_the_parent_never_heard_back_from_takes_its_end_from_the_childs_rollout() {
+        let started = serde_json::json!({"type": "task_started", "turn_id": "t"});
+        let done = serde_json::json!({"type": "task_complete", "turn_id": "t"});
+        let failed =
+            serde_json::json!({"type": "task_complete", "turn_id": "t", "error": {"message": "x"}});
+        let aborted = |reason: &str| {
+            serde_json::json!({"type": "turn_aborted", "turn_id": "t", "reason": reason})
+        };
+        let of = |events: &[&serde_json::Value]| {
+            let events: Vec<_> = events.iter().map(|e| (*e).clone()).collect();
+            launched_child_state(&events, &[])
+        };
+        assert_eq!(of(&[&started, &aborted("interrupted")]).as_deref(), Some("interrupted"));
+        assert_eq!(of(&[&started, &done]).as_deref(), Some("completed"));
+        // Still running, running again, or an end that is neither.
+        assert_eq!(of(&[&started]), None);
+        assert_eq!(of(&[&started, &done, &started]), None);
+        assert_eq!(of(&[&started, &failed]), None);
+        assert_eq!(of(&[&started, &aborted("replaced")]), None);
+        // What the parent recorded stands.
+        let reported = serde_json::json!({"type": "item_completed", "item": {
+            "type": "SubAgentActivity", "id": "subagent-completed-1", "kind": "completed",
+            "agent_thread_id": "01a0e601-0000-7000-8000-000000000002", "agent_path": "/root/worker"}});
+        assert_eq!(
+            launched_child_state(&[started, aborted("interrupted")], &[reported]).as_deref(),
+            Some("completed")
+        );
     }
 
     /// A sub-agent's rollout never becomes a conversation, so its spend only
