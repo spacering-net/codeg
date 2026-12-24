@@ -345,6 +345,8 @@ pub(crate) fn post_window_setup(window: &tauri::WebviewWindow) {
     // Keep WebView2's own visibility in step with the window (minimise, tray
     // hide, restore). See `crate::webview_visibility` for why wry does not.
     crate::webview_visibility::watch(window);
+    // Keep the caret where an input method can find it after switching windows.
+    crate::webview_focus::defer(window);
     #[cfg(target_os = "windows")]
     renderer_recovery::watch(window);
     #[cfg(target_os = "linux")]

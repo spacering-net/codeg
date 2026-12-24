@@ -42,7 +42,6 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2PermissionRequestedEventArgs3,
     ICoreWebView2Settings2, ICoreWebView2_28, ICoreWebView2_4,
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_ERROR_STATUS,
@@ -75,7 +74,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, SetWindowPos, SIZE_MINIMIZED, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
-    WM_ENTERSIZEMOVE, WM_MOVE, WM_MOVING, WM_NCDESTROY, WM_SETFOCUS, WM_SIZE,
+    WM_MOVE, WM_MOVING, WM_NCDESTROY, WM_SIZE,
 };
 
 use super::super::agent::PointerButton;
@@ -1813,7 +1812,9 @@ const RESIZE_HOOK_ID: usize = 0xC0DE;
 ///
 /// A window's own webview is kept fitted to the window by a subclass wry puts
 /// on the window: `WM_SIZE` → `ICoreWebView2Controller::SetBounds`, plus the
-/// focus and position notices the engine has no other way to hear about. wry
+/// position notices the engine has no other way to hear about. (It also passes
+/// the keyboard focus on, which `crate::webview_focus` does for every window
+/// of ours, with a hook wry cannot remove either.) wry
 /// installs it for the webview that IS the window's content and for no other
 /// — but it removes it whenever ANY webview whose parent is that window is
 /// dropped, child webviews included: `impl Drop for InnerWebView` detaches
@@ -1914,12 +1915,6 @@ unsafe extern "system" fn resize_hook_proc(
                     );
                 }
             }
-        }
-        // The window took the keyboard itself: the page is what should have
-        // it. (A tab with focus keeps it — focus is on ITS window then, and
-        // this message is for a window that has none of its own.)
-        WM_SETFOCUS | WM_ENTERSIZEMOVE => {
-            let _ = (*controller).MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
         // Everything the engine places in screen coordinates — a select
         // dropdown, the IME candidates — is placed from where it last heard

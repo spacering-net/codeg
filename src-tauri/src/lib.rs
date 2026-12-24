@@ -91,6 +91,8 @@ pub mod update;
 pub use codeg_acp::usage_limits;
 pub mod web;
 #[cfg(feature = "tauri-runtime")]
+mod webview_focus;
+#[cfg(feature = "tauri-runtime")]
 mod webview_visibility;
 pub use codeg_work::work_task;
 pub mod workspace_state;
