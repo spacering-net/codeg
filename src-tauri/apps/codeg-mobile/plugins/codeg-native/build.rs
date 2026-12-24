@@ -9,7 +9,7 @@ const COMMANDS: &[&str] = &["register_listener", "remove_listener"];
 /// needs an app release for its links to open the app (until then they are
 /// scanned in the app).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const RELAY_REGIONS: &[&str] = &["kr", "jp", "us"];
+const RELAY_REGIONS: &[&str] = &["kr", "jp", "us", "de"];
 
 /// The app's keychain access groups (iOS). Its own comes first: the secrets
 /// stored without naming a group stay there, readable by the app alone. The

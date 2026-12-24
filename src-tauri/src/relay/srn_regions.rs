@@ -685,16 +685,17 @@ mod tests {
         let backend = Arc::new(FakeRegionsBackend::default());
         assert_eq!(*store(&backend).await.current(), builtin_config());
 
-        // a newer kept one
-        let kept = config_json(5, &[("cn", "https://cn.spacering.net")]);
+        // a kept one newer than the built-in one, whatever its rev is
+        let rev = builtin_config().rev + 1;
+        let kept = config_json(rev, &[("cn", "https://cn.spacering.net")]);
         let backend = Arc::new(FakeRegionsBackend::with_cache(&kept));
         let regions = store(&backend).await;
-        assert_eq!(regions.current().rev, 5);
+        assert_eq!(regions.current().rev, rev);
         assert!(regions.current().region("cn").is_some());
 
         // a newer built-in one (a new release) beats an older kept one
         let backend = Arc::new(FakeRegionsBackend::with_cache(&kept));
-        let builtin = parsed(&config_json(6, &[("kr", "https://kr.spacering.net")]));
+        let builtin = parsed(&config_json(rev + 1, &[("kr", "https://kr.spacering.net")]));
         let regions = SrnRegions::load_from(
             backend,
             RegionRules::production(),
@@ -705,7 +706,7 @@ mod tests {
         assert_eq!(*regions.current(), builtin);
 
         // a kept one that is not valid is not used
-        let bad = config_json(9, &[("cn", "https://cn.example.com")]);
+        let bad = config_json(rev, &[("cn", "https://cn.example.com")]);
         let backend = Arc::new(FakeRegionsBackend::with_cache(&bad));
         assert_eq!(*store(&backend).await.current(), builtin_config());
     }
@@ -747,19 +748,20 @@ mod tests {
         let backend = Arc::new(FakeRegionsBackend::default());
         let regions = store(&backend).await;
         let changes = regions.subscribe();
+        let rev = builtin_config().rev + 1;
         for answer in [
             // a node outside SpaceRing's domain
-            config_json(9, &[("jp", "https://evil.example.com")]),
+            config_json(rev, &[("jp", "https://evil.example.com")]),
             "not json".to_string(),
-            json!({ "v": 2, "rev": 9, "regions": [] }).to_string(),
+            json!({ "v": 2, "rev": rev, "regions": [] }).to_string(),
         ] {
             backend.push_answer(Ok(answer.into_bytes()));
-            regions.refresh(RefreshTrigger::RegionsRev(9), None).await;
+            regions.refresh(RefreshTrigger::RegionsRev(rev), None).await;
             assert_eq!(*regions.current(), builtin_config());
             assert!(regions.snapshot().refresh_error.is_some());
         }
         backend.push_answer(Err("SpaceRing could not be reached".into()));
-        regions.refresh(RefreshTrigger::RegionsRev(9), None).await;
+        regions.refresh(RefreshTrigger::RegionsRev(rev), None).await;
         assert_eq!(
             regions.snapshot().refresh_error.as_deref(),
             Some("SpaceRing could not be reached")
@@ -771,8 +773,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_config_is_asked_of_the_selected_region_then_the_main_site() {
+        // Newer than the built-in configuration, whatever its rev is.
+        let rev = builtin_config().rev + 1;
         let kept = config_json(
-            4,
+            rev,
             &[
                 ("cn", "https://cn.spacering.net"),
                 ("jp", MAIN),

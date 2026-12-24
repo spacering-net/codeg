@@ -832,12 +832,12 @@ at start.
 
 ## Runbook (SpaceRing nodes)
 
-Every region currently has two nodes (`kr-1`/`kr-2`, `jp-1`/`jp-2`,
-`us-1`/`us-2`). A node that goes down moves its Hosts to the other node of
-the region (§13.2 of the protocol: 10 s without `ready`, then the next node
-in their order); their devices follow through their relay lists. Remove a
-dead node's address from the region entry and the page wildcard so that
-browsers stop trying it.
+Every region has at least two nodes (`kr-1`/`kr-2`/`kr-3`,
+`jp-1`/`jp-2`, `us-1`/`us-2`, `de-1`/`de-2`). A node that goes down
+moves its Hosts to another node of the region (§13.2 of the protocol: 10
+s without `ready`, then the next node in their order); their devices
+follow through their relay lists. Remove a dead node's address from the
+region entry and the page wildcard so that browsers stop trying it.
 
 ### Verification checklist
 

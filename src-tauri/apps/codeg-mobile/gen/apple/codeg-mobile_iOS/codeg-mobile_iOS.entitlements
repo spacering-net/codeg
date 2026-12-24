@@ -11,6 +11,8 @@
 		<string>applinks:jp.relay.codeg.app</string>
 		<string>applinks:*.us.relay.codeg.app</string>
 		<string>applinks:us.relay.codeg.app</string>
+		<string>applinks:*.de.relay.codeg.app</string>
+		<string>applinks:de.relay.codeg.app</string>
 		<string>webcredentials:codeg.app</string>
 	</array>
 	<key>aps-environment</key>
