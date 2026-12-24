@@ -170,6 +170,24 @@ function stageHelperApp(built) {
   log(`helper app staged at ${HELPER_APP}`)
 }
 
+// Said here because cargo buries it in a page of build-script output.
+function requireCmake() {
+  try {
+    execFileSync(process.env.CMAKE || "cmake", ["--version"], {
+      stdio: "ignore",
+    })
+  } catch {
+    const install =
+      {
+        darwin: "brew install cmake",
+        win32: "winget install Kitware.CMake",
+      }[process.platform] ?? "your package manager, e.g. apt install cmake"
+    die(
+      `the speech engine needs cmake, which was not found. Install: ${install}`
+    )
+  }
+}
+
 // Put a built engine where the bundle takes it from.
 function stageSpeech(from, target, ext) {
   const program = `${SPEECH}${ext}`
@@ -263,6 +281,7 @@ async function main() {
   if (speechFrom) {
     stageSpeech(speechFrom, target, ext)
   } else if (speech) {
+    requireCmake()
     const { buildSpeech } = await import("./build-speech.mjs")
     const out = join(SRC_TAURI, "target", "speech", "dist")
     buildSpeech({ target, out })
