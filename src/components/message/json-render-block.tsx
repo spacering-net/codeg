@@ -12,14 +12,15 @@
  * counterpart in `components/ui` is drawn with Codeg's
  * (`./json-render-codeg-components.tsx`, json-render's props, bindings and
  * events kept); the rest — layout, text, images, alerts — stays
- * json-render's shadcn one. Three more are Codeg's own here. `Link`:
+ * json-render's shadcn one. A few more are Codeg's own here. `Link`:
  * json-render's is a bare `<a href>`, and Codeg's main window has no
  * navigation guard, so a click on it would navigate the whole app away.
  * Codeg's own Markdown link opens it the way every other link in the chat
- * opens. `Card`, for one without a shadow. And `Table`, for one that
- * scrolls sideways under the chat's own overlay scrollbar instead of the
- * platform's. The one thing Codeg adds is charts, which json-render leaves
- * to each app (`./json-render-charts.tsx`).
+ * opens. `Card`, for one without a shadow. `Table`, for one that scrolls
+ * sideways under the chat's own overlay scrollbar instead of the platform's.
+ * And `Stack` and `Grid`, for ones never wider than what holds them. The one
+ * thing Codeg adds is charts, which json-render leaves to each app
+ * (`./json-render-charts.tsx`).
  */
 
 import {
@@ -92,15 +93,59 @@ function Link({ props, on }: BaseComponentProps<ShadcnProps<"Link">>) {
   )
 }
 
+const ShadcnStack = shadcnComponents.Stack
+const ShadcnGrid = shadcnComponents.Grid
 const ShadcnCard = shadcnComponents.Card
 
+/** json-render's stack, never wider than what holds it. A stack lines its
+ *  children up at the start, sizing each to what it holds — and never below
+ *  its narrowest: a container in it with a table inside (cells never wrap)
+ *  would grow to the table's widest row, past the message, which cuts it
+ *  off. The table would have nothing to scroll, and whatever shares the
+ *  container (a chart, an alert) would be stretched and cut off with it.
+ *  `Grid`, `Tabs` and a `Card` with a `maxWidth` are held the same way. */
+function Stack({ props, ...rest }: BaseComponentProps<ShadcnProps<"Stack">>) {
+  return (
+    <ShadcnStack
+      {...rest}
+      props={{ ...props, className: cn("max-w-full", props.className) }}
+    />
+  )
+}
+
+/** json-render's grid, never wider than what holds it (see `Stack`). */
+function Grid({ props, ...rest }: BaseComponentProps<ShadcnProps<"Grid">>) {
+  return (
+    <ShadcnGrid
+      {...rest}
+      props={{ ...props, className: cn("max-w-full", props.className) }}
+    />
+  )
+}
+
+/** json-render's `maxWidth` steps (its `max-w-xs`, `-sm` and `-md`), each no
+ *  wider than what holds the card: a phone is narrower than the largest. */
+const CARD_MAX_WIDTH: Record<string, string> = {
+  sm: "max-w-[min(20rem,100%)]",
+  md: "max-w-[min(24rem,100%)]",
+  lg: "max-w-[min(28rem,100%)]",
+}
+
 /** json-render's card without its shadow, whatever classes the spec gives
- *  it: a card in a reply is part of the message, not a layer above it. */
+ *  it: a card in a reply is part of the message, not a layer above it. And
+ *  never wider than what holds it (see `Stack`). */
 function Card({ props, ...rest }: BaseComponentProps<ShadcnProps<"Card">>) {
   return (
     <ShadcnCard
       {...rest}
-      props={{ ...props, className: cn(props.className, "shadow-none") }}
+      props={{
+        ...props,
+        className: cn(
+          CARD_MAX_WIDTH[props.maxWidth ?? ""],
+          props.className,
+          "shadow-none"
+        ),
+      }}
     />
   )
 }
@@ -200,7 +245,9 @@ export const jsonRenderComponents = {
   ...shadcnComponents,
   ...codegJsonRenderComponents,
   Card,
+  Grid,
   Link,
+  Stack,
   Table,
   AreaChart: chart("AreaChart"),
   BarChart: chart("BarChart"),

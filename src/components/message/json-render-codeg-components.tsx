@@ -207,6 +207,8 @@ function Tabs({
   )
   return (
     <UiTabs
+      // Never wider than what holds it (`Stack` in `./json-render-block.tsx`).
+      className="max-w-full"
       value={value}
       onValueChange={(v) => {
         setValue(v)

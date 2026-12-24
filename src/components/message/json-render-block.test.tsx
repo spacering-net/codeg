@@ -184,7 +184,8 @@ describe("json-render Card in Codeg", () => {
     // The rest is json-render's own card.
     expect(screen.getByText("Outer")).toBeInTheDocument()
     expect(screen.getByText("Inside")).toBeInTheDocument()
-    expect(cards[1].classList.contains("max-w-xs")).toBe(true)
+    expect(cards[1].classList.contains("max-w-[min(20rem,100%)]")).toBe(true)
+    expect(cards[1].classList.contains("max-w-xs")).toBe(false)
   })
 })
 
@@ -224,6 +225,60 @@ describe("json-render Table in Codeg", () => {
     expect(box?.classList.contains("overflow-hidden")).toBe(true)
     expect(box?.querySelector('[data-slot="table"]')).not.toBeNull()
     expect(screen.getByText("Overview")).toBeInTheDocument()
+  })
+})
+
+describe("json-render containers in Codeg", () => {
+  it("are never wider than what holds them, so a wide table in nested ones scrolls (#1556)", () => {
+    const { container } = render(
+      <JsonRenderBlock
+        source={JSON.stringify({
+          root: "main",
+          elements: {
+            main: { type: "Stack", props: {}, children: ["inner"] },
+            inner: {
+              type: "Stack",
+              props: { className: "gap-1" },
+              children: ["tabs", "grid"],
+            },
+            tabs: {
+              type: "Tabs",
+              props: { tabs: [{ label: "Plan", value: "plan" }] },
+              children: ["card"],
+            },
+            card: {
+              type: "Card",
+              props: { title: "Steps", maxWidth: "lg" },
+              children: ["table"],
+            },
+            table: {
+              type: "Table",
+              props: { columns: ["Step"], rows: [["long ".repeat(60)]] },
+            },
+            grid: { type: "Grid", props: { columns: 2 }, children: ["note"] },
+            note: { type: "Text", props: { text: "Note" } },
+          },
+        })}
+        fallback={null}
+      />
+    )
+    // jsdom has no layout. What a Stack (`items-start`) sizes to its content
+    // must carry a cap, or it grows to the table's widest row.
+    const main = container.querySelector("[data-json-render] > div")
+    const inner = main?.firstElementChild
+    const tabs = container.querySelector('[data-slot="tabs"]')
+    const grid = container.querySelector(".grid-cols-2")
+    expect(tabs?.parentElement).toBe(inner)
+    expect(grid?.parentElement).toBe(inner)
+    for (const node of [main, inner, tabs, grid]) {
+      expect(node?.classList.contains("max-w-full")).toBe(true)
+    }
+    expect(inner?.classList.contains("gap-1")).toBe(true)
+    expect(
+      container
+        .querySelector('[data-slot="card"]')
+        ?.classList.contains("max-w-[min(28rem,100%)]")
+    ).toBe(true)
   })
 })
 
