@@ -576,12 +576,14 @@ export function CanvasConversationSurface({
 
   // Streaming deltas → runtime store, keyed by the CONNECTION and written into
   // this card's runtime session. Registered per contextKey, so a workspace tab
-  // showing the same conversation keeps its own sink; both write the same data.
+  // showing the same conversation keeps its own sink; only the first writes
+  // while both are open.
   useEffect(() => {
     return acpActions.registerLiveMessageSink(
       contextKey,
       (liveMessage, isLive) =>
-        setLiveMessage(effectiveConversationId, liveMessage, isLive)
+        setLiveMessage(effectiveConversationId, liveMessage, isLive),
+      effectiveConversationId
     )
   }, [acpActions, contextKey, effectiveConversationId, setLiveMessage])
 
