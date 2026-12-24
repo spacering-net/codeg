@@ -1252,6 +1252,39 @@ describe("AcpConnectionsProvider two views of one conversation", () => {
     expect(JSON.stringify(reply.localTurns)).toContain("Hello world")
   })
 
+  it("shows the remaining view's reply when the one writing it closes", async () => {
+    const { view, owner, viewer } = await openBoth()
+    const deliver = (handlers: AttachHandlers, text: string, seq: number) =>
+      emitAcpEvent(handlers, {
+        seq,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text,
+      })
+    for (const handlers of [owner, viewer]) {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      deliver(handlers, "Hello", 3)
+    }
+    // The owner's stream lags; the viewer already has the rest, and the turn
+    // then waits on the user, so nothing more arrives.
+    deliver(viewer, " world", 4)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_FLUSH_MAX_MS)
+    })
+    view.rerender(tree([DRAWER]))
+    await settle()
+
+    expect(
+      useConversationRuntimeStore.getState().byConversationId.get(42)
+        ?.liveMessage?.content
+    ).toEqual([expect.objectContaining({ type: "text", text: "Hello world" })])
+  })
+
   it("keeps streaming into each view's own runtime session", async () => {
     // A conversation started in the drawer keeps its draft session there.
     const DRAFT = -7

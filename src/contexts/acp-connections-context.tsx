@@ -5262,8 +5262,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       return () => {
         // Idempotent: only drop the entry if it still points at this sink (a
         // remount may have already replaced it).
-        if (liveMessageSinksRef.current.get(contextKey) === entry) {
-          liveMessageSinksRef.current.delete(contextKey)
+        const sinks = liveMessageSinksRef.current
+        if (sinks.get(contextKey) !== entry) return
+        sinks.delete(contextKey)
+        if (runtimeConversationId === undefined) return
+        // The view that writes this session from here on may be ahead of the
+        // one leaving, and a paused turn brings no delta to say so.
+        const { connections: current } = storeRef.current
+        for (const [key, other] of current) {
+          const next = sinks.get(key)
+          if (
+            next?.runtimeConversationId === runtimeConversationId &&
+            other.liveMessage != null &&
+            other.status === "prompting" &&
+            mirrorsLiveMessage(current, key)
+          ) {
+            next.sink(other.liveMessage, true)
+          }
         }
       }
     },
