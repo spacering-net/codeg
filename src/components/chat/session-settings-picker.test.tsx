@@ -1,4 +1,5 @@
 import {
+  createRef,
   forwardRef,
   useEffect,
   useImperativeHandle,
@@ -216,17 +217,114 @@ describe("SessionSettingsPicker — the chip", () => {
     expect(summary()).toBe("Opus 5.5/High/Plan")
   })
 
-  it("reads the model and the effort only when brief, and still speaks every one", () => {
+  it("reads the model, the effort and the mode only when brief, and still speaks every one", () => {
+    const picked: Record<string, string> = { mode: "plan", fast: "on" }
     renderPicker({
       brief: true,
-      configOptions: CLAUDE.map((option) =>
-        option.id === "mode"
-          ? { ...option, kind: { ...option.kind, current_value: "plan" } }
+      configOptions: CLAUDE.map((option) => {
+        const current = picked[option.id]
+        return current
+          ? { ...option, kind: { ...option.kind, current_value: current } }
           : option
-      ) as SessionConfigOptionInfo[],
+      }) as SessionConfigOptionInfo[],
     })
-    expect(summary()).toBe("Opus 5.5/High")
-    expect(trigger().getAttribute("aria-label")).toContain("Plan")
+    expect(summary()).toBe("Opus 5.5/High/Plan")
+    expect(trigger().getAttribute("aria-label")).toContain("Fast mode")
+  })
+
+  describe("brief, beside the text (`textRef`)", () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    // A value is 7px a letter, the separator 10px, the chip's own icon and
+    // padding 60px; the text and the chip share `line` px, 150 of them the
+    // chip's. "Opus 5.5 / High / Plan": 60 + 56 + 28 + 28 + 20 = 192.
+    function renderBeside(line: number) {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        }
+      )
+      const width = function (this: Element) {
+        if (this.hasAttribute("data-measure-part"))
+          return (this.textContent ?? "").length * 7
+        if (this.hasAttribute("data-measure-separator")) return 10
+        if (this.getAttribute("data-slot") === "settings-slot") return 150
+        if (this.getAttribute("data-testid") === "text") return line - 150
+        return this.tagName === "BUTTON" ? 60 : 0
+      }
+      vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+        width
+      )
+      vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+        width
+      )
+      const textRef = createRef<HTMLDivElement>()
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <div ref={textRef} data-testid="text" />
+          <SessionSettingsPicker
+            agentType="claude_code"
+            settings={buildSessionSettings({
+              configOptions: CLAUDE.map((option) =>
+                option.id === "mode"
+                  ? {
+                      ...option,
+                      kind: { ...option.kind, current_value: "plan" },
+                    }
+                  : option
+              ) as SessionConfigOptionInfo[],
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={null}
+            onChange={vi.fn()}
+            fit
+            brief
+            textRef={textRef}
+          />
+        </NextIntlClientProvider>
+      )
+      return document.querySelector<HTMLElement>('[data-slot="settings-slot"]')!
+    }
+
+    it("shows the values that leave the text 4.75rem, the mode dropped first", () => {
+      // 192 for the chip and 76 for the text.
+      renderBeside(268)
+      expect(summary()).toBe("Opus 5.5/High/Plan")
+      cleanup()
+      renderBeside(267)
+      expect(summary()).toBe("Opus 5.5/High")
+      cleanup()
+      // 60 + 56 + 10 + 28 = 154, and 76.
+      renderBeside(230)
+      expect(summary()).toBe("Opus 5.5/High")
+      cleanup()
+      renderBeside(229)
+      expect(summary()).toBe("Opus 5.5")
+    })
+
+    it("cuts the model short rather than the text's room", () => {
+      // 116 for the chip, 190 - 76 = 114 to be had.
+      expect(renderBeside(190).style.maxWidth).toBe("114px")
+      expect(summary()).toBe("Opus 5.5")
+    })
+
+    it("leaves the text more at a larger zoom", () => {
+      document.documentElement.style.fontSize = "24px"
+      try {
+        renderBeside(268)
+        expect(summary()).toBe("Opus 5.5/High")
+      } finally {
+        document.documentElement.style.fontSize = ""
+      }
+    })
   })
 
   it("leaves a default value and a switch that is off out of the label", () => {

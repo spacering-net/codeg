@@ -1,6 +1,7 @@
+import { act, renderHook } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { composerOpenShape, textWraps } from "./composer-frame"
+import { composerOpenShape, textWraps, useTextWrapped } from "./composer-frame"
 
 describe("composerOpenShape", () => {
   it("names only the rows given, each across every column, the buttons last", () => {
@@ -54,5 +55,67 @@ describe("textWraps", () => {
     const dom = editorWith(22, 22)
     dom.appendChild(document.createElement("p"))
     expect(textWraps(dom)).toBe(true)
+  })
+})
+
+describe("useTextWrapped, a line with less room while blank", () => {
+  afterEach(() => {
+    document.body.innerHTML = ""
+  })
+
+  /** An editor on a line drawn blank, whose text will take `height` px on it
+   *  and once the line is drawn for the text. */
+  function renderBlank(height: { blank: number; text: number }) {
+    let drawn = true
+    const dom = document.createElement("div")
+    dom.style.lineHeight = "22px"
+    const p = document.createElement("p")
+    Object.defineProperty(p, "offsetHeight", {
+      get: () => (drawn ? height.blank : height.text),
+    })
+    dom.appendChild(p)
+    document.body.appendChild(dom)
+    const listeners = new Set<() => void>()
+    const editor = {
+      view: { dom },
+      isEmpty: true,
+      on: (_: "update", fn: () => void) => listeners.add(fn),
+      off: (_: "update", fn: () => void) => listeners.delete(fn),
+    }
+    const ref = { current: { getEditor: () => editor } }
+    const now = () => editor.isEmpty
+    const view = renderHook(
+      (props: { drawn: boolean }) =>
+        useTextWrapped(ref, true, false, { drawn: props.drawn, now }),
+      { initialProps: { drawn: true } }
+    )
+    return {
+      wrapped: () => view.result.current,
+      type: () =>
+        act(() => {
+          editor.isEmpty = false
+          listeners.forEach((fn) => fn())
+        }),
+      // The host draws the line for the text: the chip down to its icon.
+      redraw: () => {
+        drawn = false
+        view.rerender({ drawn: false })
+      },
+    }
+  }
+
+  it("stays one line for a phrase that fits once the line is drawn for it", () => {
+    const box = renderBlank({ blank: 44, text: 22 })
+    box.type()
+    expect(box.wrapped()).toBe(false)
+    box.redraw()
+    expect(box.wrapped()).toBe(false)
+  })
+
+  it("opens for one that wraps there too, in the render that draws it", () => {
+    const box = renderBlank({ blank: 44, text: 44 })
+    box.type()
+    box.redraw()
+    expect(box.wrapped()).toBe(true)
   })
 })

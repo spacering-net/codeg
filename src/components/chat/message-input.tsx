@@ -358,16 +358,25 @@ interface MessageInputProps {
 const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
 
 /** The box's two shapes (see `ComposerFrame`). One line: "+", the
- *  extensions' buttons, the editor, the settings chip — its column capped at
- *  45% so the placeholder keeps room — the microphone and send. Open: the
- *  image strip (when there is one), the editor, then "+", the extensions'
- *  buttons, the chip (taking what room is left), the microphone and send. The
- *  extensions' buttons are in the same place in both, so they are on hand in
+ *  extensions' buttons, the editor, the settings chip — as wide as the
+ *  values it shows, which leave the editor its room (`textRef`) — the
+ *  microphone and send. Open: the image strip (when there is one), the
+ *  editor, then "+", the extensions' buttons, the chip (taking what room is
+ *  left), the microphone and send. The extensions' buttons are in the same place in both, so they are on hand in
  *  either. Dictating, always open: the recording's bar in the place of the
  *  buttons, all but send. */
 const SHAPE_LINE = {
   areas: '"plus ext editor capsule mic send"',
-  columns: "auto auto minmax(0,1fr) fit-content(45%) auto auto",
+  columns: "auto auto minmax(0,1fr) auto auto auto",
+}
+/** The same while the chip has no values to fit to the room (they are still
+ *  loading, or it reads the agent's name): its column is capped instead, at
+ *  what the "+", the microphone, send, their gaps (8rem) and the editor's
+ *  4.75rem leave. */
+const SHAPE_LINE_NO_VALUES = {
+  ...SHAPE_LINE,
+  columns:
+    "auto auto minmax(0,1fr) fit-content(calc(100% - 12.75rem)) auto auto",
 }
 const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto"
 const OPEN_BUTTONS = "plus ext capsule mic send"
@@ -2462,13 +2471,22 @@ export function MessageInput({
     showDragActive ||
     suggestionOpen ||
     voiceUp
-  const wrapped = useTextWrapped(editorRef, composerReady, openAnyway)
+  const isBlankNow = useCallback(() => {
+    const editor = editorRef.current?.getEditor()
+    return editor ? isComposerEmpty(editor) : true
+  }, [])
+  const wrapped = useTextWrapped(editorRef, composerReady, openAnyway, {
+    drawn: composerEmpty,
+    now: isBlankNow,
+  })
   const open = wrapped || openAnyway
 
-  // The settings chip on the one line: the model and the effort while the
-  // box is empty, the agent's icon only once it holds text or a suggested
+  // The settings chip on the one line: the model, the effort and the mode
+  // while the box is empty, as many as leave the text's cell its room
+  // (`textCellRef`) — the agent's icon only once it holds text or a suggested
   // reply, which leaves the text the room. Whatever the focus. Open, every
   // value that fits.
+  const textCellRef = useRef<HTMLDivElement | null>(null)
   const chipIconOnly = !open && (!composerEmpty || suggestionShown)
   // Only the rows it has: an empty one would still take its gap.
   const shapeOpen = useMemo(
@@ -2500,6 +2518,7 @@ export function MessageInput({
       t,
     ]
   )
+  const hasSettingValues = sessionSettings.some((setting) => setting.summary)
   const handleSessionSettingChange = useCallback(
     (target: SessionSettingTarget, value: string) => {
       if (target.type === "mode") handleModeSelect(value)
@@ -2817,7 +2836,7 @@ export function MessageInput({
                   included (see `COMPOSER_FRAME_PAD`). */}
               <ComposerFrame
                 open={open}
-                line={SHAPE_LINE}
+                line={hasSettingValues ? SHAPE_LINE : SHAPE_LINE_NO_VALUES}
                 expanded={shapeOpen}
                 className={COMPOSER_FRAME_PAD}
               >
@@ -2845,6 +2864,7 @@ export function MessageInput({
                 {/* The editor and a suggested reply over it share one cell
                     (`SuggestionHint`): as tall as the taller. */}
                 <div
+                  ref={textCellRef}
                   className={cn(
                     "grid min-w-0 grid-cols-[minmax(0,1fr)] *:col-start-1 *:row-start-1",
                     !open && COMPOSER_CELL_GAP
@@ -2963,10 +2983,10 @@ export function MessageInput({
                 {!voiceUp && (hasAnySelector || agentPicker) && (
                   // Beside send, fitted to its room: values drop by
                   // priority (model, then mode, then effort) rather than all
-                  // squeezing. On one line its column is capped at 45% of the
-                  // row so the placeholder keeps some (see SHAPE_LINE), and it
-                  // reads the model and the effort only — the agent's icon
-                  // only while the box is written in (`chipIconOnly`).
+                  // squeezing. On one line it reads the model, the effort and
+                  // the mode, as many as leave the text its room, the mode
+                  // dropped first — the agent's icon only while the box is
+                  // written in (`chipIconOnly`).
                   <SessionSettingsPicker
                     agentType={agentType ?? null}
                     settings={sessionSettings}
@@ -2987,6 +3007,7 @@ export function MessageInput({
                     onOpen={onFocus}
                     fit
                     brief={!open}
+                    textRef={open ? undefined : textCellRef}
                     iconOnly={chipIconOnly}
                     slotClassName={COMPOSER_CELL_GAP}
                     slotStyle={{ gridArea: "capsule" }}

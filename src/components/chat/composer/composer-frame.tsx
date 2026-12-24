@@ -239,11 +239,17 @@ interface WrapEditor {
  * `ready`: the editor has mounted (it does after the first render); not
  * ready, the box is never open for its text. `openAnyway`: the box is open
  * for something else (a picture, a quote), so it is not on its one line.
+ * `blank`: for a box whose one line has less room while it holds nothing (the
+ * settings' values beside it) — whether it is drawn that way (`drawn`), and
+ * whether it holds nothing now (`now`). What lands in it at once (a paste, a
+ * whole phrase from the input method) is then measured on the line it gets,
+ * not on the narrower one it landed on.
  */
 export function useTextWrapped(
   editorRef: RefObject<{ getEditor(): WrapEditor | null } | null>,
   ready: boolean,
-  openAnyway: boolean
+  openAnyway: boolean,
+  blank?: { drawn: boolean; now: () => boolean }
 ): boolean {
   const [wrapped, setWrapped] = useState(false)
   const line = !(ready && wrapped) && !openAnyway
@@ -251,21 +257,29 @@ export function useTextWrapped(
   // line ("+", the settings, send, the padding) — so the one line's room is
   // known while the box is open, and follows the frame's width (a phone
   // turned sideways).
-  const state = useRef({ wrapped, line, overhead: null as number | null })
+  const state = useRef({
+    wrapped,
+    line,
+    blank,
+    overhead: null as number | null,
+  })
   // Before the size observer hears of the new shape: it must read the room
   // off the one line, never off the open box's.
   useLayoutEffect(() => {
     state.current.wrapped = wrapped
     state.current.line = line
+    state.current.blank = blank
   })
   // Back on its one line from something else that held it open (a picture
   // removed, a suggestion taken): measured now, before it is painted, so a
   // text too long for the line opens it again in the same frame rather than
-  // showing on the one line for a frame first.
+  // showing on the one line for a frame first. The same once the line is drawn
+  // for the text it now holds (`blank`).
+  const drawnBlank = blank?.drawn ?? false
   const remeasure = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     if (line) remeasure.current?.()
-  }, [line])
+  }, [line, drawnBlank])
   useEffect(() => {
     if (!ready) return
     const editor = editorRef.current?.getEditor()
@@ -280,7 +294,9 @@ export function useTextWrapped(
       }
       if (!now.wrapped) {
         // Only on the one line: open for something else, its line is not
-        // the one the text has to fit on.
+        // the one the text has to fit on. Nor is one still drawn blank: it is
+        // measured again as soon as it is drawn for the text.
+        if (now.blank?.drawn && !now.blank.now()) return
         if (now.line && textWraps(dom)) setWrapped(true)
         return
       }

@@ -80,10 +80,15 @@ interface SessionSettingsPickerProps {
   /** The agent's icon and the chevron only — no values (a phone's box on
    *  one line). The popover is the same. */
   iconOnly?: boolean
-  /** Of the values, the model's and the effort's only (a box resting on one
-   *  line) — all of them for an agent with neither. The accessible name and
-   *  the popover still carry every one. */
+  /** Of the values, the model's, the effort's and the mode's only (a box
+   *  resting on one line) — all of them for an agent with none of the three.
+   *  The accessible name and the popover still carry every one. */
   brief?: boolean
+  /** With `fit`, while the text is on the same line as the chip: its cell. The
+   *  chip then shows the values that leave the text `MIN_TEXT_REM`, dropping
+   *  the last first, and takes no more room than those need. Must come before
+   *  the picker in the DOM. */
+  textRef?: RefObject<HTMLElement | null>
   slotClassName?: string
   slotStyle?: CSSProperties
 }
@@ -93,97 +98,139 @@ type Dismiss = ReturnType<typeof useScrollbarSafeDismiss<HTMLDivElement>>
 /** Width kept for a model name cut short: a few letters and the ellipsis. */
 const MIN_TRUNCATED_PX = 48
 
-/**
- * Measures what `fitSummaryParts` needs: each value's natural width (from a
- * hidden copy, again only when the texts change), the separator's, the chip's
- * own icon / chevron / padding (its width minus the values'), and the slot's.
- */
+/** What the chip leaves the text on the same line (`textRef`), in rem so it
+ *  follows the app's zoom: 76px at 100%. Room to tap on, and to read the
+ *  start of the placeholder. */
+const MIN_TEXT_REM = 4.75
+
 interface FitRefs {
   slotRef: RefObject<HTMLDivElement | null>
   triggerRef: RefObject<HTMLButtonElement | null>
   summaryRef: RefObject<HTMLSpanElement | null>
   measureRef: RefObject<HTMLSpanElement | null>
+  textRef?: RefObject<HTMLElement | null>
 }
 
+interface SummaryFit {
+  /** The texts it was worked out for. */
+  textKey: string
+  /** The keys of the values shown, in display order. */
+  shown: string[]
+  truncated: string | null
+  /** What the chip asks its slot for (its width with every value); `null`
+   *  beside the text, where it takes what the values shown need. */
+  fullWidth: number | null
+  /** Beside the text, for a model name cut short: all the chip may take. */
+  maxWidth: number | null
+}
+
+/** Widths are read rounded, so the same width can measure a pixel apart as
+ *  what is around it moves: such a change is not one, or a value at the very
+ *  edge of fitting would come and go for ever. */
+function settled(ref: { current: number | null }, next: number): number {
+  if (ref.current === null || Math.abs(next - ref.current) > 1) {
+    ref.current = next
+  }
+  return ref.current
+}
+
+/**
+ * Measures what `fitSummaryParts` needs — each value's natural width (from a
+ * hidden copy), the separator's, the chip's own icon / chevron / padding (its
+ * width minus the values') and the room — and keeps the answer only, so a box
+ * being resized renders when a value comes or goes, not on every frame.
+ *
+ * The room is the slot's; with `textRef`, the slot's and the text's together
+ * (the same however the two share it) less what the text keeps, and the values
+ * then go from the last in display order rather than by `fitPriority`.
+ */
 function useSummaryFit(
   enabled: boolean,
   parts: readonly SessionSetting[],
-  { slotRef, triggerRef, summaryRef, measureRef }: FitRefs
-): {
-  shown: Set<string> | null
-  truncated: string | null
-  fullWidth: number | null
-} {
-  const [widths, setWidths] = useState<{
-    key: string
-    parts: number[]
-    separator: number
-  } | null>(null)
-  const [room, setRoom] = useState<{ slot: number; overhead: number } | null>(
-    null
-  )
-  const textKey = parts.map((part) => part.summary ?? "").join("\u0000")
-
+  { slotRef, triggerRef, summaryRef, measureRef, textRef }: FitRefs
+): SummaryFit | null {
+  const [fit, setFit] = useState<SummaryFit | null>(null)
+  const overheadRef = useRef<number | null>(null)
+  const lineRef = useRef<number | null>(null)
+  const textKey = parts
+    .map((part) => `${part.key}\u0001${part.summary ?? ""}`)
+    .join("\u0000")
+  const partsRef = useRef(parts)
   useLayoutEffect(() => {
-    if (!enabled) return
-    const measure = measureRef.current
-    if (!measure) return
-    const spans = Array.from(
-      measure.querySelectorAll<HTMLElement>("[data-measure-part]")
-    )
-    const separator =
-      measure.querySelector<HTMLElement>("[data-measure-separator]")
-        ?.offsetWidth ?? 0
-    setWidths({
-      key: textKey,
-      parts: spans.map((span) => span.offsetWidth),
-      separator,
-    })
-  }, [enabled, textKey, measureRef])
+    partsRef.current = parts
+  })
 
   useLayoutEffect(() => {
     if (!enabled) return
     const slot = slotRef.current
-    if (!slot || typeof ResizeObserver === "undefined") return
+    const measure = measureRef.current
+    if (!slot || !measure || typeof ResizeObserver === "undefined") return
+    const text = textRef?.current ?? null
     const read = () => {
       const trigger = triggerRef.current
       const summary = summaryRef.current
-      const overhead =
-        trigger && summary ? trigger.offsetWidth - summary.offsetWidth : 0
-      const next = { slot: slot.clientWidth, overhead }
-      setRoom((prev) =>
-        prev && prev.slot === next.slot && prev.overhead === next.overhead
+      if (!trigger || !summary) return
+      const values = partsRef.current
+      const widths = Array.from(
+        measure.querySelectorAll<HTMLElement>("[data-measure-part]"),
+        (span) => span.offsetWidth
+      )
+      const separator =
+        measure.querySelector<HTMLElement>("[data-measure-separator]")
+          ?.offsetWidth ?? 0
+      const overhead = settled(
+        overheadRef,
+        trigger.offsetWidth - summary.offsetWidth
+      )
+      let room = slot.clientWidth
+      if (text) {
+        const rem =
+          parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+        room =
+          settled(lineRef, slot.offsetWidth + text.offsetWidth) -
+          MIN_TEXT_REM * rem
+      }
+      const { keys, truncated } = fitSummaryParts(
+        values.map((part, index) => ({
+          key: part.key,
+          width: widths[index] ?? 0,
+          priority: text
+            ? index
+            : (part.fitPriority ?? Number.MAX_SAFE_INTEGER),
+        })),
+        room - overhead,
+        { separator, minTruncated: MIN_TRUNCATED_PX }
+      )
+      const next: SummaryFit = {
+        textKey,
+        shown: keys,
+        truncated,
+        fullWidth: text
+          ? null
+          : overhead +
+            widths.reduce((sum, width) => sum + width, 0) +
+            separator * Math.max(0, widths.length - 1),
+        maxWidth: text && truncated !== null ? room : null,
+      }
+      setFit((prev) =>
+        prev &&
+        prev.textKey === next.textKey &&
+        prev.truncated === next.truncated &&
+        prev.fullWidth === next.fullWidth &&
+        prev.maxWidth === next.maxWidth &&
+        prev.shown.join("\u0000") === next.shown.join("\u0000")
           ? prev
           : next
       )
     }
     const ro = new ResizeObserver(read)
     ro.observe(slot)
+    if (text) ro.observe(text)
     read()
     return () => ro.disconnect()
-  }, [enabled, slotRef, triggerRef, summaryRef])
+  }, [enabled, textKey, slotRef, triggerRef, summaryRef, measureRef, textRef])
 
-  if (!enabled || !widths || widths.key !== textKey || !room) {
-    return { shown: null, truncated: null, fullWidth: null }
-  }
-  const result = fitSummaryParts(
-    parts.map((part, index) => ({
-      key: part.key,
-      width: widths.parts[index] ?? 0,
-      priority: part.fitPriority ?? Number.MAX_SAFE_INTEGER,
-    })),
-    room.slot - room.overhead,
-    { separator: widths.separator, minTruncated: MIN_TRUNCATED_PX }
-  )
-  const fullWidth =
-    room.overhead +
-    widths.parts.reduce((sum, width) => sum + width, 0) +
-    widths.separator * Math.max(0, widths.parts.length - 1)
-  return {
-    shown: new Set(result.keys),
-    truncated: result.truncated,
-    fullWidth,
-  }
+  return enabled && fit?.textKey === textKey ? fit : null
 }
 
 /**
@@ -204,7 +251,9 @@ function useSummaryFit(
  *
  * With `fit` (the chat composer) the chip drops values by priority to fit
  * its slot — the model last, then the mode, then the effort — and cuts the
- * model short, or shows only the icon, when even that does not fit. Without
+ * model short, or shows only the icon, when even that does not fit. On the
+ * text's own line (`textRef`) it leaves the text its room first, and drops the
+ * mode before the effort. Without
  * it, short values never truncate and long ones share the squeeze in
  * proportion to their width.
  */
@@ -218,6 +267,7 @@ export function SessionSettingsPicker({
   fit = false,
   iconOnly = false,
   brief = false,
+  textRef,
   slotClassName,
   slotStyle,
 }: SessionSettingsPickerProps) {
@@ -280,8 +330,8 @@ export function SessionSettingsPicker({
     ...(agentPicker?.error ? [agentPicker.error] : []),
   ].join(", ")}`
   const shown = settings.filter((setting) => setting.summary)
-  // Brief: the model and the effort — or, for an agent with neither (a
-  // legacy mode list), what it has.
+  // Brief: the model, the effort and the mode — or, for an agent with none of
+  // them, what it has.
   const briefParts = brief ? shown.filter(isBriefSetting) : []
   const parts = briefParts.length > 0 ? briefParts : shown
   // The chip's measuring hooks live in `SettingsChip`, past the early returns.
@@ -292,6 +342,7 @@ export function SessionSettingsPicker({
       loadingLabel={loadingLabel}
       agentPicker={agentPicker}
       parts={parts}
+      textRef={textRef}
       label={label}
       open={open}
       setOpen={setOpen}
@@ -314,6 +365,7 @@ function SettingsChip({
   loadingLabel,
   agentPicker,
   parts,
+  textRef,
   label,
   open,
   setOpen,
@@ -332,6 +384,7 @@ function SettingsChip({
   loadingLabel: string | null
   agentPicker: ComposerAgentPicker | null
   parts: SessionSetting[]
+  textRef?: RefObject<HTMLElement | null>
   label: string
   open: boolean
   setOpen: (open: boolean) => void
@@ -357,9 +410,10 @@ function SettingsChip({
     triggerRef,
     summaryRef,
     measureRef,
+    textRef,
   })
-  const shownParts = fitting.shown
-    ? parts.filter((part) => fitting.shown?.has(part.key))
+  const shownParts = fitting
+    ? parts.filter((part) => fitting.shown.includes(part.key))
     : parts
   // Beside the model's name the other values are secondary: a shade lighter.
   const showsModel = shownParts.some(isModelList)
@@ -490,7 +544,7 @@ function SettingsChip({
                 ) : null}
                 <span
                   className={cn(
-                    fitting.shown
+                    fitting
                       ? fitting.truncated === setting.key
                         ? "min-w-0 shrink truncate"
                         : "shrink-0"
@@ -681,13 +735,17 @@ function SettingsChip({
       ref={slotRef}
       data-slot="settings-slot"
       className={cn("relative flex min-w-0 flex-col items-end", slotClassName)}
-      style={slotStyle}
+      style={
+        fitting?.maxWidth != null
+          ? { ...slotStyle, maxWidth: fitting.maxWidth }
+          : slotStyle
+      }
     >
       {chip}
       {/* Asks the host for the chip's full natural width (its max-content),
           capped by the slot (`max-w-full`), so the room the slot is given
           never depends on how much of the chip is showing. */}
-      {fitting.fullWidth != null ? (
+      {fitting?.fullWidth != null ? (
         <span
           aria-hidden
           className="block h-0 max-w-full"
@@ -700,7 +758,7 @@ function SettingsChip({
         hidden={iconOnly}
         ref={measureRef}
         aria-hidden
-        className="invisible pointer-events-none absolute top-0 start-0 flex h-0 items-center overflow-hidden text-xs whitespace-nowrap"
+        className="invisible pointer-events-none absolute top-0 start-0 flex h-0 items-center overflow-hidden text-xs font-medium whitespace-nowrap"
       >
         <span data-measure-separator className="px-1">
           /
@@ -746,7 +804,7 @@ function SettingsPlaceholder({
       aria-live="polite"
       aria-label={label}
       title={label}
-      className="flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-muted-foreground"
+      className="flex h-8 max-w-full shrink-0 items-center gap-1.5 overflow-hidden px-2.5 text-muted-foreground"
     >
       <TriggerIcon agentType={agentType} />
       {/* Neutral ink, not the Skeleton's own `bg-muted` (it all but vanishes

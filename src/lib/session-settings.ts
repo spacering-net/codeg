@@ -148,12 +148,13 @@ function rankOf(
  *  model (rank 0), mode (2), effort (1), the rest (3), the switches (4). */
 const FIT_PRIORITY: Record<number, number> = { 0: 0, 2: 1, 1: 2, 3: 3, 4: 4 }
 
-/** Whether a setting is the model or the effort: the two values a brief
+/** Whether a setting is the model, the effort or the mode: the values a brief
  *  chip shows (a box folded to one line, `SessionSettingsPicker`'s `brief`). */
 export function isBriefSetting(setting: SessionSetting): boolean {
   return (
     setting.fitPriority === FIT_PRIORITY[0] ||
-    setting.fitPriority === FIT_PRIORITY[1]
+    setting.fitPriority === FIT_PRIORITY[1] ||
+    setting.fitPriority === FIT_PRIORITY[2]
   )
 }
 
