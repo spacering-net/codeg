@@ -362,7 +362,7 @@ fn desktop_chord(chord: &Chord, platform: Platform) -> bool {
             (cmd && key == Key::Tab)
                 || (key == Key::Space && (cmd || ctrl))
                 // Screenshots: ⇧⌘3 to ⇧⌘6, with ⌃ to the clipboard.
-                || (cmd && shift && matches!(key, Key::Char('3' | '4' | '5' | '6')))
+                || (cmd && shift && matches!(key, Key::Char('3'..='6')))
                 // Lock the screen (⌃⌘Q), log out (⇧⌘Q), Force Quit (⌥⌘Esc).
                 || (cmd && ctrl && key == Key::Char('q'))
                 || (cmd && shift && key == Key::Char('q'))

@@ -838,13 +838,6 @@ mod tests {
         assert_eq!(sh_single_quote("trailing'"), "'trailing'\\'''");
     }
 
-    // `std::env::set_var` is process-global; parallel tests that either mutate
-    // or read the environment must serialize via this mutex to avoid flakes
-    // (e.g. `var()` returning whatever the racing test happened to set).
-    // `lock().unwrap_or_else(PoisonError::into_inner)` keeps a panic in
-    // one test from poisoning every later case.
-    static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn test_absolutize_already_absolute() {
         let abs = std::env::current_dir().expect("cwd");
@@ -986,8 +979,6 @@ mod tests {
     #[cfg(all(unix, not(feature = "tauri-runtime")))]
     #[test]
     fn test_credential_helper_e2e_server_mode() {
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
         let data_dir =
             std::env::temp_dir().join(format!("codeg-helper-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -999,11 +990,11 @@ mod tests {
         // Override CODEG_DATA_DIR for the duration of this test — server-mode
         // `keyring_store` resolves `tokens.json` from this var.
         //
-        // Through `temp_env`, NOT a bare `set_var` + manual restore. `STATE_LOCK`
-        // is private to this module, so it serializes this test against its two
-        // neighbours here and against nothing else; `forge::auth`'s
+        // Through `temp_env`, NOT a bare `set_var` + manual restore under a lock
+        // of this module's own: `forge::auth`'s
         // `resolution_prefers_pinned_id_then_default_and_redacts_debug` guards the
-        // same variable with `temp_env::async_with_vars` and never learns of it.
+        // same variable with `temp_env::async_with_vars` and would never learn of
+        // such a lock.
         // `keyring_store::tokens_file_path` re-reads the variable on every call
         // and caches nothing, so with two locks that don't know about each other,
         // one test's `set_token` writes under this data dir while the other's
@@ -1011,9 +1002,6 @@ mod tests {
         // …` on whichever side loses. Both `temp_env` entry points take the one
         // `SERIAL_TEST` mutex, so routing through it is what actually makes the
         // two mutually exclusive.
-        //
-        // Order is always STATE_LOCK then SERIAL_TEST: nothing holding
-        // SERIAL_TEST can reach STATE_LOCK, so the pair can't invert.
         temp_env::with_vars([("CODEG_DATA_DIR", Some(&data_dir))], || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
