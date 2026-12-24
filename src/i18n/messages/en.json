@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "Project Knowledge",
+    "notes": "Notes",
+    "plans": "Plans",
+    "newNote": "New note",
+    "newPlan": "New plan",
+    "searchNotes": "Search notes",
+    "searchPlans": "Search plans",
+    "noNotes": "No notes yet",
+    "noPlans": "No plans yet",
+    "noResults": "No results",
+    "untitled": "Untitled",
+    "back": "Back",
+    "edit": "Edit",
+    "save": "Save",
+    "delete": "Delete",
+    "cancel": "Cancel",
+    "planTitle": "Title (optional)",
+    "planBody": "Write your plan in Markdown",
+    "noteBody": "Write a note",
+    "preview": "Preview",
+    "deletePrompt": "Delete “{title}”?",
+    "storageError": "Could not save changes in this browser.",
+    "repoMode": "In repository",
+    "repoModeHint": "On: this kind lives in the project repository (.codeg/knowledge/) and travels with git. Off: entries are copied back to this machine and the repository copies stay for you to commit.",
+    "inRepoBadge": "repo copy",
+    "planState": {
+      "todo": "To do",
+      "doing": "In progress",
+      "done": "Done",
+      "dropped": "Dropped"
+    }
+  },
   "HtmlCodePreview": {
     "code": "Code",
     "preview": "Preview",
@@ -15268,5 +15301,18 @@
     "editOrder": "Edit order",
     "done": "Done",
     "chooseAgent": "Choose an agent to see its details."
+  },
+  "ProjectTodo": {
+    "title": "To-do List",
+    "search": "Search to-dos",
+    "addPlaceholder": "Add a to-do",
+    "add": "Add",
+    "empty": "No to-dos yet",
+    "noResults": "No results",
+    "blockedHint": "Waiting on #{ids}",
+    "createTask": "Create a board task",
+    "delete": "Delete",
+    "doneCount": "{count, plural, one {# done} other {# done}}",
+    "storageError": "Could not save changes in this browser."
   }
 }

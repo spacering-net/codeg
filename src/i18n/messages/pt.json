@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "Conhecimento do projeto",
+    "notes": "Notas",
+    "plans": "Planos",
+    "newNote": "Nova nota",
+    "newPlan": "Novo plano",
+    "searchNotes": "Buscar notas",
+    "searchPlans": "Buscar planos",
+    "noNotes": "Ainda não há notas",
+    "noPlans": "Ainda não há planos",
+    "noResults": "Nenhum resultado",
+    "untitled": "Sem título",
+    "back": "Voltar",
+    "edit": "Editar",
+    "save": "Salvar",
+    "delete": "Excluir",
+    "cancel": "Cancelar",
+    "planTitle": "Título (opcional)",
+    "planBody": "Escreva seu plano em Markdown",
+    "noteBody": "Escreva uma nota",
+    "preview": "Prévia",
+    "deletePrompt": "Excluir “{title}”?",
+    "storageError": "Não foi possível salvar as alterações neste navegador.",
+    "repoMode": "No repositório",
+    "repoModeHint": "Ligado: este tipo passa a viver no repositório do projeto (.codeg/knowledge/) e viaja com o git. Desligado: as entradas são copiadas de volta para esta máquina e cópias no repositório aguardam commit.",
+    "inRepoBadge": "repositório",
+    "planState": {
+      "todo": "Pendente",
+      "doing": "Em andamento",
+      "done": "Concluído",
+      "dropped": "Descartado"
+    }
+  },
   "HtmlCodePreview": {
     "code": "Código",
     "preview": "Prévia",
@@ -15268,5 +15301,18 @@
     "editOrder": "Editar ordem",
     "done": "Concluído",
     "chooseAgent": "Escolha um agente para ver os detalhes."
+  },
+  "ProjectTodo": {
+    "title": "Lista de tarefas",
+    "search": "Buscar tarefas",
+    "addPlaceholder": "Adicionar tarefa",
+    "add": "Adicionar",
+    "empty": "Nenhuma tarefa ainda",
+    "noResults": "Sem resultados",
+    "blockedHint": "Aguardando #{ids}",
+    "createTask": "Criar tarefa do quadro",
+    "delete": "Excluir",
+    "doneCount": "{count, plural, one {# concluída} other {# concluídas}}",
+    "storageError": "Não foi possível salvar as alterações neste navegador."
   }
 }

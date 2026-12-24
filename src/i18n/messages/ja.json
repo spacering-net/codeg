@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "プロジェクトナレッジ",
+    "notes": "ノート",
+    "plans": "計画",
+    "newNote": "新しいノート",
+    "newPlan": "新しい計画",
+    "searchNotes": "ノートを検索",
+    "searchPlans": "計画を検索",
+    "noNotes": "ノートはまだありません",
+    "noPlans": "計画はまだありません",
+    "noResults": "結果が見つかりません",
+    "untitled": "無題",
+    "back": "戻る",
+    "edit": "編集",
+    "save": "保存",
+    "delete": "削除",
+    "cancel": "キャンセル",
+    "planTitle": "タイトル（任意）",
+    "planBody": "Markdown で計画を記述",
+    "noteBody": "ノートを書く",
+    "preview": "プレビュー",
+    "deletePrompt": "「{title}」を削除しますか？",
+    "storageError": "このブラウザーに変更を保存できませんでした。",
+    "repoMode": "リポジトリに保存",
+    "repoModeHint": "オンにするとこの種類はプロジェクトリポジトリ（.codeg/knowledge/）に移動し、git で共有されます。オフにするとこのマシンへコピー戻しされ、リポジトリの写しはコミット待ちで残ります。",
+    "inRepoBadge": "リポジトリ側",
+    "planState": {
+      "todo": "未着手",
+      "doing": "進行中",
+      "done": "完了",
+      "dropped": "破棄"
+    }
+  },
   "HtmlCodePreview": {
     "code": "コード",
     "preview": "プレビュー",
@@ -15268,5 +15301,18 @@
     "editOrder": "並べ替え",
     "done": "完了",
     "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
+  },
+  "ProjectTodo": {
+    "title": "やることリスト",
+    "search": "ToDo を検索",
+    "addPlaceholder": "ToDo を追加",
+    "add": "追加",
+    "empty": "ToDo はありません",
+    "noResults": "結果なし",
+    "blockedHint": "#{ids} の完了待ち",
+    "createTask": "ボードのタスクとして作成",
+    "delete": "削除",
+    "doneCount": "{count} 件完了",
+    "storageError": "このブラウザーでは変更を保存できません。"
   }
 }

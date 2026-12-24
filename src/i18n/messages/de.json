@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "Projektwissen",
+    "notes": "Notizen",
+    "plans": "Pläne",
+    "newNote": "Neue Notiz",
+    "newPlan": "Neuer Plan",
+    "searchNotes": "Notizen suchen",
+    "searchPlans": "Pläne suchen",
+    "noNotes": "Noch keine Notizen",
+    "noPlans": "Noch keine Pläne",
+    "noResults": "Keine Ergebnisse",
+    "untitled": "Ohne Titel",
+    "back": "Zurück",
+    "edit": "Bearbeiten",
+    "save": "Speichern",
+    "delete": "Löschen",
+    "cancel": "Abbrechen",
+    "planTitle": "Titel (optional)",
+    "planBody": "Plan in Markdown schreiben",
+    "noteBody": "Notiz schreiben",
+    "preview": "Vorschau",
+    "deletePrompt": "„{title}“ löschen?",
+    "storageError": "Änderungen konnten in diesem Browser nicht gespeichert werden.",
+    "repoMode": "Im Repository",
+    "repoModeHint": "Ein: Diese Art lebt im Projekt-Repository (.codeg/knowledge/) und wandert mit Git. Aus: Einträge werden zurück auf diesen Rechner kopiert, die Repository-Kopien bleiben zum Commit liegen.",
+    "inRepoBadge": "Repo",
+    "planState": {
+      "todo": "Ausstehend",
+      "doing": "In Arbeit",
+      "done": "Abgeschlossen",
+      "dropped": "Verworfen"
+    }
+  },
   "HtmlCodePreview": {
     "code": "Code",
     "preview": "Vorschau",
@@ -15268,5 +15301,18 @@
     "editOrder": "Reihenfolge bearbeiten",
     "done": "Fertig",
     "chooseAgent": "Wähle einen Agenten, um seine Details zu sehen."
+  },
+  "ProjectTodo": {
+    "title": "To-do-Liste",
+    "search": "To-dos durchsuchen",
+    "addPlaceholder": "To-do hinzufügen",
+    "add": "Hinzufügen",
+    "empty": "Noch keine To-dos",
+    "noResults": "Keine Treffer",
+    "blockedHint": "Wartet auf #{ids}",
+    "createTask": "Board-Aufgabe anlegen",
+    "delete": "Löschen",
+    "doneCount": "{count, plural, one {# erledigt} other {# erledigt}}",
+    "storageError": "Änderungen konnten in diesem Browser nicht gespeichert werden."
   }
 }

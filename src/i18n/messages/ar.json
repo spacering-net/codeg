@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "معرفة المشروع",
+    "notes": "ملاحظات",
+    "plans": "خطط",
+    "newNote": "ملاحظة جديدة",
+    "newPlan": "خطة جديدة",
+    "searchNotes": "البحث في الملاحظات",
+    "searchPlans": "البحث في الخطط",
+    "noNotes": "لا توجد ملاحظات بعد",
+    "noPlans": "لا توجد خطط بعد",
+    "noResults": "لا توجد نتائج",
+    "untitled": "بلا عنوان",
+    "back": "رجوع",
+    "edit": "تحرير",
+    "save": "حفظ",
+    "delete": "حذف",
+    "cancel": "إلغاء",
+    "planTitle": "العنوان (اختياري)",
+    "planBody": "اكتب الخطة بتنسيق Markdown",
+    "noteBody": "اكتب ملاحظة",
+    "preview": "معاينة",
+    "deletePrompt": "هل تريد حذف «{title}»؟",
+    "storageError": "تعذر حفظ التغييرات في هذا المتصفح.",
+    "repoMode": "في المستودع",
+    "repoModeHint": "التشغيل: ينتقل هذا النوع إلى مستودع المشروع (.codeg/knowledge/) ويسافر مع git. الإيقاف: تُنسخ العناصر مرة أخرى إلى هذا الجهاز وتبقى نسخ المستودع بانتظار التزام.",
+    "inRepoBadge": "المستودع",
+    "planState": {
+      "todo": "قيد الانتظار",
+      "doing": "قيد التنفيذ",
+      "done": "مكتمل",
+      "dropped": "ملغى"
+    }
+  },
   "HtmlCodePreview": {
     "code": "الكود",
     "preview": "معاينة",
@@ -15268,5 +15301,18 @@
     "editOrder": "تعديل الترتيب",
     "done": "تم",
     "chooseAgent": "اختر وكيلًا لعرض تفاصيله."
+  },
+  "ProjectTodo": {
+    "title": "قائمة المهام",
+    "search": "البحث في المهام",
+    "addPlaceholder": "إضافة مهمة",
+    "add": "إضافة",
+    "empty": "لا مهام بعد",
+    "noResults": "لا نتائج",
+    "blockedHint": "بانتظار إكمال #{ids}",
+    "createTask": "إنشاء مهمة على اللوحة",
+    "delete": "حذف",
+    "doneCount": "مكتمل: {count}",
+    "storageError": "تعذر حفظ التغييرات في هذا المتصفح."
   }
 }

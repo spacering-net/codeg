@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "專案知識",
+    "notes": "筆記",
+    "plans": "計畫",
+    "newNote": "新增筆記",
+    "newPlan": "新增計畫",
+    "searchNotes": "搜尋筆記",
+    "searchPlans": "搜尋計畫",
+    "noNotes": "尚無筆記",
+    "noPlans": "尚無計畫",
+    "noResults": "找不到結果",
+    "untitled": "未命名",
+    "back": "返回",
+    "edit": "編輯",
+    "save": "儲存",
+    "delete": "刪除",
+    "cancel": "取消",
+    "planTitle": "標題（選填）",
+    "planBody": "用 Markdown 撰寫計畫",
+    "noteBody": "寫筆記",
+    "preview": "預覽",
+    "deletePrompt": "刪除「{title}」？",
+    "storageError": "此瀏覽器無法儲存變更。",
+    "repoMode": "存入仓库",
+    "repoModeHint": "開啟後這一類內容移到專案倉庫的 .codeg/knowledge/，隨 git 共享；關閉會複製回本機，倉庫裡的副本留著等你提交。",
+    "inRepoBadge": "倉庫中",
+    "planState": {
+      "todo": "待執行",
+      "doing": "執行中",
+      "done": "已完成",
+      "dropped": "已廢棄"
+    }
+  },
   "HtmlCodePreview": {
     "code": "程式碼",
     "preview": "預覽",
@@ -15268,5 +15301,18 @@
     "editOrder": "編輯順序",
     "done": "完成",
     "chooseAgent": "選擇一個智能體查看詳情。"
+  },
+  "ProjectTodo": {
+    "title": "待辦清單",
+    "search": "搜尋待辦",
+    "addPlaceholder": "新增待辦",
+    "add": "新增",
+    "empty": "還沒有待辦",
+    "noResults": "沒有結果",
+    "blockedHint": "等待 #{ids} 完成",
+    "createTask": "建為看板工作",
+    "delete": "刪除",
+    "doneCount": "已完成 {count} 項",
+    "storageError": "此瀏覽器無法儲存變更。"
   }
 }

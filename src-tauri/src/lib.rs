@@ -1451,6 +1451,8 @@ mod tauri_app {
                             },
                         ),
                     );
+                    let _ = listener.project_knowledge.set((db_conn.clone(), effective_data_dir.clone()));
+                    let _ = listener.project_todo.set(db_conn.clone());
                     // Bind through the service handle rather than a bare
                     // `listener.run` spawn: it keeps the bind error and the
                     // accept-loop handle around, which is what lets the

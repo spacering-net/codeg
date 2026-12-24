@@ -764,6 +764,8 @@ mod group_17 {
         crate::commands::folder_commands::delete_folder_command,
         crate::commands::folder_commands::reorder_folder_commands,
         crate::commands::folder_commands::bootstrap_folder_commands_from_package_json,
+        crate::commands::project_knowledge::project_knowledge,
+        crate::commands::project_todo::project_todo,
         crate::commands::local_command::run_local_command,
         crate::commands::quick_messages::quick_messages_list,
         crate::commands::quick_messages::quick_messages_create,

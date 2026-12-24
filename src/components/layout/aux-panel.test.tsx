@@ -232,6 +232,8 @@ const BUILT_IN = [
   "Commits",
   "Automations",
   "To-dos",
+  "Project Knowledge",
+  "To-do List",
   "Issues",
   "Pull requests",
 ]
@@ -240,6 +242,8 @@ const BUILT_IN = [
 const REVERSED: AuxPanelTab[] = [
   "pull_requests",
   "issues",
+  "project_todo",
+  "project_knowledge",
   "tasks",
   "automations",
   "git_log",
@@ -513,6 +517,8 @@ describe("AuxPanel", () => {
     )
     expect(railTabs()).toEqual([
       "To-dos",
+      "Project Knowledge",
+      "To-do List",
       "Files",
       "Session Details",
       "Issues",
@@ -533,6 +539,8 @@ describe("AuxPanel", () => {
       "Commits",
       "Automations",
       "To-dos",
+      "Project Knowledge",
+      "To-do List",
       "Issues",
       "Pull requests",
       "Changes",
@@ -550,6 +558,8 @@ describe("AuxPanel", () => {
       "git_log",
       "automations",
       "tasks",
+      "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
     ]
@@ -560,6 +570,8 @@ describe("AuxPanel", () => {
       "Commits",
       "Automations",
       "To-dos",
+      "Project Knowledge",
+      "To-do List",
       "Issues",
       "Pull requests",
     ]
@@ -611,6 +623,8 @@ describe("AuxPanel", () => {
       "Commits",
       "Automations",
       "To-dos",
+      "Project Knowledge",
+      "To-do List",
       "Issues",
       "Pull requests",
     ])
@@ -621,6 +635,8 @@ describe("AuxPanel", () => {
       "git_log",
       "automations",
       "tasks",
+      "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
     ])
@@ -770,6 +786,8 @@ describe("AuxPanel", () => {
       "git_log",
       "automations",
       "tasks",
+      "project_knowledge",
+      "project_todo",
       "issues",
       "pull_requests",
     ])

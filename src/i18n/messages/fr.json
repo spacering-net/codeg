@@ -1,4 +1,37 @@
 {
+  "ProjectKnowledge": {
+    "title": "Connaissances du projet",
+    "notes": "Notes",
+    "plans": "Plans",
+    "newNote": "Nouvelle note",
+    "newPlan": "Nouveau plan",
+    "searchNotes": "Rechercher des notes",
+    "searchPlans": "Rechercher des plans",
+    "noNotes": "Aucune note",
+    "noPlans": "Aucun plan",
+    "noResults": "Aucun résultat",
+    "untitled": "Sans titre",
+    "back": "Retour",
+    "edit": "Modifier",
+    "save": "Enregistrer",
+    "delete": "Supprimer",
+    "cancel": "Annuler",
+    "planTitle": "Titre (facultatif)",
+    "planBody": "Rédiger le plan en Markdown",
+    "noteBody": "Rédiger une note",
+    "preview": "Aperçu",
+    "deletePrompt": "Supprimer « {title} » ?",
+    "storageError": "Impossible d’enregistrer les modifications dans ce navigateur.",
+    "repoMode": "Dans le dépôt",
+    "repoModeHint": "Activé : ce type vit dans le dépôt du projet (.codeg/knowledge/) et voyage avec git. Désactivé : les entrées sont recopiées sur cette machine et les copies du dépôt attendent votre validation.",
+    "inRepoBadge": "dépôt",
+    "planState": {
+      "todo": "À faire",
+      "doing": "En cours",
+      "done": "Terminé",
+      "dropped": "Abandonné"
+    }
+  },
   "HtmlCodePreview": {
     "code": "Code",
     "preview": "Aperçu",
@@ -15268,5 +15301,18 @@
     "editOrder": "Modifier l’ordre",
     "done": "Terminé",
     "chooseAgent": "Choisissez un agent pour voir ses détails."
+  },
+  "ProjectTodo": {
+    "title": "Liste de tâches",
+    "search": "Rechercher dans les à-faire",
+    "addPlaceholder": "Ajouter un à-faire",
+    "add": "Ajouter",
+    "empty": "Aucun à-faire",
+    "noResults": "Aucun résultat",
+    "blockedHint": "Attend #{ids}",
+    "createTask": "Créer une tâche du tableau",
+    "delete": "Supprimer",
+    "doneCount": "{count, plural, one {# terminé} other {# terminés}}",
+    "storageError": "Impossible d'enregistrer les modifications dans ce navigateur."
   }
 }

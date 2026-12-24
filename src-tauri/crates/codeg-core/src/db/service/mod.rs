@@ -16,6 +16,7 @@ pub mod folder_link_service;
 pub mod folder_service;
 pub mod import_service;
 pub mod model_provider_service;
+pub mod project_todo_service;
 pub mod personal_agent_activity_service;
 pub mod personal_agent_brief_service;
 pub mod personal_agent_check_service;

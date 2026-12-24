@@ -1277,6 +1277,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         // ─── Folder commands ───
         .route(
+            "/project_knowledge",
+            post(handlers::project_knowledge::call),
+        )
+        .route(
+            "/project_todo",
+            post(handlers::project_todo::call),
+        )
+        .route(
             "/list_folder_commands",
             post(handlers::folder_commands::list_folder_commands),
         )

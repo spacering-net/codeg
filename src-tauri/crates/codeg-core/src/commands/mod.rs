@@ -6,6 +6,8 @@ pub mod ext_workspace;
 pub mod folders;
 pub mod logging;
 pub mod officecli;
+pub mod project_knowledge;
+pub mod project_todo;
 #[cfg(feature = "tauri-runtime")]
 pub mod notification;
 pub mod system_settings_store;
