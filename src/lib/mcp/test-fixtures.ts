@@ -104,6 +104,7 @@ const CAN_DISABLE = new Set([
   "trae",
   "command_code",
   "minimax_code",
+  "oh_my_pi",
 ])
 
 const SESSION = new Set([
@@ -114,6 +115,7 @@ const SESSION = new Set([
   "deepseek",
   "zcode",
   "minimax_code",
+  "oh_my_pi",
 ])
 
 export function agent(

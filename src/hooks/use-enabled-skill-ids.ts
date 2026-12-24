@@ -20,7 +20,7 @@ import {
   pluginSkillsEnabled,
   type PluginProvider,
 } from "@/lib/harness/plugin-list"
-import { piUsesCustomAgentDir } from "@/lib/pi-config"
+import { agentUsesCustomSkillDir } from "@/lib/agent-skill-dir"
 import { skillsInventory } from "@/lib/skills/api"
 import { listenSkillsChanged } from "@/lib/skills/changes"
 import { skillsFailureOf } from "@/lib/skills/errors"
@@ -266,7 +266,7 @@ function releaseRefresh(): void {
  * (or after an error, where we deliberately stay not-ready and fail open).
  *
  * `supported` is false for an agent codeg's skill store can't manage — today
- * only a pi pointed at a custom `PI_CODING_AGENT_DIR`, whose skills live in a
+ * only Pi or Oh My Pi pointed at a custom agent directory/profile, whose skills live in a
  * per-agent dir codeg's default-dir store never touches. For such an agent
  * `enabledIds` is forced empty (so no consumer can surface a default-dir link
  * as enabled) and skill UIs should hide their shortcuts rather than show a
@@ -320,12 +320,12 @@ export function useEnabledSkillIds(agentType: AgentType | null): {
     return () => releaseRefresh()
   }, [])
 
-  // A pi pointed at a custom PI_CODING_AGENT_DIR isn't managed by codeg's
+  // Pi or Oh My Pi with a per-agent directory/profile override isn't managed by codeg's
   // default-dir skill store. The custom dir lives in the agent registry's
   // env_json, so pi is held unmanaged until that registry is first `fresh`
   // (pessimistic — a custom-dir pi must never expose default-dir shortcuts
   // during the initial optimistic load), then managed only when it resolves to
-  // a default-dir pi. Non-pi agents are unaffected.
+  // a default-dir pi. Other agents are unaffected.
   //
   // `fresh` is monotonic, so a mid-session dir change leaves `agents` briefly
   // stale during the reload it triggers. We let that converge within one reload
@@ -336,31 +336,31 @@ export function useEnabledSkillIds(agentType: AgentType | null): {
   // window focus (useAcpAgents reloads on focus and the consumers hide whole
   // shortcut surfaces) — a worse, recurring regression than a sub-frame window
   // whose worst case is one ignored skill badge.
-  const piSkillsUnmanaged = useMemo(() => {
-    if (agentType !== "pi") return false
+  const skillsUnmanaged = useMemo(() => {
+    if (agentType !== "pi" && agentType !== "oh_my_pi") return false
     if (!agentsFresh) return true
     const agent = agents.find((a) => a.agent_type === agentType)
-    return !agent || piUsesCustomAgentDir(agent)
+    return !agent || agentUsesCustomSkillDir(agent)
   }, [agentType, agentsFresh, agents])
 
   const enabledIds = useMemo(() => {
-    if (!snapshot || !agentType || piSkillsUnmanaged) return new Set<string>()
+    if (!snapshot || !agentType || skillsUnmanaged) return new Set<string>()
     return new Set(snapshot.ids.get(agentType) ?? [])
-  }, [snapshot, agentType, piSkillsUnmanaged])
+  }, [snapshot, agentType, skillsUnmanaged])
 
   const providers = useMemo(() => {
-    if (!snapshot || !agentType || piSkillsUnmanaged) return NO_PROVIDERS
+    if (!snapshot || !agentType || skillsUnmanaged) return NO_PROVIDERS
     return snapshot.providers.get(agentType) ?? NO_PROVIDERS
-  }, [snapshot, agentType, piSkillsUnmanaged])
+  }, [snapshot, agentType, skillsUnmanaged])
 
   return {
     enabledIds,
     providers,
     providersKnown:
-      piSkillsUnmanaged || (snapshot !== null && snapshot.providersKnown),
-    // An unmanaged pi is authoritatively "no managed skills", so report ready
+      skillsUnmanaged || (snapshot !== null && snapshot.providersKnown),
+    // An unmanaged agent is authoritatively "no managed skills", so report ready
     // immediately instead of leaving consumers in the optimistic loading state.
-    ready: piSkillsUnmanaged || snapshot !== null,
-    supported: !piSkillsUnmanaged,
+    ready: skillsUnmanaged || snapshot !== null,
+    supported: !skillsUnmanaged,
   }
 }

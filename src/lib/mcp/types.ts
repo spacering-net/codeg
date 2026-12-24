@@ -47,6 +47,7 @@ const APP_ORDER: Record<McpAppType, number> = {
   trae: 17,
   command_code: 18,
   minimax_code: 19,
+  oh_my_pi: 20,
 }
 
 /** Every agent the engine knows, in the order `mcp_inventory` lists them. */

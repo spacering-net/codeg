@@ -31,7 +31,8 @@
             "zcode",
             "trae",
             "command_code",
-            "minimax_code"
+            "minimax_code",
+            "oh_my_pi"
           ],
           "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
         },
