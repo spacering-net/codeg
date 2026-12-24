@@ -1,5 +1,5 @@
 """Sets up a freshly initialized demo computer over its API: the demo agent,
-the built-in agents switched off, the sample project and its conversations.
+the built-in agents and voice input switched off, the sample project and its conversations.
 
     CODEG_DEMO_URL=https://… CODEG_DEMO_TOKEN=… python3 -I setup.py [en|zh]
 """
@@ -41,6 +41,10 @@ for a in agents:
         })
 api.call("acp_reorder_agents", {"agentTypes": ["custom:codeg-demo"] + [
     a["agent_type"] for a in agents if not a["agent_type"].startswith("custom:")]})
+
+# Too little memory here for a speech model: no microphone in the message box.
+voice = api.call("voice_get_settings")
+api.call("voice_set_settings", {"settings": {**voice, "enabled": False}})
 
 folder = api.call("open_folder", {"path": PATH})
 fid = folder["id"]
