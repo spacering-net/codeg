@@ -1410,6 +1410,15 @@
   box-decoration-break: clone;
 }
 
+/* Scale inline code with the surrounding prose. In utilities, (0,1,1) beats
+   Streamdown's fixed .text-sm (0,1,0) while more specific descendants such
+   as BUBBLE_MARKDOWN's :not(pre) > code and unlayered user CSS still win. */
+@layer utilities {
+  code[data-streamdown="inline-code"] {
+    font-size: 0.875em;
+  }
+}
+
 /* 会话内联代码（Streamdown 的 inline-code，元素自带 bg-muted）：开图转半透明中性染色（不磨砂，
    用户要真透出背景图），用 inset 1px ring 描出边界（纯色 var(--border)，不改盒模型、无回流，替代
    磨砂提供分离）。组合式无 base 规则，关图零回归（bg-muted 原样保留）。代码块（code-block-body）
