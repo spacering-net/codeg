@@ -504,8 +504,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
     },
 
     // Insert-or-replace a conversation by id (create + field updates). Root-only:
-    // children (parent_id set) — delegation sub-sessions and ask conversations
-    // — are not root rows; `useSubsessionSync` nests them under their parent.
+    // `useSubsessionSync` nests rows with parent_id set under their parent.
     // New rows prepend (most-recent-first); existing rows replace in place to
     // keep their position.
     applyConversationUpsert: (summary) => {

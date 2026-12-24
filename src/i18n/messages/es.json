@@ -2593,7 +2593,8 @@
       "markCompleted": "Marcar como completada",
       "reopen": "Reabrir",
       "expandSubsessions": "Expandir subconversaciones",
-      "collapseSubsessions": "Contraer subconversaciones"
+      "collapseSubsessions": "Contraer subconversaciones",
+      "promoteBtw": "Convertir en conversación"
     },
     "moveConversation": {
       "menuLabel": "Mover a",
@@ -3647,7 +3648,7 @@
           "downloadFailed": "La descarga de {agent} falló: {message}",
           "sessionLoadResourceNotFound": "Error al cargar la sesión de {agent}. Recarga para reintentar o inicia una nueva conversación.",
           "sessionLoadUnavailable": "{agent} no pudo restaurar esta sesión; es posible que haya finalizado o que el agente se haya detenido. Recarga para reintentar o inicia una nueva conversación.",
-          "sessionLoadBusy": "Esta sesión está abierta en otro lugar. Si la tiene abierta otro cliente de {agent} (la app, la CLI o una extensión del IDE), ciérrala allí o sal de ese cliente y vuelve a cargar. Si acabas de bifurcarla, vuelve a cargar en un minuto.",
+          "sessionLoadBusy": "Esta sesión está abierta en otro lugar. Si la tiene abierta otro cliente de {agent} (la app, la CLI o una extensión del IDE), ciérrala allí o sal de ese cliente y vuelve a cargar.",
           "sessionLoadProviderMismatch": "Esta conversación se inició con un proveedor de modelos distinto del que usa ahora {agent}, y {agent} solo continúa una conversación con su propio proveedor. Vuelve a ese proveedor en la configuración de {agent} y recarga, o inicia una conversación nueva. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} no puede volver a abrir esta conversación: los permisos con los que se guardó no coinciden con ninguno de los modos que {agent} ofrece ahora, por ejemplo porque una directiva administrada quitó ese modo. Elige un modo de sandbox en la configuración de {agent} y recarga, o inicia una conversación nueva.",
           "sessionArchived": "La sesión anterior fue archivada por {agent}. Ejecuta {command} en una terminal para restaurarla y recargarla, o inicia una conversación nueva.",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "Asistentes",
         "mentionManageAssistants": "Gestionar asistentes…",
         "promptSuggestionHint": "Espacio para usar",
-        "writeWhileOffline": "Escribe ahora y envía al conectar"
+        "writeWhileOffline": "Escribe ahora y envía al conectar",
+        "btwDescription": "Hacer una pregunta aparte en una copia de esta conversación"
       },
       "messageQueue": {
         "addToQueue": "Agregar a la cola",
@@ -15267,5 +15269,10 @@
     "editOrder": "Editar orden",
     "done": "Listo",
     "chooseAgent": "Elige un agente para ver sus detalles."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "Este agente no admite preguntas aparte (requiere bifurcación y reanudación de sesión)."
+    }
   }
 }

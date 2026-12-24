@@ -2593,7 +2593,8 @@
       "markCompleted": "Marquer comme terminé",
       "reopen": "Rouvrir",
       "expandSubsessions": "Développer les sous-conversations",
-      "collapseSubsessions": "Réduire les sous-conversations"
+      "collapseSubsessions": "Réduire les sous-conversations",
+      "promoteBtw": "Convertir en conversation"
     },
     "moveConversation": {
       "menuLabel": "Déplacer vers",
@@ -3647,7 +3648,7 @@
           "downloadFailed": "Échec du téléchargement de {agent} : {message}",
           "sessionLoadResourceNotFound": "Échec du chargement de la session de {agent}. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
           "sessionLoadUnavailable": "{agent} n'a pas pu restaurer cette session ; elle a peut-être pris fin ou l'agent s'est arrêté. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
-          "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez. Si vous venez de la bifurquer, rechargez dans une minute environ.",
+          "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez.",
           "sessionLoadProviderMismatch": "Cette conversation a été commencée avec un autre fournisseur de modèles que celui qu'utilise maintenant {agent}, et {agent} ne poursuit une conversation qu'avec son propre fournisseur. Revenez à ce fournisseur dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} ne peut pas rouvrir cette conversation : les autorisations avec lesquelles elle a été enregistrée ne correspondent à aucun des modes que {agent} propose maintenant, par exemple parce qu'une stratégie gérée a depuis retiré ce mode. Choisissez un mode de bac à sable dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation.",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Gérer les assistants…",
         "promptSuggestionHint": "Espace pour utiliser",
-        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté"
+        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté",
+        "btwDescription": "Poser une question annexe dans une copie de cette conversation"
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",
@@ -15267,5 +15269,10 @@
     "editOrder": "Modifier l’ordre",
     "done": "Terminé",
     "chooseAgent": "Choisissez un agent pour voir ses détails."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "Cet agent ne prend pas en charge les questions annexes (fourche de session et reprise requises)."
+    }
   }
 }

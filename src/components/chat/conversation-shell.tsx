@@ -135,6 +135,8 @@ interface ConversationShellProps {
     modeId: string | null,
     opts?: { promptHandle?: PromptHandle | null }
   ) => void
+  /** `/btw <question>` intercept — see `MessageInputProps.onBtw`. */
+  onBtw?: (question: string) => Promise<boolean>
   onQueueReorder?: (items: QueuedMessage[]) => void
   onQueueEdit?: (id: string) => void
   onQueueDelete?: (id: string) => void
@@ -227,6 +229,7 @@ export function ConversationShell({
   showActiveFlow,
   queue,
   onEnqueue,
+  onBtw,
   onQueueReorder,
   onQueueEdit,
   onQueueDelete,
@@ -365,6 +368,7 @@ export function ConversationShell({
               showActiveFlow={showActiveFlow}
               queue={queue}
               onEnqueue={onEnqueue}
+              onBtw={onBtw}
               onQueueReorder={onQueueReorder}
               onQueueEdit={onQueueEdit}
               onQueueDelete={onQueueDelete}

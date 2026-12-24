@@ -2593,7 +2593,8 @@
       "markCompleted": "完了にする",
       "reopen": "再開する",
       "expandSubsessions": "サブ会話を展開",
-      "collapseSubsessions": "サブ会話を折りたたむ"
+      "collapseSubsessions": "サブ会話を折りたたむ",
+      "promoteBtw": "通常のチャットにする"
     },
     "moveConversation": {
       "menuLabel": "移動先",
@@ -3647,7 +3648,7 @@
           "downloadFailed": "{agent} のダウンロードに失敗しました: {message}",
           "sessionLoadResourceNotFound": "{agent} セッションの読み込みに失敗しました。再読み込みして再試行するか、新しい会話を開始してください。",
           "sessionLoadUnavailable": "{agent} はこのセッションを復元できませんでした。セッションが終了したか、エージェントが停止した可能性があります。再読み込みして再試行するか、新しい会話を開始してください。",
-          "sessionLoadBusy": "このセッションは別の場所で開かれています。別の {agent} クライアント（デスクトップアプリ、CLI、IDE 拡張機能）で開いている場合は、そちらで閉じるかそのクライアントを終了してから再読み込みしてください。ここから分岐した直後なら、1 分ほどしてから再読み込みしてください。",
+          "sessionLoadBusy": "このセッションは別の場所で開かれています。別の {agent} クライアント（デスクトップアプリ、CLI、IDE 拡張機能）で開いている場合は、そちらで閉じるかそのクライアントを終了してから再読み込みしてください。",
           "sessionLoadProviderMismatch": "この会話は、{agent} が現在使っているものとは別のモデルプロバイダーで始められました。{agent} は会話を元のプロバイダーでしか続けません。{agent} の設定でそのプロバイダーに戻してから再読み込みするか、新しい会話を始めてください。（{detail}）",
           "sessionLoadPermissionsMismatch": "{agent} はこの会話を再び開けません。保存時の権限が、{agent} が現在提供しているどのモードにも一致しません（管理ポリシーでそのモードが削除された場合など）。{agent} の設定でサンドボックスモードを選んでから再読み込みするか、新しい会話を始めてください。",
           "sessionArchived": "以前のセッションは {agent} 側でアーカイブされています。ターミナルで {command} を実行して復元してから再読み込みするか、新しい会話を開始してください。",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "アシスタント",
         "mentionManageAssistants": "アシスタントを管理…",
         "promptSuggestionHint": "スペースで入力",
-        "writeWhileOffline": "先に入力できます。接続後に送信してください"
+        "writeWhileOffline": "先に入力できます。接続後に送信してください",
+        "btwDescription": "この会話のコピーでサイド質問をする"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -15267,5 +15269,10 @@
     "editOrder": "並べ替え",
     "done": "完了",
     "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "このエージェントはサイド質問に対応していません（セッションのフォークと再開が必要です）。"
+    }
   }
 }

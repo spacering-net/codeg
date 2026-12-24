@@ -111,6 +111,7 @@ import {
   useExtensionWorkspaceActionsWidth,
 } from "@/components/extensions/mounts/workspace-actions"
 import {
+  acpBtwCreate,
   acpFork,
   acpStopAsyncTask,
   createChatConversation,
@@ -137,7 +138,11 @@ import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { InstanceId } from "@/lib/extensions/types.gen"
 import { useExtensionsStore } from "@/stores/extensions-store"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { notify } from "@/lib/notify"
 import {
@@ -481,6 +486,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const folderId = ownFolderId ?? 0
   const {
     bindConversationTab,
+    openTab,
     setChatDraftWorkingDir,
     setTabRuntimeConversationId,
     pinTab,
@@ -1465,6 +1471,54 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
     }
   }, [effectiveConversationId, groupId, setPendingCleanup, tabId])
+
+  const tBtwErrors = useTranslations("errors")
+  const handleBtw = useCallback(
+    async (question: string): Promise<boolean> => {
+      if (conn.connectionId === null || dbConversationId === null) return false
+      const parentRow = useAppWorkspaceStore
+        .getState()
+        .conversations.find((c) => c.id === dbConversationId)
+      const targetFolderId = parentRow?.folder_id ?? folderId
+      if (targetFolderId === 0) return false
+      try {
+        const created = await acpBtwCreate(
+          conn.connectionId,
+          dbConversationId,
+          question
+        )
+        const opened = useAskConversationDrawerStore.getState().openExisting({
+          kind: "btw",
+          parentConversationId: dbConversationId,
+          conversationId: created.conversationId,
+          agentType: selectedAgent,
+          folderId: targetFolderId,
+          workingDir: workingDirForConnection ?? null,
+        })
+        if (!opened) {
+          openTab(targetFolderId, created.conversationId, selectedAgent)
+        }
+        return true
+      } catch (e) {
+        toast.error(
+          toLocalizedErrorMessage(
+            e,
+            tBtwErrors as unknown as AppErrorTranslator
+          )
+        )
+        return false
+      }
+    },
+    [
+      conn.connectionId,
+      dbConversationId,
+      folderId,
+      openTab,
+      selectedAgent,
+      tBtwErrors,
+      workingDirForConnection,
+    ]
+  )
 
   const handleSend = useCallback(
     (
@@ -3305,6 +3359,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       showActiveFlow={showActiveFlow}
       queue={msgQueue}
       onEnqueue={handleComposerEnqueue}
+      onBtw={handleBtw}
       onQueueReorder={mqReorder}
       onQueueEdit={handleQueueEdit}
       onQueueDelete={mqRemove}
