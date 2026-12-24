@@ -66,6 +66,8 @@ export function startTryIt({
   onChange: (state: TryItState) => void
 }): TryIt {
   const capture = createVoiceCapture()
+  /** What was recorded to be recognized on this machine stays on it. */
+  const onlyLocal = readSettings().engine === "local"
   /** The recognition and the polish the backend holds for this trial. */
   const held = new Set<string>()
   let over = false
@@ -119,9 +121,14 @@ export function startTryIt({
   }
 
   const recognize = async (pcm: Int16Array): Promise<VoiceTranscript> => {
-    const { sessionId } = await voiceStart({ clientId: randomUUID() })
+    const { sessionId, live } = await voiceStart({ clientId: randomUUID() })
     hold(sessionId)
     try {
+      // The page starts over once it hears of the switch (see `TryItSection`'s
+      // key); this trial was quicker.
+      if (onlyLocal && !live) {
+        throw new Error("Recognition was switched to the cloud")
+      }
       let offset = 0
       while (offset < pcm.length) {
         const { expectedOffset } = await voiceAppend(

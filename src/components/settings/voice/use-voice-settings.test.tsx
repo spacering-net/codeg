@@ -130,6 +130,25 @@ describe("useTextDraft", () => {
     expect(result.current.value).toBe("old")
   })
 
+  it("does not bring a text back that a newer one replaced", async () => {
+    let failFirst = () => {}
+    const save = vi
+      .fn<(text: string) => Promise<boolean>>(async () => true)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          failFirst = () => resolve(false)
+        })
+      )
+    const { result, unmount } = mount(save)
+    act(() => result.current.onChange("first"))
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    act(() => result.current.onChange("second"))
+    await act(async () => result.current.onBlur())
+    await act(async () => failFirst())
+    unmount()
+    expect(save.mock.calls).toEqual([["first"], ["second"]])
+  })
+
   it("keeps a text the field wants to be seen", async () => {
     const { result } = mount(
       async () => true,

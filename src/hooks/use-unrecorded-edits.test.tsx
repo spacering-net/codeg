@@ -77,6 +77,45 @@ describe("useUnrecordedEdits", () => {
     expect(sentEditsOf(CID)).toEqual([])
   })
 
+  it("keeps the edit while the page is hidden", async () => {
+    api.getFolderConversation.mockImplementation(() => holds(kept))
+    const visibility = vi.spyOn(document, "visibilityState", "get")
+    visibility.mockReturnValue("hidden")
+    const { onUnrecorded } = open()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onUnrecorded).not.toHaveBeenCalled()
+    expect(sentEditsOf(CID)).toHaveLength(1)
+
+    visibility.mockRestore()
+    document.dispatchEvent(new Event("visibilitychange"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onUnrecorded).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the edit when the page is hidden during the read", async () => {
+    let answer = () => {}
+    api.getFolderConversation.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ turns: kept })
+        })
+    )
+    api.getFolderConversation.mockImplementation(() => holds(kept))
+    await vi.advanceTimersByTimeAsync(20_000)
+    const { onUnrecorded } = open()
+    const visibility = vi.spyOn(document, "visibilityState", "get")
+    visibility.mockReturnValue("hidden")
+    answer()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onUnrecorded).not.toHaveBeenCalled()
+    expect(sentEditsOf(CID)).toHaveLength(1)
+
+    visibility.mockRestore()
+    document.dispatchEvent(new Event("visibilitychange"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onUnrecorded).toHaveBeenCalledTimes(1)
+  })
+
   it("settles it in the next tab when the first was closed", async () => {
     api.getFolderConversation.mockImplementation(() => holds(kept))
     const first = open()

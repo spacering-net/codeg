@@ -1175,6 +1175,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     setResendsPending((count) => Math.max(0, count + (pending ? 1 : -1)))
   }, [])
 
+  // The next message to go out is open for editing: it waits, and the ones
+  // behind it with it, until the edit is saved or cancelled. Sent as it was, it
+  // would go out a second time with the correction.
+  const queueHeadInEdit =
+    mqEditingItemId !== null && msgQueue[0]?.id === mqEditingItemId
+
   // Flush queued messages whenever the agent is idle. This is the queue's send
   // engine, covering BOTH:
   //   - the normal case: a message queued while the agent was prompting, sent
@@ -1203,6 +1209,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (queueSteerInFlight) return
     if (resendsPending > 0) return
     if (editInFlight) return
+    if (queueHeadInEdit) return
     if (msgQueue.length === 0) return
     // setTimeout (not microtask) so a COMPLETE_TURN commit settles first AND so
     // a just-bounced retry waits out the backoff window before re-sending.
@@ -1238,6 +1245,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     resendsPending,
     queueSteerInFlight,
     editInFlight,
+    queueHeadInEdit,
   ])
 
   // Mirror the connection's liveMessage into the runtime session OUTSIDE React.

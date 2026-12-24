@@ -459,6 +459,25 @@ describe("dictating into a queued message being edited", () => {
   })
 })
 
+it("offers a text to copy when a queued message was opened meanwhile", async () => {
+  useAppWorkspaceStore.setState({ conversations: [{ id: 7 }] as never })
+  const draft = { draftStorageKey: "conv:7", conversationId: 7 }
+  const { show } = await open(draft)
+  const heard = hold()
+  await speak()
+  show({
+    ...draft,
+    isEditingQueueItem: true,
+    editingItemId: "q1",
+    editingDraftText: "fix",
+    onCancelQueueEdit: vi.fn(),
+  })
+
+  await heard()
+  await offeredToCopy()
+  expect(h.toast).not.toHaveBeenCalledWith(words.toasts.savedToDraft)
+})
+
 describe("leaving while dictating", () => {
   it("adds the text to the draft, badges and all", async () => {
     useAppWorkspaceStore.setState({ conversations: [{ id: 7 }] as never })

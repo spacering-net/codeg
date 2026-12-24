@@ -88,11 +88,13 @@ export function useTextDraft({
     const text = pending.current
     if (text !== null) {
       pending.current = null
-      last.current = saveRef.current(text).then((ok) => {
-        // Not stored: the next flush tries again.
-        if (!ok) pending.current ??= text
+      const saving = saveRef.current(text).then((ok) => {
+        // Not stored: the next flush tries again, unless a newer text is
+        // being saved already.
+        if (!ok && last.current === saving) pending.current ??= text
         return ok
       })
+      last.current = saving
     }
     return last.current
   }, [])

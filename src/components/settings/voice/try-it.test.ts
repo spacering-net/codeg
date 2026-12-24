@@ -87,7 +87,7 @@ beforeEach(() => {
     .mockImplementation(async (raw: string, options: { polished?: boolean }) =>
       options.polished ? `${raw}+` : `clean ${raw}`
     )
-  api.voiceStart.mockResolvedValue({ sessionId: "s1", live: false })
+  api.voiceStart.mockResolvedValue({ sessionId: "s1", live: true })
   api.voiceAppend.mockImplementation(
     async ({ offset }: { offset: number }, pcm: Int16Array) => ({
       expectedOffset: offset + pcm.length,
@@ -191,6 +191,17 @@ describe("startTryIt", () => {
     expect(api.voiceCancel).toHaveBeenCalledWith("s1")
     expect(api.voiceCancel).toHaveBeenCalledWith("p1")
     expect(api.voicePolish).not.toHaveBeenCalled()
+  })
+
+  it("does not take a recording made for this machine to the cloud", async () => {
+    api.voiceStart.mockResolvedValue({ sessionId: "s1", live: false })
+    const { trial, latest } = begin()
+    await settle()
+    trial.stop()
+    await settle()
+    expect(latest().steps.recognized).toMatchObject({ state: "failed" })
+    expect(api.voiceAppend).not.toHaveBeenCalled()
+    expect(api.voiceCancel).toHaveBeenCalledWith("s1")
   })
 
   it("keeps the earlier results when polishing fails", async () => {

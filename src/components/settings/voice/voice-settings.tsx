@@ -115,7 +115,9 @@ function VoiceSections({
           <TextSection settings={settings} status={status} />
           {remote ? null : <PolishSection settings={settings} />}
           <MicrophoneSection />
-          <TryItSection settings={settings} status={status} />
+          {/* Keyed: a trial recorded for this computer does not go on to the
+              cloud when that is picked meanwhile. */}
+          <TryItSection key={engine} settings={settings} status={status} />
         </>
       ) : null}
     </>

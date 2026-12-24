@@ -52,11 +52,17 @@ impl Agent {
 
     /// Answer the one prompt with `answer`; hands back the prompt.
     fn answers(self, answer: &str) -> JoinHandle<String> {
+        self.answers_until(answer, "end_turn")
+    }
+
+    /// The same, with the turn ending for `stop_reason`.
+    fn answers_until(self, answer: &str, stop_reason: &str) -> JoinHandle<String> {
         let Self {
             manager,
             mut commands,
         } = self;
         let answer = answer.to_string();
+        let stop_reason = stop_reason.to_string();
         tokio::spawn(async move {
             let Some(ConnectionCommand::Prompt { blocks, .. }) = commands.recv().await else {
                 panic!("a prompt comes first");
@@ -70,7 +76,7 @@ impl Agent {
                 AcpEvent::TurnComplete {
                     origin: TurnCompletionOrigin::Prompt,
                     session_id: "s".to_string(),
-                    stop_reason: "end_turn".to_string(),
+                    stop_reason,
                     agent_type: "claude_code".to_string(),
                 },
             ] {
@@ -193,6 +199,16 @@ async fn an_answer_that_is_none_or_far_too_long_is_a_failure() {
         assert_eq!(code_of(&sessions, &id).await, VoiceErrorCode::PolishFailed);
         prompt.await.expect("the agent was asked");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_cut_off_at_a_limit_is_a_failure() {
+    let sessions = Sessions::default();
+    let agent = Agent::new().await;
+    let id = agent.prepare(&sessions, Duration::ZERO);
+    let prompt = agent.answers_until("Make it", "max_tokens");
+    assert_eq!(code_of(&sessions, &id).await, VoiceErrorCode::PolishFailed);
+    prompt.await.expect("the agent was asked");
 }
 
 #[tokio::test(start_paused = true)]

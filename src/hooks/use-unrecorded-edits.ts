@@ -58,7 +58,17 @@ export function useUnrecordedEdits({
     let timer: ReturnType<typeof setTimeout> | null = null
     let reads = 0
 
+    // The composer takes a text back in an animation frame, and a hidden page
+    // has none: closed before it is shown again, the text would be in neither
+    // place. So the edits are kept, and looked at once the page shows.
+    const waitsForPage = (): boolean => {
+      if (document.visibilityState !== "hidden") return false
+      document.addEventListener("visibilitychange", look, { once: true })
+      return true
+    }
+
     const check = async (): Promise<void> => {
+      if (waitsForPage()) return
       const edits = sentEditsOf(conversationId).filter((edit) => {
         if (!answeredHere(runtimeId, edit.id)) return true
         forgetSentEdit(edit.id)
@@ -73,7 +83,7 @@ export function useUnrecordedEdits({
         (detail) => detail.turns,
         () => null
       )
-      if (cancelled) return
+      if (cancelled || waitsForPage()) return
       let waiting = false
       for (const edit of edits) {
         const age = readAt - edit.sentAt
@@ -90,10 +100,12 @@ export function useUnrecordedEdits({
         timer = setTimeout(() => void check(), READ_INTERVAL_MS)
       }
     }
+    const look = () => void check()
     void check()
 
     return () => {
       cancelled = true
+      document.removeEventListener("visibilitychange", look)
       if (timer) clearTimeout(timer)
     }
   }, [conversationId, runtimeId, settled])

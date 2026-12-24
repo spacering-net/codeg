@@ -685,18 +685,23 @@ export function MessageInput({
     draftKey: effectiveDraftStorageKey,
     conversationId,
     tabId: attachmentTabId ?? null,
+    isEditingQueueItem,
   })
   useLayoutEffect(() => {
     draftHomeRef.current = {
       draftKey: effectiveDraftStorageKey,
       conversationId,
       tabId: attachmentTabId ?? null,
+      isEditingQueueItem,
     }
   })
   const saveVoiceToDraft = useCallback((text: string): boolean => {
     const home = draftHomeRef.current
     // Only the conversation view's draft is sure to be opened again.
     if (!home.draftKey || home.conversationId === undefined) return false
+    // The box went on to a queued message: it does not read its draft again
+    // after that, and writes over it with the next thing typed.
+    if (home.isEditingQueueItem) return false
     if (!draftHasHome(home.conversationId, home.tabId)) return false
     addToDraft(home.draftKey, text)
     return true

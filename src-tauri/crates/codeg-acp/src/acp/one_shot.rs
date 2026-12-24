@@ -172,7 +172,16 @@ pub async fn run(
         cancel,
     )
     .await?;
-    session.prompt(prompt, cancel).await
+    Ok(session.prompt(prompt, cancel).await?.text)
+}
+
+/// What the agent answered on a [`OneShotSession`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct OneShotAnswer {
+    pub text: String,
+    /// The turn ran into a limit before the agent was done: the text may lack
+    /// its end.
+    pub cut_short: bool,
 }
 
 /// A session waiting for its one prompt. Dropping it ends the agent.
@@ -289,7 +298,7 @@ impl OneShotSession {
         self,
         prompt: String,
         cancel: &CancellationToken,
-    ) -> Result<String, OneShotError> {
+    ) -> Result<OneShotAnswer, OneShotError> {
         let Self {
             guard,
             state,
@@ -340,7 +349,13 @@ impl OneShotSession {
             match step {
                 Step::Continue => {}
                 Step::TurnEnded(stop_reason) => {
-                    return answer(&state, &stop_reason, last_error).await;
+                    return Ok(OneShotAnswer {
+                        text: answer(&state, &stop_reason, last_error).await?,
+                        cut_short: matches!(
+                            stop_reason.as_str(),
+                            "max_tokens" | "max_turn_requests"
+                        ),
+                    });
                 }
                 Step::Ended => {
                     // The connection can end right after the turn did, with the
@@ -348,7 +363,10 @@ impl OneShotSession {
                     let s = state.read().await;
                     if s.turns_completed > turns_before && !s.turn_in_flight {
                         drop(s);
-                        return answer(&state, "end_turn", last_error).await;
+                        return Ok(OneShotAnswer {
+                            text: answer(&state, "end_turn", last_error).await?,
+                            cut_short: false,
+                        });
                     }
                     return Err(OneShotError::Failed(last_error.unwrap_or_else(|| {
                         "the agent process ended before it answered".to_string()
@@ -720,7 +738,10 @@ mod tests {
             session
                 .prompt("write it".to_string(), &CancellationToken::new())
                 .await,
-            Ok("fix: a".to_string())
+            Ok(OneShotAnswer {
+                text: "fix: a".to_string(),
+                cut_short: false,
+            })
         );
         let (blocks, ended) = agent.await.expect("the agent ran");
         assert_eq!(

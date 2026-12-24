@@ -319,7 +319,9 @@ async fn ask(
         Err(_) => return Err(timed_out("the agent did not start in time")),
     };
     match tokio::time::timeout(ANSWER_WAIT, session.prompt(prompt, cancel)).await {
-        Ok(Ok(answer)) => Ok(answer),
+        // The end of what was said would be missing from it.
+        Ok(Ok(answer)) if answer.cut_short => Err(failed("the agent's answer was cut short")),
+        Ok(Ok(answer)) => Ok(answer.text),
         Ok(Err(OneShotError::Cancelled)) => Err(cancelled()),
         // Without its message, which may be the agent's own words (see the
         // module docs).
