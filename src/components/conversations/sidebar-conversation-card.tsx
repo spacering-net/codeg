@@ -470,6 +470,16 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     data-conversation-id={conversation.id}
                     onClick={handleClick}
                     onDoubleClick={handleDblClick}
+                    // F2 renames the focused row — the same dialog the context
+                    // menu's "Rename" opens (which already commits on Enter).
+                    // Buttons take focus on click, so clicking a conversation
+                    // name and pressing F2 is one gesture chain.
+                    onKeyDown={(e) => {
+                      if (e.key === "F2") {
+                        e.preventDefault()
+                        handleRenameOpen()
+                      }
+                    }}
                     className={cn(
                       "relative flex h-full min-w-0 flex-1 items-center gap-[0.625rem] text-left outline-none",
                       "rounded-4xl",
