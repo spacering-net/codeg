@@ -701,7 +701,7 @@ fn walk_links(root: &Path, rel: &Path) -> std::io::Result<(PathBuf, Option<Syste
                 Component::Normal(name) => spliced.push_back(name.to_os_string()),
             }
         }
-        spliced.extend(pending.drain(..));
+        spliced.append(&mut pending);
         pending = spliced;
     }
     Ok((current, newest))
