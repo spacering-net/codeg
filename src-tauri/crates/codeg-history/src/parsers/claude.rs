@@ -6664,6 +6664,42 @@ mod tests {
     }
 
     #[test]
+    fn enqueued_stop_updates_the_matching_launch_before_an_attachment_exists() {
+        let ack = json!({
+            "type": "user", "uuid": "u1", "timestamp": "2026-12-24T08:25:28.832Z",
+            "message": {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "call_1",
+                "content": "Async agent launched successfully. agentId: agent1",
+            }]},
+            "toolUseResult": {"status": "async_launched", "agentId": "agent1"},
+        });
+        let stop = json!({
+            "type": "queue-operation", "operation": "enqueue",
+            "timestamp": "2026-12-24T08:26:50.827Z", "stoppedTaskId": "agent1",
+            "content": "<task-notification>\n<task-id>agent1</task-id>\n<tool-use-id>call_1</tool-use-id>\n<status>killed</status>\n<summary>Task &lt;build&gt; was stopped</summary>\n</task-notification>",
+        })
+        .to_string();
+        let mut acc = ClaudeRecordAccumulator::new(PathBuf::from("/nonexistent.jsonl"));
+        acc.feed_line(&ack.to_string());
+        acc.feed_line(&stop.replace("call_1", "call_2"));
+        assert!(acc.background_notifications.is_empty());
+        acc.feed_line(&stop);
+        acc.finalize_background_lifecycle();
+        assert_eq!(acc.messages.len(), 1);
+        let ContentBlock::ToolResult { output_preview: Some(output), .. } =
+            &acc.messages[0].content[0]
+        else {
+            panic!("expected a launch card")
+        };
+        let payload: serde_json::Value =
+            serde_json::from_str(output.strip_prefix(BACKGROUND_TASK_MARKER).unwrap()).unwrap();
+        assert_eq!(payload, json!({
+            "task_id": "agent1", "status": "killed",
+            "summary": "Task <build> was stopped", "result": null,
+        }));
+    }
+
+    #[test]
     fn find_session_file_scans_project_dirs_and_rejects_traversal() {
         let dir = tempfile::tempdir().unwrap();
         let proj = dir.path().join("-Users-x-proj");
