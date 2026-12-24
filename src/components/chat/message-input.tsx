@@ -716,12 +716,7 @@ export function MessageInput({
     setVoiceDraftKey(effectiveDraftStorageKey)
   }
   useVoiceShortcut(voice, containerRef)
-  const {
-    interceptSend,
-    dropSend,
-    prewarm: prewarmVoice,
-    sendPending,
-  } = voice
+  const { interceptSend, dropSend, prewarm: prewarmVoice, sendPending } = voice
   // Another folder or agent picked while a send waits: it was not meant for
   // that one.
   useLayoutEffect(() => dropSend(), [dropSend, defaultPath, agentType])
