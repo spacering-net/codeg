@@ -57,7 +57,7 @@ export function MobileTabRail({
     <nav
       aria-label={t("tabBar")}
       className={cn(
-        "flex flex-col items-center",
+        "flex flex-col items-center select-none",
         strip
           ? cn(
               "absolute bottom-0 max-h-[calc(100%-174px)] gap-2 overflow-y-auto overscroll-contain pb-5 [scrollbar-width:none]",

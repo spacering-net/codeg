@@ -73,7 +73,7 @@ export function MobileTabBar({
       data-bottom-dock=""
       aria-label={t("tabBar")}
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 pb-[max(var(--safe-bottom),0.625rem)]",
+        "pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-2.5 px-3.5 select-none pb-[max(var(--safe-bottom),0.625rem)]",
         centered && "mx-auto max-w-[30rem]"
       )}
     >
