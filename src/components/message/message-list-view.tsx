@@ -19,6 +19,7 @@ import {
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useMessageTextareaKeys } from "@/hooks/use-message-textarea-keys"
 import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
 import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useDocumentVisible } from "@/lib/document-visibility"
@@ -1359,10 +1360,10 @@ const UserMessageEditButton = memo(function UserMessageEditButton({
 })
 
 /**
- * The inline editor a sent message turns into. Enter sends (Shift+Enter is a
- * new line, and an IME composition is never cut short), Escape cancels. The
- * send stays pending until the rewind answered, and the editor stays open when
- * it did not go through, so nothing the user typed is lost.
+ * The inline editor a sent message turns into. The composer's send and newline
+ * shortcuts apply, Escape cancels, and an IME composition is never cut short.
+ * The send stays pending until the rewind answered, and the editor stays open
+ * when it did not go through, so nothing the user typed is lost.
  */
 function UserMessageEditor({
   initialText,
@@ -1397,6 +1398,10 @@ function UserMessageEditor({
       setPending(false)
     }
   }
+  const keys = useMessageTextareaKeys({
+    onSubmit: () => void submit(),
+    onEscape: onCancel,
+  })
   return (
     <div className="ml-auto flex w-full max-w-[min(100%,42rem)] flex-col gap-2">
       <Textarea
@@ -1405,22 +1410,7 @@ function UserMessageEditor({
         aria-label={t("editMessage")}
         className="max-h-80 overflow-y-auto"
         onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault()
-            onCancel()
-            return
-          }
-          if (
-            e.key === "Enter" &&
-            !e.shiftKey &&
-            !e.nativeEvent.isComposing &&
-            e.keyCode !== 229
-          ) {
-            e.preventDefault()
-            void submit()
-          }
-        }}
+        {...keys}
       />
       <div className="flex items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">

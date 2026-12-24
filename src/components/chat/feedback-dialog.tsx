@@ -2,8 +2,8 @@
 
 /**
  * Dialog for composing a live-feedback note, opened from the composer "+" menu.
- * Add-only (notes are read-only once sent). Enter sends, Shift+Enter inserts a
- * newline — matching the main composer.
+ * Add-only (notes are read-only once sent). The send and newline shortcuts are
+ * the main composer's.
  *
  * The draft lives in `FeedbackDialogForm`, which is mounted only inside
  * `DialogContent` (Radix unmounts it on close), so every open starts with an
@@ -16,7 +16,7 @@ import { Loader2, Send } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import { useImeGuard } from "@/hooks/use-ime-guard"
+import { useMessageTextareaKeys } from "@/hooks/use-message-textarea-keys"
 import {
   Dialog,
   DialogContent,
@@ -55,7 +55,6 @@ function FeedbackDialogForm({
   channel,
 }: FeedbackDialogFormProps) {
   const t = useTranslations("LiveFeedback")
-  const ime = useImeGuard()
   const [text, setText] = useState("")
 
   const trimmed = text.trim()
@@ -64,6 +63,7 @@ function FeedbackDialogForm({
   const handleSubmit = () => {
     if (canSend) onSubmit(trimmed)
   }
+  const keys = useMessageTextareaKeys({ onSubmit: handleSubmit })
 
   return (
     <>
@@ -81,14 +81,7 @@ function FeedbackDialogForm({
         autoFocus
         value={text}
         onChange={(e) => setText(e.target.value)}
-        {...ime.props}
-        onKeyDown={(e) => {
-          if (ime.isComposing(e)) return
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault()
-            handleSubmit()
-          }
-        }}
+        {...keys}
         placeholder={t("placeholder", {
           agent: agentName ?? t("agentFallback"),
         })}

@@ -1,6 +1,7 @@
 /**
  * Editing a message already sent and sending it again: held back while the
- * link to the server is down, like the composer.
+ * link to the server is down, and following the send / newline shortcuts, like
+ * the composer.
  *
  * Renders the real `MessageListView` against the runtime store, with the
  * virtual list replaced by a plain one.
@@ -12,6 +13,10 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import {
+  DEFAULT_SHORTCUTS,
+  writeShortcutSettings,
+} from "@/lib/keyboard-shortcuts"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import {
   resetConversationRuntimeStore,
@@ -192,7 +197,7 @@ describe("MessageListView: editing a sent message", () => {
     async () => true
   )
 
-  async function startEditing() {
+  async function openEditor() {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <MessageListView
@@ -209,11 +214,19 @@ describe("MessageListView: editing a sent message", () => {
     await user.click(screen.getByRole("button", { name: labels.editMessage }))
     const editor = screen.getByRole("textbox", { name: labels.editMessage })
     await user.type(editor, " again")
+    return { user, editor }
+  }
+
+  async function startEditing() {
+    const { user, editor } = await openEditor()
     await user.keyboard("{Enter}")
     return editor
   }
 
-  beforeEach(() => onEdit.mockClear())
+  beforeEach(() => {
+    onEdit.mockClear()
+    window.localStorage.clear()
+  })
 
   it("sends the edited text", async () => {
     await startEditing()
@@ -228,5 +241,22 @@ describe("MessageListView: editing a sent message", () => {
       screen.getByRole("button", { name: labels.editMessageSend })
     ).toBeDisabled()
     expect(onEdit).not.toHaveBeenCalled()
+  })
+
+  it("follows the send and newline shortcuts from settings", async () => {
+    writeShortcutSettings({
+      ...DEFAULT_SHORTCUTS,
+      send_message: "mod+enter",
+      newline_in_message: "enter",
+    })
+    const { user, editor } = await openEditor()
+    await user.keyboard("{Enter}please")
+    expect(editor).toHaveValue("Run the tests again\nplease")
+    await user.keyboard("{Alt>}{Enter}{/Alt}")
+    expect(onEdit).not.toHaveBeenCalled()
+
+    await user.keyboard("{Control>}{Enter}{/Control}")
+    expect(onEdit).toHaveBeenCalledTimes(1)
+    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again\nplease")
   })
 })
