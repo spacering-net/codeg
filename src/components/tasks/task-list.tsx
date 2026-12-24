@@ -1,7 +1,8 @@
 "use client"
 
-import { memo } from "react"
+import { memo, useCallback, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Virtualizer } from "virtua"
 import { ListFilter } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -123,39 +124,23 @@ export function TaskList({
       </div>
     ) : null
 
-  // One provider for the whole list: the rows' action tooltips share its
-  // skip-delay, so sweeping across a row's buttons names them instantly while
-  // merely crossing the list doesn't flash one.
   const rows = (
-    <TooltipProvider delayDuration={400}>
-      <div className={stacked ? undefined : "divide-y divide-border/50"}>
-        {tasks.map((task) => (
-          <TaskListItem
-            key={task.id}
-            task={task}
-            folderName={folderNames.get(task.folder_id) ?? null}
-            now={now}
-            mergeQueueRank={mergeQueueRanks.get(task.id)}
-            onOpenTask={onOpen}
-            handlersFor={handlersFor}
-            stacked={stacked}
-          />
-        ))}
-      </div>
-    </TooltipProvider>
+    <TaskListRows
+      tasks={tasks}
+      folderNames={folderNames}
+      now={now}
+      mergeQueueRanks={mergeQueueRanks}
+      onOpen={onOpen}
+      handlersFor={handlersFor}
+      stacked={stacked}
+    />
   )
 
   // A phone's list is the page itself, as its conversations are: no card
   // around it, its rows from edge to edge, scrolling on under the floating
   // tab bar with room after the last one to clear it.
   if (stacked) {
-    return (
-      empty ?? (
-        <ScrollArea className="min-h-0 flex-1">
-          <div className="pb-[var(--mobile-tabbar-inset,1rem)]">{rows}</div>
-        </ScrollArea>
-      )
-    )
+    return empty ?? rows
   }
 
   return (
@@ -188,9 +173,74 @@ export function TaskList({
           {/* Unlabelled: the actions column heads a set of buttons, not data. */}
           <div className={TASK_LIST_CELLS.actions} aria-hidden="true" />
         </div>
-        {empty ?? <ScrollArea className="min-h-0 flex-1">{rows}</ScrollArea>}
+        {empty ?? rows}
       </div>
     </div>
+  )
+}
+
+/**
+ * The scrolling rows, of which only those near the viewport are mounted: the
+ * list shows every task there is, and each row brings its own menu or
+ * tooltips. Heights vary (a title or a note may wrap), so they are measured.
+ */
+function TaskListRows({
+  tasks,
+  folderNames,
+  now,
+  mergeQueueRanks,
+  onOpen,
+  handlersFor,
+  stacked,
+}: Pick<
+  TaskListProps,
+  "tasks" | "folderNames" | "now" | "mergeQueueRanks" | "onOpen" | "handlersFor"
+> & { stacked: boolean }) {
+  // The Virtualizer binds to the scroll area's real viewport, so it waits for
+  // that element (see `ScrollArea`'s `onViewportRef`).
+  const viewportRef = useRef<HTMLElement | null>(null)
+  const [viewportReady, setViewportReady] = useState(false)
+  const handleViewportRef = useCallback((element: HTMLElement | null) => {
+    viewportRef.current = element
+    setViewportReady(element != null)
+  }, [])
+
+  // One tooltip provider for the whole list: the rows' action tooltips share
+  // its skip-delay, so sweeping across a row's buttons names them instantly
+  // while merely crossing the list doesn't flash one.
+  return (
+    <TooltipProvider delayDuration={400}>
+      <ScrollArea
+        className="min-h-0 flex-1"
+        // Right after mount, not when idle: there are no rows until then.
+        defer={false}
+        onViewportRef={handleViewportRef}
+      >
+        <div
+          className={
+            stacked ? "pb-[var(--mobile-tabbar-inset,1rem)]" : undefined
+          }
+        >
+          {viewportReady ? (
+            <Virtualizer scrollRef={viewportRef} data={tasks} bufferSize={400}>
+              {(task, index) => (
+                <TaskListItem
+                  key={task.id}
+                  task={task}
+                  folderName={folderNames.get(task.folder_id) ?? null}
+                  now={now}
+                  mergeQueueRank={mergeQueueRanks.get(task.id)}
+                  onOpenTask={onOpen}
+                  handlersFor={handlersFor}
+                  stacked={stacked}
+                  divided={!stacked && index < tasks.length - 1}
+                />
+              )}
+            </Virtualizer>
+          ) : null}
+        </div>
+      </ScrollArea>
+    </TooltipProvider>
   )
 }
 
@@ -207,6 +257,7 @@ const TaskListItem = memo(function TaskListItem({
   onOpenTask,
   handlersFor,
   stacked,
+  divided,
 }: {
   task: WorkTask
   folderName: string | null
@@ -215,16 +266,21 @@ const TaskListItem = memo(function TaskListItem({
   onOpenTask: (taskId: number) => void
   handlersFor: (task: WorkTask) => TaskActionHandlers
   stacked: boolean
+  /** A rule under the row. The row's own, not the list's `divide-y`: the
+   *  Virtualizer puts each row in an element of its own. */
+  divided: boolean
 }) {
   const Row = stacked ? TaskRowStacked : TaskRow
   return (
-    <Row
-      task={task}
-      folderName={folderName}
-      now={now}
-      mergeQueueRank={mergeQueueRank}
-      onOpen={() => onOpenTask(task.id)}
-      {...handlersFor(task)}
-    />
+    <div className={divided ? "border-b border-border/50" : undefined}>
+      <Row
+        task={task}
+        folderName={folderName}
+        now={now}
+        mergeQueueRank={mergeQueueRank}
+        onOpen={() => onOpenTask(task.id)}
+        {...handlersFor(task)}
+      />
+    </div>
   )
 })
