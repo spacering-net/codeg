@@ -76,8 +76,6 @@ export function ModelsSection({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<VoiceModel | null>(null)
 
-  /** The models are only being tidied up while another engine is chosen. */
-  const active = settings.engine === "local"
   const chosenId = settings.local.modelId
   const recommendedId = recommendModel(status, locale)
 
@@ -125,8 +123,7 @@ export function ModelsSection({
             key={model.id}
             model={model}
             recommended={model.id === recommendedId}
-            chosen={active && model.id === chosenId}
-            selectable={active}
+            chosen={model.id === chosenId}
             backend={
               status.loaded?.modelId === model.id ? status.loaded.backend : null
             }
@@ -141,56 +138,54 @@ export function ModelsSection({
         ))}
       </SettingCard>
 
-      {active ? (
-        <SettingCard>
-          <SettingRow
-            title={t("gpu")}
-            description={t("gpuHint")}
-            htmlFor="voice-gpu"
-            control={
-              <Switch
-                id="voice-gpu"
-                checked={settings.local.gpu}
-                onCheckedChange={(gpu) =>
-                  void save((s) => ({ ...s, local: { ...s.local, gpu } }))
-                }
-              />
-            }
-          />
-          <SettingRow
-            title={t("idle")}
-            description={t("idleHint")}
-            htmlFor="voice-idle"
-            control={
-              <Select
-                value={String(idle)}
-                onValueChange={(value) =>
-                  void save((s) => ({
-                    ...s,
-                    local: { ...s.local, idleMinutes: Number(value) },
-                  }))
-                }
+      <SettingCard>
+        <SettingRow
+          title={t("gpu")}
+          description={t("gpuHint")}
+          htmlFor="voice-gpu"
+          control={
+            <Switch
+              id="voice-gpu"
+              checked={settings.local.gpu}
+              onCheckedChange={(gpu) =>
+                void save((s) => ({ ...s, local: { ...s.local, gpu } }))
+              }
+            />
+          }
+        />
+        <SettingRow
+          title={t("idle")}
+          description={t("idleHint")}
+          htmlFor="voice-idle"
+          control={
+            <Select
+              value={String(idle)}
+              onValueChange={(value) =>
+                void save((s) => ({
+                  ...s,
+                  local: { ...s.local, idleMinutes: Number(value) },
+                }))
+              }
+            >
+              <SelectTrigger
+                id="voice-idle"
+                size="sm"
+                className="w-40 bg-background"
               >
-                <SelectTrigger
-                  id="voice-idle"
-                  size="sm"
-                  className="w-40 bg-background"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="end">
-                  {idleChoices.map((minutes) => (
-                    <SelectItem key={minutes} value={String(minutes)}>
-                      {t("idleMinutes", { count: minutes })}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="0">{t("idleNever")}</SelectItem>
-                </SelectContent>
-              </Select>
-            }
-          />
-        </SettingCard>
-      ) : null}
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                {idleChoices.map((minutes) => (
+                  <SelectItem key={minutes} value={String(minutes)}>
+                    {t("idleMinutes", { count: minutes })}
+                  </SelectItem>
+                ))}
+                <SelectItem value="0">{t("idleNever")}</SelectItem>
+              </SelectContent>
+            </Select>
+          }
+        />
+      </SettingCard>
 
       <AlertDialog
         open={deleting !== null}
@@ -236,7 +231,6 @@ function ModelRow({
   model,
   recommended,
   chosen,
-  selectable,
   backend,
   downloadable,
   busy,
@@ -248,8 +242,6 @@ function ModelRow({
   model: VoiceModel
   recommended: boolean
   chosen: boolean
-  /** Offer to recognize with this one. */
-  selectable: boolean
   /** What it runs on, while it is loaded. */
   backend: string | null
   downloadable: boolean
@@ -317,7 +309,7 @@ function ModelRow({
               {t("cancel")}
             </Button>
           ) : state === "ready" ? (
-            selectable && !chosen ? (
+            !chosen ? (
               <Button size="sm" variant="outline" onClick={onUse}>
                 {t("use")}
               </Button>

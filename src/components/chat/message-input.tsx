@@ -2531,6 +2531,8 @@ export function MessageInput({
   const keepCaret = dictating
     ? (event: React.MouseEvent) => event.preventDefault()
     : undefined
+  // With the microphone there, an empty box has nothing to send and no send
+  // button, which could only be disabled: the microphone has its place.
   const actionButtons = isEditingQueueItem ? (
     <div className="flex items-center gap-1">
       <Button
@@ -2644,7 +2646,7 @@ export function MessageInput({
     >
       <Square className="size-4" />
     </Button>
-  ) : (
+  ) : voice.visible && !hasSendableContent ? null : (
     <div className="flex items-center gap-1">
       <Button
         onMouseDown={keepCaret}
@@ -3022,20 +3024,29 @@ export function MessageInput({
                     className={cn("flex", COMPOSER_CELL_GAP)}
                     style={{ gridArea: "mic" }}
                   >
-                    <VoiceButton voice={voice} />
+                    <VoiceButton
+                      voice={voice}
+                      // Its glyph matched to the send button's paper plane, as
+                      // the "+" is: Lucide draws the microphone across 14 of
+                      // its 24 units and the plane across 20. The stroke is
+                      // thinned back to the plane's 1.33px.
+                      className="[&_svg]:size-4.5 [&_svg]:[stroke-width:1.78]"
+                    />
                   </div>
                 ) : null}
-                <div
-                  className={cn(
-                    "flex",
-                    COMPOSER_CELL_GAP,
-                    // Beside the bar's buttons, under its live text.
-                    voiceUp && "self-end"
-                  )}
-                  style={{ gridArea: "send" }}
-                >
-                  {actionButtons}
-                </div>
+                {actionButtons && (
+                  <div
+                    className={cn(
+                      "flex",
+                      COMPOSER_CELL_GAP,
+                      // Beside the bar's buttons, under its live text.
+                      voiceUp && "self-end"
+                    )}
+                    style={{ gridArea: "send" }}
+                  >
+                    {actionButtons}
+                  </div>
+                )}
               </ComposerFrame>
               {showDragActive && (
                 <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">

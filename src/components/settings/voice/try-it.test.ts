@@ -42,6 +42,7 @@ import { startTryIt, TRY_SECONDS, wavBlob, type TryItState } from "./try-it"
 
 function settings(polish: boolean): VoiceSettings {
   return {
+    enabled: true,
     engine: "local",
     local: { modelId: "nano", gpu: true, idleMinutes: 15 },
     cloud: { providerId: null, model: "" },

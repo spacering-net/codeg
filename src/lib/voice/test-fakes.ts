@@ -222,6 +222,7 @@ export function fakeSettings(
   changes: Partial<VoiceSettings> = {}
 ): VoiceSettings {
   return {
+    enabled: true,
     engine: "local",
     local: { modelId: "nano", gpu: true, idleMinutes: 5 },
     cloud: { providerId: null, model: "" },

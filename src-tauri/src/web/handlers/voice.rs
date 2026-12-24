@@ -266,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn settings_are_kept_tidied_and_starting_needs_an_engine() {
         let site = Site::new().await;
-        let settings = json!({ "engine": "off", "language": "zh-CN" });
+        let settings = json!({ "enabled": false, "engine": "local", "language": "zh-CN" });
         let saved = site
             .call("voice_set_settings", json!({ "settings": settings }))
             .await;

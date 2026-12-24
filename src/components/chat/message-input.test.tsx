@@ -3504,6 +3504,7 @@ describe("MessageInput voice input", () => {
     dictation.current = fakeVoice()
     const { parts, shape, areas, frame } = await mount()
     const all = ["editor", "plus", "ext", "capsule", "mic", "send"]
+    act(() => composerHandle.current!.insertTextAtCursor("typed"))
     expect(shape()).toBe("line")
     expect(parts()).toEqual(all)
     expect(areas()).toContain("capsule mic send")
@@ -3524,11 +3525,34 @@ describe("MessageInput voice input", () => {
     expect(open.areas()).toContain("capsule mic send")
   })
 
+  it("has the microphone in send's place while there is nothing to send", async () => {
+    dictation.current = fakeVoice()
+    const { parts } = await mount({ promptSuggestion: "Run the tests" })
+    const empty = ["editor", "plus", "ext", "capsule", "mic"]
+    // A suggested reply is not in the box yet.
+    expect(screen.getByText("Run the tests")).toBeInTheDocument()
+    expect(parts()).toEqual(empty)
+    act(() => composerHandle.current!.insertTextAtCursor("typed"))
+    expect(screen.getByTitle(MI.send)).toBeEnabled()
+    act(() => composerHandle.current!.clear())
+    expect(parts()).toEqual(empty)
+    fireEvent.paste(composerHandle.current!.getEditor()!.view.dom, {
+      clipboardData: {
+        files: [new File(["x"], "a.png", { type: "image/png" })],
+        items: [],
+        types: ["Files"],
+        getData: () => "",
+      },
+    })
+    await waitFor(() => expect(screen.getByTitle(MI.send)).toBeEnabled())
+  })
+
   it("gives the buttons' row to the bar while dictating, all but send", async () => {
     dictation.current = fakeVoice()
     const { show, parts, shape, areas, frame } = await mount()
     const handle = composerHandle.current!
     const editorDom = handle.getEditor()!.view.dom
+    act(() => handle.insertTextAtCursor("typed"))
 
     for (const phase of ["recording", "transcribing", "error"] as const) {
       show(fakeVoice({ phase }))
@@ -3540,8 +3564,7 @@ describe("MessageInput voice input", () => {
       // What Escape is the bar's in.
       expect(bar.closest(".codeg-composer-chrome")).not.toBeNull()
     }
-    // The same editor, still written in.
-    act(() => handle.insertTextAtCursor("typed"))
+    // The same editor, with what is in it.
     expect(handle.getEditor()!.view.dom).toBe(editorDom)
 
     show(fakeVoice())
@@ -3551,8 +3574,9 @@ describe("MessageInput voice input", () => {
   })
 
   it("can send while dictating into an empty box", async () => {
+    dictation.current = fakeVoice()
     const { show } = await mount()
-    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    expect(screen.queryByTitle(MI.send)).toBeNull()
     show(fakeVoice({ phase: "recording" }))
     expect(screen.getByTitle(MI.send)).toBeEnabled()
     // The send is under way: not a second one, and nothing changed under it.
@@ -3563,7 +3587,7 @@ describe("MessageInput voice input", () => {
     )
     // Nothing is to come any more.
     show(fakeVoice({ phase: "error", canRetry: true }))
-    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    expect(screen.queryByTitle(MI.send)).toBeNull()
   })
 
   it("offers to queue mid-turn while dictating, where a text would", async () => {

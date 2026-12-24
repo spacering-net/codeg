@@ -15387,10 +15387,10 @@
     "remoteWindow": "Die Spracheingabe läuft auf diesem Computer, nicht im Remote-Arbeitsbereich. Dies sind die Einstellungen dieses Computers.",
     "remoteLimited": "Den Cloud-Anbieter und den Agenten für die Überarbeitung wählst du in einem Einstellungsfenster des eigenen Arbeitsbereichs dieses Computers.",
     "engine": {
+      "enable": "Spracheingabe aktivieren",
+      "enableHint": "Zeigt in den Eingabefeldern eine Mikrofontaste an, um zu sprechen statt zu tippen.",
       "title": "Erkennung",
       "description": "Womit Sprache in Text umgewandelt wird.",
-      "off": "Aus",
-      "offHint": "Es werden keine Mikrofontasten angezeigt.",
       "local": "Auf diesem Computer",
       "localServer": "Auf dem Server",
       "localHint": "Aufnahmen verlassen diesen Computer nie.",

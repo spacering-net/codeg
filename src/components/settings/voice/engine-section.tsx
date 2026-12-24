@@ -1,12 +1,13 @@
 "use client"
 
 import { useId } from "react"
-import { AudioLines } from "lucide-react"
+import { Mic } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 
 import { recommendModel } from "@/components/chat/composer/voice/recommend-model"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Switch } from "@/components/ui/switch"
 import { isDesktop } from "@/lib/transport"
 import type {
   VoiceEngineKind,
@@ -23,6 +24,7 @@ function readyModel(status: VoiceStatus, locale: string): string | null {
   return (ready.find((m) => m.id === recommended) ?? ready[0])?.id ?? null
 }
 
+/** Voice input as a whole, and, once it is on, what recognizes. */
 export function EngineSection({
   settings,
   status,
@@ -44,7 +46,6 @@ export function EngineSection({
       hint: onServer ? t("localServerHint") : t("localHint"),
     },
     { kind: "cloud", label: t("cloud"), hint: t("cloudHint") },
-    { kind: "off", label: t("off"), hint: t("offHint") },
   ]
 
   const choose = (kind: VoiceEngineKind) =>
@@ -59,45 +60,63 @@ export function EngineSection({
 
   return (
     <SettingsSection
-      icon={AudioLines}
-      title={t("title")}
-      description={t("description")}
+      icon={Mic}
+      title={t("enable")}
+      description={t("enableHint")}
+      htmlFor="voice-enabled"
+      control={
+        <Switch
+          id="voice-enabled"
+          checked={settings.enabled}
+          onCheckedChange={(enabled) => void save((s) => ({ ...s, enabled }))}
+        />
+      }
     >
-      <RadioGroup
-        // Never chosen: none is marked.
-        value={settings.engine ?? ""}
-        onValueChange={(value) => void choose(value as VoiceEngineKind)}
-        aria-label={t("title")}
-        className="gap-1.5"
-      >
-        {choices.map(({ kind, label, hint }) => {
-          const id = `${baseId}-${kind}`
-          return (
-            <label
-              key={kind}
-              htmlFor={id}
-              className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/70 bg-muted/40 p-3 hover:bg-muted/60"
-            >
-              <RadioGroupItem
-                id={id}
-                value={kind}
-                aria-label={label}
-                aria-describedby={`${id}-hint`}
-                className="mt-0.5"
-              />
-              <span className="min-w-0 space-y-1">
-                <span className="block text-sm font-medium">{label}</span>
-                <span
-                  id={`${id}-hint`}
-                  className="block text-xs leading-5 text-muted-foreground"
+      {settings.enabled ? (
+        <div className="space-y-2">
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium">{t("title")}</h3>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("description")}
+            </p>
+          </div>
+          <RadioGroup
+            // Never chosen: none is marked.
+            value={settings.engine ?? ""}
+            onValueChange={(value) => void choose(value as VoiceEngineKind)}
+            aria-label={t("title")}
+            className="gap-2 sm:grid-cols-2"
+          >
+            {choices.map(({ kind, label, hint }) => {
+              const id = `${baseId}-${kind}`
+              return (
+                <label
+                  key={kind}
+                  htmlFor={id}
+                  className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/70 bg-muted/40 p-3 transition-colors hover:bg-muted/60 has-[[data-state=checked]]:border-primary/60 has-[[data-state=checked]]:bg-primary/5"
                 >
-                  {hint}
-                </span>
-              </span>
-            </label>
-          )
-        })}
-      </RadioGroup>
+                  <RadioGroupItem
+                    id={id}
+                    value={kind}
+                    aria-label={label}
+                    aria-describedby={`${id}-hint`}
+                    className="mt-0.5"
+                  />
+                  <span className="min-w-0 space-y-1">
+                    <span className="block text-sm font-medium">{label}</span>
+                    <span
+                      id={`${id}-hint`}
+                      className="block text-xs leading-5 text-muted-foreground"
+                    >
+                      {hint}
+                    </span>
+                  </span>
+                </label>
+              )
+            })}
+          </RadioGroup>
+        </div>
+      ) : null}
     </SettingsSection>
   )
 }

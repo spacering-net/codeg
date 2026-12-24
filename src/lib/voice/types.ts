@@ -20,8 +20,7 @@ export const VOICE_MODEL_EVENT = "voice://model"
 /** Payload: none; read the settings again. */
 export const VOICE_SETTINGS_EVENT = "voice://settings"
 
-/** `off`: no microphone buttons at all. */
-export type VoiceEngineKind = "off" | "local" | "cloud"
+export type VoiceEngineKind = "local" | "cloud"
 
 export interface VoiceTerm {
   word: string
@@ -44,6 +43,8 @@ export interface VoicePolishSettings {
 }
 
 export interface VoiceSettings {
+  /** Off: no microphone buttons at all. The rest is kept as it was. */
+  enabled: boolean
   /** `null`: never chosen; the buttons show and the first press asks. */
   engine: VoiceEngineKind | null
   local: {

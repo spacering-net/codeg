@@ -275,7 +275,7 @@ describe("before it can record", () => {
 
 describe("whether it shows", () => {
   it("shows until the settings say it is off, and remembers that", async () => {
-    h.backend.settings = fakeSettings({ engine: "off" })
+    h.backend.settings = fakeSettings({ enabled: false })
     const answer = deferred()
     const { voiceGetSettings } = h.backend.api
     h.backend.api.voiceGetSettings = async () => {

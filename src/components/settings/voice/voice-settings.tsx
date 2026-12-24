@@ -94,12 +94,7 @@ function VoiceSections({
 }) {
   const t = useTranslations("VoiceSettings")
   const remote = isRemoteDesktopMode()
-  const { engine } = settings
-  // Models stay on the disk when another engine is chosen; they can still be
-  // deleted then.
-  const showModels =
-    engine === "local" ||
-    status.models.some((m) => m.state !== "absent" || m.received > 0)
+  const { enabled, engine } = settings
 
   return (
     <>
@@ -109,18 +104,18 @@ function VoiceSections({
         </SettingNote>
       ) : null}
       <EngineSection settings={settings} status={status} />
-      {showModels ? (
-        <ModelsSection settings={settings} status={status} />
-      ) : null}
-      {engine === "cloud" ? (
-        <CloudSection settings={settings} status={status} remote={remote} />
-      ) : null}
-      {engine !== "off" ? (
+      {/* One step after the other: on, then what recognizes, then the rest. */}
+      {enabled && engine !== null ? (
         <>
+          {engine === "local" ? (
+            <ModelsSection settings={settings} status={status} />
+          ) : (
+            <CloudSection settings={settings} status={status} remote={remote} />
+          )}
           <TextSection settings={settings} status={status} />
           {remote ? null : <PolishSection settings={settings} />}
           <MicrophoneSection />
-          <TryItSection settings={settings} />
+          <TryItSection settings={settings} status={status} />
         </>
       ) : null}
     </>

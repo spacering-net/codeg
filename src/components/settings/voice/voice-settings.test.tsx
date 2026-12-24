@@ -133,6 +133,7 @@ beforeEach(() => {
   mode.desktop = true
   mode.remote = false
   settings = {
+    enabled: true,
     engine: "local",
     local: { modelId: null, gpu: true, idleMinutes: 15 },
     cloud: { providerId: null, model: "" },
@@ -183,7 +184,7 @@ async function mount(wrap: (node: ReactNode) => ReactNode = (node) => node) {
       {wrap(<VoiceSettingsPage />)}
     </NextIntlClientProvider>
   )
-  await screen.findByRole("radiogroup", { name: "Recognition" })
+  await screen.findByRole("switch", { name: "Enable voice input" })
   return view
 }
 
@@ -202,6 +203,7 @@ describe("VoiceSettingsPage", () => {
   it("shows every group on the desktop", async () => {
     await mount()
     for (const name of [
+      "Enable voice input",
       "Recognition",
       "Speech models",
       "Text",
@@ -250,12 +252,50 @@ describe("VoiceSettingsPage", () => {
     ).toBeInTheDocument()
   })
 
-  it("leaves only the engine to choose while voice input is off", async () => {
-    settings.engine = "off"
+  it("is one switch while off, and comes back as it was", async () => {
+    settings.enabled = false
+    settings.engine = "cloud"
+    const user = userEvent.setup()
     await mount()
+    const enable = screen.getByRole("switch", { name: "Enable voice input" })
+    expect(enable).not.toBeChecked()
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(1)
+    expect(screen.queryByRole("radiogroup")).toBeNull()
+
+    await user.click(enable)
+    expect(await screen.findByRole("radio", { name: "Cloud" })).toBeChecked()
+    expect(heading("Cloud service")).toBeInTheDocument()
     expect(heading("Speech models")).toBeNull()
+
+    await user.click(enable)
+    await waitFor(() => expect(screen.queryByRole("radiogroup")).toBeNull())
+    expect(settings).toMatchObject({ enabled: false, engine: "cloud" })
+  })
+
+  it("asks only what recognizes until that is chosen", async () => {
+    settings.engine = null
+    const user = userEvent.setup()
+    await mount()
+    expect(heading("Recognition")).toBeInTheDocument()
     expect(heading("Text")).toBeNull()
     expect(heading("Try it")).toBeNull()
+    await user.click(screen.getByRole("radio", { name: "On this machine" }))
+    expect(
+      await screen.findByRole("heading", { name: "Speech models" })
+    ).toBeInTheDocument()
+    expect(heading("Text")).toBeInTheDocument()
+  })
+
+  it("can be tried only once it would work, and says what is missing", async () => {
+    await mount()
+    expect(button("Record")).toBeDisabled()
+    expect(
+      screen.getByText(enMessages.Voice.errors.model_missing)
+    ).toBeInTheDocument()
+    status = { ...status, ready: true, problem: null }
+    await act(async () => voice.onVoiceSettings.mock.calls[0][0]())
+    expect(button("Record")).toBeEnabled()
+    expect(screen.queryByText(enMessages.Voice.errors.model_missing)).toBeNull()
   })
 
   it("does not offer a remote workspace's providers and agents", async () => {
@@ -394,17 +434,6 @@ describe("the models", () => {
     })) {
       expect(download).toBeDisabled()
     }
-  })
-
-  it("can still delete one while the cloud is used", async () => {
-    settings.engine = "cloud"
-    status.models = [model(NANO, { state: "ready" })]
-    await mount()
-    expect(button("Delete Nano?")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Use" })).toBeNull()
-    expect(
-      screen.queryByRole("switch", { name: "Graphics acceleration" })
-    ).toBeNull()
   })
 
   it("saves the graphics switch and the idle time", async () => {

@@ -28,8 +28,6 @@ pub const MAX_RECORDING_SAMPLES: usize = (10 * 60 + 5) * SAMPLE_RATE;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceEngineKind {
-    /// No microphone buttons at all.
-    Off,
     Local,
     Cloud,
 }
@@ -37,6 +35,8 @@ pub enum VoiceEngineKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VoiceSettings {
+    /// Off: no microphone buttons at all. The rest is kept as it was.
+    pub enabled: bool,
     /// `None`: never chosen. The buttons show, and the first press asks.
     pub engine: Option<VoiceEngineKind>,
     pub local: LocalSettings,
@@ -53,6 +53,7 @@ pub struct VoiceSettings {
 impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             engine: None,
             local: LocalSettings::default(),
             cloud: CloudSettings::default(),
@@ -61,6 +62,13 @@ impl Default for VoiceSettings {
             terms: settings_default_terms(),
             polish: PolishSettings::default(),
         }
+    }
+}
+
+impl VoiceSettings {
+    /// What recognizes now: nothing while voice input is off.
+    pub fn active_engine(&self) -> Option<VoiceEngineKind> {
+        self.engine.filter(|_| self.enabled)
     }
 }
 
@@ -437,7 +445,7 @@ mod tests {
     fn settings_read_back_from_nothing_and_from_a_lost_agent() {
         let empty: VoiceSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, VoiceSettings::default());
-        assert!(empty.remove_fillers && empty.engine.is_none());
+        assert!(empty.enabled && empty.remove_fillers && empty.engine.is_none());
         let lost: VoiceSettings = serde_json::from_str(
             r#"{"engine":"local","polish":{"enabled":true,"agent":{"agent_type":"nope"}}}"#,
         )

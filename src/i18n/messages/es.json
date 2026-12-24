@@ -15387,10 +15387,10 @@
     "remoteWindow": "La entrada de voz funciona en este ordenador, no en el espacio de trabajo remoto. Estos son los ajustes de este ordenador.",
     "remoteLimited": "Elige el proveedor en la nube y el agente para pulir el texto en una ventana de Configuración del espacio de trabajo propio de este ordenador.",
     "engine": {
+      "enable": "Activar la entrada de voz",
+      "enableHint": "Muestra un botón de micrófono en los cuadros de texto para hablar en lugar de escribir.",
       "title": "Reconocimiento",
       "description": "Qué convierte la voz en texto.",
-      "off": "Desactivado",
-      "offHint": "No se muestran botones de micrófono.",
       "local": "En este ordenador",
       "localServer": "En el servidor",
       "localHint": "Las grabaciones nunca salen de este ordenador.",

@@ -453,7 +453,7 @@ describe("dictating to the assistant's box", () => {
   })
 
   it("is the box it was with voice input off", async () => {
-    h.backend.settings = fakeSettings({ engine: "off" })
+    h.backend.settings = fakeSettings({ enabled: false })
     await open()
     expect(microphone()).toBeNull()
     expect(bar()).toBeNull()

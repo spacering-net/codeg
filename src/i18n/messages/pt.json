@@ -15387,10 +15387,10 @@
     "remoteWindow": "A entrada de voz funciona neste computador, não no espaço de trabalho remoto. Estas são as configurações deste computador.",
     "remoteLimited": "Escolha o provedor na nuvem e o agente de refinamento em uma janela de Configurações do espaço de trabalho deste próprio computador.",
     "engine": {
+      "enable": "Ativar a entrada de voz",
+      "enableHint": "Mostra um botão de microfone nas caixas de texto, para falar em vez de digitar.",
       "title": "Reconhecimento",
       "description": "O que transforma a fala em texto.",
-      "off": "Desativado",
-      "offHint": "Nenhum botão de microfone é exibido.",
       "local": "Neste computador",
       "localServer": "No servidor",
       "localHint": "As gravações nunca saem deste computador.",

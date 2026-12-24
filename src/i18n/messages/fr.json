@@ -15387,10 +15387,10 @@
     "remoteWindow": "La saisie vocale fonctionne sur cet ordinateur, et non dans l’espace de travail distant. Ces paramètres sont ceux de cet ordinateur.",
     "remoteLimited": "Choisissez le fournisseur cloud et l’agent de mise au propre dans une fenêtre Paramètres de l’espace de travail propre à cet ordinateur.",
     "engine": {
+      "enable": "Activer la saisie vocale",
+      "enableHint": "Affiche un bouton de micro dans les zones de saisie, pour parler au lieu de taper.",
       "title": "Reconnaissance",
       "description": "Ce qui transforme la voix en texte.",
-      "off": "Désactivé",
-      "offHint": "Aucun bouton de micro n’est affiché.",
       "local": "Sur cet ordinateur",
       "localServer": "Sur le serveur",
       "localHint": "Les enregistrements ne quittent jamais cet ordinateur.",

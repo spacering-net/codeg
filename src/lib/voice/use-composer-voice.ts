@@ -304,7 +304,7 @@ export function useComposerVoice(options: ComposerVoiceOptions): ComposerVoice {
     wasOff,
     () => false
   )
-  const off = settings ? settings.engine === "off" : rememberedOff
+  const off = settings ? !settings.enabled : rememberedOff
   const [setupOpen, setSetupOpen] = useState(false)
   const [slot] = useState(() => new DictationSlot())
   const state = useSyncExternalStore(
@@ -319,7 +319,7 @@ export function useComposerVoice(options: ComposerVoiceOptions): ComposerVoice {
   })
 
   useEffect(() => {
-    if (settings) rememberOff(settings.engine === "off")
+    if (settings) rememberOff(!settings.enabled)
   }, [settings])
 
   // A layout effect, because its cleanup still finds the editor with what
@@ -348,7 +348,7 @@ export function useComposerVoice(options: ComposerVoiceOptions): ComposerVoice {
     const { options: now, t: tNow, uiLocale: locale } = latest.current
     if (now.disabled || now.active === false || !slot.canStart()) return
     const { settings: chosen, status } = useVoiceStore.getState()
-    if (chosen?.engine === "off") return
+    if (chosen && !chosen.enabled) return
     // A microphone that cannot work is told first: no engine helps then. With
     // the settings not read yet it records, and the backend says what is
     // missing.

@@ -15387,10 +15387,10 @@
     "remoteWindow": "Voice input runs on this computer, not on the remote workspace. These are this computer's settings.",
     "remoteLimited": "Choose the cloud provider and the polishing agent in a Settings window of this computer's own workspace.",
     "engine": {
+      "enable": "Enable voice input",
+      "enableHint": "Shows a microphone button in the input boxes, to speak instead of typing.",
       "title": "Recognition",
       "description": "What turns speech into text.",
-      "off": "Off",
-      "offHint": "No microphone buttons are shown.",
       "local": "On this machine",
       "localServer": "On the server",
       "localHint": "Recordings never leave this machine.",

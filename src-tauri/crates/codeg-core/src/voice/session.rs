@@ -57,13 +57,13 @@ impl VoiceService {
         // Also while another engine is chosen: the settings page says where
         // audio would go before anybody switches.
         let target = cloud::target(&self.conn, &settings.cloud).await;
-        let problem = match settings.engine {
-            None | Some(VoiceEngineKind::Off) => Some(VoiceErrorCode::NotConfigured),
+        let problem = match settings.active_engine() {
+            None => Some(VoiceErrorCode::NotConfigured),
             Some(VoiceEngineKind::Local) => self.load_spec(&settings.local).err().map(|e| e.code),
             Some(VoiceEngineKind::Cloud) => target.as_ref().err().map(|e| e.code),
         };
         VoiceStatus {
-            engine: settings.engine,
+            engine: settings.active_engine(),
             ready: problem.is_none(),
             problem,
             engine_installed: self.engine.locate().is_some(),
@@ -83,7 +83,7 @@ impl VoiceService {
     pub async fn set_settings(&self, settings: VoiceSettings) -> Result<VoiceSettings, VoiceError> {
         let before = self.settings().await;
         let saved = super::settings::save(&self.conn, settings).await?;
-        if (before.engine, &before.local) != (saved.engine, &saved.local) {
+        if (before.active_engine(), &before.local) != (saved.active_engine(), &saved.local) {
             // The process runs what was chosen before. One still at work goes
             // on, and is replaced by the next recording or let go when idle.
             let held = self.engine.loaded().map(|loaded| loaded.model_id);
@@ -119,8 +119,8 @@ impl VoiceService {
     #[codeg_macros::boxed_async]
     pub async fn prepare(&self) -> Result<(), VoiceError> {
         let settings = self.settings().await;
-        match settings.engine {
-            None | Some(VoiceEngineKind::Off) => Err(no_engine_chosen()),
+        match settings.active_engine() {
+            None => Err(no_engine_chosen()),
             Some(VoiceEngineKind::Local) => {
                 let spec = self.load_spec(&settings.local)?;
                 self.engine.prepare(&spec).await.map(|_| ())
@@ -132,15 +132,16 @@ impl VoiceService {
     #[codeg_macros::boxed_async]
     pub async fn start(&self, params: StartParams) -> Result<StartResult, VoiceError> {
         let settings = self.settings().await;
+        let engine = settings.active_engine();
         let language = params
             .language
             .as_deref()
             .and_then(language_code)
             .or(settings.language);
         let hotwords = hotwords(&settings.terms, &params.hints);
-        let live = settings.engine == Some(VoiceEngineKind::Local);
-        let recognition: Arc<dyn Recognition> = match settings.engine {
-            None | Some(VoiceEngineKind::Off) => return Err(no_engine_chosen()),
+        let live = engine == Some(VoiceEngineKind::Local);
+        let recognition: Arc<dyn Recognition> = match engine {
+            None => return Err(no_engine_chosen()),
             Some(VoiceEngineKind::Local) => {
                 let spec = self.load_spec(&settings.local)?;
                 let model = self.models.get(&spec.model_id);
@@ -349,14 +350,17 @@ mod tests {
     async fn nothing_starts_before_an_engine_is_chosen() {
         let db = fresh_in_memory_db().await;
         let voice = VoiceService::new(db.conn.clone(), EventEmitter::Noop);
-        for engine in [None, Some(VoiceEngineKind::Off)] {
+        for (enabled, engine) in [(true, None), (false, Some(VoiceEngineKind::Local))] {
             let settings = VoiceSettings {
+                enabled,
                 engine,
                 ..VoiceSettings::default()
             };
             voice.set_settings(settings).await.unwrap();
             let status = voice.status().await;
-            assert_eq!(status.engine, engine);
+            assert_eq!(status.engine, None);
+            // Off, it is still known what was chosen.
+            assert_eq!(voice.settings().await.engine, engine);
             assert!(!status.ready);
             assert_eq!(status.problem, Some(VoiceErrorCode::NotConfigured));
             assert_eq!(

@@ -273,7 +273,7 @@ describe("sending while dictating", () => {
     const onSend = vi.fn()
     await open({ onSend })
     const heard = hold()
-    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    expect(screen.queryByTitle(MI.send)).toBeNull()
     await speak()
 
     const send = screen.getByTitle(MI.send)
@@ -583,7 +583,7 @@ it("tells the recognizer the project's name, not a worktree's", async () => {
 })
 
 it("is the box it was with voice input off", async () => {
-  h.backend.settings = fakeSettings({ engine: "off" })
+  h.backend.settings = fakeSettings({ enabled: false })
   const onSend = vi.fn()
   await open({ onSend })
   await waitFor(() => expect(microphone()).toBeNull())

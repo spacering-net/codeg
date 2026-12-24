@@ -79,6 +79,7 @@ const model = (id: string, changes: Partial<VoiceModel> = {}): VoiceModel => ({
 })
 
 const SETTINGS: VoiceSettings = {
+  enabled: true,
   engine: null,
   local: { modelId: null, gpu: true, idleMinutes: 15 },
   cloud: { providerId: null, model: "" },

@@ -11,7 +11,7 @@ import {
 } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 import { useVoiceStore } from "@/lib/voice/store"
-import type { VoiceSettings } from "@/lib/voice/types"
+import type { VoiceSettings, VoiceStatus } from "@/lib/voice/types"
 
 import {
   startTryIt,
@@ -29,11 +29,17 @@ const STEPS: readonly TryStepName[] = ["recognized", "cleaned", "polished"]
  * (play it back), a model that mishears, or a step after it that changes too
  * much.
  */
-export function TryItSection({ settings }: { settings: VoiceSettings }) {
+export function TryItSection({
+  settings,
+  status,
+}: {
+  settings: VoiceSettings
+  status: VoiceStatus
+}) {
   const t = useTranslations("VoiceSettings.tryIt")
   const tb = useTranslations("Voice.bar")
   const locale = useLocale()
-  const { errorText } = useVoiceProblemText()
+  const { errorText, problemText } = useVoiceProblemText()
   const [state, setState] = useState<TryItState | null>(null)
   const trial = useRef<TryIt | null>(null)
 
@@ -75,7 +81,7 @@ export function TryItSection({ settings }: { settings: VoiceSettings }) {
           <Button
             type="button"
             size="sm"
-            disabled={phase !== "done"}
+            disabled={phase !== "done" || !status.ready}
             onClick={record}
           >
             {phase === "done" ? (
@@ -88,6 +94,11 @@ export function TryItSection({ settings }: { settings: VoiceSettings }) {
         )
       }
     >
+      {!status.ready && status.problem && phase === "done" ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          {problemText(status.problem)}
+        </p>
+      ) : null}
       {phase === "starting" || phase === "recording" ? (
         <p role="status" className="text-xs text-muted-foreground tabular-nums">
           {phase === "starting"
