@@ -51,7 +51,7 @@ const DOUBLE_TAP_MS = 300
  * not the screen it was opened from.
  */
 function ImagePreviewDialog(props: ImagePreviewDialogProps) {
-  const { src, open, onOpenChange } = props
+  const { open, onOpenChange } = props
   useHistoryBackDismiss(open, () => onOpenChange(false))
   // The picture's own menu, open over the preview, takes the preview out of
   // reach (Radix sets `pointer-events: none` on it), so a press that puts the
@@ -70,19 +70,25 @@ function ImagePreviewDialog(props: ImagePreviewDialogProps) {
             "fixed inset-0 z-50 bg-black/80 duration-100 supports-backdrop-filter:backdrop-blur-xs"
           )}
         />
-        {/* Mounted only while open, and anew for another picture: each opens
-            whole. */}
-        <PreviewContent
-          key={src}
-          {...props}
-          pressedOverlayRef={pressedOverlayRef}
-        />
+        {/* No `key` here: the portal mounts each of its children by itself, and
+            one that is new on opening goes in at once, ahead of the overlay,
+            which would then cover it. */}
+        <PreviewContent {...props} pressedOverlayRef={pressedOverlayRef} />
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   )
 }
 
-function PreviewContent({
+type PreviewContentProps = ImagePreviewDialogProps & {
+  pressedOverlayRef: RefObject<boolean>
+}
+
+/** Mounted only while open, and anew for another picture: each opens whole. */
+function PreviewContent(props: PreviewContentProps) {
+  return <PicturePreview key={props.src} {...props} />
+}
+
+function PicturePreview({
   src,
   alt,
   onOpenChange,
@@ -92,7 +98,7 @@ function PreviewContent({
   copyLabel,
   renderImage,
   pressedOverlayRef,
-}: ImagePreviewDialogProps & { pressedOverlayRef: RefObject<boolean> }) {
+}: PreviewContentProps) {
   const mobileUi = useMobileUi()
   const { view, frameRef, pictureRef, frameProps, toggle, wasDragged } =
     usePictureZoom()

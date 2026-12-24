@@ -116,6 +116,39 @@ describe("ImagePreviewDialog", () => {
     expect(picture().style.transform).toBe("")
   })
 
+  it("opens over its backdrop when the picture comes with the opening", () => {
+    // As the callers that hold no picture while closed do.
+    const at = (src: string) => (
+      <ImagePreviewDialog
+        src={src}
+        alt="Shot"
+        open={src !== ""}
+        onOpenChange={() => {}}
+      />
+    )
+    const { rerender } = render(at(""))
+    // Both are `z-50`, so the later of the two is the one on top.
+    const expectOnTop = () =>
+      expect(
+        document
+          .querySelector(".fixed.inset-0.bg-black\\/80")!
+          .compareDocumentPosition(screen.getByRole("dialog"))
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    rerender(at("data:image/png;base64,QQ=="))
+    expectOnTop()
+    // Another picture in its place opens whole, and on top too.
+    tapPicture()
+    tapPicture()
+    expect(picture().style.transform).toContain("scale(2.5)")
+    rerender(at("data:image/png;base64,Qg=="))
+    expect(picture().style.transform).toBe("")
+    expectOnTop()
+    rerender(at(""))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    rerender(at("data:image/png;base64,QQ=="))
+    expectOnTop()
+  })
+
   it("zooms with two fingers, and stays open on the click after it", () => {
     renderPhone()
     const at = (pointerId: number, clientX: number) => ({
