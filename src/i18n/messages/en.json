@@ -2481,6 +2481,7 @@
       "editMessageBusy": "Couldn't edit the message: a turn is running",
       "editMessageFailed": "Couldn't edit the message: {error}",
       "editMessageQueued": "Couldn't edit the message: send or remove the queued messages first",
+      "editMessageUnrecorded": "The edited message was stopped before the agent recorded it. It's back in the input box.",
       "exportConversation": "Export Conversation",
       "exportImage": "Image",
       "exportMarkdown": "Markdown",

@@ -1425,6 +1425,53 @@ describe("syncTurnMetadata transcript-lag polling", () => {
     expect(session()?.localTurns[3]?.completed_at).toBe(ts(9))
   })
 
+  it("keeps reading for a stopped prompt that has no reply, then stops (#1576)", async () => {
+    vi.useFakeTimers()
+    // The turn before it is complete, so the newest reply asks for nothing.
+    seedBatch({
+      localTurns: [
+        liveTurns[0],
+        { ...liveTurns[1], usage, completed_at: ts(7) },
+        liveTurns[2],
+      ],
+    })
+    const withPrompt = windowedDetail(BOUNDARY, {
+      turns: [
+        parsed[0],
+        parsed[1],
+        {
+          ...parsed[2],
+          blocks: liveTurns[2].blocks,
+          agent_message_id: "uuid-stopped",
+        },
+      ],
+      turns_total: BOUNDARY + 3,
+    })
+    mockGet
+      .mockResolvedValueOnce(parseWindow(2))
+      .mockResolvedValueOnce(parseWindow(2))
+      .mockResolvedValue(withPrompt)
+    actions().syncTurnMetadata(CID)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(mockGet).toHaveBeenCalledTimes(3)
+    expect(session()?.localTurns[2]?.agent_message_id).toBe("uuid-stopped")
+  })
+
+  it("reads once for a stopped prompt of an agent that names no prompts", async () => {
+    vi.useFakeTimers()
+    seedBatch({
+      localTurns: [
+        liveTurns[0],
+        { ...liveTurns[1], usage, completed_at: ts(7) },
+        liveTurns[2],
+      ],
+    })
+    mockGet.mockResolvedValue(parseWindow(3))
+    actions().syncTurnMetadata(CID)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(mockGet).toHaveBeenCalledTimes(1)
+  })
+
   it("cancelling stops the poll mid-schedule", async () => {
     vi.useFakeTimers()
     seedBatch()

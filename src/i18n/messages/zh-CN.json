@@ -2481,6 +2481,7 @@
       "editMessageBusy": "无法编辑这条消息：有回合正在运行",
       "editMessageFailed": "无法编辑这条消息：{error}",
       "editMessageQueued": "无法编辑这条消息：请先发送或移除排队中的消息",
+      "editMessageUnrecorded": "编辑后的消息在智能体记录之前就被停止了，内容已放回输入框。",
       "exportConversation": "导出会话",
       "exportImage": "图片",
       "exportMarkdown": "Markdown",

@@ -2481,6 +2481,7 @@
       "editMessageBusy": "تعذّر تعديل الرسالة: هناك دور قيد التشغيل",
       "editMessageFailed": "تعذّر تعديل الرسالة: {error}",
       "editMessageQueued": "تعذّر تعديل الرسالة: أرسل الرسائل المنتظرة أو أزلها أولًا",
+      "editMessageUnrecorded": "أُوقفت الرسالة المعدّلة قبل أن يسجّلها الوكيل. أُعيد نصها إلى مربع الإدخال.",
       "exportConversation": "تصدير المحادثة",
       "exportImage": "صورة",
       "exportMarkdown": "Markdown",

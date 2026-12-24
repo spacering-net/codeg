@@ -2481,6 +2481,7 @@
       "editMessageBusy": "Não foi possível editar a mensagem: há um turno em execução",
       "editMessageFailed": "Não foi possível editar a mensagem: {error}",
       "editMessageQueued": "Não foi possível editar a mensagem: envie ou remova primeiro as mensagens na fila",
+      "editMessageUnrecorded": "A mensagem editada foi interrompida antes de o agente registrá-la. Ela está de volta na caixa de entrada.",
       "exportConversation": "Exportar conversa",
       "exportImage": "Imagem",
       "exportMarkdown": "Markdown",

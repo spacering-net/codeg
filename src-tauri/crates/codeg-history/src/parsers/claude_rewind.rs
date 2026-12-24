@@ -17,10 +17,13 @@
 //!   Code often writes an attachment (`prompt_snapshot` and the like) between
 //!   a reply and the next prompt, and a rewind resumes at the reply itself, so
 //!   the replacement hangs off the reply while the dropped prompt hangs off
-//!   the attachment below it (t605 live capture). Only a typed prompt starts
-//!   the check: tool results, attachments and progress records also branch
-//!   off an assistant record in ordinary transcripts, and none of them is a
-//!   rewind.
+//!   the attachment below it (t605 live capture). The replacement can stand
+//!   below attachments of its own just the same: stopped before its record was
+//!   written, all it leaves is a run of them and the interrupt marker, and the
+//!   next prompt goes on from there (#1577). Only a typed prompt, or
+//!   attachments that lead straight to one, starts the check: tool results,
+//!   other attachments and progress records also branch off an assistant
+//!   record in ordinary transcripts, and none of them is a rewind.
 //! * **`<session dir>/rewind.json`** (`{resumeSessionAt, droppedPromptUuid}`),
 //!   which claude-agent-acp writes for its own rewinds and removes only once a
 //!   later resume shows the cut in Claude Code's own history. It is the one
@@ -136,6 +139,7 @@ struct Node<'a> {
     /// `compactMetadata.preservedSegment.tailUuid` of a `compact_boundary`.
     preserved_tail: Option<String>,
     is_prompt: bool,
+    is_attachment: bool,
 }
 
 impl Node<'_> {
@@ -234,9 +238,29 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
     }
 
     let is_prompt = |idx: usize| nodes[idx].as_ref().is_some_and(|n| n.is_prompt);
+    // Whether a branch starting here opens with a prompt, attachments above it
+    // aside.
+    let opens_with_prompt = |root: usize| -> bool {
+        let mut seen = HashSet::from([root]);
+        let mut stack = vec![root];
+        while let Some(idx) = stack.pop() {
+            if is_prompt(idx) {
+                return true;
+            }
+            let Some(node) = nodes[idx].as_ref().filter(|n| n.is_attachment) else {
+                continue;
+            };
+            for &child in siblings.get(node.uuid.as_ref()).into_iter().flatten() {
+                if seen.insert(child) {
+                    stack.push(child);
+                }
+            }
+        }
+        false
+    };
     for children in siblings.values() {
         for (pos, &later) in children.iter().enumerate().skip(1) {
-            if !is_prompt(later) {
+            if !opens_with_prompt(later) {
                 continue;
             }
             for &earlier in &children[..pos] {
@@ -296,12 +320,14 @@ fn parse_node(line: &str) -> Option<Node<'_>> {
             .map(str::to_owned)
     })
     .flatten();
+    let is_attachment = record.kind.as_deref() == Some("attachment");
     Some(Node {
         uuid,
         parent: record.parent_uuid.filter(|p| !p.is_empty()),
         logical_parent: record.logical_parent_uuid.filter(|p| !p.is_empty()),
         preserved_tail,
         is_prompt,
+        is_attachment,
     })
 }
 
@@ -408,6 +434,41 @@ mod tests {
             assistant("a4", "u4"),
         ];
         assert_eq!(dropped(&lines, None), vec![2, 3, 4, 5, 6]);
+    }
+
+    /// An edited message stopped before Claude Code wrote it down (#1577,
+    /// t801 live capture): the new branch is attachments and the interrupt
+    /// marker, and the next prompt hangs off that. The old message is out of
+    /// the agent's conversation all the same.
+    #[test]
+    fn an_edit_stopped_before_its_record_still_drops_the_old_prompt() {
+        let mut lines = vec![
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            attachment("s1", "a1"),
+            user("u2", Some("s1"), "second"),
+            user("i1", Some("u2"), "[Request interrupted by user]"),
+            attachment("m1", "a1"),
+            attachment("m2", "m1"),
+            user("i2", Some("m2"), "[Request interrupted by user]"),
+        ];
+        assert_eq!(dropped(&lines, None), vec![2, 3, 4]);
+        lines.push(user("u3", Some("i2"), "next"));
+        lines.push(assistant("a3", "u3"));
+        assert_eq!(dropped(&lines, None), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn attachments_beside_a_prompt_that_lead_to_none_are_not_a_rewind() {
+        let lines = vec![
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "second"),
+            assistant("a2", "u2"),
+            attachment("s1", "a1"),
+            attachment("s2", "s1"),
+        ];
+        assert!(dropped(&lines, None).is_empty());
     }
 
     #[test]

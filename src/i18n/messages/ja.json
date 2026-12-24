@@ -2481,6 +2481,7 @@
       "editMessageBusy": "メッセージを編集できません：ターンが実行中です",
       "editMessageFailed": "メッセージを編集できません：{error}",
       "editMessageQueued": "メッセージを編集できません：先にキュー内のメッセージを送信または削除してください",
+      "editMessageUnrecorded": "編集したメッセージは、エージェントが記録する前に停止されました。内容は入力欄に戻しました。",
       "exportConversation": "会話をエクスポート",
       "exportImage": "画像",
       "exportMarkdown": "Markdown",

@@ -2481,6 +2481,7 @@
       "editMessageBusy": "Impossible de modifier le message : un tour est en cours",
       "editMessageFailed": "Impossible de modifier le message : {error}",
       "editMessageQueued": "Impossible de modifier le message : envoyez ou retirez d’abord les messages en file d’attente",
+      "editMessageUnrecorded": "Le message modifié a été arrêté avant que l’agent ne l’enregistre. Il est de retour dans la zone de saisie.",
       "exportConversation": "Exporter la conversation",
       "exportImage": "Image",
       "exportMarkdown": "Markdown",

@@ -2481,6 +2481,7 @@
       "editMessageBusy": "Nachricht konnte nicht bearbeitet werden: ein Durchgang läuft",
       "editMessageFailed": "Nachricht konnte nicht bearbeitet werden: {error}",
       "editMessageQueued": "Nachricht konnte nicht bearbeitet werden: zuerst die wartenden Nachrichten senden oder entfernen",
+      "editMessageUnrecorded": "Die bearbeitete Nachricht wurde gestoppt, bevor der Agent sie gespeichert hat. Sie steht wieder im Eingabefeld.",
       "exportConversation": "Konversation exportieren",
       "exportImage": "Bild",
       "exportMarkdown": "Markdown",

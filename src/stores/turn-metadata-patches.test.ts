@@ -88,7 +88,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 3,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: true,
     })
 
     // The new reply gets ITS OWN duration/usage — not 1234 + 5000+7000+9000.
@@ -126,7 +125,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches).toEqual([
@@ -157,7 +155,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 3,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: true,
     })
 
     // 400 + 600 = 1000 (only n0 + n1), usage 4 + 6 = 10 — history excluded.
@@ -206,7 +203,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({
@@ -249,7 +245,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({ 1: 300, 3: 300, 6: 900 })
@@ -272,7 +267,6 @@ describe("computeTurnMetadataPatches", () => {
           parsedTurns,
           persistedAssistantCount: 0,
           parseOpensAtBatch,
-          parseEndsWithAssistant: false,
         })
         expect(durations(patches)).toEqual({ 1: 300 })
       }
@@ -291,7 +285,6 @@ describe("computeTurnMetadataPatches", () => {
       parsedTurns: [asst({ id: "a1", duration_ms: 600_000, usage: usage(10) })],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({ 0: 600_000 })
@@ -314,7 +307,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({ 1: 100, 3: 200 })
@@ -340,7 +332,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches).toEqual([
@@ -370,7 +361,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({ 0: 300, 2: 700 })
@@ -392,7 +382,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({ 1: 1000 })
@@ -412,7 +401,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(durations(patches)).toEqual({ 1: 1000 })
@@ -435,7 +423,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches.map((patch) => patch.source_turn_id)).toEqual([
@@ -459,7 +446,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches.map((patch) => patch.source_turn_id)).toEqual([undefined])
@@ -478,7 +464,6 @@ describe("computeTurnMetadataPatches", () => {
         parsedTurns,
         persistedAssistantCount: 3,
         parseOpensAtBatch: false,
-        parseEndsWithAssistant: false,
       })
       expect(patches).toEqual([])
     }
@@ -500,7 +485,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 2,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches).toEqual([
@@ -543,7 +527,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 2,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: false,
     })
 
     expect(patches).toEqual([
@@ -575,7 +558,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: false,
     })
 
     expect(patches.map((patch) => patch.source_turn_id)).toEqual(["A3"])
@@ -585,23 +567,19 @@ describe("computeTurnMetadataPatches", () => {
   it("names every round a later prompt closes, however the parse ends", () => {
     // Another client's prompt pc follows B on disk: both rounds are closed,
     // so the transcript ending on that prompt changes nothing.
-    const call = (parseEndsWithAssistant: boolean) =>
-      computeTurnMetadataPatches({
-        localTurns: [user("pa"), live("A"), user("pb"), live("B")],
-        parsedTurns: [
-          user("pa"),
-          asst({ id: "A1", duration_ms: 100 }),
-          user("pb"),
-          asst({ id: "B1", duration_ms: 200 }),
-          user("pc"),
-        ],
-        persistedAssistantCount: 0,
-        parseOpensAtBatch: true,
-        parseEndsWithAssistant,
-      }).map((patch) => patch.source_turn_id)
-
-    expect(call(false)).toEqual(["A1", "B1"])
-    expect(call(true)).toEqual(["A1", "B1"])
+    const patches = computeTurnMetadataPatches({
+      localTurns: [user("pa"), live("A"), user("pb"), live("B")],
+      parsedTurns: [
+        user("pa"),
+        asst({ id: "A1", duration_ms: 100 }),
+        user("pb"),
+        asst({ id: "B1", duration_ms: 200 }),
+        user("pc"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+    expect(patches.map((patch) => patch.source_turn_id)).toEqual(["A1", "B1"])
   })
 
   it("names each reply's last turn after its own round when the splits differ", () => {
@@ -629,7 +607,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches.map((patch) => [patch.index, patch.source_turn_id])).toEqual(
@@ -660,7 +637,6 @@ describe("computeTurnMetadataPatches", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches).toEqual([
@@ -684,7 +660,6 @@ describe("computeTurnMetadataPatches", () => {
       parsedTurns: [user("p"), asst({ id: "n0", duration_ms: 400 })],
       persistedAssistantCount: 5,
       parseOpensAtBatch: false,
-      parseEndsWithAssistant: true,
     })
 
     expect(patches).toEqual([])
@@ -939,7 +914,6 @@ describe("computeTurnMetadataPatches — a user turn's rewind point", () => {
       parsedTurns: parsed,
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(userPatches(patches)).toEqual([
       { index: 0, source_turn_id: "turn-6", agent_message_id: "uuid-1" },
@@ -958,7 +932,6 @@ describe("computeTurnMetadataPatches — a user turn's rewind point", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     // The second pairs by position (its round is still the second), which
     // is enough for its reply's stats but not for an edit point.
@@ -982,28 +955,81 @@ describe("computeTurnMetadataPatches — a user turn's rewind point", () => {
       parsedTurns: [parsed[0], parsed[1], parsed[3]],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(patches.filter((p) => p.source_turn_id !== undefined)).toEqual([])
   })
 
-  it("names none on a parse not cut at the batch, and only closed rounds' while it is behind", () => {
-    const call = (opens: boolean, ends: boolean) =>
-      userPatches(
-        computeTurnMetadataPatches({
-          localTurns: local,
-          parsedTurns: parsed,
-          persistedAssistantCount: 0,
-          parseOpensAtBatch: opens,
-          parseEndsWithAssistant: ends,
-        })
-      )
-    expect(call(false, true)).toEqual([])
-    // The newest prompt's reply is not on disk yet; the first prompt's round
-    // is closed by the second prompt.
-    expect(call(true, false)).toEqual([
+  it("names none on a parse not cut at the batch", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: local,
+      parsedTurns: parsed,
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: false,
+    })
+    expect(userPatches(patches)).toEqual([])
+  })
+
+  it("names a prompt stopped before the agent answered (#1576)", () => {
+    // The transcript ends on the prompt itself: no reply will ever follow it.
+    const patches = computeTurnMetadataPatches({
+      localTurns: local.slice(0, 3),
+      parsedTurns: parsed.slice(0, 3),
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+    expect(userPatches(patches)).toEqual([
+      { index: 0, source_turn_id: "turn-6", agent_message_id: "uuid-1" },
+      { index: 2, source_turn_id: "turn-8", agent_message_id: "uuid-2" },
+    ])
+  })
+
+  it("leaves a prompt the transcript does not hold yet unnamed", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: local.slice(0, 3),
+      parsedTurns: parsed.slice(0, 2),
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+    expect(userPatches(patches)).toEqual([
       { index: 0, source_turn_id: "turn-6", agent_message_id: "uuid-1" },
     ])
+  })
+
+  it("does not take another client's prompt for a stopped one that reads the same", () => {
+    // This tab's was stopped before the agent wrote it down. The other
+    // client's arrives here as a turn of its own, so one copy on disk
+    // stands for neither.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("optimistic-1", "continue"),
+        prompt("viewer-1", "continue"),
+        live("live-1"),
+      ],
+      parsedTurns: [
+        prompt("turn-6", "continue", "uuid-theirs"),
+        asst({ id: "turn-7" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+    expect(userPatches(patches)).toEqual([])
+  })
+
+  it("does not take an earlier prompt's id for a stopped repeat of it", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("optimistic-1", "continue"),
+        live("live-1"),
+        prompt("optimistic-2", "continue"),
+      ],
+      parsedTurns: [
+        prompt("turn-6", "continue", "uuid-1"),
+        asst({ id: "turn-7" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+    expect(userPatches(patches)).toEqual([])
   })
 })
 
@@ -1049,7 +1075,6 @@ describe("computeTurnMetadataPatches — a tab's replies get their names", () =>
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     // The first reply forks at its round's last record (as a reopened
     // conversation does); the newest reply is the thread's tail.
@@ -1078,7 +1103,6 @@ describe("computeTurnMetadataPatches — a tab's replies get their names", () =>
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(durations(patches)).toEqual({ 1: 300, 5: 400 })
     expect(names(patches)).toEqual({ 0: "uuid-1", 1: "turn-3", 4: "uuid-3" })
@@ -1103,7 +1127,6 @@ describe("computeTurnMetadataPatches — a tab's replies get their names", () =>
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(durations(patches)).toEqual({ 1: 300 })
     expect(names(patches)).toEqual({ 0: "uuid-1" })
@@ -1125,7 +1148,6 @@ describe("computeTurnMetadataPatches — a tab's replies get their names", () =>
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(durations(patches)).toEqual({ 1: 100, 3: 200 })
     expect(names(patches)).toEqual({ 1: "turn-2" })
@@ -1166,7 +1188,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(named(patches)).toEqual([])
   })
@@ -1192,7 +1213,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(named(patches)).toEqual([])
   })
@@ -1224,7 +1244,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
         parsedTurns,
         persistedAssistantCount: 0,
         parseOpensAtBatch: true,
-        parseEndsWithAssistant: false,
       })
       const byIndex = Object.fromEntries(
         named(patches).map((p) => [p.index, p.source_turn_id])
@@ -1257,7 +1276,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: false,
     })
     expect(named(patches)).toEqual([])
   })
@@ -1288,7 +1306,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: false,
     })
     expect(named(patches)).toEqual([])
   })
@@ -1315,7 +1332,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: false,
     })
     expect(durations(patches)).toEqual({ 1: 100 })
   })
@@ -1334,7 +1350,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       parsedTurns: [prompt("turn-1", "A", "uuid-a"), asst({ id: "turn-2" })],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(
       named(patches).filter((p) => p.agent_message_id === undefined)
@@ -1358,7 +1373,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(patches).toEqual([])
   })
@@ -1394,7 +1408,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(named(patches).map((p) => [p.index, p.source_turn_id])).toEqual([
       [1, "turn-3"],
@@ -1422,7 +1435,6 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(named(patches).map((p) => [p.index, p.source_turn_id])).toEqual([
       [1, "turn-3"],
@@ -1694,7 +1706,6 @@ describe("computeTurnMetadataPatches — a failed attempt the tab does not hold"
       ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
-      parseEndsWithAssistant: true,
     })
     expect(patches.filter((p) => p.agent_message_id !== undefined)).toEqual([])
   })

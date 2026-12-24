@@ -41,7 +41,6 @@ import {
   resetConversationRuntimeStore,
   useConversationRuntime,
 } from "@/contexts/conversation-runtime-context"
-import { parseHoldsTheLatestRound } from "@/stores/conversation-runtime-store"
 import type {
   LiveContentBlock,
   LiveMessage,
@@ -2606,84 +2605,6 @@ const AFTER_STEER = "2026-05-28T00:05:01.000Z"
  * and no reply count (`syncTurnMetadata`'s alignment counts assistant turns)
  * moves when live and the transcript disagree about it.
  */
-/**
- * A failed round closes on a `system` line written as its last record, so a
- * parse ending there holds the round that just ended — when that round failed
- * here too — as surely as one ending on the reply, and the post-turn sync may
- * name the replies it aligned (a failure that left a partial reply would
- * otherwise keep that reply's fork greyed for good). A parse still ending on an
- * EARLIER failure while this client's newest round succeeded is behind.
- */
-describe("parseHoldsTheLatestRound", () => {
-  const at = "2026-10-10T00:00:00Z"
-  const user = (id: string): MessageTurn => ({
-    id,
-    role: "user",
-    blocks: [],
-    timestamp: at,
-  })
-  const reply = (id: string): MessageTurn => ({
-    id,
-    role: "assistant",
-    blocks: [{ type: "text", text: id }],
-    timestamp: at,
-  })
-  const failed = (id: string): MessageTurn => ({
-    id,
-    role: "system",
-    blocks: [{ type: "turn_error", message: "API Error: 503" }],
-    timestamp: at,
-  })
-
-  it("holds it when the parse ends on the reply", () => {
-    expect(
-      parseHoldsTheLatestRound([user("u"), reply("a")], [user("u"), reply("a")])
-    ).toBe(true)
-  })
-
-  it("holds it when the parse ends on the line of the round that just failed", () => {
-    expect(
-      parseHoldsTheLatestRound(
-        [user("u"), reply("a1"), failed("f")],
-        [user("u"), reply("a"), failed("live-f")]
-      )
-    ).toBe(true)
-  })
-
-  it("is behind when it ends on an earlier failure and the newest round succeeded", () => {
-    // Round A failed after streaming (parsed as two sub-turns), round B then
-    // succeeded but is not on disk yet: locals [A, B] against parsed [A1, A2]
-    // align with offset 0, so only this keeps B from A2's name.
-    expect(
-      parseHoldsTheLatestRound(
-        [user("uA"), reply("A1"), reply("A2"), failed("fA")],
-        [user("uA"), reply("A"), failed("live-fA"), user("uB"), reply("B")]
-      )
-    ).toBe(false)
-  })
-
-  it("is behind when it ends on the prompt or on any other system turn", () => {
-    expect(parseHoldsTheLatestRound([user("u")], [user("u"), reply("a")])).toBe(
-      false
-    )
-    expect(
-      parseHoldsTheLatestRound(
-        [
-          user("u"),
-          {
-            id: "s",
-            role: "system",
-            blocks: [{ type: "text", text: "summary" }],
-            timestamp: at,
-          },
-        ],
-        [user("u"), failed("live-f")]
-      )
-    ).toBe(false)
-    expect(parseHoldsTheLatestRound([], [])).toBe(false)
-  })
-})
-
 describe("buildStreamingTurnsFromLiveMessage - a failed turn", () => {
   function live(content: LiveContentBlock[]): LiveMessage {
     return { id: "lm-fail", role: "assistant", content, startedAt: 0 }
