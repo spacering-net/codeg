@@ -1285,6 +1285,46 @@ describe("AcpConnectionsProvider two views of one conversation", () => {
     ).toEqual([expect.objectContaining({ type: "text", text: "Hello world" })])
   })
 
+  it("does not bring back a finished turn from a view that is behind", async () => {
+    const { view, owner, viewer } = await openBoth()
+    for (const handlers of [owner, viewer]) {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "Hello",
+      })
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_FLUSH_MAX_MS)
+    })
+    const end: EventEnvelope = {
+      seq: 4,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      session_id: "sess-1",
+      stop_reason: "end_turn",
+    }
+    // The owner hears the end and closes before the viewer hears it.
+    emitAcpEvent(owner, end)
+    view.rerender(tree([DRAWER]))
+    await settle()
+    emitAcpEvent(viewer, end)
+
+    expect(h.store!.getConnection(DRAWER)?.isViewer).toBe(false)
+    const reply = useConversationRuntimeStore
+      .getState()
+      .byConversationId.get(42)
+    expect(reply?.liveMessage).toBeNull()
+    expect(reply?.localTurns).toHaveLength(1)
+  })
+
   it("keeps streaming into each view's own runtime session", async () => {
     // A conversation started in the drawer keeps its draft session there.
     const DRAFT = -7

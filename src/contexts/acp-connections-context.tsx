@@ -3858,6 +3858,14 @@ export type LiveMessageSink = (
   isLive: boolean
 ) => void
 
+interface RegisteredLiveMessageSink {
+  sink: LiveMessageSink
+  runtimeConversationId?: number
+  /** The view's connection entry, once removed: a closing view's connection
+   *  can go before its sink does. */
+  removed?: ConnectionState
+}
+
 export interface AcpActionsValue {
   connect(
     contextKey: string,
@@ -4691,7 +4699,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // connection's liveMessage reference changes, mirroring it into the runtime
   // store outside React (see `LiveMessageSink`). A ref → no re-renders.
   const liveMessageSinksRef = useRef(
-    new Map<string, { sink: LiveMessageSink; runtimeConversationId?: number }>()
+    new Map<string, RegisteredLiveMessageSink>()
   )
 
   /**
@@ -5015,8 +5023,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         action.type !== "STREAM_BATCH" &&
         action.type !== "BATCH_TOOL_CALL_UPDATES"
       ) {
-        for (const key of prev.keys()) {
-          if (!next.has(key)) discardStreamingKey(key)
+        for (const [key, conn] of prev) {
+          if (next.has(key)) continue
+          discardStreamingKey(key)
+          const sink = liveMessageSinksRef.current.get(key)
+          if (sink) sink.removed = conn
         }
       }
 
@@ -5242,7 +5253,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       sink: LiveMessageSink,
       runtimeConversationId?: number
     ) => {
-      const entry = { sink, runtimeConversationId }
+      const entry: RegisteredLiveMessageSink = { sink, runtimeConversationId }
       liveMessageSinksRef.current.set(contextKey, entry)
       // Replay the CURRENT liveMessage immediately, matching the removed mirror
       // effect's setup write. A panel can mount/remount over a connection that
@@ -5265,14 +5276,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         const sinks = liveMessageSinksRef.current
         if (sinks.get(contextKey) !== entry) return
         sinks.delete(contextKey)
-        if (runtimeConversationId === undefined) return
         // The view that writes this session from here on may be ahead of the
-        // one leaving, and a paused turn brings no delta to say so.
+        // one leaving, and a paused turn brings no delta to say so. One that
+        // is behind may still show a turn that has already ended.
         const { connections: current } = storeRef.current
+        const leaving = current.get(contextKey) ?? entry.removed
+        if (runtimeConversationId === undefined || !leaving) return
         for (const [key, other] of current) {
           const next = sinks.get(key)
           if (
             next?.runtimeConversationId === runtimeConversationId &&
+            other.connectionId === leaving.connectionId &&
+            other.lastAppliedSeq >= leaving.lastAppliedSeq &&
             other.liveMessage != null &&
             other.status === "prompting" &&
             mirrorsLiveMessage(current, key)
