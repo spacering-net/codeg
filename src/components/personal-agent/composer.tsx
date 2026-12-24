@@ -66,6 +66,7 @@ import type { InputAttachment } from "@/components/chat/message-input-attachment
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
+import { DirectoryBrowserDialog } from "@/components/shared/directory-browser-dialog"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
 import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
@@ -730,12 +731,21 @@ export function PersonalAgentComposer({
             </div>
           ) : null}
           {!attach.showNativePaperclip && (
-            <ServerFileBrowserDialog
-              open={attach.serverFilePickerOpen}
-              onOpenChange={attach.setServerFilePickerOpen}
-              onSelect={attach.handleServerFilesSelected}
-              initialPath={agent.workdir}
-            />
+            <>
+              <ServerFileBrowserDialog
+                open={attach.serverFilePickerOpen}
+                onOpenChange={attach.setServerFilePickerOpen}
+                onSelect={attach.handleServerFilesSelected}
+                initialPath={agent.workdir}
+              />
+              <DirectoryBrowserDialog
+                open={attach.serverFolderPickerOpen}
+                onOpenChange={attach.setServerFolderPickerOpen}
+                onSelect={attach.handleServerFolderSelected}
+                title={tInput("attachServerFolder")}
+                initialPath={agent.workdir}
+              />
+            </>
           )}
         </div>
       </div>
