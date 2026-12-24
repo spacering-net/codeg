@@ -76,9 +76,9 @@ use crate::acp::types::{
 use crate::models::agent::AgentType;
 use crate::models::message::MessageTurn;
 use crate::parsers::claude::{
-    capture_tag, capture_title_record, claude_uri_link, find_clear_rollover_successor,
-    find_session_file_in, group_into_turns, is_compact_command, is_meta_message,
-    queued_human_prompt, queued_task_notification, slash_command_display,
+    capture_tag, capture_title_record, claude_uri_link, enqueued_task_stop,
+    find_clear_rollover_successor, find_session_file_in, group_into_turns, is_compact_command,
+    is_meta_message, queued_human_prompt, queued_task_notification, slash_command_display,
     task_notification_is_interim, task_notification_result_regex, task_notification_status_regex,
     task_notification_summary_regex, task_notification_task_id_regex,
     task_notification_tool_use_id_regex, unescape_task_notification_text, ClaudeRecordAccumulator,
@@ -1732,6 +1732,33 @@ impl WatchState {
     fn account(&mut self, value: &serde_json::Value, settled: &mut Vec<BackgroundSettledInfo>) {
         let record_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match record_type {
+            "queue-operation" => {
+                let Some((id, tool_use_id, raw)) = enqueued_task_stop(value) else {
+                    return;
+                };
+                // Only the matching live launch can settle. Re-reading the
+                // enqueue or consuming it as an attachment announces nothing.
+                if self.tasks.get(id).map(|task| task.kind) != Some(BackgroundTaskKind::Agent)
+                    || self
+                        .task_identities
+                        .get(id)
+                        .and_then(|t| t.tool_use_id.as_ref())
+                        != Some(&tool_use_id)
+                {
+                    return;
+                }
+                self.tasks.remove(id);
+                self.settled_ids.insert(id.to_string());
+                settled.push(BackgroundSettledInfo {
+                    task_id: id.to_string(),
+                    tool_use_id: Some(tool_use_id),
+                    status: "killed".into(),
+                    summary: capture_tag(task_notification_summary_regex(), raw)
+                        .map(|s| unescape_task_notification_text(&s)),
+                    result: None,
+                    interim: false,
+                });
+            }
             // A task that settled while a turn ran: its notification is folded
             // into that turn (see `queued_task_notification`), and this is the
             // usual way a background task ends. Missed, the task kept the
@@ -4428,7 +4455,10 @@ mod tests {
         assert_eq!(settled[0].task_id, "agent1");
         assert_eq!(settled[0].tool_use_id.as_deref(), Some("toolu_01"));
         assert_eq!(settled[0].status, "killed");
-        assert_eq!(settled[0].summary.as_deref(), Some("Task <build> was stopped"));
+        assert_eq!(
+            settled[0].summary.as_deref(),
+            Some("Task <build> was stopped")
+        );
         assert!(settled[0].result.is_none());
         assert!(!settled[0].interim);
 
@@ -4438,7 +4468,14 @@ mod tests {
             },
         })
         .to_string();
-        write_lines(&path, &[&stop, r#"{"type":"queue-operation","operation":"remove"}"#, &folded]);
+        write_lines(
+            &path,
+            &[
+                &stop,
+                r#"{"type":"queue-operation","operation":"remove"}"#,
+                &folded,
+            ],
+        );
         assert!(tick_prompting(&mut ws, &ledger).is_none());
         assert!(ws.settled_ids.contains("agent1"));
     }
@@ -4468,7 +4505,9 @@ mod tests {
                 &stop.replace("<task-id>agent1", "<task-id>bash1"),
                 &stop.replace("toolu_01", "toolu_02"),
                 &stop.replace("killed", "completed"),
-                &stop.replace("agent1", "bash1").replace("toolu_01", "toolu_02"),
+                &stop
+                    .replace("agent1", "bash1")
+                    .replace("toolu_01", "toolu_02"),
             ],
         );
         assert!(tick_prompting(&mut ws, &ledger).is_none());

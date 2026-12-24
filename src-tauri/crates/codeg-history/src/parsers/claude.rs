@@ -180,6 +180,27 @@ pub fn queued_task_notification(value: &serde_json::Value) -> Option<&str> {
         .filter(|raw| raw.trim_start().starts_with("<task-notification>"))
 }
 
+/// Claude Code 2.1.355 writes this stop when the turn is cancelled, but the
+/// attachment carrying it can wait until the next prompt. Ordinary prompts
+/// also pass through the queue, so require the CLI's stoppedTaskId and match
+/// both ids against the launch before applying the notification.
+pub fn enqueued_task_stop(value: &serde_json::Value) -> Option<(&str, String, &str)> {
+    if value.get("type")? != "queue-operation" || value.get("operation")? != "enqueue" {
+        return None;
+    }
+    let id = value.get("stoppedTaskId")?.as_str()?;
+    let raw = value.get("content")?.as_str()?.trim();
+    if !raw.starts_with("<task-notification>")
+        || !raw.ends_with("</task-notification>")
+        || capture_tag(task_notification_task_id_regex(), raw)? != id
+        || capture_tag(task_notification_status_regex(), raw)? != "killed"
+    {
+        return None;
+    }
+    let tool_use_id = capture_tag(task_notification_tool_use_id_regex(), raw)?;
+    Some((id, tool_use_id, raw))
+}
+
 pub fn task_notification_task_id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<task-id>(.*?)</task-id>").unwrap())
@@ -2504,6 +2525,13 @@ impl ClaudeRecordAccumulator {
                     });
                 }
                 *pending_assistant_message_id = message_id.map(str::to_string);
+            }
+            "queue-operation" => {
+                if let Some((id, tool_use_id, raw)) = enqueued_task_stop(&value) {
+                    if background_acks.get(&tool_use_id).map(String::as_str) == Some(id) {
+                        record_task_notification(background_notifications, raw);
+                    }
+                }
             }
             "attachment" => {
                 // A message the user sent mid-turn is the user turn a `user`
@@ -6686,17 +6714,22 @@ mod tests {
         acc.feed_line(&stop);
         acc.finalize_background_lifecycle();
         assert_eq!(acc.messages.len(), 1);
-        let ContentBlock::ToolResult { output_preview: Some(output), .. } =
-            &acc.messages[0].content[0]
+        let ContentBlock::ToolResult {
+            output_preview: Some(output),
+            ..
+        } = &acc.messages[0].content[0]
         else {
             panic!("expected a launch card")
         };
         let payload: serde_json::Value =
             serde_json::from_str(output.strip_prefix(BACKGROUND_TASK_MARKER).unwrap()).unwrap();
-        assert_eq!(payload, json!({
-            "task_id": "agent1", "status": "killed",
-            "summary": "Task <build> was stopped", "result": null,
-        }));
+        assert_eq!(
+            payload,
+            json!({
+                "task_id": "agent1", "status": "killed",
+                "summary": "Task <build> was stopped", "result": null,
+            })
+        );
     }
 
     #[test]
