@@ -37,6 +37,7 @@ import {
 import type { McpHarnessSeam } from "@/lib/harness/mcp-marks"
 import {
   MCP_FILTERS,
+  MCP_PROJECT_PATH,
   MCP_VIEW,
   openCreateEditor,
   openPasteDialog,
@@ -108,8 +109,13 @@ export function McpToolbar({
         value={view}
         aria-label={t("views.label")}
         onValueChange={(value) => {
-          if (value === "servers" || value === "agents")
+          if (
+            value === "servers" ||
+            value === "agents" ||
+            value === "project"
+          ) {
             setView(value as McpView)
+          }
         }}
         className={HARNESS_SEGMENTS_CLASS}
       >
@@ -118,6 +124,9 @@ export function McpToolbar({
         </ToggleGroup.Item>
         <ToggleGroup.Item value="agents" className={HARNESS_SEGMENT_CLASS}>
           {t("views.agents")}
+        </ToggleGroup.Item>
+        <ToggleGroup.Item value="project" className={HARNESS_SEGMENT_CLASS}>
+          {t("views.project")}
         </ToggleGroup.Item>
       </ToggleGroup.Root>
 
@@ -164,27 +173,29 @@ export function McpToolbar({
             </Button>
           )}
         </div>
-        <Select
-          value={show}
-          onValueChange={(value) => {
-            const next = options.find((option) => option === value)
-            if (next) setFilters((prev) => ({ ...prev, show: next }))
-          }}
-        >
-          <SelectTrigger
-            aria-label={t("show.label")}
-            className={cn(HARNESS_FILTER_CLASS, "max-w-[45%] shrink-0")}
+        {view !== "project" && (
+          <Select
+            value={show}
+            onValueChange={(value) => {
+              const next = options.find((option) => option === value)
+              if (next) setFilters((prev) => ({ ...prev, show: next }))
+            }}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent position="popper" align="end">
-            {options.map((option) => (
-              <SelectItem key={option} value={option}>
-                {t(`show.${option}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            <SelectTrigger
+              aria-label={t("show.label")}
+              className={cn(HARNESS_FILTER_CLASS, "max-w-[45%] shrink-0")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="end">
+              {options.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {t(`show.${option}`)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
       <DropdownMenu>
@@ -206,7 +217,18 @@ export function McpToolbar({
           className="w-72 max-w-[calc(100vw-2rem)]"
         >
           <DropdownMenuItem
-            onSelect={() => openCreateEditor(slots)}
+            onSelect={() =>
+              openCreateEditor(
+                slots,
+                undefined,
+                view === "project"
+                  ? {
+                      scope: "project",
+                      projectPath: slots.get(MCP_PROJECT_PATH),
+                    }
+                  : undefined
+              )
+            }
             className="items-start"
           >
             <PencilLine aria-hidden="true" className="mt-0.5" />
@@ -218,7 +240,17 @@ export function McpToolbar({
             </span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            onSelect={() => openPasteDialog(slots)}
+            onSelect={() =>
+              openPasteDialog(
+                slots,
+                view === "project"
+                  ? {
+                      scope: "project",
+                      projectPath: slots.get(MCP_PROJECT_PATH),
+                    }
+                  : undefined
+              )
+            }
             className="items-start"
           >
             <ClipboardPaste aria-hidden="true" className="mt-0.5" />

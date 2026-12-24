@@ -14,7 +14,8 @@ use crate::commands::mcp::{
 };
 use crate::commands::mcp_engine;
 use crate::commands::mcp_engine::{
-    McpApplyRequest, McpApplyResult, McpInventory, McpOp, McpSnippet,
+    McpApplyRequest, McpApplyResult, McpInventory, McpOp, McpSnippet, ProjectMcpListResult,
+    ProjectMcpServerInput, ProjectMcpUpsertResult,
 };
 
 // ---------------------------------------------------------------------------
@@ -199,4 +200,76 @@ pub async fn mcp_parse_snippet(
     Json(params): Json<ParseSnippetParams>,
 ) -> Result<Json<McpSnippet>, AppCommandError> {
     Ok(Json(mcp_engine::mcp_parse_snippet_core(&params.text)))
+}
+
+// ---------------------------------------------------------------------------
+// Project-scoped MCP (`<project>/.mcp.json`)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMcpListParams {
+    pub project_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMcpUpsertParams {
+    pub project_path: String,
+    pub servers: Vec<ProjectMcpServerInput>,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMcpSetEnabledParams {
+    pub project_path: String,
+    pub key: String,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMcpRemoveParams {
+    pub project_path: String,
+    pub key: String,
+}
+
+pub async fn mcp_project_list(
+    Json(params): Json<ProjectMcpListParams>,
+) -> Result<Json<ProjectMcpListResult>, AppCommandError> {
+    Ok(Json(
+        mcp_engine::mcp_project_list_core(&params.project_path).await?,
+    ))
+}
+
+pub async fn mcp_project_upsert(
+    Json(params): Json<ProjectMcpUpsertParams>,
+) -> Result<Json<ProjectMcpUpsertResult>, AppCommandError> {
+    Ok(Json(
+        mcp_engine::mcp_project_upsert_core(
+            &params.project_path,
+            params.servers,
+            params.overwrite.unwrap_or(false),
+        )
+        .await?,
+    ))
+}
+
+pub async fn mcp_project_set_enabled(
+    Json(params): Json<ProjectMcpSetEnabledParams>,
+) -> Result<Json<ProjectMcpListResult>, AppCommandError> {
+    Ok(Json(
+        mcp_engine::mcp_project_set_enabled_core(&params.project_path, &params.key, params.enabled)
+            .await?,
+    ))
+}
+
+pub async fn mcp_project_remove(
+    Json(params): Json<ProjectMcpRemoveParams>,
+) -> Result<Json<ProjectMcpListResult>, AppCommandError> {
+    Ok(Json(
+        mcp_engine::mcp_project_remove_core(&params.project_path, &params.key).await?,
+    ))
 }

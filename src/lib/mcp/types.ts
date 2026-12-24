@@ -323,3 +323,39 @@ export const MCP_CHANGED_EVENT = "mcp://changed"
 export interface McpChanged {
   agents: Open<McpAppType>[]
 }
+
+// ─── Project-scoped MCP (`<project>/.mcp.json`) ───────────────────────
+
+export type McpInstallScope = "global" | "project"
+
+export interface ProjectMcpServer {
+  key: string
+  definition: McpDefinition | null
+  enabled: boolean
+  reserved: boolean
+  extra: Record<string, unknown>
+  problems: McpIssue[]
+}
+
+export interface ProjectMcpListResult {
+  projectPath: string
+  configPath: string
+  exists: boolean
+  parseError: string | null
+  servers: ProjectMcpServer[]
+}
+
+export interface ProjectMcpServerInput {
+  key: string
+  definition: McpDefinition
+  enabled?: boolean
+}
+
+export interface ProjectMcpUpsertResult {
+  projectPath: string
+  configPath: string
+  added: string[]
+  updated: string[]
+  skipped: string[]
+  servers: ProjectMcpServer[]
+}

@@ -1,14 +1,23 @@
 "use client"
 
 import { useRef, useState, type ReactNode } from "react"
-import { Plus, RefreshCw, Sparkles, TriangleAlert, X } from "lucide-react"
+import {
+  Loader2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  TriangleAlert,
+  X,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 import { ToggleGroup } from "radix-ui"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { toErrorMessage } from "@/lib/app-error"
 import {
   applyEditorPreset,
   backToInput,
@@ -19,12 +28,15 @@ import {
   isAgentBusy,
   keepEditorVersion,
   MCP_BUSY,
+  MCP_PROJECT_PATH,
   reloadEditor,
+  reloadProjectMcp,
   reviewDialog,
   updateDialog,
   updateEditorDraft,
   type McpEditorDialog as McpEditorDialogState,
 } from "@/lib/harness/mcp-state"
+import { mcpProjectUpsert } from "@/lib/mcp/api"
 import {
   definitionFromDraft,
   definitionToJson,
@@ -71,6 +83,7 @@ import { MachineText } from "../machine-text"
 import { MCP_SECTION_TITLE_CLASS, RevealButton } from "./mcp-bits"
 import { DiscardChangesDialog, McpDialogFrame } from "./mcp-dialog-frame"
 import { McpResults, McpReview } from "./mcp-plan"
+import { McpScopePicker } from "./mcp-scope-picker"
 import { McpTargetList, type McpTargetRow } from "./mcp-target-list"
 import { SUGGESTED_SERVERS, type SuggestedServer } from "./suggested-servers"
 import { useMcpLabels } from "./use-mcp-labels"
@@ -771,11 +784,14 @@ interface McpEditorDialogProps {
 export function McpEditorDialog({ dialog, model }: McpEditorDialogProps) {
   const t = useTranslations("Harness.mcp.editor")
   const tDialog = useTranslations("Harness.mcp.dialog")
+  const tProject = useTranslations("Harness.mcp.project")
   const keyProblemText = useKeyProblemText()
   const { slots } = useHarnessView()
   const [busy] = useHarnessSlot(MCP_BUSY)
   const [attempted, setAttempted] = useState(false)
   const [confirmingClose, setConfirmingClose] = useState(false)
+  const [projectSaving, setProjectSaving] = useState(false)
+  const [projectError, setProjectError] = useState<string | null>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const { flow } = dialog
   const server = model?.server(dialog.key)
@@ -789,8 +805,10 @@ export function McpEditorDialog({ dialog, model }: McpEditorDialogProps) {
   const planBusy = (flow.plan ? agentsOf(flow.plan.ops) : targets).some(
     (agent) => isAgentBusy(busy, agent)
   )
+  const isProjectMode = dialog.mode === "create" && dialog.scope === "project"
   const untouched =
     dialog.mode === "create" &&
+    !dialog.projectEditing &&
     dialog.json === null &&
     sameDefinition(
       definitionFromDraft(dialog.draft),
@@ -799,47 +817,93 @@ export function McpEditorDialog({ dialog, model }: McpEditorDialogProps) {
 
   const close = () => closeDialog(slots, dialog.id)
   const requestClose = () => {
-    if (flow.step === "saving") return
+    if (flow.step === "saving" || projectSaving) return
     if (dirty && !saved) setConfirmingClose(true)
     else close()
+  }
+
+  const focusFirstIssue = (list: typeof issues) => {
+    const first = list[0]
+    if (!first) return
+    const field =
+      first.kind === "key"
+        ? "name"
+        : first.kind === "json"
+          ? "json"
+          : first.kind === "draft"
+            ? first.problem.kind === "commandRequired"
+              ? "command"
+              : first.problem.kind === "urlRequired"
+                ? "url"
+                : first.problem.kind === "argEmpty"
+                  ? `arg-${first.problem.index}`
+                  : first.problem.kind === "nameRequired"
+                    ? `${first.problem.list}-${first.problem.index}`
+                    : null
+            : null
+    if (field) {
+      document
+        .querySelector<HTMLElement>(
+          `[data-mcp-dialog="${dialog.id}"] [data-mcp-field="${field}"]`
+        )
+        ?.focus()
+    }
   }
 
   const review = () => {
     setAttempted(true)
     if (!model) return
     if (issues.length > 0) {
-      // To the first field that holds the problem.
-      const first = issues[0]
-      const field =
-        first.kind === "key"
-          ? "name"
-          : first.kind === "json"
-            ? "json"
-            : first.kind === "draft"
-              ? first.problem.kind === "commandRequired"
-                ? "command"
-                : first.problem.kind === "urlRequired"
-                  ? "url"
-                  : first.problem.kind === "argEmpty"
-                    ? `arg-${first.problem.index}`
-                    : first.problem.kind === "nameRequired"
-                      ? `${first.problem.list}-${first.problem.index}`
-                      : null
-              : null
-      if (field) {
-        document
-          .querySelector<HTMLElement>(
-            `[data-mcp-dialog="${dialog.id}"] [data-mcp-field="${field}"]`
-          )
-          ?.focus()
-      }
+      focusFirstIssue(issues)
       return
     }
     void reviewDialog(slots, dialog.id)
   }
 
-  const title =
-    dialog.mode === "create"
+  const saveToProject = async () => {
+    setAttempted(true)
+    setProjectError(null)
+    if (!model || projectSaving) return
+    const projectIssues = issues.filter((issue) => issue.kind !== "noTargets")
+    if (projectIssues.length > 0) {
+      focusFirstIssue(projectIssues)
+      return
+    }
+    const trimmedPath = dialog.projectPath.trim()
+    if (!trimmedPath) {
+      setProjectError(tProject("projectRequired"))
+      return
+    }
+    const definition = editorDefinition(dialog)
+    if (!definition) return
+    const key = editorKey(dialog)
+    setProjectSaving(true)
+    try {
+      const res = await mcpProjectUpsert({
+        projectPath: trimmedPath,
+        servers: [{ key, definition }],
+        overwrite: dialog.projectOverwrite || dialog.projectEditing === true,
+      })
+      if (res.skipped.length > 0) {
+        setProjectError(tProject("alreadyExistsError", { name: key }))
+        return
+      }
+      if (!slots.get(MCP_PROJECT_PATH).trim()) {
+        slots.set(MCP_PROJECT_PATH, trimmedPath)
+      }
+      void reloadProjectMcp(slots, trimmedPath)
+      toast.success(tProject("savedSingleToast", { name: key }))
+      close()
+    } catch (err) {
+      setProjectError(toErrorMessage(err))
+    } finally {
+      setProjectSaving(false)
+    }
+  }
+
+  const title = dialog.projectEditing
+    ? tProject("editTitle", { key: dialog.key })
+    : dialog.mode === "create"
       ? t("createTitle")
       : t.rich(dialog.origin?.letter ? "editLetterTitle" : "editTitle", {
           key: dialog.key,
@@ -862,8 +926,12 @@ export function McpEditorDialog({ dialog, model }: McpEditorDialogProps) {
         drift={drift}
         untouched={untouched}
         noTargets={
-          attempted && issues.some((issue) => issue.kind === "noTargets")
+          !isProjectMode &&
+          attempted &&
+          issues.some((issue) => issue.kind === "noTargets")
         }
+        projectError={projectError}
+        onClearProjectError={() => setProjectError(null)}
       />
     )
     const unchanged = dialog.mode === "edit" && !dirty
@@ -875,16 +943,36 @@ export function McpEditorDialog({ dialog, model }: McpEditorDialogProps) {
             {t("nothingChanged")}
           </p>
         )}
-        <Button type="button" variant="outline" onClick={requestClose}>
-          {tDialog("cancel")}
-        </Button>
         <Button
           type="button"
-          onClick={review}
-          disabled={!model || unchanged || drift !== null || planBusy}
+          variant="outline"
+          disabled={projectSaving}
+          onClick={requestClose}
         >
-          {tDialog("review")}
+          {tDialog("cancel")}
         </Button>
+        {isProjectMode ? (
+          <Button
+            type="button"
+            onClick={() => void saveToProject()}
+            disabled={
+              !model || projectSaving || dialog.projectPath.trim() === ""
+            }
+          >
+            {projectSaving && (
+              <Loader2 aria-hidden="true" className="animate-spin" />
+            )}
+            {projectSaving ? tDialog("saving") : tProject("saveToProject")}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            onClick={review}
+            disabled={!model || unchanged || drift !== null || planBusy}
+          >
+            {tDialog("review")}
+          </Button>
+        )}
       </>
     )
   } else if (flow.step === "review" || flow.step === "saving") {
@@ -960,11 +1048,13 @@ export function McpEditorDialog({ dialog, model }: McpEditorDialogProps) {
         title={title}
         description={
           flow.step === "input"
-            ? t(
-                dialog.mode === "create"
-                  ? "createDescription"
-                  : "editDescription"
-              )
+            ? dialog.projectEditing
+              ? tProject("editDescription")
+              : t(
+                  dialog.mode === "create"
+                    ? "createDescription"
+                    : "editDescription"
+                )
             : undefined
         }
         onRequestClose={requestClose}
@@ -1004,6 +1094,8 @@ function EditorInput({
   drift,
   untouched,
   noTargets,
+  projectError,
+  onClearProjectError,
 }: {
   dialog: McpEditorDialogState
   model: McpModel | null
@@ -1013,6 +1105,8 @@ function EditorInput({
   drift: "changed" | "removed" | null
   untouched: boolean
   noTargets: boolean
+  projectError: string | null
+  onClearProjectError: () => void
 }) {
   const t = useTranslations("Harness.mcp.editor")
   const tJson = useTranslations("Harness.mcp.json")
@@ -1079,7 +1173,7 @@ function EditorInput({
         </div>
       )}
 
-      {dialog.mode === "create" && (
+      {dialog.mode === "create" && !dialog.projectEditing && (
         <div className="min-w-0 space-y-1.5">
           <p className={MCP_SECTION_TITLE_CLASS}>{t("suggested")}</p>
           {SUGGESTED_SERVERS.map((suggested) => (
@@ -1217,7 +1311,43 @@ function EditorInput({
         )}
       </div>
 
-      {model && (
+      {dialog.mode === "create" && (
+        <McpScopePicker
+          scope={dialog.scope}
+          onScopeChange={(scope) => {
+            onClearProjectError()
+            updateDialog(slots, dialog.id, "editor", (prev) => ({
+              ...prev,
+              scope,
+            }))
+          }}
+          projectPath={dialog.projectPath}
+          onProjectPathChange={(projectPath) => {
+            onClearProjectError()
+            updateDialog(slots, dialog.id, "editor", (prev) => ({
+              ...prev,
+              projectPath,
+            }))
+          }}
+          overwrite={dialog.projectOverwrite}
+          onOverwriteChange={(projectOverwrite) => {
+            onClearProjectError()
+            updateDialog(slots, dialog.id, "editor", (prev) => ({
+              ...prev,
+              projectOverwrite,
+            }))
+          }}
+          lockProjectScope={dialog.projectEditing === true}
+          showOverwrite={!dialog.projectEditing}
+          idPrefix={`mcp-editor-scope-${dialog.id}`}
+        />
+      )}
+
+      {dialog.mode === "create" &&
+        dialog.scope === "project" &&
+        projectError && <FieldError>{projectError}</FieldError>}
+
+      {model && (dialog.mode === "edit" || dialog.scope === "global") && (
         <EditorTargets
           dialog={dialog}
           model={model}
