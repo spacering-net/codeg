@@ -197,6 +197,15 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     keysUrl: "https://openrouter.ai/keys",
   },
   {
+    id: "atlascloud",
+    name: "Atlas Cloud",
+    endpoints: [
+      { protocol: "openai_chat", baseUrl: "https://api.atlascloud.ai/v1" },
+    ],
+    keysUrl:
+      "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=codeg",
+  },
+  {
     id: "siliconflow-cn",
     name: "SiliconFlow",
     region: "cn",
