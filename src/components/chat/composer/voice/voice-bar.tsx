@@ -57,11 +57,22 @@ function Elapsed({ startedAt }: { startedAt: number | null }) {
 }
 
 /** The last two lines of what was heard. */
-function LiveText({ partial }: { partial: VoicePartial }) {
+function LiveText({
+  partial,
+  textInset,
+}: {
+  partial: VoicePartial
+  textInset: string
+}) {
   const t = useTranslations("Voice.bar")
   const heard = partial.stable !== "" || partial.tail !== ""
   return (
-    <div className="flex max-h-10 flex-col justify-end overflow-hidden px-1 text-sm leading-5">
+    <div
+      className={cn(
+        "flex max-h-10 flex-col justify-end overflow-hidden pe-1 text-sm leading-5",
+        textInset
+      )}
+    >
       <p className="shrink-0 wrap-anywhere whitespace-pre-wrap">
         <span className="sr-only">{t("liveText")} </span>
         {heard ? (
@@ -77,9 +88,20 @@ function LiveText({ partial }: { partial: VoicePartial }) {
   )
 }
 
-function Status({ children }: { children: ReactNode }) {
+function Status({
+  className,
+  children,
+}: {
+  className?: string
+  children: ReactNode
+}) {
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 text-sm text-muted-foreground">
+    <div
+      className={cn(
+        "flex min-w-0 flex-1 items-center gap-2 text-sm text-muted-foreground",
+        className
+      )}
+    >
       {children}
     </div>
   )
@@ -93,9 +115,13 @@ function Status({ children }: { children: ReactNode }) {
 export function VoiceBar({
   voice,
   className,
+  textInset = "ps-1",
 }: {
   voice: ComposerVoice
   className?: string
+  /** Where a row that starts with words, not a button, starts: the host's own
+   *  text's start (a `ps-*` class). */
+  textInset?: string
 }) {
   const t = useTranslations("Voice")
   const { phase, partial } = voice
@@ -154,9 +180,11 @@ export function VoiceBar({
         className
       )}
     >
-      {partial && phase !== "error" ? <LiveText partial={partial} /> : null}
+      {partial && phase !== "error" ? (
+        <LiveText partial={partial} textInset={textInset} />
+      ) : null}
       {phase === "error" ? (
-        <ErrorRow voice={voice} />
+        <ErrorRow voice={voice} textInset={textInset} />
       ) : (
         <div className="flex min-h-8 min-w-0 items-center gap-2">
           {phase === "polishing" ? null : (
@@ -177,7 +205,8 @@ export function VoiceBar({
               <Elapsed startedAt={voice.startedAt} />
             </>
           ) : (
-            <Status>
+            // Polishing, no button stands before it.
+            <Status className={phase === "polishing" ? textInset : undefined}>
               <SyncedSpinner small className="size-4" />
               <span className="shrink-0">{t(`bar.${phase}`)}</span>
               {sendPending}
@@ -248,7 +277,13 @@ const MAY_PASS: ReadonlySet<VoiceProblem> = new Set<VoiceProblem>([
   "mic_busy",
 ])
 
-function ErrorRow({ voice }: { voice: ComposerVoice }) {
+function ErrorRow({
+  voice,
+  textInset,
+}: {
+  voice: ComposerVoice
+  textInset: string
+}) {
   const t = useTranslations("Voice")
   const problem = voice.problem ?? "internal"
   const tryAgain = voice.canRetry
@@ -258,7 +293,12 @@ function ErrorRow({ voice }: { voice: ComposerVoice }) {
       : null
   return (
     <div className="flex min-h-8 min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
-      <div className="flex min-w-[min(12rem,100%)] flex-1 items-start gap-2 ps-1 text-sm">
+      <div
+        className={cn(
+          "flex min-w-[min(12rem,100%)] flex-1 items-start gap-2 text-sm",
+          textInset
+        )}
+      >
         <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
         <p role="alert" className="min-w-0 wrap-anywhere">
           {t(`errors.${problemKey(problem)}`)}

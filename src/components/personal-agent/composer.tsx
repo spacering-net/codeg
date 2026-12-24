@@ -55,10 +55,12 @@ import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { addToDraft } from "@/components/chat/composer/add-to-draft"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
 import {
+  COMPOSER_BLOCK_INSET,
   COMPOSER_CELL_GAP,
   COMPOSER_FRAME_PAD,
   COMPOSER_PILL_ROUND,
   COMPOSER_HOVER_PILL,
+  COMPOSER_TEXT_INSET,
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
   ComposerFrame,
@@ -736,6 +738,7 @@ export function PersonalAgentComposer({
             {answering ? (
               <div style={{ gridArea: "quote" }}>
                 <AnswerBar
+                  className={COMPOSER_BLOCK_INSET}
                   question={answering}
                   onDismiss={() => {
                     onClearAnswer?.()
@@ -746,6 +749,7 @@ export function PersonalAgentComposer({
             ) : quoting != null ? (
               <div style={{ gridArea: "quote" }}>
                 <QuoteBar
+                  className={COMPOSER_BLOCK_INSET}
                   targetId={quoting}
                   onDismiss={() => {
                     onClearQuote()
@@ -757,7 +761,10 @@ export function PersonalAgentComposer({
             ) : null}
             {hasImages ? (
               <div
-                className="flex gap-2 overflow-x-auto"
+                className={cn(
+                  "flex gap-2 overflow-x-auto",
+                  COMPOSER_BLOCK_INSET
+                )}
                 style={{ gridArea: "media" }}
               >
                 <ComposerImageThumbnails
@@ -803,7 +810,7 @@ export function PersonalAgentComposer({
             </div>
             {voiceUp ? (
               <div className="min-w-0" style={{ gridArea: "voice" }}>
-                <VoiceBar voice={voice} />
+                <VoiceBar voice={voice} textInset={COMPOSER_TEXT_INSET} />
               </div>
             ) : voice.visible ? (
               <div

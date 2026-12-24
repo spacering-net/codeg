@@ -1,7 +1,19 @@
 import { act, renderHook } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { composerOpenShape, textWraps, useTextWrapped } from "./composer-frame"
+import {
+  COMPOSER_TEXT_INSET,
+  COMPOSER_TEXT_OPEN,
+  composerOpenShape,
+  textWraps,
+  useTextWrapped,
+} from "./composer-frame"
+
+it("starts the open text where the voice bar's words start", () => {
+  expect(COMPOSER_TEXT_OPEN.split(" ")).toContain(
+    `[&_.codeg-composer-scroll]:${COMPOSER_TEXT_INSET}`
+  )
+})
 
 describe("composerOpenShape", () => {
   it("names only the rows given, each across every column, the buttons last", () => {

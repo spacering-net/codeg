@@ -132,10 +132,12 @@ import {
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
 import { COMPOSER_EDITOR_MAX_HEIGHT } from "@/components/chat/composer/composer-sizing"
 import {
+  COMPOSER_BLOCK_INSET,
   COMPOSER_CELL_GAP,
   COMPOSER_FRAME_PAD,
   COMPOSER_PILL_ROUND,
   COMPOSER_HOVER_PILL,
+  COMPOSER_TEXT_INSET,
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
   ComposerFrame,
@@ -490,7 +492,8 @@ function SuggestionHint({
       // Inset as the open text is (`COMPOSER_TEXT_OPEN`).
       className={cn(
         tone,
-        "min-w-0 px-1 leading-[1.375rem] break-words whitespace-pre-wrap"
+        COMPOSER_TEXT_INSET,
+        "min-w-0 pe-1 leading-[1.375rem] break-words whitespace-pre-wrap"
       )}
     >
       {suggestion}
@@ -2845,9 +2848,9 @@ export function MessageInput({
                 {hasImageAttachments ? (
                   // The strip keeps its own 0.5rem in (`px-2 pt-2`): out to
                   // the frame's edges, so its pictures stand where the text
-                  // does.
+                  // does (`COMPOSER_BLOCK_INSET`).
                   <div
-                    className="-mx-2 -mt-2 min-w-0"
+                    className={cn("-mx-2 -mt-2 min-w-0", COMPOSER_BLOCK_INSET)}
                     style={{ gridArea: "ctx" }}
                   >
                     <ConversationContextBar
@@ -3017,7 +3020,7 @@ export function MessageInput({
                 )}
                 {voiceUp ? (
                   <div className="min-w-0" style={{ gridArea: "voice" }}>
-                    <VoiceBar voice={voice} />
+                    <VoiceBar voice={voice} textInset={COMPOSER_TEXT_INSET} />
                   </div>
                 ) : voice.visible ? (
                   <div

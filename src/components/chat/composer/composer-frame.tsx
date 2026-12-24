@@ -55,29 +55,36 @@ export const COMPOSER_HOVER_PILL =
  * the part's own margin rather than a column gap: a part with nothing in it
  * — no extension buttons — then takes no room at all). So on one line the
  * text starts 0.5rem past the "+", as the "+" stands 0.5rem in from the
- * border; open, the text keeps as far off the round corner over it as the
- * "+" keeps off the one under it (`COMPOSER_TEXT_OPEN`). The "+" is a circle
- * concentric with its corner (the corner's 1.5rem radius, inside the border,
- * is the "+"'s 1rem one and the 0.5rem round it), so it clears the curve by
- * 0.5rem all along; the text's first letter is a corner of its own, which
- * clears the curve by the same 0.5rem standing as far in from the top as
- * from the side: 1.5 − 1/√2 ≈ 0.79rem (the curve's centre is 1.5rem in each
- * way, and the letter's corner (1.5 − 0.5)rem from it along the diagonal).
- * So the text keeps 0.25rem of its own at the sides over the frame's 0.5rem
- * (its letters start right at the edge of their line), and none at the top,
- * where its 1.375rem line already keeps about that much over its letters. An open shape names only the rows it has (`composerOpenShape`):
- * an empty row would still take its 0.5rem. On one line the 1.375rem line
- * (`codeg-composer-pill`, globals.css) sits in 0.625rem of padding — a touch
- * more under it than over, where the letters' descenders hang — to stand the
- * buttons' 2rem (`COMPOSER_TEXT_LINE`). The box's ends are half the one
- * line's height: round (`COMPOSER_PILL_ROUND`).
+ * border; open, the text starts where the "+" under it is drawn, not where
+ * the button round it does — at rest only the glyph shows
+ * (`COMPOSER_TEXT_OPEN`). The glyph's stroke starts 9.5px into its button in
+ * the conversation's box (20px glyph) and 10.7px in the assistant's (16px),
+ * and a letter about a pixel into its own line, so 0.5625rem over the
+ * frame's 0.5rem lines both up to within a pixel. What the voice bar says
+ * there starts at the same place (`COMPOSER_TEXT_INSET`). The text keeps
+ * 0.25rem at its other side, and none at the top, where its 1.375rem line
+ * already keeps about that much over its letters. An open shape names only
+ * the rows it has (`composerOpenShape`): an empty row would still take its
+ * 0.5rem. On one line the 1.375rem line (`codeg-composer-pill`, globals.css)
+ * sits in 0.625rem of padding — a touch more under it than over, where the
+ * letters' descenders hang — to stand the buttons' 2rem
+ * (`COMPOSER_TEXT_LINE`). The box's ends are half the one line's height:
+ * round (`COMPOSER_PILL_ROUND`).
  */
 export const COMPOSER_FRAME_PAD = "gap-y-2 p-2"
 export const COMPOSER_CELL_GAP = "ms-2"
 export const COMPOSER_TEXT_LINE =
   "[&_.codeg-composer-scroll]:px-0 [&_.codeg-composer-scroll]:pt-[0.28125rem] [&_.codeg-composer-scroll]:pb-[0.34375rem]"
+/** How far in from the frame's padding the open box's text starts: under it,
+ *  the "+" glyph's own edge. `COMPOSER_TEXT_OPEN` has the same. */
+export const COMPOSER_TEXT_INSET = "ps-2.25"
+/** A block over the text — the pictures, a quote — starts at the same place,
+ *  its edge drawn right at its side; and 0.25rem down, as far as the text's
+ *  letters stand under the top of their line, so there is as much over the
+ *  block as between it and the letters under it. */
+export const COMPOSER_BLOCK_INSET = "ps-2.25 pt-1"
 export const COMPOSER_TEXT_OPEN =
-  "[&_.codeg-composer-scroll]:px-1 [&_.codeg-composer-scroll]:py-0"
+  "[&_.codeg-composer-scroll]:ps-2.25 [&_.codeg-composer-scroll]:pe-1 [&_.codeg-composer-scroll]:py-0"
 /** 2rem buttons, 0.5rem of padding and a 1px border: half of one line. */
 export const COMPOSER_PILL_ROUND = "rounded-[calc(var(--radius)*2.5)]"
 
