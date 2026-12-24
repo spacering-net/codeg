@@ -2838,6 +2838,16 @@ async fn build_agent(
             for a in recipe_args {
                 parts.push(a);
             }
+            if agent_type == AgentType::DeepSeek {
+                // `dsh --profile codeg` needs the profile to mount ACP and
+                // honour its default model; small generated overlays/edits
+                // live here so the profile itself stays the source of truth.
+                for a in crate::acp::deepseek_profile::prepare_launch()
+                    .map_err(AcpError::protocol)?
+                {
+                    parts.push(a);
+                }
+            }
             // Translate OpenClaw-specific env vars to CLI flags
             if family == AgentType::OpenClaw {
                 if let Some(url) = knob_env

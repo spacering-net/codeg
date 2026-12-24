@@ -1116,8 +1116,10 @@ export async function listPiModelCapabilities(): Promise<PiModelCatalog> {
 }
 
 /**
- * Read the DeepSeek Harness model catalog — `llm-deepseek.models` in
- * `$DSH_HOME/settings.yaml` — for the settings panel. A missing document is
+ * Read the DeepSeek Harness model catalog — `config.models` of the
+ * `llm-deepseek` patch entry in `$DSH_HOME/profiles/codeg/cordis.patch.yml`
+ * (or a legacy `llm-deepseek.models` section) — for the settings panel.
+ * A missing document is
  * "inheriting the agent's built-in list", not an error; an unreadable one
  * arrives as `error` so the panel can refuse to edit it.
  */

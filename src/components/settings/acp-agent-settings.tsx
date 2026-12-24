@@ -12572,8 +12572,9 @@ base_url = "https://api.openai.com/v1"`}
                     />
                     {/* What the composer's per-session model picker gets to
                       choose from. Through deepseek-acp 0.9.0 that is an
-                      editable catalog in the harness' own `settings.yaml`
-                      (`llm-deepseek.models`), not the agent env, so it has its
+                      editable catalog in codeg's own patch layer
+                      (`~/.dsh/profiles/codeg/cordis.patch.yml`), not the agent
+                      env, so it has its
                       own section and its own save. 0.10.0 and 0.11.0 build
                       that catalog into the bridge and read the file no more;
                       0.12.0 lays the section over it again. From 0.10.0 the

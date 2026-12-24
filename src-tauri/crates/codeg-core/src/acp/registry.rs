@@ -11805,7 +11805,14 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             agent_type,
             supports_mcp: true,
             name: "DeepSeek Harness",
-            description: "Editor-facing DeepSeek Harness agent (ACP via deepseek-acp)",
+            description: "DeepSeek Harness agent (ACP via dsh --profile codeg)",
+            // Codeg launches the official DSH CLI on its own `codeg` profile:
+            // `dsh --profile codeg` boots `$DSH_HOME/profiles/codeg`, so that
+            // profile's config files (models, endpoint, MCP servers, plugins)
+            // are what the session actually uses. `acp::deepseek_profile`
+            // ensures the profile mounts the ACP app and honours its
+            // `agent-default-model`.
+            //
             // `deepseek-acp` is the community editor bridge for DeepSeek
             // Harness (DSH): the harness's own `@deepseek-ai/dsh-acp` is an
             // automation-only transport (no streaming, no tool presentation,
@@ -12104,13 +12111,13 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // version, so a drift leaves the Upgrade button installing one
             // version while the row keeps calling it stale.
             distribution: AgentDistribution::Npx {
-                version: "0.14.0",
-                package: "deepseek-acp@0.14.0",
-                cmd: "deepseek-acp",
-                args: &[],
+                version: "0.2.1-rc.5",
+                package: "@deepseek-ai/dsh@0.2.1-rc.5",
+                cmd: "dsh",
+                args: &["--profile", "codeg"],
                 env: &[],
-                // package.json declares `engines.node: ">=22.19.0"` (since
-                // 0.10.0; `>=22` before).
+                // dsh is a Node application; keep the Node floor the bridge
+                // already required.
                 node_required: Some("22.19.0"),
             },
         },
@@ -14843,8 +14850,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::DeepSeek,
-            "0.14.0",
-            "deepseek-acp@0.14.0",
+            "0.2.1-rc.5",
+            "@deepseek-ai/dsh@0.2.1-rc.5",
             Some("22.19.0"),
         );
         assert_npx_version(

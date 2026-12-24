@@ -237,10 +237,8 @@ export function rowsForPicks(
 
 type Version = readonly [number, number, number]
 
-/** The deepseek-acp releases that ignore the catalog this editor writes:
- *  from 0.10.0 (DSH 0.2) up to, not including, 0.12.0. */
+/** The deepseek-acp releases that predate the provider-route editor: 0.10.0 on. */
 const DEEPSEEK_CATALOG_IGNORED_SINCE: Version = [0, 10, 0]
-const DEEPSEEK_CATALOG_READ_AGAIN_SINCE: Version = [0, 12, 0]
 
 function parseVersion(version: string | null | undefined): Version | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "")
@@ -255,31 +253,20 @@ function below(a: Version, b: Version): boolean {
 }
 
 /**
- * Whether the deepseek-acp `version` takes its model list from an
- * `llm-deepseek.models` this editor writes, i.e. whether
+ * Whether the launched agent takes its model list from the
+ * `llm-deepseek.config.models` this editor writes, i.e. whether
  * {@link DeepSeekModelListEditor} has any effect on it.
  *
- * Through 0.9.0 the bridge mounted the harness's file-backed settings
- * provider, so that section in `$DSH_HOME/settings.yaml` overrode the catalog
- * it launches with. 0.10.0 (DSH 0.2) dropped that provider, and 0.10.0 and
- * 0.11.0 take the catalog built into the bridge whatever the file says.
- * 0.12.0 lays the section over that catalog again (upstream issue #13),
- * taking it from the bridge's own document, `settings.yaml` or
- * `settings.yaml.imported`, whichever first has one; the backend edits that
- * one.
- *
- * A missing or unparseable version is treated as the pinned release, which
- * reads it.
+ * Codeg launches DeepSeek Harness as `dsh --profile codeg`, which composes the
+ * profile at `$DSH_HOME/profiles/codeg` directly (`cordis.patch.yml` included),
+ * so the catalog is always live. The parameter is kept for callers that still
+ * pass the installed version.
  */
 export function deepseekReadsHarnessCatalog(
-  version: string | null | undefined
+  _version: string | null | undefined
 ): boolean {
-  const parsed = parseVersion(version)
-  if (!parsed) return true
-  return (
-    below(parsed, DEEPSEEK_CATALOG_IGNORED_SINCE) ||
-    !below(parsed, DEEPSEEK_CATALOG_READ_AGAIN_SINCE)
-  )
+  void _version
+  return true
 }
 
 /**
@@ -296,10 +283,10 @@ export function deepseekReadsProviderRoutes(
 
 /**
  * Editor for the DeepSeek Harness **deployment** model catalog:
- * `llm-deepseek.models` in `$DSH_HOME/settings.yaml` (from 0.12.0, in whichever
- * of the bridge's documents first has the section), which the agent's
- * `listModels` returns verbatim and the bridge turns into the composer's model
- * dropdown.
+ * `config.models` of the `llm-deepseek` entry in codeg's patch layer at
+ * `$DSH_HOME/profiles/codeg/cordis.patch.yml` (a legacy mapping-rooted settings
+ * document is still read if found there), which the agent's `listModels`
+ * returns verbatim and the bridge turns into the composer's model dropdown.
  *
  * This is not a second answer to "what model does a session use" — that stays
  * the composer's per-session selector. It is what that selector gets to CHOOSE
