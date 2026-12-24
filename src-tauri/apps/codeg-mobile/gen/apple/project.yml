@@ -65,8 +65,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 2.2.0
-        CFBundleVersion: "2.2.0"
+        CFBundleShortVersionString: 2.3.0
+        CFBundleVersion: "2.3.0"
     entitlements:
       path: codeg-mobile_iOS/codeg-mobile_iOS.entitlements
     scheme:
