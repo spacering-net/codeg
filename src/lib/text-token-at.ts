@@ -13,6 +13,8 @@
  * means all of it, not the fragment between two dots.
  */
 
+import { CJK_PUNCTUATION } from "@/components/ai-elements/remark-cjk-autolink-tail"
+
 export type TextTokenKind = "email" | "url" | "path" | "word"
 
 export interface TextToken {
@@ -69,6 +71,20 @@ const BRACKETS: ReadonlyArray<readonly [string, string]> = [
   ["[", "]"],
   ["{", "}"],
   ["<", ">"],
+]
+
+/** CJK punctuation that closes a sentence or clause, peeled off a url's end. */
+const CJK_STOPS = new Set("。．，、？！：；".split(""))
+
+/** `BRACKETS` plus the CJK pairs, for the end of a url. */
+const URL_BRACKETS: ReadonlyArray<readonly [string, string]> = [
+  ...BRACKETS,
+  ["（", "）"],
+  ["【", "】"],
+  ["「", "」"],
+  ["『", "』"],
+  ["〈", "〉"],
+  ["《", "》"],
 ]
 
 const MAILTO = /^mailto:/i
@@ -139,11 +155,15 @@ function occurrences(value: string, char: string): number {
   return count
 }
 
-/** Peel wrapping/sentence punctuation off both ends until the bounds settle. */
+/**
+ * Peel wrapping/sentence punctuation off both ends until the bounds settle.
+ * `cjkTail` peels CJK punctuation off the end as well, for a url.
+ */
 function trimWrappers(
   text: string,
   start: number,
-  end: number
+  end: number,
+  cjkTail = false
 ): [number, number] {
   let from = start
   let to = end
@@ -154,11 +174,15 @@ function trimWrappers(
       from += 1
       changed = true
     }
-    while (to > from && TRAILING_TRIM.has(text[to - 1])) {
+    while (
+      to > from &&
+      (TRAILING_TRIM.has(text[to - 1]) ||
+        (cjkTail && CJK_STOPS.has(text[to - 1])))
+    ) {
       to -= 1
       changed = true
     }
-    for (const [open, close] of BRACKETS) {
+    for (const [open, close] of cjkTail ? URL_BRACKETS : BRACKETS) {
       while (to > from && text[to - 1] === close) {
         const slice = text.slice(from, to)
         // A closer with its opener inside the run belongs to the token
@@ -196,6 +220,74 @@ function classify(value: string): { kind: TextTokenKind; href?: string } {
   return { kind: "word" }
 }
 
+const NON_ASCII = /[^ -~]/
+
+/** The stretch around `anchor` that holds no CJK punctuation. */
+function cjkSegmentAt(
+  text: string,
+  start: number,
+  end: number,
+  anchor: number
+): [number, number] {
+  let lo = anchor
+  let hi = anchor
+  while (lo > start && !CJK_PUNCTUATION.has(text[lo - 1])) lo -= 1
+  while (hi < end && !CJK_PUNCTUATION.has(text[hi])) hi += 1
+  return [lo, hi]
+}
+
+/**
+ * The address or link around `anchor` when CJK punctuation ends it, or null.
+ *
+ * Chinese and Japanese put no space after `。` or `，`, so the whitespace run
+ * holds whatever follows the link too. Only an address or a url is cut there:
+ * a file name can contain these characters (`报告（终稿）.docx`). So can a url
+ * whose path is not percent-encoded (`…/wiki/刘洋（航天员）`), so that one is
+ * only cut here when nothing but closing punctuation follows it.
+ */
+function linkBeforeCjkPunctuation(
+  text: string,
+  start: number,
+  end: number,
+  anchor: number
+): TextToken | null {
+  const [lo, hi] = cjkSegmentAt(text, start, end, anchor)
+  if (lo === start && hi === end) return null
+
+  const [from, to] = trimWrappers(text, lo, hi)
+  const value = text.slice(from, to)
+  const { kind, href } = classify(value)
+  if (kind !== "email" && kind !== "url") return null
+  if (NON_ASCII.test(value) && trimWrappers(text, from, end, true)[1] !== to) {
+    return null
+  }
+  return { kind, href, value, start: from, end: to }
+}
+
+/**
+ * Bounds of the token at `anchor` in a run that reads as a url from its start
+ * but was not cut around `anchor` above. Either the url holds CJK punctuation
+ * itself and only loses what closes the sentence, or it ended earlier in the
+ * run and `anchor` is in the text after it, which is not part of the address.
+ */
+function trimUrlRun(
+  text: string,
+  start: number,
+  end: number,
+  anchor: number
+): [number, number] {
+  const [from, to] = trimWrappers(text, start, end, true)
+  const [, headEnd] = cjkSegmentAt(text, from, to, from)
+  if (headEnd === to) return [from, to]
+  if (linkBeforeCjkPunctuation(text, from, to, from) === null) return [from, to]
+  const [lo, hi] = cjkSegmentAt(text, headEnd, to, Math.min(anchor, to))
+  const [segmentFrom, segmentTo] = trimWrappers(text, lo, hi)
+  // On the punctuation itself there is no text to take: keep that character.
+  return segmentFrom < segmentTo
+    ? [segmentFrom, segmentTo]
+    : [anchor, anchor + 1]
+}
+
 /**
  * The token covering `offset`, or null when the caret sits in whitespace (or
  * the text is empty) and there is nothing under it to act on.
@@ -217,7 +309,13 @@ export function textTokenAt(text: string, offset: number): TextToken | null {
   while (start > 0 && !WHITESPACE.test(text[start - 1])) start -= 1
   while (end < text.length && !WHITESPACE.test(text[end])) end += 1
 
-  const [from, to] = trimWrappers(text, start, end)
+  const link = linkBeforeCjkPunctuation(text, start, end, anchor)
+  if (link) return link
+
+  let [from, to] = trimWrappers(text, start, end)
+  if (classify(text.slice(from, to)).kind === "url") {
+    ;[from, to] = trimUrlRun(text, from, to, anchor)
+  }
   // A run that is nothing but punctuation (`...`, `-->`) keeps its raw bounds:
   // selecting it still beats offering nothing.
   const lo = from < to ? from : start

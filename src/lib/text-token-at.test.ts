@@ -85,6 +85,98 @@ describe("textTokenAt", () => {
     expect(token?.value).toBe("https://example.com/a")
   })
 
+  it("ends a url at the CJK punctuation after it", () => {
+    for (const text of [
+      "文档在 https://example.com/a。",
+      "文档在 https://example.com/a，然后运行测试",
+      "文档（https://example.com/a）里有说明",
+      "已推送 (https://example.com/a)。",
+    ]) {
+      const token = textTokenAt(text, at(text, "example"))
+      expect(token?.kind).toBe("url")
+      expect(token?.value).toBe("https://example.com/a")
+      expect(token?.href).toBe("https://example.com/a")
+      expect(text.slice(token?.start, token?.end)).toBe(token?.value)
+    }
+  })
+
+  it("ends a bare host and an address at CJK punctuation too", () => {
+    const host = "打开 example.com，登录"
+    expect(textTokenAt(host, at(host, "example"))?.href).toBe(
+      "https://example.com"
+    )
+    const mail = "发给 adam@example.com、eve@example.com。"
+    expect(textTokenAt(mail, at(mail, "eve"))?.href).toBe(
+      "mailto:eve@example.com"
+    )
+  })
+
+  it("keeps CJK punctuation inside a url that is not percent-encoded", () => {
+    for (const url of [
+      "https://zh.wikipedia.org/wiki/刘洋（航天员）",
+      "https://zh.wikipedia.org/wiki/三体：黑暗森林",
+    ]) {
+      const text = `见 ${url} 吧`
+      expect(textTokenAt(text, at(text, "wikipedia"))?.href).toBe(url)
+    }
+    const stop = "见 https://zh.wikipedia.org/wiki/三体。"
+    expect(textTokenAt(stop, at(stop, "wikipedia"))?.href).toBe(
+      "https://zh.wikipedia.org/wiki/三体"
+    )
+  })
+
+  it("drops what closes the sentence after such a url", () => {
+    const url = "https://zh.wikipedia.org/wiki/刘洋（航天员）"
+    for (const text of [
+      `见 ${url}。`,
+      `（见 ${url}）`,
+      `“${url}。”`,
+      `(见 ${url}。)`,
+    ]) {
+      for (const needle of ["wikipedia", "航天员"]) {
+        const token = textTokenAt(text, at(text, needle))
+        expect(token?.kind).toBe("url")
+        expect(token?.href).toBe(url)
+        expect(text.slice(token?.start, token?.end)).toBe(url)
+      }
+    }
+    const wrapped = "（https://zh.wikipedia.org/wiki/三体）"
+    expect(textTokenAt(wrapped, at(wrapped, "wikipedia"))?.href).toBe(
+      "https://zh.wikipedia.org/wiki/三体"
+    )
+  })
+
+  it("does not read the text after a link as part of it", () => {
+    for (const text of [
+      "https://example.com/a，然后运行测试",
+      "example.com/a，然后运行测试。",
+      "https://example.com/a，https://example.com/b，然后运行测试",
+    ]) {
+      const token = textTokenAt(text, at(text, "然后"))
+      expect(token?.kind).toBe("word")
+      expect(token?.value).toBe("然后运行测试")
+      expect(token?.href).toBeUndefined()
+      expect(text.slice(token?.start, token?.end)).toBe(token?.value)
+    }
+  })
+
+  it("keeps the link at the punctuation right after it", () => {
+    const text = "https://example.com/a，然后"
+    const comma = text.indexOf("，")
+    expect(textTokenAt(text, comma)?.value).toBe("https://example.com/a")
+    const closed = "https://example.com/a。）"
+    expect(textTokenAt(closed, closed.length)?.value).toBe(
+      "https://example.com/a"
+    )
+  })
+
+  it("keeps CJK punctuation inside a file name", () => {
+    const text = "打开 C:\\文档\\报告（终稿）.docx"
+    const token = textTokenAt(text, at(text, "报告"))
+    expect(token?.kind).toBe("path")
+    expect(token?.value).toBe("C:\\文档\\报告（终稿）.docx")
+  })
+
   it("reads a Windows path whole", () => {
     const text = "edit C:\\Users\\adam\\notes.md now"
     const token = textTokenAt(text, at(text, "Users"))
