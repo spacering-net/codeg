@@ -1122,6 +1122,42 @@ impl ConnectionManager {
         .map(|outcome| outcome.connection_id)
     }
 
+    /// [`Self::spawn_agent_for_conversation`], also saying whether the
+    /// connection was REUSED (see [`Self::spawn_agent_with_outcome`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_agent_for_conversation_with_outcome(
+        &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        session_id: Option<String>,
+        runtime_env: BTreeMap<String, String>,
+        owner_window_label: String,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        conversation_id: Option<i32>,
+        folder_id: Option<i32>,
+    ) -> Result<SpawnOutcome, AcpError> {
+        self.spawn_agent_seeded(
+            purpose,
+            agent_type,
+            working_dir,
+            session_id,
+            runtime_env,
+            owner_window_label,
+            emitter,
+            preferred_mode_id,
+            preferred_config_values,
+            crate::acp::connection::SpawnSeed {
+                conversation_id,
+                folder_id,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     /// A fresh connection for the root of a `codeg-cli` run, marked as the
     /// run's from the moment it exists — before its agent starts, so the
     /// codeg-mcp it is given knows the run ([`crate::cli_run::RootSeed`]).
@@ -1600,6 +1636,7 @@ impl ConnectionManager {
             hold_token,
             extras,
             None,
+            None,
         )
         .await
         .map_err(AcpError::from)
@@ -1630,6 +1667,7 @@ impl ConnectionManager {
         extras: PromptExtras,
         // The admission whose result this enqueue uses, if any.
         admission: Option<&PromptAdmission>,
+        queued_delivery: Option<super::session_messages::QueuedDelivery>,
     ) -> Result<(), SendGateError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -1709,6 +1747,18 @@ impl ConnectionManager {
             );
             return Err(SendGateError::Busy);
         }
+        if let Some(delivery) = &queued_delivery {
+            if s.admission_cancels != delivery.admission_cancels {
+                return Err(SendGateError::Stopped);
+            }
+            if s.conversation_id != Some(delivery.conversation_id)
+                || s.pending_delivery.is_some()
+                || s.last_turn_complete_seq > s.settled_turn_seq
+                || s.status == ConnectionStatus::Prompting
+            {
+                return Err(SendGateError::Busy);
+            }
+        }
         let command = ConnectionCommand::Prompt {
             blocks,
             user_message,
@@ -1717,6 +1767,7 @@ impl ConnectionManager {
             receipt,
             extension_frames: extras.extension_frames,
             origin: extras.origin,
+            queued_delivery,
         };
         // Set the flag, release the hold and enqueue — synchronously, with no
         // await in between — as ONE effect: under the extensions' revocation
@@ -1839,6 +1890,7 @@ impl ConnectionManager {
                 None,
                 extras,
                 admission.as_ref(),
+                None,
             )
             .await;
         match sent {
@@ -2024,8 +2076,57 @@ impl ConnectionManager {
             None,
             source,
             None,
+            None,
         )
         .await
+    }
+
+    /// Deliver already-queued session-message rows as one prompt (batched
+    /// delegation results): the rows bind to the turn and the turn opens in a
+    /// single transaction before the prompt reaches the connection loop, and a
+    /// rejection before enqueue releases the whole batch back to `queued`.
+    pub(crate) async fn send_queued_session_messages(
+        self: &Arc<Self>,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        client_message_id: Option<String>,
+        rows: &[crate::db::entities::session_message::Model],
+    ) -> Result<PromptSendOutcome, AcpError> {
+        let manager = Arc::clone(self);
+        let db = AppDatabase { conn: db.conn.clone() };
+        let conn_id = conn_id.to_owned();
+        let rows = rows.to_vec();
+        let state = manager
+            .get_state(&conn_id)
+            .await
+            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.clone()))?;
+        let admission_cancels = state.read().await.admission_cancels;
+        // Once admitted, the queued prompt must either reach the connection
+        // or release its claims, even if its dispatch task is cancelled.
+        tokio::spawn(async move {
+            manager.send_prompt_linked_full(
+                &db,
+                &conn_id,
+                blocks,
+                folder_id,
+                conversation_id,
+                None,
+                client_message_id,
+                Vec::new(),
+                None,
+                None,
+                None,
+                PromptSource::delegation(),
+                None,
+                Some((&rows, admission_cancels)),
+            )
+            .await
+        })
+        .await
+        .map_err(|error| AcpError::protocol(error.to_string()))?
     }
 
     /// Send what a one-shot prompt handle stands for (plan §7.3): a prompt or
@@ -2087,6 +2188,7 @@ impl ConnectionManager {
                 admission: admitted,
                 reservation: Some(reservation),
             }),
+            None,
         )
         .await
     }
@@ -2116,6 +2218,7 @@ impl ConnectionManager {
             None,
             None,
             PromptSource::assistant(),
+            None,
             None,
         )
         .await
@@ -2154,6 +2257,7 @@ impl ConnectionManager {
             None,
             source,
             None,
+            None,
         )
         .await
     }
@@ -2190,6 +2294,7 @@ impl ConnectionManager {
             None,
             source,
             None,
+            None,
         )
         .await
     }
@@ -2222,6 +2327,7 @@ impl ConnectionManager {
             None,
             PromptSource::assistant(),
             None,
+            None,
         )
         .await
     }
@@ -2249,6 +2355,10 @@ impl ConnectionManager {
         // the handle's reservation: consumed once the prompt is enqueued,
         // refused or kept under a fresh handle; put back otherwise.
         prepared: Option<prompt_admission::PreparedSend>,
+        // Session-message rows this prompt delivers as one batch (see
+        // `send_queued_session_messages`): opened together against the turn,
+        // released together when the prompt never reaches the connection loop.
+        batched_rows: Option<(&[crate::db::entities::session_message::Model], u64)>,
     ) -> Result<PromptSendOutcome, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -2269,6 +2379,23 @@ impl ConnectionManager {
                 "[ACP][{conn_id}] removed the reserved routing separator from an outgoing prompt"
             );
         }
+        let digest_answer_token = client_message_id
+            .as_deref()
+            .filter(|id| id.starts_with(crate::db::service::session_digest_service::ANSWER_PREFIX))
+            .map(str::to_owned);
+        let digest_answer_text = if digest_answer_token.is_some() {
+            if conversation_id.is_none() || delegation.is_some() {
+                return Err(AcpError::protocol("Digest answers require an existing conversation"));
+            }
+            match blocks.as_slice() {
+                [PromptInputBlock::Text { text }] => Some(text.clone()),
+                _ => return Err(AcpError::protocol(
+                    "Digest answers must contain only the reserved text",
+                )),
+            }
+        } else {
+            None
+        };
         // Caller-supplied conversation_id requires folder_id (we include it in
         // the emitted ConversationLinked event so subscribers don't have to
         // re-query the DB). Validate before touching any state.
@@ -2469,7 +2596,24 @@ impl ConnectionManager {
         // ever clears it) — keeps a rejected prompt from flipping the row to
         // InProgress or broadcasting a phantom user message. The frontend turns
         // this rejection into a queued message above the input box.
-        if turn_in_flight {
+        let session_message = client_message_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(super::session_messages::PROMPT_ID_PREFIX));
+        if session_message
+            && bound_conversation_id.is_some()
+            && bound_conversation_id != conversation_id
+        {
+            return Err(AcpError::protocol("recipient connection changed conversations"));
+        }
+        let prior_turn_pending = if session_message {
+            let state = state_arc.read().await;
+            state.last_turn_complete_seq > state.settled_turn_seq
+                || state.status == ConnectionStatus::Prompting
+                || (batched_rows.is_some() && state.pending_delivery.is_some())
+        } else {
+            false
+        };
+        if turn_in_flight || prior_turn_pending {
             // Distinct from `send_prompt_inner`'s send-gate line so a log reader
             // can tell which of the two checks bounced the prompt.
             tracing::debug!(target: "codeg_lib::acp::manager", 
@@ -2481,7 +2625,7 @@ impl ConnectionManager {
             // (extensions off): the rejection it always was. An edited
             // message is not kept — a handle sends a plain prompt and would
             // lose the rewind — and is refused as it always was.
-            if rewind.is_none() {
+            if rewind.is_none() && batched_rows.is_none() {
                 if let Some(reroute) = prompt_admission::reroute_prompt(
                     admission.take(),
                     conn_id,
@@ -2940,7 +3084,12 @@ impl ConnectionManager {
         // the same status value, so re-writing `InProgress` is a benign no-op
         // on the row (touches `updated_at` only).
         let conversation_id_for_status = state_arc.read().await.conversation_id;
-        if let Some(cid) = conversation_id_for_status {
+        if batched_rows.is_some()
+            && (conversation_id_for_status.is_none() || conversation_id_for_status != conversation_id)
+        {
+            return Err(AcpError::TurnInProgress);
+        }
+        if let Some(cid) = conversation_id_for_status.filter(|_| batched_rows.is_none()) {
             conversation_service::update_status(&db.conn, cid, ConversationStatus::InProgress)
                 .await
                 .map_err(|e| AcpError::protocol(e.to_string()))?;
@@ -3020,6 +3169,75 @@ impl ConnectionManager {
         // for a prompt that never reached the agent, so without this the
         // lifecycle subscriber's PendingReview write also never fires and the
         // row would be stuck until a follow-up `send_prompt_linked` re-flipped it.
+        let mut queued_delivery = None;
+        if let Some(cid) = conversation_id_for_status {
+            let input_id = user_message
+                .as_ref()
+                .and_then(|(id, _)| id.strip_prefix(super::session_messages::PROMPT_ID_PREFIX));
+            let policy = state_arc.read().await.pending_delivery.clone();
+            let turn_id = match batched_rows {
+                None => Some(
+                    crate::db::service::turn_delivery_service::admit(
+                        &db.conn,
+                        cid,
+                        input_id,
+                        policy.as_ref(),
+                    )
+                    .await
+                    .map_err(|error| AcpError::protocol(error.to_string()))?,
+                ),
+                // The batch binds its rows and opens its turn in one write
+                // transaction; a torn snapshot (a row already taken) means no
+                // turn and no prompt, and the rows stay queued for the next tick.
+                Some((rows, _)) => crate::db::service::turn_delivery_service::admit_queued(
+                    &db.conn,
+                    cid,
+                    rows,
+                )
+                .await
+                .map_err(|error| AcpError::protocol(error.to_string()))?,
+            };
+            let Some(turn_id) = turn_id else {
+                return Err(AcpError::TurnInProgress);
+            };
+            if let Some((_, admission_cancels)) = batched_rows {
+                queued_delivery = Some(super::session_messages::QueuedDelivery {
+                    db: db.conn.clone(),
+                    turn_id,
+                    conversation_id: cid,
+                    admission_cancels,
+                });
+            } else {
+                let mut state = state_arc.write().await;
+                state.pending_turn_id = Some(turn_id);
+                state.turn_database = Some(db.conn.clone());
+                state.pending_delivery = None;
+            }
+        }
+        // Final question validation shares the normal send-failure path: a
+        // rejected/expired reservation must also settle the status written above.
+        let digest_admission = if let (Some(token), Some(text), Some(cid)) = (
+            digest_answer_token.as_deref(),
+            digest_answer_text.as_deref(),
+            conversation_id_for_status,
+        ) {
+            if crate::commands::delegation::load_delegation_settings(&db.conn)
+                .await.session_messaging_enabled
+            {
+                crate::db::service::session_digest_service::admit_answer(
+                    &db.conn, cid, token, text,
+                )
+                .await
+                .map(Some)
+                .map_err(|e| AcpError::protocol(e.to_string()))
+            } else {
+                Err(AcpError::protocol("Session messaging is disabled"))
+            }
+        } else if digest_answer_token.is_some() {
+            Err(AcpError::protocol("Digest answer has no conversation"))
+        } else {
+            Ok(None)
+        };
         let extras = PromptExtras {
             extension_frames,
             origin: source.event_origin(),
@@ -3044,19 +3262,37 @@ impl ConnectionManager {
         } else {
             admission.as_ref()
         };
-        let sent = self
-            .send_prompt_gated(
-                conn_id,
-                blocks,
-                user_message,
-                internal_suffix,
-                reply_token,
-                receipt,
-                hold_token.as_deref(),
-                extras,
-                commit_with,
-            )
-            .await;
+        // A digest answer is admitted (its rows written) only if the send
+        // takes the prompt; the transaction commits after the enqueue and
+        // rolls back on any failure, so the answer and the turn land
+        // together or not at all.
+        let (digest_transaction, sent, busy, stopped) = match digest_admission {
+            Ok(txn) => {
+                let gated = self
+                    .send_prompt_gated(
+                        conn_id,
+                        blocks,
+                        user_message,
+                        internal_suffix,
+                        reply_token,
+                        receipt,
+                        hold_token.as_deref(),
+                        extras,
+                        commit_with,
+                        queued_delivery.clone(),
+                    )
+                    .await;
+                match gated {
+                    Ok(()) => (txn, Ok(()), false, false),
+                    Err(gate_err) => {
+                        let busy = matches!(gate_err, SendGateError::Busy);
+                        let stopped = matches!(gate_err, SendGateError::Stopped);
+                        (txn, Err(AcpError::from(gate_err)), busy, stopped)
+                    }
+                }
+            }
+            Err(error) => (None, Err(error), false, false),
+        };
         drop(admission_in_flight);
         match sent {
             Ok(()) => {
@@ -3065,6 +3301,17 @@ impl ConnectionManager {
                 // cannot put it back.
                 if let Some(reservation) = reservation.as_mut() {
                     reservation.consume();
+                }
+                if let Some(txn) = digest_transaction {
+                    txn.commit().await.map_err(|e| AcpError::protocol(format!(
+                        "Digest answer was enqueued but its confirmation failed: {e}"
+                    )))?;
+                    if let Some(cid) = conversation_id_for_status {
+                        crate::db::service::session_digest_service::broadcast(
+                            &db.conn, &emitter, cid,
+                        )
+                        .await;
+                    }
                 }
                 // Rewritten by an extension (plan §7.3 "显示"): the original
                 // is written first, then the sender's optimistic copy and
@@ -3145,11 +3392,27 @@ impl ConnectionManager {
                 }
                 Ok(PromptSendOutcome::admitted(conversation_id_for_status))
             }
-            Err(gate_err) => {
-                let busy = matches!(gate_err, SendGateError::Busy);
-                let stopped = matches!(gate_err, SendGateError::Stopped);
-                let send_err = AcpError::from(gate_err);
-                if let Some(cid) = conversation_id_for_status {
+            Err(send_err) => {
+                if let Some(txn) = digest_transaction {
+                    if let Err(error) = txn.rollback().await {
+                        tracing::warn!(target: "codeg_lib::acp::manager", %error, "could not release digest answer transaction");
+                    }
+                }
+                if let Some(delivery) = queued_delivery {
+                    delivery.release("delivery_not_enqueued").await;
+                } else if let Some(turn_id) = {
+                    let mut state = state_arc.write().await;
+                    state.pending_turn_id.take()
+                } {
+                    if let Err(error) = crate::db::service::turn_delivery_service::complete(
+                        &db.conn, &turn_id, "send_failed", "",
+                    )
+                    .await
+                    {
+                        tracing::error!(target: "codeg_lib::acp::manager", %error, "could not persist rejected turn");
+                    }
+                }
+                if let Some(cid) = conversation_id_for_status.filter(|_| batched_rows.is_none()) {
                     match conversation_service::update_status(
                         &db.conn,
                         cid,
@@ -3195,8 +3458,9 @@ impl ConnectionManager {
                 // Admitted, then the send gate found a turn running: kept
                 // under a handle for the composer's queue. Nothing admitted
                 // (extensions off) or an extension's own send: the rejection
-                // it always was.
-                if busy && hold_token.is_none() {
+                // it always was. A message batch needs no handle: its rows
+                // returned to `queued` above and the next tick re-picks them.
+                if busy && hold_token.is_none() && batched_rows.is_none() {
                     if let Some(reroute) = prompt_admission::reroute_prompt(
                         admission.take(),
                         conn_id,
@@ -3447,6 +3711,31 @@ impl ConnectionManager {
             .map_err(|_| AcpError::protocol("Async task stop reply channel closed".to_string()))?
     }
 
+    /// Stop an active, already-bound conversation without waking an idle one.
+    pub(crate) async fn cancel_conversation_turn(
+        &self,
+        db: &DatabaseConnection,
+        conversation_id: i32,
+    ) -> Result<bool, AcpError> {
+        let Some(conn_id) = self.find_connection_by_conversation_id(conversation_id).await else {
+            return Ok(false);
+        };
+        let lock = self.clone_prompt_lock(&conn_id).await?;
+        let _guard = lock.lock().await;
+        let Some(state) = self.get_state(&conn_id).await else {
+            return Ok(false);
+        };
+        let state = state.read().await;
+        if state.conversation_id != Some(conversation_id)
+            || !(state.turn_in_flight || state.status == ConnectionStatus::Prompting)
+        {
+            return Ok(false);
+        }
+        drop(state);
+        self.cancel(db, &conn_id).await?;
+        Ok(true)
+    }
+
     /// Send an edited message in place of the one it replaces: as
     /// [`Self::send_prompt_linked_with_message_id`], but the session is first
     /// cut back to just before that message (`_session/rewind`, see
@@ -3477,6 +3766,7 @@ impl ConnectionManager {
             None,
             Some(rewind),
             PromptSource::user(),
+            None,
             None,
         )
         .await
@@ -4651,7 +4941,7 @@ impl ConnectionManager {
     /// from a clean "ready with no options" snapshot lets the UI tell the
     /// user "the agent never published its options — retry" instead of
     /// silently claiming the agent has nothing to configure.
-    async fn wait_for_session_options(
+    pub(crate) async fn wait_for_session_options(
         &self,
         conn_id: &str,
         timeout: Duration,
@@ -5569,11 +5859,13 @@ impl ConnectionManager {
                 emitter,
                 text,
                 blocks,
+                None,
                 expect_turns_completed,
                 admission.clone(),
                 rewrite,
             )
             .await
+            .map(|(item, _)| item)
         } else if blocks.is_some() {
             // The pull tool delivers plain text (`PendingFeedback`), so a draft
             // carrying attachment blocks cannot ride it without silently dropping
@@ -5685,6 +5977,41 @@ impl ConnectionManager {
     ///   injection can cause. The frontend relies on that ordering to tell the
     ///   agent's own copy of the message from the same words sent in an
     ///   earlier round (`suppressPersistedSteeredPrompts`).
+    pub(crate) async fn steer_session_message(
+        &self,
+        conn_id: &str,
+        text: String,
+        message_delivery: super::session_messages::SessionMessageDelivery,
+    ) -> Result<SteerOutcome, AcpError> {
+        if text.chars().count() > MAX_FEEDBACK_CHARS {
+            return Err(AcpError::FeedbackDisabled);
+        }
+        let (state, cmd_tx, emitter) = {
+            let connections = self.connections.lock().await;
+            let conn = connections.get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.to_owned()))?;
+            (conn.state.clone(), conn.cmd_tx.clone(), conn.emitter.clone())
+        };
+        if state.read().await.native_steering.is_none() {
+            return Err(AcpError::FeedbackDisabled);
+        }
+        Self::submit_feedback_native(
+            conn_id,
+            state,
+            cmd_tx,
+            emitter,
+            text,
+            None,
+            Some(message_delivery),
+            None,
+            None,
+            None,
+        )
+        .await
+        .map(|(_, outcome)| outcome)
+    }
+
+    // The custom `message_delivery` binding puts this one over the threshold.
     #[allow(clippy::too_many_arguments)]
     async fn submit_feedback_native(
         conn_id: &str,
@@ -5693,13 +6020,14 @@ impl ConnectionManager {
         emitter: EventEmitter,
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
+        message_delivery: Option<super::session_messages::SessionMessageDelivery>,
         expect_turns_completed: Option<u64>,
         // The steer's admission, if one ran: its frames ride the command, and
         // its result is used inside the revocation gate with the enqueue.
         admission: Option<PromptAdmission>,
         // Its rewrite mark, when an extension rewrote it.
         rewrite: Option<crate::acp::feedback::FeedbackRewrite>,
-    ) -> Result<FeedbackItem, AcpError> {
+    ) -> Result<(FeedbackItem, SteerOutcome), AcpError> {
         // Cheap pre-flight, NOT the authoritative check (that's the loop's
         // idle arm replying `NoActiveTurn`): skip the round-trip when no turn
         // is in flight at all. The counter read alongside it identifies WHICH
@@ -5796,7 +6124,7 @@ impl ConnectionManager {
             .filter(|projected| crate::acp::feedback::attachment_bytes(projected) > 0);
         let conn_id_for_task = conn_id.to_string();
         let handle = tokio::spawn(async move {
-            let outcome: Result<FeedbackItem, AcpError> = async {
+            let outcome: Result<(FeedbackItem, SteerOutcome), AcpError> = async {
                 // Stamped BEFORE the command goes out, so the note's instant is
                 // causally earlier than anything the injection can cause. The
                 // adapter pushes the text to the agent before it answers, and
@@ -5818,6 +6146,7 @@ impl ConnectionManager {
                             recorded,
                             admitted_turns_completed,
                             blocks: wire_blocks,
+                            message_delivery,
                             expect_turns_completed,
                             extension_frames: Vec::new(),
                             reply: reply_tx,
@@ -5839,6 +6168,7 @@ impl ConnectionManager {
                                 recorded,
                                 admitted_turns_completed,
                                 blocks: wire_blocks,
+                                message_delivery,
                                 expect_turns_completed,
                                 extension_frames,
                                 reply: reply_tx,
@@ -5887,7 +6217,7 @@ impl ConnectionManager {
                 )
                 .await;
                 let _ = published.send(item.id.clone());
-                Ok(item)
+                Ok((item, steer))
             }
             .await;
             // Surface real failures even when the caller is gone (the
@@ -7004,6 +7334,73 @@ pub struct ConnectionManagerSpawner {
 
 #[async_trait::async_trait]
 impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpawner {
+    async fn probe_options(
+        &self,
+        parent_connection_id: &str,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        preferences: BTreeMap<String, String>,
+    ) -> Result<AgentOptionsSnapshot, crate::acp::delegation::spawner::SpawnerError> {
+        use crate::acp::delegation::spawner::SpawnerError;
+        let state = self
+            .manager
+            .get_state(parent_connection_id)
+            .await
+            .ok_or_else(|| SpawnerError::Spawn("parent connection is unavailable".into()))?;
+        let parent_dir = state
+            .read()
+            .await
+            .working_dir
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        let runtime_env = crate::commands::acp::build_session_runtime_env(
+            &self.db,
+            agent_type,
+            None,
+            self.data_dir.as_path(),
+        )
+        .await
+        .map_err(|error| SpawnerError::Spawn(error.to_string()))?;
+        self.manager
+            .probe_agent_options(
+                agent_type,
+                working_dir.or(parent_dir),
+                runtime_env,
+                preferences,
+            )
+            .await
+            .map_err(|error| SpawnerError::Spawn(error.to_string()))
+    }
+
+    async fn validate_configuration(
+        &self,
+        connection_id: &str,
+        requested: &BTreeMap<String, String>,
+    ) -> Result<(), crate::acp::delegation::spawner::SpawnerError> {
+        use crate::acp::delegation::spawner::SpawnerError;
+        let snapshot = self
+            .manager
+            .wait_for_session_options(connection_id, Duration::from_secs(60))
+            .await
+            .map_err(|error| SpawnerError::Spawn(error.to_string()))?;
+        crate::acp::delegation::models::validate_config_values(&snapshot.config_options, requested)
+            .map_err(SpawnerError::Spawn)
+    }
+
+    async fn configure_delivery(
+        &self,
+        connection_id: &str,
+        policy: crate::db::service::turn_delivery_service::DeliveryPolicy,
+    ) -> Result<(), crate::acp::delegation::spawner::SpawnerError> {
+        let state = self.manager.get_state(connection_id).await.ok_or_else(|| {
+            crate::acp::delegation::spawner::SpawnerError::Spawn(
+                "child connection is unavailable".into(),
+            )
+        })?;
+        state.write().await.pending_delivery = Some(policy);
+        Ok(())
+    }
+
     async fn spawn(
         &self,
         parent_connection_id: &str,
@@ -7161,6 +7558,9 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                 .await
                 .map_err(|e| SpawnerError::Send(format!("ensure_folder_for_path: {e}")))?;
 
+        let shared = crate::db::service::conversation_context_service::read_brief(&self.db.conn, link.parent_conversation_id)
+            .await.map_err(|e| SpawnerError::Send(e.to_string()))?;
+        let brief = crate::db::service::conversation_context_service::delegation_brief(link.parent_conversation_id, &shared.text, brief);
         let blocks = match prepared.as_ref() {
             Some(prepared) => prepared.admission.visible.clone(),
             None => blocks,
@@ -7181,6 +7581,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                 None,
                 source,
                 prepared,
+                None,
             )
             .await
             .and_then(PromptSendOutcome::into_result)
@@ -9919,6 +10320,7 @@ mod tests {
                 receipt: None,
                 extension_frames: Vec::new(),
                 origin: None,
+                queued_delivery: None,
             })
             .await
             .unwrap();
@@ -11694,6 +12096,134 @@ mod tests {
     /// (no turn ever started), so the only thing that could later un-stick
     /// the row is a follow-up prompt happening to succeed — fragile, and on
     /// the server-side / chat-channel paths there may be no follow-up at all.
+    #[tokio::test]
+    async fn digest_answer_uses_prompt_enqueue_and_rolls_back_a_failed_send() {
+        use crate::db::service::{app_metadata_service, session_digest_service as digest};
+        use crate::db::test_helpers;
+        for send_succeeds in [false, true] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            app_metadata_service::upsert_value(
+                &db.conn,
+                crate::commands::delegation::KEY_SESSION_MESSAGING_ENABLED,
+                "true",
+            )
+            .await
+            .unwrap();
+            let folder = test_helpers::seed_folder(&db, "/tmp/digest-send").await;
+            let id = test_helpers::seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+            let input = serde_json::from_value(serde_json::json!({"now":[],"news":[],"needsYou":[{"id":"q","question":"Choose","options":["A","B"]}],"suggestions":[]})).unwrap();
+            let saved = digest::update(&db.conn, id, input).await.unwrap();
+            let claim = digest::reserve(&db.conn, id, saved.revision, "q", "A")
+                .await
+                .unwrap();
+            let mgr = ConnectionManager::new();
+            let rx = insert_live_connection(
+                &mgr,
+                "digest-send",
+                AgentType::ClaudeCode,
+                Some(PathBuf::from("/tmp/digest-send")),
+            )
+            .await;
+            mgr.get_state("digest-send")
+                .await
+                .unwrap()
+                .write()
+                .await
+                .conversation_id = Some(id);
+            let mut rx = if send_succeeds {
+                Some(rx)
+            } else {
+                drop(rx);
+                None
+            };
+            let sent = mgr
+                .send_prompt_linked_with_message_id(
+                    &db,
+                    "digest-send",
+                    vec![PromptInputBlock::Text {
+                        text: claim.text.clone(),
+                    }],
+                    Some(folder),
+                    Some(id),
+                    None,
+                    Some(claim.token.clone()),
+                    PromptSource::delegation(),
+                )
+                .await;
+            assert_eq!(sent.is_ok(), send_succeeds);
+            let stored = digest::read(&db.conn, id).await.unwrap().unwrap();
+            assert_eq!(stored.answers["q"].sent, send_succeeds);
+            if let Some(rx) = rx.as_mut() {
+                assert!(matches!(
+                    rx.try_recv().unwrap(),
+                    crate::acp::connection::ConnectionCommand::Prompt { .. }
+                ));
+            } else {
+                digest::release(&db.conn, id, &claim.token).await.unwrap();
+                let current = digest::read(&db.conn, id).await.unwrap().unwrap();
+                assert!(digest::reserve(&db.conn, id, current.revision, "q", "B")
+                    .await
+                    .is_ok());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_digest_answer_does_not_enqueue_or_leave_the_conversation_in_progress() {
+        use crate::db::service::{app_metadata_service, session_digest_service as digest};
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        app_metadata_service::upsert_value(
+            &db.conn,
+            crate::commands::delegation::KEY_SESSION_MESSAGING_ENABLED,
+            "true",
+        )
+        .await
+        .unwrap();
+        let folder = test_helpers::seed_folder(&db, "/tmp/digest-stale-send").await;
+        let id = test_helpers::seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let mgr = ConnectionManager::new();
+        let mut rx = insert_live_connection(
+            &mgr,
+            "digest-stale",
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/digest-stale-send")),
+        )
+        .await;
+        mgr.get_state("digest-stale")
+            .await
+            .unwrap()
+            .write()
+            .await
+            .conversation_id = Some(id);
+        let result = mgr
+            .send_prompt_linked_with_message_id(
+                &db,
+                "digest-stale",
+                vec![PromptInputBlock::Text {
+                    text: "Choose\nA".into(),
+                }],
+                Some(folder),
+                Some(id),
+                None,
+                Some(format!("{}stale", digest::ANSWER_PREFIX)),
+                PromptSource::delegation(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(rx.try_recv().is_err());
+        assert!(
+            !mgr.get_state("digest-stale")
+                .await
+                .unwrap()
+                .read()
+                .await
+                .turn_in_flight
+        );
+        let stored = conversation_service::get_by_id(&db.conn, id).await.unwrap();
+        assert_eq!(stored.status, "cancelled");
+    }
+
     #[tokio::test]
     async fn send_prompt_linked_rolls_back_to_cancelled_on_send_failure() {
         use crate::db::entities::conversation;

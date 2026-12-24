@@ -41,6 +41,7 @@ pub mod config_sync;
 pub use codeg_core::commands::conversation_ops;
 pub mod conversation_tags;
 pub mod conversations;
+pub mod session_digest;
 #[cfg(test)]
 mod conversations_manager_tests;
 /// "New folder" in the directory browser (both runtimes).

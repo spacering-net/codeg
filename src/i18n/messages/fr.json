@@ -950,7 +950,9 @@
       },
       "assistantsMoved": "Assistants : dans le groupe « Assistants » de la barre latérale",
       "assistantsMovedHint": "Chaque assistant que vous @mentionnez a son propre agent et ses instructions permanentes.",
-      "assistantsMovedOpen": "Ouvrir"
+      "assistantsMovedOpen": "Ouvrir",
+      "sessionMessaging": "Communication entre sessions",
+      "sessionMessagingHint": "Permet aux agents de créer des sessions indépendantes et d’échanger des messages. Reconnectez les sessions existantes pour accéder aux outils."
     },
     "actions": {
       "saveSystemInstructions": "Enregistrer les instructions système",
@@ -4050,7 +4052,17 @@
         "jumpToPreviousUserMessage": "Aller au message utilisateur",
         "showMore": "Afficher plus",
         "showLess": "Afficher moins",
-        "resizeWidth": "Faites glisser pour ajuster la largeur du chat · double-clic pour réinitialiser"
+        "resizeWidth": "Faites glisser pour ajuster la largeur du chat · double-clic pour réinitialiser",
+        "sessionMessageSource": "De la session : {session}",
+        "sessionDelegationResult": "Résultat de délégation",
+        "sessionDirectedReply": "Réponse directe",
+        "sessionResultCount": "{count, plural, one {# résultat de délégation reçu} other {# résultats de délégation reçus}}",
+        "sessionReplyCount": "{count, plural, one {# réponse directe reçue} other {# réponses directes reçues}}",
+        "sessionExpandAll": "Tout développer",
+        "sessionCollapseAll": "Tout réduire",
+        "sessionResultCompleted": "Terminé",
+        "sessionResultInterrupted": "Interrompu",
+        "sessionResultFailed": "Échec"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} h",
@@ -4361,6 +4373,13 @@
           "viaChatChannel": "depuis un canal de discussion",
           "byPolicy": "par la politique d'autorisation de l'exécution",
           "byAssistant": "répondu par un assistant pour toi"
+        },
+        "sessionCall": {
+          "sendTo": "Envoyer un message à {session}",
+          "send": "Envoyer un message à une session",
+          "create": "Créer une session",
+          "current": "Afficher la session actuelle",
+          "list": "Rechercher des sessions"
         }
       },
       "messageNav": {
@@ -4376,7 +4395,8 @@
         "expand": "Développer",
         "currentMessage": "Message actuel",
         "scrollToCurrent": "Faire défiler jusqu’au message actuel (#{ordinal})",
-        "total": "{count, plural, one {# message} other {# messages}}"
+        "total": "{count, plural, one {# message} other {# messages}}",
+        "running": "En cours"
       },
       "replyArtifacts": {
         "title": "Fichiers modifiés",
@@ -15268,5 +15288,24 @@
     "editOrder": "Modifier l’ordre",
     "done": "Terminé",
     "chooseAgent": "Choisissez un agent pour voir ses détails."
+  },
+  "SessionProgress": {
+    "progress": "Progression de la session",
+    "brief": "Notes de passation"
+  },
+  "SessionDigest": {
+    "title": "Résumé de la session",
+    "now": "En cours",
+    "news": "Nouveautés",
+    "needsYou": "Votre réponse est attendue",
+    "suggestions": "Suggestions",
+    "recommended": "Recommandé",
+    "dismiss": "Refuser {title}",
+    "updatedAt": "Mis à jour {time}",
+    "pendingCount": "{count} réponses attendues",
+    "inProgress": "En cours",
+    "answerWhenReady": "Vous pouvez répondre lorsque la session est connectée et la file de messages est vide.",
+    "sendFailed": "Impossible d’envoyer la réponse. Réessayez.",
+    "actionFailed": "Impossible d’enregistrer cette action."
   }
 }

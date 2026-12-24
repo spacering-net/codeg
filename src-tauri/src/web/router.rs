@@ -146,6 +146,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         // ─── Conversations ───
         .route(
+            "/session_digest_action",
+            post(handlers::conversations::session_digest_action),
+        )
+        .route(
+            "/session_brief_read",
+            post(handlers::conversations::session_brief_read),
+        )
+        .route(
             "/list_conversations",
             post(handlers::conversations::list_conversations),
         )
@@ -1634,6 +1642,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/acp_get_session_snapshot_by_conversation",
             post(handlers::acp::acp_get_session_snapshot_by_conversation),
+        )
+        .route(
+            "/acp_pending_session_reply_prompts",
+            post(handlers::acp::acp_pending_session_reply_prompts),
         )
         .route(
             "/acp_find_connection_for_conversation",

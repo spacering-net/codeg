@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set,
+    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 
 use crate::db::entities::conversation::ConversationKind;
@@ -13,9 +13,8 @@ use crate::db::service::conversation_tag_service;
 use crate::models::inbox::UnreadFinishedCounts;
 use crate::models::{AgentType, AssistantRunSnapshot, ConversationSelection, DbConversationSummary};
 
-#[codeg_macros::boxed_async]
 pub async fn create(
-    conn: &DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
@@ -39,7 +38,7 @@ pub async fn create(
 /// section. Callers must pair it with the hidden chat folder created in the
 /// same flow (`create_chat_conversation_core`).
 pub async fn create_chat(
-    conn: &DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
@@ -293,7 +292,7 @@ pub async fn insert_ask(
 
 #[allow(clippy::too_many_arguments)]
 async fn create_inner(
-    conn: &DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
@@ -504,7 +503,7 @@ pub async fn mark_read(
 /// auto-title backfill ([`refresh_auto_title`]) leaves this row alone, so the
 /// user's hand-picked name survives every subsequent session-file parse.
 pub async fn update_title(
-    conn: &DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     conversation_id: i32,
     title: String,
 ) -> Result<(), DbError> {
@@ -1687,14 +1686,14 @@ async fn collect_same_folder_subtree<C: sea_orm::ConnectionTrait>(
 }
 
 pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Result<(), DbError> {
-    let conv = conversation::Entity::find_by_id(conversation_id)
-        .filter(conversation::Column::DeletedAt.is_null())
-        .one(conn)
-        .await?
-        .ok_or_else(|| DbError::Migration(format!("Conversation not found: {conversation_id}")))?;
-    let mut active: conversation::ActiveModel = conv.into();
-    active.deleted_at = Set(Some(Utc::now()));
-    active.update(conn).await?;
+    let txn = conn.begin().await?;
+    let deleted = conversation::Entity::update_many()
+        .col_expr(conversation::Column::DeletedAt, sea_orm::sea_query::Expr::value(Utc::now()))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::DeletedAt.is_null()).exec(&txn).await?;
+    if deleted.rows_affected != 1 { return Err(DbError::NotFound(format!("Conversation {conversation_id}"))); }
+    crate::db::entities::conversation_context::Entity::delete_by_id(conversation_id).exec(&txn).await?;
+    txn.commit().await?;
     Ok(())
 }
 
@@ -2388,6 +2387,9 @@ pub async fn count_unread_finished(
     Ok(counts)
 }
 
+/// List a parent's direct, non-deleted children newest first for the sidebar.
+/// `inject_delegation_meta` also reads these rows and keys them by
+/// `parent_tool_use_id`.
 pub async fn list_children(
     conn: &DatabaseConnection,
     parent_conversation_id: i32,

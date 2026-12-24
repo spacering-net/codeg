@@ -2,6 +2,7 @@
 //!
 //! These knobs survive across restarts:
 //!   * `delegation.enabled` — feature kill switch (default false)
+//!   * `session_messaging.enabled` — independent session communication (default true)
 //!   * `delegation.depth_limit` — max chain depth a child is allowed to sit at
 //!   * `delegation.agent_defaults` — per-agent spawn overrides (JSON blob)
 //!   * `delegation.completed_cache_max_mb` — per-parent byte budget (in MB) for
@@ -16,151 +17,52 @@
 //! no longer applies a timeout; cancellation flows through MCP
 //! `notifications/cancelled` instead).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 #[cfg(any(test, feature = "tauri-runtime"))]
 use std::sync::Arc;
 
 use sea_orm::DatabaseConnection;
-use serde::{Deserialize, Serialize};
 
 use crate::acp::delegation::broker::{DelegationBroker, DelegationConfig};
-use crate::acp::delegation::types::AgentDelegationDefaults;
+pub use codeg_core::commands::delegation::{
+    load_delegation_settings, DelegationSettings, DEFAULT_COMPLETED_CACHE_MB, DEPTH_MAX,
+    KEY_DELEGATION_AGENT_DEFAULTS, KEY_DELEGATION_COMPLETED_CACHE_MB, KEY_DELEGATION_DEPTH,
+    KEY_DELEGATION_ENABLED, KEY_SESSION_MESSAGING_ENABLED,
+};
+
+fn into_broker_config(settings: DelegationSettings) -> DelegationConfig {
+    DelegationConfig {
+        enabled: settings.enabled,
+        session_messaging_enabled: settings.session_messaging_enabled,
+        depth_limit: settings.depth_limit,
+        agent_defaults: settings.agent_defaults,
+        // MB → bytes. `saturating_mul` guards a pathologically large MB
+        // value from wrapping on 32-bit `usize` targets.
+        completed_cache_cap_bytes: (settings.completed_cache_max_mb as usize)
+            .saturating_mul(1024 * 1024),
+    }
+}
+
 use crate::app_error::AppCommandError;
 use crate::db::service::app_metadata_service;
-use crate::models::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter, DELEGATION_SETTINGS_CHANGED_EVENT};
-
-pub const KEY_DELEGATION_ENABLED: &str = "delegation.enabled";
-pub const KEY_DELEGATION_DEPTH: &str = "delegation.depth_limit";
-/// Single JSON-serialized key for the per-agent delegation overrides.
-/// Stored as one blob (rather than one row per agent×option) because the
-/// option set is dynamic and per-agent — flat keys can't enumerate it.
-pub const KEY_DELEGATION_AGENT_DEFAULTS: &str = "delegation.agent_defaults";
-/// Per-parent completed-result cache budget, in MB. `0` = unlimited.
-pub const KEY_DELEGATION_COMPLETED_CACHE_MB: &str = "delegation.completed_cache_max_mb";
-
-pub const DEPTH_MIN: u32 = 1;
-pub const DEPTH_MAX: u32 = 8;
-
-/// Product default for the completed-result cache budget, in MB. Used by
-/// `DelegationSettings::default()` and as the serde fallback when a payload
-/// omits the field (absent ≠ unlimited).
-pub const DEFAULT_COMPLETED_CACHE_MB: u32 = 512;
-
-fn default_completed_cache_max_mb() -> u32 {
-    DEFAULT_COMPLETED_CACHE_MB
-}
 
 /// Newtype so the Tauri managed-state lookup can distinguish the delegation
 /// UDS path from other `PathBuf`s in the state graph.
 #[derive(Clone)]
 pub struct DelegationSocketPath(pub PathBuf);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DelegationSettings {
-    pub enabled: bool,
-    pub depth_limit: u32,
-    /// Per-agent default overrides applied by the delegation broker when
-    /// codeg-mcp spawns a subagent. Empty map → no overrides anywhere,
-    /// which is the pre-existing behavior.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agent_defaults: BTreeMap<AgentType, AgentDelegationDefaults>,
-    /// Per-parent byte budget (in MB) for the broker's in-memory cache of
-    /// completed sub-agent result text. `0` = unlimited. Converted to bytes in
-    /// `into_broker_config`. Absent in a payload → the product default (not
-    /// unlimited), so an older client can't silently disable the valve.
-    #[serde(default = "default_completed_cache_max_mb")]
-    pub completed_cache_max_mb: u32,
-}
-
-impl Default for DelegationSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            depth_limit: 1,
-            agent_defaults: BTreeMap::new(),
-            completed_cache_max_mb: DEFAULT_COMPLETED_CACHE_MB,
-        }
-    }
-}
-
-impl DelegationSettings {
-    fn clamped(self) -> Self {
-        Self {
-            enabled: self.enabled,
-            depth_limit: self.depth_limit.clamp(DEPTH_MIN, DEPTH_MAX),
-            agent_defaults: self
-                .agent_defaults
-                .into_iter()
-                .filter(|(_, v)| !v.is_empty())
-                .collect(),
-            // No upper clamp: the cache budget is a user memory choice, not a
-            // safety rail. `0` stays `0` (unlimited).
-            completed_cache_max_mb: self.completed_cache_max_mb,
-        }
-    }
-
-    fn into_broker_config(self) -> DelegationConfig {
-        DelegationConfig {
-            enabled: self.enabled,
-            depth_limit: self.depth_limit,
-            agent_defaults: self.agent_defaults,
-            // MB → bytes. `saturating_mul` guards a pathologically large MB
-            // value from wrapping on 32-bit `usize` targets.
-            completed_cache_cap_bytes: (self.completed_cache_max_mb as usize)
-                .saturating_mul(1024 * 1024),
-        }
-    }
-}
-
-/// Read all persisted keys from `app_metadata`, falling back to defaults
-/// for any missing or malformed value. Never errors hard — corrupt
-/// persistence is treated as "no preference yet."
-pub async fn load_delegation_settings(conn: &DatabaseConnection) -> DelegationSettings {
-    let mut settings = DelegationSettings::default();
-    if let Ok(Some(raw)) = app_metadata_service::get_value(conn, KEY_DELEGATION_ENABLED).await {
-        if let Ok(v) = raw.parse::<bool>() {
-            settings.enabled = v;
-        }
-    }
-    if let Ok(Some(raw)) = app_metadata_service::get_value(conn, KEY_DELEGATION_DEPTH).await {
-        if let Ok(v) = raw.parse::<u32>() {
-            settings.depth_limit = v;
-        }
-    }
-    if let Ok(Some(raw)) =
-        app_metadata_service::get_value(conn, KEY_DELEGATION_COMPLETED_CACHE_MB).await
-    {
-        if let Ok(v) = raw.parse::<u32>() {
-            settings.completed_cache_max_mb = v;
-        }
-    }
-    if let Ok(Some(raw)) =
-        app_metadata_service::get_value(conn, KEY_DELEGATION_AGENT_DEFAULTS).await
-    {
-        // Corrupt JSON → keep defaults (empty map). Matches the "never errors
-        // hard" contract on the other two keys above.
-        if let Ok(parsed) =
-            serde_json::from_str::<BTreeMap<AgentType, AgentDelegationDefaults>>(&raw)
-        {
-            settings.agent_defaults = parsed;
-        }
-    }
-    settings.clamped()
-}
-
 /// Pull settings from the DB and push the resulting `DelegationConfig` onto
 /// the broker. Idempotent — safe to call on startup, after settings save, or
 /// after any external write to `app_metadata`.
 pub async fn apply_persisted_config(conn: &DatabaseConnection, broker: &DelegationBroker) {
     let settings = load_delegation_settings(conn).await;
-    broker.set_config(settings.into_broker_config()).await;
+    broker.set_config(into_broker_config(settings)).await;
 }
 
 /// Serializes every write to this record within the process. Both writers below
 /// finish by pushing the record onto the broker, and `load_delegation_settings`
-/// reads the four keys in four separate queries — so interleaved writers can
+/// reads the keys in separate queries — so interleaved writers can
 /// leave the database correct while the broker (which is what actually gates a
 /// delegation) settles on a value neither of them intended.
 static DELEGATION_WRITE_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
@@ -169,10 +71,10 @@ static DELEGATION_WRITE_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
 /// Move only the on/off switch, leaving the depth limit, the cache ceiling and
 /// the per-agent defaults at whatever the database holds.
 ///
-/// [`set_delegation_settings_core`] republishes all four keys, which is right
+/// [`set_delegation_settings_core`] republishes the whole record, which is right
 /// for the settings form and wrong for a caller that only means to flip
 /// `enabled` — the status-bar popover reads the record, flips one bool and
-/// would write the other three back, reverting any concurrent edit to them.
+/// would write the other fields back, reverting any concurrent edit to them.
 pub async fn set_delegation_enabled_core(
     conn: &DatabaseConnection,
     broker: &DelegationBroker,
@@ -184,7 +86,7 @@ pub async fn set_delegation_enabled_core(
         .await
         .map_err(AppCommandError::from)?;
     let settings = load_delegation_settings(conn).await;
-    broker.set_config(settings.clone().into_broker_config()).await;
+    broker.set_config(into_broker_config(settings.clone())).await;
     emit_event(emitter, DELEGATION_SETTINGS_CHANGED_EVENT, &settings);
     Ok(settings)
 }
@@ -199,6 +101,13 @@ pub async fn set_delegation_settings_core(
 ) -> Result<DelegationSettings, AppCommandError> {
     let _guard = DELEGATION_WRITE_LOCK.lock().await;
     let clamped = desired.clamped();
+    app_metadata_service::upsert_value(
+        conn,
+        KEY_SESSION_MESSAGING_ENABLED,
+        &clamped.session_messaging_enabled.to_string(),
+    )
+    .await
+    .map_err(AppCommandError::from)?;
     app_metadata_service::upsert_value(conn, KEY_DELEGATION_ENABLED, &clamped.enabled.to_string())
         .await
         .map_err(AppCommandError::from)?;
@@ -226,7 +135,7 @@ pub async fn set_delegation_settings_core(
         .await
         .map_err(AppCommandError::from)?;
     broker
-        .set_config(clamped.clone().into_broker_config())
+        .set_config(into_broker_config(clamped.clone()))
         .await;
     emit_event(emitter, DELEGATION_SETTINGS_CHANGED_EVENT, &clamped);
     Ok(clamped)
@@ -274,6 +183,9 @@ pub async fn set_delegation_settings(
 mod tests {
     use super::*;
     use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationBroker};
+    use crate::acp::delegation::types::AgentDelegationDefaults;
+    use crate::models::AgentType;
+    use std::collections::BTreeMap;
     use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
     use crate::acp::delegation::types::DelegationError;
     use async_trait::async_trait;
@@ -309,6 +221,7 @@ mod tests {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let settings = load_delegation_settings(&db.conn).await;
         assert!(!settings.enabled);
+        assert!(settings.session_messaging_enabled);
         assert_eq!(settings.depth_limit, 1);
     }
 
@@ -318,6 +231,7 @@ mod tests {
         let broker = make_broker();
         let desired = DelegationSettings {
             enabled: false,
+            session_messaging_enabled: false,
             depth_limit: 3,
             ..DelegationSettings::default()
         };
@@ -325,14 +239,17 @@ mod tests {
             .await
             .unwrap();
         assert!(!saved.enabled);
+        assert!(!saved.session_messaging_enabled);
         assert_eq!(saved.depth_limit, 3);
 
         let loaded = load_delegation_settings(&db.conn).await;
         assert_eq!(loaded.enabled, saved.enabled);
+        assert!(!loaded.session_messaging_enabled);
         assert_eq!(loaded.depth_limit, saved.depth_limit);
 
         let cfg = broker.config_snapshot().await;
         assert!(!cfg.enabled);
+        assert!(!cfg.session_messaging_enabled);
         assert_eq!(cfg.depth_limit, 3);
     }
 
@@ -449,7 +366,7 @@ mod tests {
         }
         .clamped();
         assert_eq!(s.completed_cache_max_mb, 0);
-        assert_eq!(s.into_broker_config().completed_cache_cap_bytes, 0);
+        assert_eq!(into_broker_config(s).completed_cache_cap_bytes, 0);
     }
 
     #[tokio::test]

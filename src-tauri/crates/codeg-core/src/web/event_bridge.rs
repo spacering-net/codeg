@@ -228,6 +228,7 @@ pub fn install_tauri_app_handle(app: &tauri::AppHandle) {
 
 /// Global side-channel for cross-client conversation list/status sync.
 pub const CONVERSATION_CHANGED_EVENT: &str = "conversation://changed";
+pub const SESSION_REPLY_PROMPTS_CHANGED_EVENT: &str = "session-reply-prompts://changed";
 
 /// Global side-channel announcing a live-feedback enable/disable. The settings
 /// UI runs in a SEPARATE window (`openSettingsWindow`), so the conversation

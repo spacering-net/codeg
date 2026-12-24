@@ -698,6 +698,23 @@ export async function acpGetSessionSnapshotByConversation(
   })
 }
 
+export interface SessionReplyPrompt {
+  conversation_id: number
+  folder_id: number
+  agent_type: AgentType
+  title: string | null
+  request_id: string
+  kind: "permission" | "question" | "plan_approval"
+}
+
+export async function acpPendingSessionReplyPrompts(
+  conversationId: number
+): Promise<SessionReplyPrompt[]> {
+  return getTransport().call("acp_pending_session_reply_prompts", {
+    conversationId,
+  })
+}
+
 export async function acpFindConnectionForConversation(
   conversationId: number,
   sessionId: string | undefined,
@@ -7197,6 +7214,7 @@ export async function completeSrnInstanceLogin(
 
 export interface DelegationSettings {
   enabled: boolean
+  session_messaging_enabled?: boolean
   depth_limit: number
   /** Per-parent byte budget (in MB) for the broker's in-memory cache of
    * completed sub-agent result text. `0` = unlimited. */
@@ -8372,4 +8390,22 @@ export async function forgeAutoScanNow(
   folderId: number
 ): Promise<ForgeAutoScanReport> {
   return getTransport().call("forge_auto_scan_now", { folderId })
+}
+
+export async function sessionDigestAction<T>(
+  conversationId: number,
+  action: import("./session-digest").DigestAction
+): Promise<T> {
+  return getTransport().call<T>("session_digest_action", {
+    conversationId,
+    action,
+  })
+}
+
+/** The conversation's current brief, or null while session messaging is off.
+ *  Unwritten briefs read back with an empty `text`. */
+export async function sessionBriefRead(
+  conversationId: number
+): Promise<import("./session-digest").SessionBrief | null> {
+  return getTransport().call("session_brief_read", { conversationId })
 }

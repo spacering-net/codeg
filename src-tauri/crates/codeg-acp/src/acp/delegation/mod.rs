@@ -44,6 +44,7 @@ pub use codeg_core::acp::delegation::link;
 pub mod listener;
 pub mod live_reply;
 pub mod meta_writer;
+pub mod models;
 pub mod service;
 pub mod spawner;
 pub use codeg_protocol::acp::delegation::transport;

@@ -950,7 +950,9 @@
       },
       "assistantsMoved": "المساعدون: في مجموعة «المساعدون» في الشريط الجانبي",
       "assistantsMovedHint": "لكل مساعد تشير إليه بـ @ وكيله وتعليماته الدائمة.",
-      "assistantsMovedOpen": "فتح"
+      "assistantsMovedOpen": "فتح",
+      "sessionMessaging": "التواصل بين الجلسات",
+      "sessionMessagingHint": "يتيح للوكلاء إنشاء جلسات مستقلة وتبادل الرسائل. أعد توصيل الجلسات المفتوحة لاستخدام هذه الأدوات."
     },
     "actions": {
       "saveSystemInstructions": "حفظ تعليمات النظام",
@@ -4050,7 +4052,17 @@
         "jumpToPreviousUserMessage": "الانتقال إلى رسالة المستخدم",
         "showMore": "عرض المزيد",
         "showLess": "طي",
-        "resizeWidth": "اسحب لتغيير عرض المحادثة · انقر مرتين للإعادة"
+        "resizeWidth": "اسحب لتغيير عرض المحادثة · انقر مرتين للإعادة",
+        "sessionMessageSource": "من الجلسة: {session}",
+        "sessionDelegationResult": "نتيجة التفويض",
+        "sessionDirectedReply": "رد مباشر",
+        "sessionResultCount": "نتائج التفويض المستلمة: {count}",
+        "sessionReplyCount": "الردود المباشرة المستلمة: {count}",
+        "sessionExpandAll": "توسيع الكل",
+        "sessionCollapseAll": "طي الكل",
+        "sessionResultCompleted": "مكتمل",
+        "sessionResultInterrupted": "متوقف",
+        "sessionResultFailed": "فشل"
       },
       "liveTurnStats": {
         "elapsedHours": "{value}س",
@@ -4361,6 +4373,13 @@
           "viaChatChannel": "عبر قناة دردشة",
           "byPolicy": "بحسب سياسة أذونات التشغيل",
           "byAssistant": "أجاب عنه مساعد نيابةً عنك"
+        },
+        "sessionCall": {
+          "sendTo": "إرسال رسالة إلى {session}",
+          "send": "إرسال رسالة إلى جلسة",
+          "create": "إنشاء جلسة",
+          "current": "عرض الجلسة الحالية",
+          "list": "البحث عن جلسات"
         }
       },
       "messageNav": {
@@ -4376,7 +4395,8 @@
         "expand": "توسيع",
         "currentMessage": "الرسالة الحالية",
         "scrollToCurrent": "التمرير إلى الرسالة الحالية (#{ordinal})",
-        "total": "{count, plural, zero {لا رسائل} one {رسالة واحدة} two {رسالتان} few {# رسائل} many {# رسالة} other {# رسالة}}"
+        "total": "{count, plural, zero {لا رسائل} one {رسالة واحدة} two {رسالتان} few {# رسائل} many {# رسالة} other {# رسالة}}",
+        "running": "قيد التشغيل"
       },
       "replyArtifacts": {
         "title": "الملفات المتغيرة",
@@ -15268,5 +15288,24 @@
     "editOrder": "تعديل الترتيب",
     "done": "تم",
     "chooseAgent": "اختر وكيلًا لعرض تفاصيله."
+  },
+  "SessionProgress": {
+    "progress": "تقدم الجلسة",
+    "brief": "ملاحظات التسليم"
+  },
+  "SessionDigest": {
+    "title": "ملخص الجلسة",
+    "now": "قيد التنفيذ",
+    "news": "المستجدات",
+    "needsYou": "بانتظار إجابتك",
+    "suggestions": "اقتراحات",
+    "recommended": "موصى به",
+    "dismiss": "رفض {title}",
+    "updatedAt": "آخر تحديث {time}",
+    "pendingCount": "{count} بانتظار الإجابة",
+    "inProgress": "قيد التنفيذ",
+    "answerWhenReady": "يمكنك الإجابة عندما تكون الجلسة متصلة وتكون قائمة الرسائل فارغة.",
+    "sendFailed": "تعذر إرسال الإجابة. حاول مرة أخرى.",
+    "actionFailed": "تعذر حفظ هذا الإجراء."
   }
 }

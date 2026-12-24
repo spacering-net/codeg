@@ -10,7 +10,8 @@ use tokio::sync::RwLock;
 
 use crate::acp::{AcpEvent, EventEnvelope, SessionState};
 use crate::web::event_bridge::{
-    emit_event, ConversationChange, EventEmitter, ACTIVITY_ASKS_EVENT, CONVERSATION_CHANGED_EVENT,
+    emit_event, ConversationChange, EventEmitter, ACTIVITY_ASKS_EVENT,
+    CONVERSATION_CHANGED_EVENT, SESSION_REPLY_PROMPTS_CHANGED_EVENT,
 };
 
 /// 统一 ACP 事件发射入口。
@@ -82,12 +83,30 @@ pub async fn emit_with_state_built<F>(
 where
     F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
 {
-    let (envelope_arc, stream, evicted, turn_file_jobs) = {
+    let (envelope_arc, stream, evicted, turn_file_jobs, reply_prompt_change) = {
         let mut s = state.write().await;
         let Some(payload) = build(&mut s) else {
             return false;
         };
+        let can_change_prompt = matches!(
+            payload,
+            AcpEvent::PermissionRequest { .. }
+                | AcpEvent::PermissionResolved { .. }
+                | AcpEvent::QuestionRequest { .. }
+                | AcpEvent::QuestionResolved { .. }
+                | AcpEvent::PlanApprovalRequest { .. }
+                | AcpEvent::PlanApprovalResolved { .. }
+                | AcpEvent::StatusChanged { .. }
+                | AcpEvent::TurnComplete { .. }
+        );
+        let previous_prompt = can_change_prompt.then(|| s.active_turn_prompt()).flatten();
         s.apply_event(&payload);
+        let reply_prompt_change = if can_change_prompt && previous_prompt != s.active_turn_prompt()
+        {
+            s.conversation_id
+        } else {
+            None
+        };
         s.event_seq += 1;
         let envelope = Arc::new(EventEnvelope {
             seq: s.event_seq,
@@ -96,7 +115,13 @@ where
         });
         let evicted = s.push_recent_event(Arc::clone(&envelope));
         let turn_file_jobs = std::mem::take(&mut s.turn_file_jobs);
-        (envelope, s.event_stream(), evicted, turn_file_jobs)
+        (
+            envelope,
+            s.event_stream(),
+            evicted,
+            turn_file_jobs,
+            reply_prompt_change,
+        )
     };
 
     // Office auto-preview: confirm the files this turn's tool calls named.
@@ -150,6 +175,14 @@ where
             }
         }
         EventEmitter::Noop => {}
+    }
+
+    if let Some(conversation_id) = reply_prompt_change {
+        emit_event(
+            emitter,
+            SESSION_REPLY_PROMPTS_CHANGED_EVENT,
+            conversation_id,
+        );
     }
 
     // Bridge conversation status transitions onto the global
@@ -267,5 +300,53 @@ mod tests {
             rx.try_recv().is_err(),
             "non-status ACP events must not emit on conversation://changed"
         );
+    }
+
+    #[tokio::test]
+    async fn reply_prompt_lifecycle_reaches_clients_not_attached_to_the_recipient() {
+        let state = fresh_state();
+        {
+            let mut session = state.write().await;
+            session.conversation_id = Some(7);
+            session.active_turn_id = Some("reply-turn".to_string());
+        }
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut events = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        emit_with_state(
+            &state,
+            &emitter,
+            AcpEvent::PermissionRequest {
+                request_id: "permission-1".into(),
+                tool_call: serde_json::json!({}),
+                options: vec![],
+                queued: 0,
+            },
+        )
+        .await;
+
+        let raised = events.try_recv().expect("show the active request");
+        assert_eq!(raised.channel, "session-reply-prompts://changed");
+        assert_eq!(*raised.payload, serde_json::json!(7));
+        // The activity panel's invalidation rides the same raise (upstream
+        // asks fan-out) — it must not crowd out the reply-prompt event.
+        let asks = events.try_recv().expect("activity asks invalidation");
+        assert_eq!(asks.channel, "activity://asks");
+        assert!(events.try_recv().is_err());
+
+        emit_with_state(
+            &state,
+            &emitter,
+            AcpEvent::StatusChanged {
+                status: crate::acp::types::ConnectionStatus::Disconnected,
+            },
+        )
+        .await;
+
+        let cleared = events.try_recv().expect("clear the inactive request");
+        assert_eq!(cleared.channel, "session-reply-prompts://changed");
+        assert_eq!(*cleared.payload, serde_json::json!(7));
+        assert!(events.try_recv().is_err());
     }
 }

@@ -950,7 +950,9 @@
       },
       "assistantsMoved": "어시스턴트: 사이드바의 ‘어시스턴트’ 그룹에서 관리",
       "assistantsMovedHint": "대화에서 @하는 어시스턴트는 각자 자기 에이전트와 상시 지침을 가져요.",
-      "assistantsMovedOpen": "열기"
+      "assistantsMovedOpen": "열기",
+      "sessionMessaging": "세션 간 통신",
+      "sessionMessagingHint": "에이전트가 독립 세션을 만들고 메시지를 주고받을 수 있습니다. 기존 세션은 다시 연결하면 도구를 사용할 수 있습니다."
     },
     "actions": {
       "saveSystemInstructions": "시스템 지침 저장",
@@ -4050,7 +4052,17 @@
         "jumpToPreviousUserMessage": "이전 사용자 메시지로 이동",
         "showMore": "더보기",
         "showLess": "접기",
-        "resizeWidth": "드래그하여 채팅 너비 조정 · 더블 클릭하여 초기화"
+        "resizeWidth": "드래그하여 채팅 너비 조정 · 더블 클릭하여 초기화",
+        "sessionMessageSource": "보낸 세션: {session}",
+        "sessionDelegationResult": "위임 결과",
+        "sessionDirectedReply": "직접 답장",
+        "sessionResultCount": "위임 결과 {count}개 수신",
+        "sessionReplyCount": "직접 답장 {count}개 수신",
+        "sessionExpandAll": "모두 펼치기",
+        "sessionCollapseAll": "모두 접기",
+        "sessionResultCompleted": "완료",
+        "sessionResultInterrupted": "중단",
+        "sessionResultFailed": "실패"
       },
       "liveTurnStats": {
         "elapsedHours": "{value}시간",
@@ -4361,6 +4373,13 @@
           "viaChatChannel": "채팅 채널에서",
           "byPolicy": "실행 권한 정책에 따름",
           "byAssistant": "어시스턴트가 대신 답함"
+        },
+        "sessionCall": {
+          "sendTo": "{session} 세션에 메시지 보내기",
+          "send": "세션 메시지 보내기",
+          "create": "세션 만들기",
+          "current": "현재 세션 보기",
+          "list": "세션 찾기"
         }
       },
       "messageNav": {
@@ -4376,7 +4395,8 @@
         "expand": "펼치기",
         "currentMessage": "현재 메시지",
         "scrollToCurrent": "현재 메시지(#{ordinal})로 스크롤",
-        "total": "총 {count}개"
+        "total": "총 {count}개",
+        "running": "진행 중"
       },
       "replyArtifacts": {
         "title": "변경된 파일",
@@ -15268,5 +15288,24 @@
     "editOrder": "순서 편집",
     "done": "완료",
     "chooseAgent": "에이전트를 선택하면 세부 정보가 표시됩니다."
+  },
+  "SessionProgress": {
+    "progress": "세션 진행 상황",
+    "brief": "인수 메모"
+  },
+  "SessionDigest": {
+    "title": "세션 요약",
+    "now": "진행 중",
+    "news": "새 소식",
+    "needsYou": "답변 대기",
+    "suggestions": "제안",
+    "recommended": "추천",
+    "dismiss": "{title} 거절",
+    "updatedAt": "업데이트 {time}",
+    "pendingCount": "답변 대기 {count}개",
+    "inProgress": "진행 중",
+    "answerWhenReady": "세션 연결 후 현재 턴과 메시지 대기열이 완료되면 답변할 수 있습니다.",
+    "sendFailed": "답변을 보내지 못했습니다. 다시 시도하세요.",
+    "actionFailed": "변경 사항을 저장하지 못했습니다."
   }
 }

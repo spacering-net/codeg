@@ -50,6 +50,7 @@ use codeg_protocol::acp::chat_authoring::{
     MAX_WORK_TASK_ATTACHMENTS,
 };
 use codeg_protocol::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
+use codeg_protocol::acp::delegation::transport;
 use codeg_protocol::acp::delegation::transport::{
     client_ask_round_trip, client_browser_act_round_trip, client_browser_capture_round_trip,
     client_browser_console_round_trip, client_browser_eval_round_trip,
@@ -60,24 +61,27 @@ use codeg_protocol::acp::delegation::transport::{
     client_computer_launch_round_trip, client_computer_snapshot_round_trip,
     client_computer_verify_round_trip, client_computer_windows_round_trip,
     client_create_automation_round_trip, client_create_work_task_round_trip,
-    client_feedback_round_trip, client_list_assistants_round_trip, client_ping,
+    client_feedback_round_trip, client_list_agent_options_round_trip,
+    client_list_assistants_round_trip, client_ping, client_rename_session_round_trip,
     client_result_schema_round_trip, client_resume_task_round_trip, client_round_trip,
     client_session_round_trip, client_status_round_trip, client_steer_task_round_trip,
-    client_submit_result_round_trip,
-    client_task_complete_round_trip, client_task_progress_round_trip, BrokerAskRequest,
-    BrokerBrowserActRequest, BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest,
-    BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest,
-    BrokerBrowserTabsRequest, BrokerCancelRequest, BrokerCancelTaskRequest,
-    BrokerCommitFeedbackRequest, BrokerComputerActRequest, BrokerComputerAppsRequest,
-    BrokerComputerCaptureRequest, BrokerComputerClipboardRequest, BrokerComputerLaunchRequest,
-    BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
-    BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerFeedbackRequest,
-    BrokerListAssistantsRequest, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
-    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSteerTaskRequest,
-    BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
+    client_submit_result_round_trip, client_task_complete_round_trip,
+    client_task_progress_round_trip, BrokerAskRequest, BrokerBrowserActRequest,
+    BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest,
+    BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest,
+    BrokerCancelRequest, BrokerCancelTaskRequest, BrokerCommitFeedbackRequest,
+    BrokerComputerActRequest, BrokerComputerAppsRequest, BrokerComputerCaptureRequest,
+    BrokerComputerClipboardRequest, BrokerComputerLaunchRequest, BrokerComputerSnapshotRequest,
+    BrokerComputerVerifyRequest, BrokerComputerWindowsRequest, BrokerCreateAutomationRequest,
+    BrokerCreateWorkTaskRequest, BrokerFeedbackRequest, BrokerListAgentOptionsRequest,
+    BrokerListAssistantsRequest, BrokerRenameSessionRequest, BrokerRequest,
+    BrokerResponse, BrokerResultSchemaRequest, BrokerResumeTaskRequest,
+    BrokerSessionHistoryRequest, BrokerSessionRequest, BrokerStatusRequest,
+    BrokerSteerTaskRequest, BrokerSubmitResultRequest, BrokerTaskCompleteRequest,
+    BrokerTaskProgressRequest, BriefOperation, DigestInput, ThreadReply,
 };
 use codeg_protocol::acp::question::parse_questions;
-use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
+use codeg_protocol::acp::session_info::{SessionHistoryOptions, MAX_SESSION_MESSAGES};
 use codeg_protocol::models::automation::AutomationAction;
 
 /// Upper bound on one broker-side cancel round-trip. Bounds both
@@ -164,6 +168,7 @@ pub fn err(id: Value, code: i64, message: impl Into<String>) -> JsonRpcResponse 
 #[derive(Debug, Clone, Copy)]
 pub struct CompanionFeatures {
     pub delegation: bool,
+    pub session_messaging: bool,
     pub feedback: bool,
     pub ask: bool,
     pub sessions: bool,
@@ -238,6 +243,7 @@ impl CompanionFeatures {
         let Some(s) = raw else {
             return Self {
                 delegation: true,
+                session_messaging: false,
                 feedback: false,
                 ask: false,
                 sessions: false,
@@ -256,6 +262,7 @@ impl CompanionFeatures {
         };
         let mut f = Self {
             delegation: false,
+            session_messaging: false,
             feedback: false,
             ask: false,
             sessions: false,
@@ -274,6 +281,7 @@ impl CompanionFeatures {
         for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             match tok {
                 "delegation" => f.delegation = true,
+                "session_messaging" => f.session_messaging = true,
                 "feedback" => f.feedback = true,
                 "ask" => f.ask = true,
                 "sessions" => f.sessions = true,
@@ -301,7 +309,9 @@ impl CompanionFeatures {
         match name {
             "check_user_feedback" => self.feedback,
             "ask_user_question" => self.ask,
-            "get_session_info" => self.sessions,
+            "get_session_info" | "rename_session" | "read_session_history" => self.sessions,
+
+
             "task_progress" | "task_complete" => self.tasks,
             "submit_result" => self.result,
             "create_automation" => self.automations,
@@ -377,10 +387,18 @@ impl CompanionFeatures {
             "computer_clipboard_read" | "computer_clipboard_write" => {
                 self.computer && self.computer_clipboard
             }
+            "list_agent_options" => self.delegation || self.session_messaging,
             "delegate_to_agent"
             | "get_delegation_status"
             | "cancel_delegation"
             | "resume_delegation" => self.delegation,
+            "send_to_session"
+            | "create_session"
+            | "get_current_session"
+            | "list_sessions"
+            | "stop_session"
+            | "session_brief"
+            | "session_digest" => self.session_messaging,
             // A message into a running child travels its live-feedback
             // channel, so it follows that switch as well as delegation's.
             "steer_delegation" => self.delegation && self.feedback,
@@ -754,11 +772,25 @@ pub async fn dispatch_line(
                 ),
                 None => all,
             };
+            if !ctx.features.session_messaging {
+                if let Some(list) = tools.as_array_mut() {
+                    for tool in list {
+                        if tool["name"] == "delegate_to_agent" {
+                            if let Some(properties) =
+                                tool["inputSchema"]["properties"].as_object_mut()
+                            {
+                                properties.remove("notify_mode");
+                                properties.remove("follow");
+                            }
+                        }
+                    }
+                }
+            }
             if ctx.features.personal_agent {
                 offer_for_on_ask(&mut tools);
             }
             remove_disabled_agents_from_delegate_enum(&mut tools, &ctx.disabled_agents);
-            append_custom_agents_to_delegate_enum(&mut tools, &ctx.custom_agents);
+            append_custom_agents_to_creation_tools(&mut tools, &ctx.custom_agents);
             if ctx.features.allows_tool("delegate_to_agent") {
                 offer_assistants_in_delegate_schema(ctx, &mut tools).await;
             }
@@ -825,24 +857,31 @@ fn remove_disabled_agents_from_delegate_enum(tools: &mut Value, disabled_agents:
 /// schema shape change) leaves the tools untouched rather than erroring —
 /// serving the narrower built-in enum is strictly better than serving no
 /// tools at all.
-fn append_custom_agents_to_delegate_enum(tools: &mut Value, custom_agents: &[String]) {
+fn append_custom_agents_to_creation_tools(tools: &mut Value, custom_agents: &[String]) {
     if custom_agents.is_empty() {
         return;
     }
     let Some(arr) = tools.as_array_mut() else {
         return;
     };
-    let Some(variants) = arr
-        .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
-        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
-        .and_then(|e| e.as_array_mut())
-    else {
-        return;
-    };
-    for slug in custom_agents {
-        if !variants.iter().any(|v| v.as_str() == Some(slug)) {
-            variants.push(Value::String(slug.clone()));
+    for tool in arr.iter_mut().filter(|tool| {
+        matches!(
+            tool.get("name").and_then(Value::as_str),
+            Some("delegate_to_agent" | "create_session")
+        )
+    }) {
+        if let Some(variants) = tool
+            .pointer_mut("/inputSchema/properties/agent_type/enum")
+            .and_then(Value::as_array_mut)
+        {
+            for slug in custom_agents {
+                if !variants
+                    .iter()
+                    .any(|variant| variant.as_str() == Some(slug))
+                {
+                    variants.push(Value::String(slug.clone()));
+                }
+            }
         }
     }
 }
@@ -1048,7 +1087,45 @@ async fn build_tools_call_spawn(
         return LineAction::Respond(err(id, -32602, format!("unknown tool: {name}")));
     }
     match name.as_str() {
+        "list_agent_options" => {
+            let agent_type = match arguments.get("agent_type").and_then(Value::as_str) {
+                Some(value) if !value.is_empty() => value.to_owned(),
+                _ => {
+                    return LineAction::Respond(err(
+                        id,
+                        -32602,
+                        "list_agent_options requires agent_type",
+                    ))
+                }
+            };
+            if arguments.as_object().is_some_and(|args| args.len() != 1) {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "list_agent_options accepts only agent_type",
+                ));
+            }
+            let request = BrokerListAgentOptionsRequest {
+                token: ctx.token.clone(),
+                agent_type,
+            };
+            let round_trip =
+                Box::pin(
+                    async move { client_list_agent_options_round_trip(&socket, &request).await },
+                );
+            register_and_spawn(inflight, id, None, round_trip, render_agent_options_result).await
+        }
         "delegate_to_agent" => {
+            if !ctx.features.session_messaging
+                && (arguments.get("notify_mode").and_then(Value::as_str) == Some("deliver")
+                    || arguments.get("follow").and_then(Value::as_bool) == Some(true))
+            {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "automatic delivery requires session messaging",
+                ));
+            }
             // MCP clients (Codex / Claude Code) generally do NOT populate
             // `_meta.tool_use_id` when calling an MCP server. We still surface it
             // when present (the most precise binding), but a missing one is
@@ -1291,6 +1368,84 @@ async fn build_tools_call_spawn(
             let round_trip = Box::pin(async move { client_ask_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_ask_result).await
         }
+        "stop_session" => {
+            let session_id = match optional_session_id(&arguments) {
+                Ok(id) => id,
+                Err(message) => return LineAction::Respond(err(id, -32602, message)),
+            };
+            let req = transport::BrokerStopSessionRequest {
+                token: ctx.token.clone(),
+                session_id,
+            };
+            let round_trip = Box::pin(async move {
+                transport::client_stop_session_round_trip(&socket, req).await
+            });
+            register_and_spawn(inflight, id, None, round_trip, render_rename_session_result).await
+        }
+        "rename_session" => {
+            let Some(title) = arguments
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+            else {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "rename_session requires a non-empty title",
+                ));
+            };
+            let session_id = if arguments.get("session_id").is_some() {
+                let Some(session_id) = parse_session_id(&arguments).filter(|id| *id > 0) else {
+                    return LineAction::Respond(err(
+                        id,
+                        -32602,
+                        "session_id must be a positive conversation ID",
+                    ));
+                };
+                Some(session_id)
+            } else {
+                None
+            };
+            let req = BrokerRenameSessionRequest {
+                token: ctx.token.clone(),
+                session_id,
+                title: title.to_owned(),
+            };
+            let round_trip =
+                Box::pin(async move { client_rename_session_round_trip(&socket, req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_rename_session_result).await
+        }
+        "read_session_history" => {
+            let Some(session_id) = parse_session_id(&arguments) else {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "read_session_history requires an integer session_id",
+                ));
+            };
+            let options = match serde_json::from_value::<SessionHistoryOptions>(arguments.clone()) {
+                Ok(options) if options.limit > 0 => options,
+                _ => return LineAction::Respond(err(id, -32602,
+                    "History options require limit >= 1, string before/query, boolean include_tools, and non-negative integer max_chars")),
+            };
+            let req = BrokerSessionHistoryRequest {
+                token: ctx.token.clone(),
+                session_id,
+                options,
+            };
+            let round_trip = Box::pin(async move {
+                transport::client_session_history_round_trip(&socket, &req).await
+            });
+            register_and_spawn(
+                inflight,
+                id,
+                None,
+                round_trip,
+                render_session_history_result,
+            )
+            .await
+        }
         "get_session_info" => {
             // `session_id` is the codeg conversation id the agent read out of a
             // `codeg://session/<id>` reference. Accept a JSON number or a numeric
@@ -1314,12 +1469,98 @@ async fn build_tools_call_spawn(
                 token: ctx.token.clone(),
                 session_id,
                 max_messages: Some(max_messages),
+                refresh: arguments
+                    .get("refresh")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             };
             // No external_handle: a read-only lookup has nothing to cancel
             // broker-side — canceling only suppresses the response.
             let round_trip =
                 Box::pin(async move { client_session_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_session_result).await
+        }
+        "session_digest" => {
+            let args = match serde_json::from_value::<DigestInput>(arguments) {
+                Ok(args) => args,
+                Err(error) => return LineAction::Respond(err(id, -32602, format!("session_digest: {error}"))),
+            };
+            if let Err(error) = transport::validate_digest_input(&args) {
+                return LineAction::Respond(err(id, -32602, error.to_string()));
+            }
+            let token = ctx.token.clone();
+            let round_trip = Box::pin(async move { transport::client_session_digest_round_trip(&socket, token, args).await });
+            register_and_spawn(inflight, id, None, round_trip, render_session_action).await
+        }
+        "session_brief" => {
+            let args = match serde_json::from_value::<BriefOperation>(arguments) {
+                Ok(args) => args,
+                Err(error) => return LineAction::Respond(err(id, -32602, format!("session_brief: {error}"))),
+            };
+            let token = ctx.token.clone();
+            let round_trip = Box::pin(async move { transport::client_session_brief_round_trip(&socket, token, args).await });
+            register_and_spawn(inflight, id, None, round_trip, render_session_action).await
+        }
+        "get_current_session" => {
+            let token = ctx.token.clone();
+            let round_trip = Box::pin(async move {
+                transport::client_current_session_round_trip(&socket, token).await
+            });
+            register_and_spawn(inflight, id, None, round_trip, render_session_action).await
+        }
+        "list_sessions" => {
+            let parsed = if arguments.is_null() {
+                Ok(transport::ListSessionsArgs::default())
+            } else {
+                serde_json::from_value(arguments)
+            };
+            let args = match parsed {
+                Ok(args) => args,
+                Err(error) => {
+                    return LineAction::Respond(err(id, -32602, format!("list_sessions: {error}")));
+                }
+            };
+            let token = ctx.token.clone();
+            let round_trip = Box::pin(async move {
+                transport::client_list_sessions_round_trip(&socket, token, args).await
+            });
+            register_and_spawn(inflight, id, None, round_trip, render_session_action).await
+        }
+        "create_session" => {
+            let mut input = arguments.clone();
+            if let Some(object) = input.as_object_mut() {
+                object.insert("token".into(), Value::String(ctx.token.clone()));
+            }
+            let req =
+                match serde_json::from_value::<transport::BrokerCreateSessionRequest>(input) {
+                    Ok(req) => req,
+                    Err(error) => {
+                        return LineAction::Respond(err(id, -32602, format!("create_session: {error}")));
+                    }
+                };
+            if let Err(error) = req.validate() {
+                return LineAction::Respond(err(id, -32602, error));
+            }
+            let round_trip = Box::pin(async move {
+                transport::client_create_session_round_trip(&socket, req).await
+            });
+            register_and_spawn(inflight, id, None, round_trip, render_session_action).await
+        }
+        "send_to_session" => {
+            let mut input = arguments.clone();
+            if let Some(object) = input.as_object_mut() {
+                object.insert("token".into(), Value::String(ctx.token.clone()));
+            }
+            let Ok(req) = serde_json::from_value::<transport::BrokerSessionMessageRequest>(input) else {
+                return LineAction::Respond(err(id, -32602, "send_to_session requires conversation_id, message, mode and reply"));
+            };
+            if req.conversation_id <= 0 || req.message.trim().is_empty() || !matches!(req.mode.as_str(), "queue" | "steer") {
+                return LineAction::Respond(err(id, -32602, "invalid conversation_id, message or mode"));
+            }
+            let round_trip = Box::pin(async move {
+                transport::client_session_message_round_trip(&socket, req).await
+            });
+            register_and_spawn(inflight, id, None, round_trip, render_session_action).await
         }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
@@ -2062,6 +2303,14 @@ fn normalize_status_task_ids(arguments: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn render_agent_options_result(outcome: &Value) -> Value {
+    json!({
+        "content": [{"type": "text", "text": outcome.to_string()}],
+        "structuredContent": outcome,
+        "isError": outcome.get("error").is_some(),
+    })
+}
+
 /// Render the `get_delegation_status` round-trip outcome (always a
 /// `{ "tasks": [..] }` envelope from the broker) into an MCP `tools/call`
 /// result. EVERY poll renders through [`render_batch_report`] — a single id and
@@ -2476,6 +2725,16 @@ fn truncate_chars(s: &str, cap: usize) -> String {
     codeg_protocol::acp::chat_authoring::truncate_chars(s, cap)
 }
 
+fn optional_session_id(arguments: &Value) -> Result<Option<i32>, &'static str> {
+    if arguments.get("session_id").is_none() {
+        return Ok(None);
+    }
+    parse_session_id(arguments)
+        .filter(|id| *id > 0)
+        .map(Some)
+        .ok_or("session_id must be a positive conversation ID")
+}
+
 /// Extract the `session_id` integer from the `get_session_info` arguments,
 /// tolerating a JSON number (int or whole float) or a numeric string — some MCP
 /// hosts stringify integer args. `None` for missing / non-integer / out-of-range,
@@ -2522,6 +2781,24 @@ fn parse_max_messages(arguments: &Value) -> u32 {
         Some(n) => n.min(u64::from(MAX_SESSION_MESSAGES)) as u32,
         None => DEFAULT_MAX_MESSAGES,
     }
+}
+
+fn render_rename_session_result(outcome: &Value) -> Value {
+    json!({
+        "content": [{"type": "text", "text": outcome.to_string()}],
+        "structuredContent": outcome,
+        "isError": outcome.get("error").is_some(),
+    })
+}
+
+/// JSON text keeps IDs, paging flags, tool previews, and truncation visible on
+/// hosts that do not surface structuredContent. Do not duplicate the history
+/// into structuredContent: max_chars covers one returned history envelope.
+pub fn render_session_history_result(outcome: &Value) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": outcome.to_string() }],
+        "isError": false,
+    })
 }
 
 /// Map the `get_session_info` round-trip outcome (a serialized
@@ -4577,6 +4854,15 @@ fn parse_thread_replies(arguments: &Value) -> Vec<ThreadReply> {
 /// `{ recorded, note? }` ack) into an MCP `tools/call` result. A report that
 /// could not be attributed (no active work task for this session) is readable
 /// text with `isError: false` — the agent just carries on with its work.
+fn render_session_action(outcome: &Value) -> Value {
+    let error = outcome.get("error").and_then(Value::as_str);
+    json!({
+        "content": [{"type": "text", "text": error.map_or_else(|| outcome.to_string(), str::to_owned)}],
+        "isError": error.is_some(),
+        "structuredContent": outcome
+    })
+}
+
 pub fn render_task_ack(outcome: &Value) -> Value {
     let recorded = outcome
         .get("recorded")
@@ -4743,6 +5029,31 @@ fn render_session_summary_text(o: &Value) -> String {
     {
         out.push_str(&format!("Total tokens: {tokens}\n"));
     }
+    if let Some(children) = o
+        .get("children")
+        .and_then(Value::as_array)
+        .filter(|c| !c.is_empty())
+    {
+        out.push_str("Delegation children (persisted conversation status):\n");
+        for child in children {
+            let id = child.get("session_id").and_then(Value::as_i64).unwrap_or(0);
+            let task = child
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let status = child
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            out.push_str(&format!(
+                "- session #{id}: task_id={task}, status={status}\n"
+            ));
+        }
+        if o.get("children_truncated").and_then(Value::as_bool) == Some(true) {
+            out.push_str("Additional children omitted (limit 200).\n");
+        }
+        out.push_str("Use get_delegation_status for detailed task reports.\n");
+    }
     if let Some(note) = s("note") {
         out.push_str(&format!("Note: {note}\n"));
     }
@@ -4880,6 +5191,7 @@ mod tests {
         // keep seeing exactly the three delegation tools.
         ctx_with(CompanionFeatures {
             delegation: true,
+            session_messaging: false,
             feedback: false,
             ask: false,
             sessions: false,
@@ -4936,17 +5248,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_returns_four_delegation_tools() {
+    async fn tools_list_returns_five_delegation_tools() {
         let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let resp = unwrap_respond(dispatch_for_test(line).await);
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"delegate_to_agent"));
+        assert!(names.contains(&"list_agent_options"));
         assert!(names.contains(&"get_delegation_status"));
         assert!(names.contains(&"cancel_delegation"));
         assert!(names.contains(&"resume_delegation"));
+        assert!(!names.contains(&"send_to_session"));
+        assert!(!names.contains(&"create_session"));
         // resume_delegation requires only task_id; reason is optional and
         // there is deliberately NO task-text parameter (no new iterations).
         let resume = tools
@@ -4964,6 +5279,8 @@ mod tests {
             .iter()
             .find(|t| t["name"] == "delegate_to_agent")
             .unwrap();
+        assert!(delegate["inputSchema"]["properties"]["model"].is_object());
+        assert!(delegate["inputSchema"]["properties"]["reasoning"].is_object());
         let agents = delegate["inputSchema"]["properties"]["agent_type"]["enum"]
             .as_array()
             .unwrap();
@@ -5513,6 +5830,7 @@ mod tests {
 
     const FEEDBACK_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: true,
         ask: false,
         sessions: false,
@@ -5530,6 +5848,7 @@ mod tests {
     };
     const BOTH: CompanionFeatures = CompanionFeatures {
         delegation: true,
+        session_messaging: false,
         feedback: true,
         ask: false,
         sessions: false,
@@ -5547,6 +5866,7 @@ mod tests {
     };
     const ASK_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: false,
         ask: true,
         sessions: false,
@@ -5564,6 +5884,7 @@ mod tests {
     };
     const SESSIONS_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: false,
         ask: false,
         sessions: true,
@@ -5590,6 +5911,18 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn list_agent_options_follows_delegation_feature_and_validates_arguments() {
+        assert!(CompanionFeatures::parse(None).allows_tool("list_agent_options"));
+        assert!(!CompanionFeatures::parse(Some("feedback")).allows_tool("list_agent_options"));
+        let bad = unwrap_respond(dispatch_for_test(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agent_options","arguments":{}}}"#,
+        ).await);
+        assert_eq!(bad.error.unwrap().code, -32602);
+        let rendered = render_agent_options_result(&json!({"models": [], "error": "disabled"}));
+        assert_eq!(rendered["isError"], true);
+    }
+
     #[test]
     fn features_parse_defaults_and_tokens() {
         // Absent → delegation-only (backward compatible).
@@ -5612,13 +5945,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automatic_delivery_parameters_follow_session_messaging_feature() {
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let without = unwrap_respond(dispatch_for_test(line).await)
+            .result
+            .unwrap();
+        let delegate = without["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "delegate_to_agent")
+            .unwrap();
+        assert!(delegate["inputSchema"]["properties"]["notify_mode"].is_null());
+        assert!(delegate["inputSchema"]["properties"]["follow"].is_null());
+        let with = unwrap_respond(
+            dispatch_with_features(
+                CompanionFeatures {
+                    session_messaging: true,
+                    ..BOTH
+                },
+                line,
+            )
+            .await,
+        )
+        .result
+        .unwrap();
+        let delegate = with["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "delegate_to_agent")
+            .unwrap();
+        assert!(delegate["inputSchema"]["properties"]["notify_mode"].is_object());
+        assert!(delegate["inputSchema"]["properties"]["follow"].is_object());
+        let refused = unwrap_respond(dispatch_for_test(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delegate_to_agent","arguments":{"agent_type":"codex","task":"x","notify_mode":"deliver"}}}"#).await);
+        assert_eq!(refused.error.unwrap().code, -32602);
+    }
+
+    #[tokio::test]
     async fn tools_list_hides_feedback_when_disabled() {
         // Default ctx is delegation-only: check_user_feedback must not appear.
         let names = list_tool_names(
             dispatch_for_test(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(!names.contains(&"check_user_feedback".to_string()));
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 5);
     }
 
     #[tokio::test]
@@ -5627,9 +5998,11 @@ mod tests {
             dispatch_with_features(BOTH, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(names.contains(&"check_user_feedback".to_string()));
-        // Delegation and feedback together add `steer_delegation`.
+        // Delegation and feedback together add `steer_delegation` and, on our
+        // fork, `list_agent_options` (delegation-gated).
         assert!(names.contains(&"steer_delegation".to_string()));
-        assert_eq!(names.len(), 6);
+        assert!(names.contains(&"list_agent_options".to_string()));
+        assert_eq!(names.len(), 7);
     }
 
     #[tokio::test]
@@ -5724,6 +6097,71 @@ mod tests {
             assert_eq!(e.code, -32602);
             assert!(e.message.contains("task_id"));
         }
+    }
+
+    #[tokio::test]
+    async fn create_session_validates_required_fields_and_feature_gate() {
+        let features = CompanionFeatures::parse(Some("session_messaging"));
+        let names = list_tool_names(dispatch_with_features(
+            features, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        ).await);
+        assert!(names.contains(&"create_session".into()));
+        assert!(names.contains(&"send_to_session".into()));
+        assert!(names.contains(&"session_brief".into()));
+        assert!(names.contains(&"session_digest".into()));
+        assert!(!CompanionFeatures::parse(None).allows_tool("session_brief"));
+        assert!(!CompanionFeatures::parse(None).allows_tool("session_digest"));
+        assert!(!names.contains(&"delegate_to_agent".into()));
+
+        let invalid = json!({
+            "jsonrpc": "2.0", "id": 41, "method": "tools/call",
+            "params": {"name": "create_session", "arguments": {
+                "agent_type": "claude_code", "title": "C"
+            }}
+        }).to_string();
+        let error = unwrap_respond(dispatch_with_features(features, &invalid).await).error.unwrap();
+        assert_eq!(error.code, -32602);
+
+        let valid = json!({
+            "jsonrpc": "2.0", "id": 42, "method": "tools/call",
+            "params": {"name": "create_session", "arguments": {
+                "title": "C", "message": "Continue the story.", "mode_id": "read-only",
+                "config_values": {"model": "gpt-6.2-sol", "reasoning_effort": "high"}
+            }}
+        }).to_string();
+        assert!(matches!(
+            dispatch_with_features(features, &valid).await,
+            LineAction::Spawn(_)
+        ));
+        for (path, field) in [
+            ("/params/arguments", "mode_id"),
+            ("/params/arguments/config_values", "model"),
+            ("/params/arguments/config_values", "reasoning_effort"),
+        ] {
+            let mut request: Value = serde_json::from_str(&valid).unwrap();
+            request
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let error =
+                unwrap_respond(dispatch_with_features(features, &request.to_string()).await)
+                    .error
+                    .unwrap();
+            assert_eq!(error.code, -32602, "missing {field}");
+        }
+        let invalid_agent = valid.replace(
+            "\"title\":\"C\"",
+            "\"agent_type\":\"claude\",\"title\":\"C\"",
+        );
+        let error = unwrap_respond(dispatch_with_features(features, &invalid_agent).await)
+            .error
+            .unwrap();
+        assert!(error.message.contains("unknown agent type: claude"));
+        let error = unwrap_respond(dispatch_with_features(FEEDBACK_ONLY, &valid).await).error.unwrap();
+        assert_eq!(error.code, -32602);
+        assert!(error.message.contains("unknown tool"));
     }
 
     #[tokio::test]
@@ -6076,15 +6514,86 @@ mod tests {
             dispatch_for_test(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(!names.contains(&"get_session_info".to_string()));
-        // sessions feature on → exactly that one tool surfaces.
-        let names = list_tool_names(
+        // The sessions group exposes lookup, history, and rename.
+        let mut names = list_tool_names(
             dispatch_with_features(
                 SESSIONS_ONLY,
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
             )
             .await,
         );
-        assert_eq!(names, vec!["get_session_info".to_string()]);
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["get_session_info".to_string(), "read_session_history".to_string(), "rename_session".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_session_validates_arguments_and_uses_sessions_gate() {
+        for arguments in [
+            json!({"title": "New title"}),
+            json!({"session_id": 42, "title": "Child"}),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+                "params": {"name": "rename_session", "arguments": arguments}
+            })
+            .to_string();
+            assert!(matches!(
+                dispatch_with_features(SESSIONS_ONLY, &line).await,
+                LineAction::Spawn(_)
+            ));
+            assert!(matches!(
+                dispatch_for_test(&line).await,
+                LineAction::Respond(_)
+            ));
+        }
+        for arguments in [
+            json!({}),
+            json!({"title": "   "}),
+            json!({"title": 3}),
+            json!({"session_id": "bad", "title": "Name"}),
+            json!({"session_id": 0, "title": "Name"}),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 41, "method": "tools/call",
+                "params": {"name": "rename_session", "arguments": arguments}
+            })
+            .to_string();
+            match dispatch_with_features(SESSIONS_ONLY, &line).await {
+                LineAction::Respond(response) => assert_eq!(response.error.unwrap().code, -32602),
+                _ => panic!("invalid rename arguments must be rejected"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn read_session_history_dispatch_and_gate() {
+        let line = json!({"jsonrpc":"2.0", "id":31, "method":"tools/call",
+            "params":{"name":"read_session_history", "arguments":{"session_id":"214", "before":"original-turn", "query":"needle", "include_tools":true}}}).to_string();
+        assert!(matches!(
+            dispatch_with_features(SESSIONS_ONLY, &line).await,
+            LineAction::Spawn(_)
+        ));
+        let error = unwrap_respond(dispatch_for_test(&line).await).error.unwrap();
+        assert_eq!(error.code, -32602);
+        assert!(error.message.contains("unknown tool"));
+        for args in [
+            json!({}),
+            json!({"session_id":1,"limit":0}),
+            json!({"session_id":1,"before":3}),
+            json!({"session_id":1,"include_tools":"true"}),
+            json!({"session_id":1,"max_chars":-1}),
+        ] {
+            let line = json!({"jsonrpc":"2.0", "id":32, "method":"tools/call",
+                "params":{"name":"read_session_history", "arguments":args}})
+            .to_string();
+            let error = unwrap_respond(dispatch_with_features(SESSIONS_ONLY, &line).await)
+                .error
+                .unwrap();
+            assert_eq!(error.code, -32602);
+        }
     }
 
     #[tokio::test]
@@ -6152,6 +6661,7 @@ mod tests {
 
     const AUTOMATIONS_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -6169,6 +6679,7 @@ mod tests {
     };
     const TASKBOARD_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -6206,6 +6717,7 @@ mod tests {
 
     const PERSONAL_AGENT_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -7202,6 +7714,7 @@ mod tests {
 
     const BROWSER_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        session_messaging: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -8963,7 +9476,9 @@ mod tests {
             BrokerMessage::Ping => Some(json!({"ok": true})),
             _ => None,
         });
-        let delegate = delegate_schema(&ctx_on(&sock)).await;
+        let mut ctx = ctx_on(&sock);
+        ctx.features.session_messaging = true;
+        let delegate = delegate_schema(&ctx).await;
         assert_eq!(delegate, embedded_delegate_schema());
         assert_eq!(
             delegate["inputSchema"]["required"],

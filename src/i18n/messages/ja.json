@@ -950,7 +950,9 @@
       },
       "assistantsMoved": "アシスタント：サイドバーの「アシスタント」グループで管理",
       "assistantsMovedHint": "会話で @ するアシスタントは、それぞれ自分のエージェントと常駐指示を持ちます。",
-      "assistantsMovedOpen": "開く"
+      "assistantsMovedOpen": "開く",
+      "sessionMessaging": "セッション間通信",
+      "sessionMessagingHint": "エージェントが独立したセッションを作成してメッセージを交換できるようにします。既存のセッションでは再接続後にツールを利用できます。"
     },
     "actions": {
       "saveSystemInstructions": "システム指示を保存",
@@ -4050,7 +4052,17 @@
         "jumpToPreviousUserMessage": "前のユーザーメッセージへ",
         "showMore": "もっと見る",
         "showLess": "折りたたむ",
-        "resizeWidth": "ドラッグでチャット幅を調整 · ダブルクリックで元に戻す"
+        "resizeWidth": "ドラッグでチャット幅を調整 · ダブルクリックで元に戻す",
+        "sessionMessageSource": "送信元セッション：{session}",
+        "sessionDelegationResult": "委任結果",
+        "sessionDirectedReply": "直接返信",
+        "sessionResultCount": "委任結果を {count} 件受信",
+        "sessionReplyCount": "直接返信を {count} 件受信",
+        "sessionExpandAll": "すべて展開",
+        "sessionCollapseAll": "すべて折りたたむ",
+        "sessionResultCompleted": "完了",
+        "sessionResultInterrupted": "中断",
+        "sessionResultFailed": "失敗"
       },
       "liveTurnStats": {
         "elapsedHours": "{value}時間",
@@ -4361,6 +4373,13 @@
           "viaChatChannel": "チャットチャネル経由",
           "byPolicy": "実行の権限ポリシーによる",
           "byAssistant": "アシスタントが代わりに回答"
+        },
+        "sessionCall": {
+          "sendTo": "セッション「{session}」にメッセージを送信",
+          "send": "セッションにメッセージを送信",
+          "create": "セッションを作成",
+          "current": "現在のセッションを表示",
+          "list": "セッションを検索"
         }
       },
       "messageNav": {
@@ -4376,7 +4395,8 @@
         "expand": "展開",
         "currentMessage": "現在のメッセージ",
         "scrollToCurrent": "現在のメッセージ（#{ordinal}）へスクロール",
-        "total": "全 {count} 件"
+        "total": "全 {count} 件",
+        "running": "実行中"
       },
       "replyArtifacts": {
         "title": "変更されたファイル",
@@ -15268,5 +15288,24 @@
     "editOrder": "並べ替え",
     "done": "完了",
     "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
+  },
+  "SessionProgress": {
+    "progress": "セッションの進捗",
+    "brief": "引き継ぎノート"
+  },
+  "SessionDigest": {
+    "title": "セッションの要約",
+    "now": "進行中",
+    "news": "最新情報",
+    "needsYou": "回答待ち",
+    "suggestions": "提案",
+    "recommended": "推奨",
+    "dismiss": "{title} を却下",
+    "updatedAt": "更新 {time}",
+    "pendingCount": "{count} 件の回答待ち",
+    "inProgress": "進行中",
+    "answerWhenReady": "接続後、現在のターンとメッセージキューが完了すると回答できます。",
+    "sendFailed": "回答を送信できませんでした。再試行してください。",
+    "actionFailed": "操作を保存できませんでした。"
   }
 }

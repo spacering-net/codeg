@@ -4,6 +4,7 @@ pub mod acp;
 pub mod codex_catalog;
 pub use codeg_core::commands::config_sync;
 pub use codeg_core::commands::conversation_ops;
+pub use codeg_core::commands::delegation;
 pub use codeg_core::commands::folders;
 pub mod inbox;
 pub use codeg_core::commands::logging;

@@ -23,9 +23,14 @@ import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
 import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useDocumentVisible } from "@/lib/document-visibility"
 import { isWindowedDetail } from "@/lib/turn-window"
+import { parseSessionMessageText } from "@/lib/session-message-text"
 import { CompletedTurnContent } from "./completed-turn-content"
 import { ContextCompactionCard } from "./context-compaction-card"
 import { CollapsibleUserMessage } from "./collapsible-user-message"
+import {
+  findSessionMessageSource,
+  useSessionMessageJump,
+} from "./session-message-anchor"
 import { CollapsibleSystemMessage } from "./collapsible-system-message"
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import {
@@ -1469,6 +1474,57 @@ export function isForkPointUnnamed(
   return forkPoint.source_turn_id == null && isLiveTurnId(forkPoint.id)
 }
 
+export function mergeAdjacentSessionResults(
+  items: ThreadRenderItem[]
+): ThreadRenderItem[] {
+  let previous: { source: string; kind: string; timestamp: number } | undefined
+  const merged: ThreadRenderItem[] = []
+  for (const item of items) {
+    const part =
+      item.kind === "turn" &&
+      item.phase === "persisted" &&
+      item.group.role === "user" &&
+      item.group.parts.length === 1 &&
+      !item.group.images.length &&
+      !item.group.resources.length
+        ? item.group.parts[0]
+        : undefined
+    const result =
+      part?.type === "text" ? parseSessionMessageText(part.text) : null
+    const timestamp =
+      item.kind === "turn"
+        ? Date.parse(item.sourceTurns[0]?.timestamp ?? "")
+        : NaN
+    const last = merged[merged.length - 1]
+    if (
+      item.kind === "turn" &&
+      last?.kind === "turn" &&
+      result?.kind &&
+      previous?.source === result.source &&
+      previous.kind === result.kind &&
+      timestamp >= previous.timestamp &&
+      timestamp - previous.timestamp <= 60_000 &&
+      last.sourceTurns.length < 8
+    ) {
+      merged[merged.length - 1] = {
+        ...last,
+        group: {
+          ...last.group,
+          parts: [...last.group.parts, ...item.group.parts],
+        },
+        sourceTurns: [...last.sourceTurns, ...item.sourceTurns],
+      }
+      continue
+    }
+    previous =
+      result?.kind && Number.isFinite(timestamp)
+        ? { source: result.source, kind: result.kind, timestamp }
+        : undefined
+    merged.push(item)
+  }
+  return merged
+}
+
 const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   group,
   dimmed = false,
@@ -1546,7 +1602,13 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   // A user group is one turn; it is what "edit" names.
   const editTurn =
     group.role === "user" && sourceTurns?.length ? sourceTurns[0] : null
-  const canEdit = !!onEditUserTurn && editable && !dimmed && editTurn !== null
+  const groupedResults = group.role === "user" && (sourceTurns?.length ?? 0) > 1
+  const canEdit =
+    !!onEditUserTurn &&
+    editable &&
+    !dimmed &&
+    editTurn !== null &&
+    !groupedResults
 
   return (
     // Dimmed while the message is on its way (not yet stored); it brightens
@@ -1588,7 +1650,15 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
             ) : null}
             <UserMessageCopyButton parts={group.parts} />
             <MessageContent>
-              <CollapsibleUserMessage parts={group.parts} />
+              <CollapsibleUserMessage
+                parts={group.parts}
+                timestamp={sourceTurns?.[0]?.timestamp}
+                resultTimestamps={
+                  groupedResults
+                    ? sourceTurns?.map((turn) => turn.timestamp)
+                    : undefined
+                }
+              />
             </MessageContent>
           </div>
         ) : (
@@ -2035,9 +2105,11 @@ export function MessageListView({
     // Compaction dividers are deduped FIRST: the live and persisted copies of
     // one compaction arrive under different ids, and only one of them should
     // reach the merge.
-    const items = mergeConsecutiveAssistantTurns(
-      dedupeCompactionItems(rawItems),
-      mergedRunCache
+    const items = mergeAdjacentSessionResults(
+      mergeConsecutiveAssistantTurns(
+        dedupeCompactionItems(rawItems),
+        mergedRunCache
+      )
     )
 
     // Compute showStats, isRoleTransition, and previousUserIndex for each turn.
@@ -2360,6 +2432,25 @@ export function MessageListView({
   // Lifted scroll handle so the navigator — in the Session Details side panel,
   // outside the MessageScrollProvider subtree — can drive scrollToIndex.
   const scrollApiRef = useRef<MessageScrollContextValue | null>(null)
+  const sourceJump = useSessionMessageJump((state) =>
+    state.pending?.conversationId ===
+    (session?.dbConversationId ?? conversationId)
+      ? state.pending
+      : null
+  )
+  const sourceIndex = useMemo(
+    () =>
+      sourceJump
+        ? findSessionMessageSource(
+            threadItems.map((item) =>
+              item.kind === "turn" ? item.group : null
+            ),
+            sourceJump.anchor
+          )
+        : -1,
+    [sourceJump, threadItems]
+  )
+  const sourceOffset = isWindowedDetail(detail) ? detail.turns_offset : 0
   // The per-message rows are computed only while the side panel shows them:
   // grouping them parses every turn's diffs.
   const navDemanded = useTranscriptNavDemanded(
@@ -2410,8 +2501,9 @@ export function MessageListView({
     for (let i = 0; i < threadItems.length; i++) {
       const item = threadItems[i]
       if (item.kind === "turn" && item.group.role === "user") {
-        count += 1
+        count += item.sourceTurns.length
         threadIndexByTurnId.set(item.group.id, i)
+        for (const turn of item.sourceTurns) threadIndexByTurnId.set(turn.id, i)
       }
     }
     return { count, threadIndexByTurnId }
@@ -2505,6 +2597,44 @@ export function MessageListView({
     held: !runtimeLive,
   })
 
+  const selectNavEntry = navJump.select
+  useEffect(() => {
+    if (!sourceJump || !isActive || detailLoading) return
+    const clear = () => {
+      if (useSessionMessageJump.getState().pending === sourceJump) {
+        useSessionMessageJump.setState({ pending: null })
+      }
+    }
+    if (sourceIndex >= 0) {
+      const frame = requestAnimationFrame(() => {
+        selectNavEntry({ threadIndex: sourceIndex })
+        clear()
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+    if (sourceOffset > 0) {
+      void loadOlderTurnsThrough(conversationId, sourceOffset - 1).then(
+        (reached) => {
+          if (!reached) clear()
+        }
+      )
+    } else if (detail || detailError || acpLoadError) {
+      clear()
+    }
+  }, [
+    acpLoadError,
+    conversationId,
+    detail,
+    detailError,
+    detailLoading,
+    isActive,
+    loadOlderTurnsThrough,
+    selectNavEntry,
+    sourceIndex,
+    sourceJump,
+    sourceOffset,
+  ])
+
   // --- Session Details side panel ---------------------------------------------
   // The plan it shows: the live reply's latest plan block while it has one,
   // else the latest plan in the history (the inline overlay resolves the same
@@ -2520,10 +2650,10 @@ export function MessageListView({
     livePlanEntries.length > 0 ? livePlanEntries : historicalPlanEntries
   const insightsActions = useMemo<TranscriptInsightsActions>(
     () => ({
-      selectNavEntry: navJump.select,
+      selectNavEntry,
       retryEarlierNav: earlierOutline.retry,
     }),
-    [navJump.select, earlierOutline.retry]
+    [selectNavEntry, earlierOutline.retry]
   )
   const navEarlier =
     earlierOutlineState.status === "loading" ||

@@ -13463,6 +13463,7 @@ pub async fn spawn_with_conversation_selection(
 pub struct SpawnedConversationConnection {
     pub connection_id: String,
     pub bound: Result<(), AcpError>,
+    pub reused: bool,
 }
 
 /// [`spawn_with_conversation_selection`] that hands the connection back even
@@ -13506,8 +13507,8 @@ pub async fn spawn_and_bind_conversation_selection(
         Some(folder_id) => Some(folder_id),
         None => draft_folder_id(db, working_dir.as_deref()).await,
     };
-    let connection_id = manager
-        .spawn_agent_for_conversation(
+    let spawned = manager
+        .spawn_agent_for_conversation_with_outcome(
             crate::acp::ext_launch::LaunchPurpose::Session,
             agent_type,
             working_dir,
@@ -13525,14 +13526,19 @@ pub async fn spawn_and_bind_conversation_selection(
     let bound = match selection.row_id {
         Some(row_id) => {
             manager
-                .bind_selection_conversation(&connection_id, row_id, selection.composer_mode_id)
+                .bind_selection_conversation(
+                    &spawned.connection_id,
+                    row_id,
+                    selection.composer_mode_id,
+                )
                 .await
         }
         None => Ok(()),
     };
     Ok(SpawnedConversationConnection {
-        connection_id,
+        connection_id: spawned.connection_id,
         bound,
+        reused: spawned.reused,
     })
 }
 
@@ -14193,6 +14199,18 @@ pub async fn acp_get_session_snapshot_by_conversation(
 /// launched in the folder it is in NOW: one still running in the folder it left
 /// (a client that missed the move, or a turn that was in flight) is not
 /// something to attach to — the next prompt there is refused anyway.
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn acp_pending_session_reply_prompts(
+    manager: State<'_, ConnectionManager>,
+    db: State<'_, crate::db::AppDatabase>,
+    conversation_id: i32,
+) -> Result<Vec<crate::acp::session_messages::SessionReplyPrompt>, String> {
+    crate::acp::session_messages::pending_reply_prompts(&db.conn, &manager, conversation_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[codeg_macros::boxed_async]
 pub async fn acp_find_connection_for_conversation_core(
     manager: &ConnectionManager,
