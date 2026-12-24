@@ -189,7 +189,7 @@ impl SessionCreator {
                     .as_deref()
                     .is_some_and(|requested| Some(requested) != current)
                 {
-                    return Err("same-agent sessions inherit the current permission mode".into());
+                    return Err("same-agent sessions inherit the current permission mode; omit mode_id".into());
                 }
                 current.map(str::to_owned)
             } else {

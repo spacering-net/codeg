@@ -2664,7 +2664,7 @@
         "mode_id": {
           "type": "string",
           "pattern": "\\S",
-          "description": "A permission mode the target agent offers."
+          "description": "Permission mode the target agent offers. Same-agent sessions inherit yours; omit it."
         },
         "config_values": {
           "type": "object",
