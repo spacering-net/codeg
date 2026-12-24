@@ -537,13 +537,16 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(effectWithDeps).toContain("if (queueSteerInFlight) return")
     // …and as a dependency, so releasing the hold re-runs the flush.
     expect(effectWithDeps).toMatch(
-      /queueSteerInFlight,\s+editInFlight,\s+\]\)$/
+      /queueSteerInFlight,\s+editInFlight,\s+queueHeadInEdit,\s+\]\)$/
     )
     // An edited message between its rewind and its send holds it the same
     // way (`handleEditUserTurn`): nothing else may take the cut session's
     // first turn, so the timer re-checks the ref too.
     expect(effectWithDeps).toContain("if (editInFlight) return")
     expect(effectWithDeps).toContain("if (editInFlightRef.current) return")
+    // So does the next message while it is open for editing: sent as it was, it
+    // would go out again with the correction.
+    expect(effectWithDeps).toContain("if (queueHeadInEdit) return")
 
     const steerStart = source.indexOf("const handleQueueSteer = useCallback")
     expect(steerStart).toBeGreaterThan(-1)
