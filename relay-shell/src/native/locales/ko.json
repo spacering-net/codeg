@@ -7,6 +7,7 @@
   "list.empty.step2": "표시된 코드를 스캔하거나 주소와 액세스 토큰을 입력합니다.",
   "list.plaintext": "암호화 안 됨",
   "list.version": "Codeg {version}",
+  "list.privacy": "개인정보 처리방침",
   "list.more": "{name} 추가 작업",
   "list.rename": "이름 변경",
   "list.remove": "제거",
