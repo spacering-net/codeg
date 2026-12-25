@@ -8,10 +8,10 @@
 
 /srn/*
   ! Cache-Control
-  Content-Security-Policy: default-src 'none'; script-src 'sha256-uYO7lfsrFETMWRAWs0n4QQov8ZWxPBwTVkmckgdr3oo='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-MooEBVi2+9gk9vb5/IqQGNb2kJPDXUwYRP812UbCRMw='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   Cache-Control: no-store
 
 /add
   ! Cache-Control
-  Content-Security-Policy: default-src 'none'; script-src 'sha256-tKca1NR+U0GjpnI08iNnCtQ0dpU6tv370HQk8jfUGiI='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-WRr7gpnsk8E/SRgtLR81r+ucxZ0nSPSTguw0toSeLUI='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   Cache-Control: no-store
