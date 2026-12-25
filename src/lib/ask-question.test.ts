@@ -992,6 +992,14 @@ describe("parseAskQuestionOutcome", () => {
     })
   })
 
+  it("reads an unanswered companion question without attributing dismissal", () => {
+    expect(
+      parseAskQuestionOutcome(
+        "No answer was chosen for the question(s). Proceed using your best judgment."
+      )
+    ).toEqual({ declined: true, answers: [] })
+  })
+
   it("detects a declined / dismissed outcome from the text fallback", () => {
     const output =
       "The user dismissed the question(s) without choosing an answer. " +
