@@ -10,7 +10,7 @@
 //!   and `release-manifest.json` next to the archives, and since 0.32.0 a
 //!   Sigstore bundle for each, signed by trycua's release workflow — what
 //!   upstream says, which the helper does not take at runtime. The archive
-//!   and executable digests below were computed from the v0.36.0 release
+//!   and executable digests below were computed from the v0.86.0 release
 //!   assets, once their bundles checked out against that workflow
 //!   (`cd-rust-cua-driver.yml` at the release's tag), and are reviewed and
 //!   signed with codeg's own code.
@@ -36,7 +36,7 @@
 use std::path::PathBuf;
 
 /// The pinned release.
-pub const DRIVER_VERSION: &str = "0.36.0";
+pub const DRIVER_VERSION: &str = "0.86.0";
 
 /// The file name of the executable inside every archive, without `.exe`.
 pub const DRIVER_COMMAND: &str = "cua-driver";
@@ -65,39 +65,39 @@ pub struct DriverArtifact {
 pub const DRIVER_ARTIFACTS: &[DriverArtifact] = &[
     DriverArtifact {
         platform: "darwin-aarch64",
-        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.36.0/cua-driver-rs-0.36.0-darwin-universal-binary.tar.gz",
-        archive_sha256: "584e44435a26f5aa90c2f0097242307efbd63e843fc3f61072147c1963b0e592",
-        executable_sha256: "87c7e782e69703d95524e4ceb7ceba03c8a159caabf1f1ce2c118eade7d2a5ec",
+        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-darwin-universal-binary.tar.gz",
+        archive_sha256: "f9dbfea98afb8c8dc15f2e3e4bb89b0eedcc1a55219f74e93090c773b8d85c3f",
+        executable_sha256: "3d6d90a826bbe994db857ad04629ca082f9296acb8b42bd6781e7d143bea6594",
     },
     DriverArtifact {
         platform: "darwin-x86_64",
-        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.36.0/cua-driver-rs-0.36.0-darwin-universal-binary.tar.gz",
-        archive_sha256: "584e44435a26f5aa90c2f0097242307efbd63e843fc3f61072147c1963b0e592",
-        executable_sha256: "87c7e782e69703d95524e4ceb7ceba03c8a159caabf1f1ce2c118eade7d2a5ec",
+        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-darwin-universal-binary.tar.gz",
+        archive_sha256: "f9dbfea98afb8c8dc15f2e3e4bb89b0eedcc1a55219f74e93090c773b8d85c3f",
+        executable_sha256: "3d6d90a826bbe994db857ad04629ca082f9296acb8b42bd6781e7d143bea6594",
     },
     DriverArtifact {
         platform: "linux-aarch64",
-        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.36.0/cua-driver-rs-0.36.0-linux-arm64-binary.tar.gz",
-        archive_sha256: "f64a33889605944a4e5af0e6036496137a25d6375f041d7c56e65c3be456aab2",
-        executable_sha256: "ae3fe9bac780abf09a7728c7d9e53ad84c10353309cc160f178538a6fe9e2b6f",
+        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-linux-arm64-binary.tar.gz",
+        archive_sha256: "70e048c6a0a0c5e07e9f9f04b3f004ade752c41d5a428b51b09603c8c6290281",
+        executable_sha256: "0e9d6799d2e6539ee277b5a103841ec79bd3942468bea43ed1358b5e0f1ba03b",
     },
     DriverArtifact {
         platform: "linux-x86_64",
-        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.36.0/cua-driver-rs-0.36.0-linux-x86_64-binary.tar.gz",
-        archive_sha256: "05dae2160c86bdf4855c279d30898213d7a150edb1992b7470afdd69f0df4064",
-        executable_sha256: "d09deb163d5c505493c865c0882ccf261d460c515afe9df1ad1e5d4173f2a4f9",
+        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-linux-x86_64-binary.tar.gz",
+        archive_sha256: "07b49e93c1b05f9f4d60f50ed25e01f0a8ef93ecffb65f255970075c3277afff",
+        executable_sha256: "6b15c2266cb90866ac1ffca7080820efdc07813451ca956294d7b7da41efa21e",
     },
     DriverArtifact {
         platform: "windows-aarch64",
-        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.36.0/cua-driver-rs-0.36.0-windows-arm64-binary.zip",
-        archive_sha256: "520ea584cf11c074bccc4fd2328e8f2b34ec43de9328d97afb7fd03f761b55ee",
-        executable_sha256: "daa9dc9040af442147330eb66d62fa075ff821a67554046905c0ae22f3208654",
+        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-windows-arm64-binary.zip",
+        archive_sha256: "f60a449a8c7791121a8b481a95d83299a314cff5da688bb2bff0dc72975a8af7",
+        executable_sha256: "64ac984bf1b3742ab18aaf5007c3c20185e5b0dc0c6c333f553120bb29e974c2",
     },
     DriverArtifact {
         platform: "windows-x86_64",
-        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.36.0/cua-driver-rs-0.36.0-windows-x86_64-binary.zip",
-        archive_sha256: "f8c47024b626f4e0e70f8428d2998df39e4879110c5722a29d5fd03e367353ad",
-        executable_sha256: "99291d8d6a4851d9df96da5813a1ef2761f2c9d3a59d2a7036c0bf4d09652f4f",
+        url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-0.86.0-windows-x86_64-binary.zip",
+        archive_sha256: "f40bbc4763a54d5d490e80fd62fd775010c531621efe3be107e04d03a79a17cd",
+        executable_sha256: "929b51c995f11e658d53dfe84a8b2ab1122f9ce7f037bd6661c270fd1e25dc6b",
     },
 ];
 
@@ -117,9 +117,9 @@ pub const DRIVER_DESIGNATED_REQUIREMENT: &str = "identifier \"cua-driver\" and a
 /// one of these.
 pub const DRIVER_CDHASHES: &[&str] = &[
     // arm64
-    "9b58dbca984a8acacb84f541a78e7231ca7af6c5",
+    "175f3d8a9d43261412991e7b74243eea38507b1f",
     // x86_64
-    "34a6b2ee034a5e4707891a0ed29e3fa67ab6dadb",
+    "3799e91597ea8707dd8ef102747c30b8d4165247",
 ];
 
 /// Exactly the entitlements the pinned build carries, and must carry: Apple

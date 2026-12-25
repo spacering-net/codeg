@@ -763,7 +763,7 @@
         },
         "query": {
           "type": "string",
-          "description": "Keep matching lines (case-insensitive) plus ancestors."
+          "description": "Keep matching lines (case-insensitive; `a|b` for either) plus ancestors."
         }
       }
     }
@@ -932,7 +932,7 @@
               "command"
             ]
           },
-          "description": "`command`/`meta` = ⌘, macOS only; `option`/`alt` needs a whole-app share."
+          "description": "`command`/`meta` = ⌘, macOS only; `option`/`alt` needs a whole-app share. In a window, use foreground delivery."
         },
         "delivery": {
           "type": "string",
@@ -1001,7 +1001,7 @@
               "command"
             ]
           },
-          "description": "macOS only."
+          "description": "Same keys as computer_click; Windows/Linux windows need foreground delivery."
         },
         "durationMs": {
           "type": "integer",
@@ -1226,7 +1226,7 @@
   },
   {
     "name": "computer_set_value",
-    "description": "Set element `ref`'s value outright: field text, slider, stepper, pop-up choice (by option title). Works on minimized windows; secret fields refused. Needs control sharing; refusals as computer_click.",
+    "description": "Set element `ref`'s value outright: field text, slider, stepper, pop-up choice (by option title). Most work in minimized windows; secret fields refused. Needs control sharing; refusals as computer_click.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1269,7 +1269,7 @@
   },
   {
     "name": "computer_invoke_menu",
-    "description": "Choose a menu command by `path` of exact titles, e.g. [\"File\", \"Export\", \"PDF…\"]. Needs the app shared as a whole for control and foreground allowed; macOS and Linux only. `computer_action_failed`: title not found, ambiguous or disabled.",
+    "description": "Choose a menu command by `path` of exact titles, e.g. [\"File\", \"Export\", \"PDF…\"]. Needs the app shared as a whole for control and foreground allowed; macOS and Linux only. A snapshot shows a menu only while it is open. `computer_action_failed`: title not found (macOS: the titles there are named), ambiguous or disabled.",
     "inputSchema": {
       "type": "object",
       "required": [
