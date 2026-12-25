@@ -76,9 +76,9 @@ use crate::acp::types::{
 use crate::models::agent::AgentType;
 use crate::models::message::MessageTurn;
 use crate::parsers::claude::{
-    capture_tag, capture_title_record, claude_uri_link, find_clear_rollover_successor,
-    find_session_file_in, group_into_turns, is_compact_command, is_meta_message,
-    queued_human_prompt, queued_task_notification, slash_command_display,
+    capture_tag, capture_title_record, claude_uri_link, enqueued_task_stop,
+    find_clear_rollover_successor, find_session_file_in, group_into_turns, is_compact_command,
+    is_meta_message, queued_human_prompt, queued_task_notification, slash_command_display,
     task_notification_is_interim, task_notification_result_regex, task_notification_status_regex,
     task_notification_summary_regex, task_notification_task_id_regex,
     task_notification_tool_use_id_regex, unescape_task_notification_text, ClaudeRecordAccumulator,
@@ -1732,6 +1732,33 @@ impl WatchState {
     fn account(&mut self, value: &serde_json::Value, settled: &mut Vec<BackgroundSettledInfo>) {
         let record_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match record_type {
+            "queue-operation" => {
+                let Some((id, tool_use_id, raw)) = enqueued_task_stop(value) else {
+                    return;
+                };
+                // Only the matching live launch can settle. Re-reading the
+                // enqueue or consuming it as an attachment announces nothing.
+                if self.tasks.get(id).map(|task| task.kind) != Some(BackgroundTaskKind::Agent)
+                    || self
+                        .task_identities
+                        .get(id)
+                        .and_then(|t| t.tool_use_id.as_ref())
+                        != Some(&tool_use_id)
+                {
+                    return;
+                }
+                self.tasks.remove(id);
+                self.settled_ids.insert(id.to_string());
+                settled.push(BackgroundSettledInfo {
+                    task_id: id.to_string(),
+                    tool_use_id: Some(tool_use_id),
+                    status: "killed".into(),
+                    summary: capture_tag(task_notification_summary_regex(), raw)
+                        .map(|s| unescape_task_notification_text(&s)),
+                    result: None,
+                    interim: false,
+                });
+            }
             // A task that settled while a turn ran: its notification is folded
             // into that turn (see `queued_task_notification`), and this is the
             // usual way a background task ends. Missed, the task kept the
@@ -4397,6 +4424,94 @@ mod tests {
         assert!(matches!(ws.mode, Mode::Foreground));
         // A settled sub-agent can still be resumed and re-armed.
         assert!(ws.settled_ids.contains("agent1"));
+    }
+
+    /// On cancellation CLI 2.1.355 enqueues the stop immediately, but only
+    /// folds it into an attachment when another prompt arrives (#1580).
+    #[test]
+    fn enqueued_stop_settles_only_the_killed_agent_before_the_next_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(&path, &[&agent_ack("agent1"), &bash_ack("bash1")]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        assert_eq!(unpack(tick_prompting(&mut ws, &ledger).unwrap()).1, 2);
+        assert!(tick_abnormal_end(&mut ws, &ledger).is_none());
+
+        let raw = "<task-notification>\n<task-id>agent1</task-id>\n<tool-use-id>toolu_01</tool-use-id>\n<status>killed</status>\n<summary>Task &lt;build&gt; was stopped</summary>\n<note>It is no longer running and no result will follow.</note>\n</task-notification>";
+        let stop = serde_json::json!({
+            "type": "queue-operation", "operation": "enqueue",
+            "timestamp": "2026-12-24T08:26:50.827Z",
+            "stoppedTaskId": "agent1", "content": raw,
+        })
+        .to_string();
+        write_lines(&path, &[&stop]);
+        let (turns, outstanding, settled, _) =
+            unpack(tick_now(&mut ws, &ledger).expect("stop event before queue consumption"));
+        assert!(turns.is_empty());
+        assert_eq!(outstanding, 1);
+        assert_eq!(ws.outstanding_tasks()[0].task_id, "bash1");
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].task_id, "agent1");
+        assert_eq!(settled[0].tool_use_id.as_deref(), Some("toolu_01"));
+        assert_eq!(settled[0].status, "killed");
+        assert_eq!(
+            settled[0].summary.as_deref(),
+            Some("Task <build> was stopped")
+        );
+        assert!(settled[0].result.is_none());
+        assert!(!settled[0].interim);
+
+        let folded = serde_json::json!({
+            "type": "attachment", "attachment": {
+                "type": "queued_command", "commandMode": "task-notification", "prompt": raw,
+            },
+        })
+        .to_string();
+        write_lines(
+            &path,
+            &[
+                &stop,
+                r#"{"type":"queue-operation","operation":"remove"}"#,
+                &folded,
+            ],
+        );
+        assert!(tick_prompting(&mut ws, &ledger).is_none());
+        assert!(ws.settled_ids.contains("agent1"));
+    }
+
+    #[test]
+    fn enqueued_stop_requires_a_matching_launch_and_explicit_kill() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(&path, &[&agent_ack("agent1"), &bash_ack("bash1")]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_prompting(&mut ws, &ledger);
+
+        let raw = "<task-notification><task-id>agent1</task-id><tool-use-id>toolu_01</tool-use-id><status>killed</status></task-notification>";
+        // Steered human text also uses enqueue and can quote a notification.
+        let steer = serde_json::json!({
+            "type": "queue-operation", "operation": "enqueue", "content": raw,
+        });
+        let mut stop = steer.clone();
+        stop["stoppedTaskId"] = "agent1".into();
+        let stop = stop.to_string();
+        write_lines(
+            &path,
+            &[
+                &steer.to_string(),
+                &stop.replace("enqueue", "remove"),
+                &stop.replace("<task-id>agent1", "<task-id>bash1"),
+                &stop.replace("toolu_01", "toolu_02"),
+                &stop.replace("killed", "completed"),
+                &stop
+                    .replace("agent1", "bash1")
+                    .replace("toolu_01", "toolu_02"),
+            ],
+        );
+        assert!(tick_prompting(&mut ws, &ledger).is_none());
+        assert_eq!(ws.tasks.len(), 2);
     }
 
     fn unpack_tasks(event: AcpEvent) -> (u32, Vec<BackgroundOutstandingTask>) {
