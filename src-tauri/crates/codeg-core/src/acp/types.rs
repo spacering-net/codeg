@@ -804,9 +804,8 @@ pub enum AcpEvent {
     /// — a background launch returns at once and the turn answers), or a later
     /// turn is running. A `ToolCallUpdate` cannot reach that card, since the
     /// frontend diverts out-of-turn wire updates and `SessionState` would
-    /// recreate a ghost live message for one. The frontend merges `meta` into
-    /// the launch card's own `meta` in memory, the way a settle rewrites its
-    /// lifecycle marker. Nothing is persisted: the tick is the only record.
+    /// recreate a ghost live message for one. The transcript's `subagent` item
+    /// takes it. Nothing is persisted: the tick is the only record.
     ///
     /// Grok only (`subagent_progress`): its background children report while
     /// they run, and almost always after the parent's turn has ended.
@@ -816,7 +815,7 @@ pub enum AcpEvent {
         tool_use_id: String,
         /// The sub-agent's own id.
         task_id: String,
-        /// Keys to merge into the card's `meta` (for Grok,
+        /// What a tool call's `meta` would say (for Grok,
         /// `grokSubagentSession` + `grokSubagentProgress`).
         meta: serde_json::Value,
     },

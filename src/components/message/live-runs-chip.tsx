@@ -302,7 +302,7 @@ function SubAgentCardRunRow({
       title={model.title}
       background={run.background}
       startedAt={run.startedAt}
-      meta={model.grokProgressLine}
+      meta={model.progressLine}
       onOpen={onOpen}
     />
   )

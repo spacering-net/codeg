@@ -31,6 +31,7 @@ import {
   type MoveReason,
   type NoticeBody,
   type NoticeCode,
+  type SubagentProgress,
   type ToolApproval as ItemToolApproval,
   type ToolCanonical,
   type ToolKind,
@@ -133,6 +134,8 @@ export type AdaptedToolCallPart = {
    * notices raised under it). Absent on a part built without items.
    */
   agentChildParts?: AdaptedContentPart[][] | null
+  /** How far a running sub-agent is (`subagent.progress`). */
+  agentProgress?: SubagentProgress | null
   /** The command's exit code (`ToolCall.exit_code`). */
   exitCode?: number | null
   /** The files the call changes (`ToolCall.changes`). */
@@ -1799,6 +1802,7 @@ interface NestedWork {
   agentStats: AgentExecutionStats | null
   agentTranscript: AgentTranscriptEntry[] | null
   agentChildParts: AdaptedContentPart[][] | null
+  agentProgress: SubagentProgress | null
   meta: Record<string, unknown> | null
   backgroundTaskId: string | null
 }
@@ -1836,7 +1840,10 @@ function subagentWork(
   subagent: SubagentItem | null,
   layout: TurnLayout,
   ctx: AdaptContext
-): Pick<NestedWork, "agentStats" | "agentTranscript" | "agentChildParts"> {
+): Pick<
+  NestedWork,
+  "agentStats" | "agentTranscript" | "agentChildParts" | "agentProgress"
+> {
   const toolCalls: AgentToolCall[] = []
   const childParts: AdaptedContentPart[][] = []
   const transcript: AgentTranscriptEntry[] = []
@@ -1927,6 +1934,10 @@ function subagentWork(
     agentStats: stats,
     agentTranscript: transcript.length > 0 ? transcript : null,
     agentChildParts: childParts.length > 0 ? childParts : null,
+    agentProgress:
+      subagent && isOpenStatus(subagent.status)
+        ? (subagent.progress ?? null)
+        : null,
   }
 }
 
@@ -1942,6 +1953,7 @@ function nestedWorkOf(
       agentStats: null,
       agentTranscript: null,
       agentChildParts: null,
+      agentProgress: null,
       meta: null,
       backgroundTaskId: null,
     }
@@ -1988,6 +2000,7 @@ function nestedWorkOf(
     agentStats: null,
     agentTranscript: null,
     agentChildParts: null,
+    agentProgress: null,
     meta,
     backgroundTaskId,
   }
@@ -2099,6 +2112,7 @@ function adaptToolCallCard(
     agentTranscript: work.agentTranscript,
   }
   if (work.agentChildParts) part.agentChildParts = work.agentChildParts
+  if (work.agentProgress) part.agentProgress = work.agentProgress
   if (call.kind !== undefined) part.kind = call.kind
   if (call.exit_code !== undefined) part.exitCode = call.exit_code
   if (call.changes && !trimmed) part.changes = call.changes
@@ -2142,6 +2156,7 @@ function adaptSubagent(
     meta: null,
   }
   if (work.agentChildParts) card.agentChildParts = work.agentChildParts
+  if (work.agentProgress) card.agentProgress = work.agentProgress
   return [card]
 }
 

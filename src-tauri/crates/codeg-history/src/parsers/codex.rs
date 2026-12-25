@@ -6758,6 +6758,7 @@ impl CallRecord {
                     title: path.clone(),
                     agent: model.clone(),
                     duration_ms: None,
+                    progress: None,
                 };
                 // Whatever its kind, and also while the child or the parent's
                 // turn still runs: the record is the end of the activity item,

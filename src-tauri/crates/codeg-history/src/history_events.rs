@@ -918,6 +918,7 @@ fn apply_result(kind: AgentType, entry: &mut Entry, block: &ContentBlock) {
                     title: field("description"),
                     agent: stats.agent_type.clone().or_else(|| field("subagent_type")),
                     duration_ms: stats.total_duration_ms,
+                    progress: None,
                 };
                 // The child's own status: a background launch succeeds while
                 // its child is still running (OpenCode).
@@ -1870,6 +1871,7 @@ mod tests {
                         title: None,
                         agent: None,
                         duration_ms: None,
+                        progress: None,
                     };
                     Some(item)
                 }
@@ -2476,6 +2478,7 @@ mod tests {
                 title: Some("Map the parsers".into()),
                 agent: Some("Explore".into()),
                 duration_ms: Some(48_000),
+                progress: None,
             }
         );
         assert_eq!(items[4].status, ItemStatus::Completed);

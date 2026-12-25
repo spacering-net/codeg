@@ -5,7 +5,8 @@
 //! `session_state/tests.rs` produce for each agent.
 
 use codeg_protocol::agent::{
-    BackgroundTaskKind, OptionCategory, OptionKind, StopReason, ToolCall, ToolCanonical, TurnOrigin,
+    BackgroundTaskKind, OptionCategory, OptionKind, StopReason, SubagentProgress, ToolCall,
+    ToolCanonical, TurnOrigin,
 };
 use serde_json::{json, Value};
 
@@ -964,6 +965,57 @@ fn cursor_tools() {
     );
 }
 
+/// Grok: a sub-agent the turn waits for says how far it is on updates of its
+/// launch, until the launch is done.
+#[test]
+fn a_waited_for_subagent_says_how_far_it_is() {
+    let mut live = Live::in_turn(AgentType::Grok);
+    let tick = |calls: u64| {
+        let meta = json!({
+            "grokSubagentSession": {"subagentId": "sub-1", "childSessionId": "sub-1"},
+            "grokSubagentProgress": {
+                "toolCallCount": calls, "turnCount": 2, "durationMs": 4200,
+                "contextUsagePct": 12.5, "errorCount": 0,
+            },
+        });
+        update("call-1", json!({ "meta": meta }))
+    };
+    live.send_all([
+        tool(
+            "call-1",
+            "agent",
+            "other",
+            "in_progress",
+            json!({"input": {"description": "Explore", "subagent_type": "explore"}}),
+        ),
+        tick(3),
+    ]);
+    let subagent = live.call("call-1").1.subagent_ref.clone().expect("a sub-agent");
+    let progress = |live: &Live| match &live.transcript.item(&subagent).unwrap().body {
+        ItemBody::Subagent { progress, .. } => progress.clone(),
+        other => panic!("no sub-agent: {other:?}"),
+    };
+    live.send(tick(4));
+    assert_eq!(
+        progress(&live),
+        Some(SubagentProgress {
+            tool_calls: Some(4),
+            turns: Some(2),
+            duration_ms: Some(4200),
+            context_percent: Some(12.5),
+        })
+    );
+    // The launch itself did not change, so it is not sent again.
+    assert!(
+        matches!(&live.last[..], [AgentEvent::ItemUpsert { item }] if item.id == subagent),
+        "{:?}",
+        live.last
+    );
+    live.send(update("call-1", json!({"status": "completed", "output": "Mapped."})));
+    assert_eq!(progress(&live), None);
+    live.assert_same();
+}
+
 /// Grok: titles that change through a call's life, plan mode, an unwrapped
 /// MCP call, a background sub-agent paired after its launch settled.
 #[test]
@@ -1014,7 +1066,7 @@ fn grok_tools_and_background_subagent() {
         "grokSubagentSession": {"subagentId": "sub-1", "childSessionId": "sub-1"},
         "grokSubagentProgress": {"toolCallCount": 7},
     });
-    let tick = AcpEvent::BackgroundTaskProgress {
+    let mut tick = AcpEvent::BackgroundTaskProgress {
         session_id: SESSION.into(),
         tool_use_id: "call-1".into(),
         task_id: "sub-1".into(),
@@ -1029,9 +1081,26 @@ fn grok_tools_and_background_subagent() {
         live.transcript.item(&subagent).unwrap().status,
         ItemStatus::InProgress
     );
-    // Later ticks say nothing an item holds.
-    live.send(tick);
+    let progress = |live: &Live| match &live.transcript.item(&subagent).unwrap().body {
+        ItemBody::Subagent { progress, .. } => progress.clone(),
+        other => panic!("no sub-agent: {other:?}"),
+    };
+    let at = |tool_calls| {
+        Some(SubagentProgress {
+            tool_calls: Some(tool_calls),
+            ..Default::default()
+        })
+    };
+    assert_eq!(progress(&live), at(7));
+    // A tick that says the same changes nothing.
+    live.send(tick.clone());
     assert!(live.last.is_empty());
+    let AcpEvent::BackgroundTaskProgress { meta, .. } = &mut tick else {
+        unreachable!()
+    };
+    meta["grokSubagentProgress"]["toolCallCount"] = json!(9);
+    live.send(tick);
+    assert_eq!(progress(&live), at(9));
     live.send(activity(
         Vec::new(),
         vec![settled("sub-1", "call-1", "failed", "It broke.")],
@@ -1041,6 +1110,8 @@ fn grok_tools_and_background_subagent() {
         live.transcript.item(&subagent).unwrap().status,
         ItemStatus::Failed
     );
+    // Over: how far it was goes, as in history.
+    assert_eq!(progress(&live), None);
     let task = live
         .transcript
         .items()

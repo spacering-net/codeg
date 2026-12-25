@@ -50,6 +50,20 @@ pub enum ItemStatus {
     Retracted,
 }
 
+/// How far a running subagent is. Live only: history has no record of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubagentProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// How much of its context window is used, 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<f64>,
+}
+
 /// What an item is. Open: an unknown `type` reads as [`ItemBody::Unknown`],
 /// which the UI renders like `unmodelled`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,6 +112,9 @@ pub enum ItemBody {
         /// How long its run took, where the agent reports it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
+        /// How far it is, where the agent reports it; only while it runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<SubagentProgress>,
     },
     /// Work the agent left running: a background shell, a monitor, a workflow,
     /// a turn the agent started itself. Running = `in_progress`; the terminal

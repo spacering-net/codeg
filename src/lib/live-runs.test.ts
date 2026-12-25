@@ -6,6 +6,7 @@ import {
   runningSubAgentCalls,
   subAgentCallsById,
   transcriptBackgroundTasks,
+  withTranscriptCalls,
   type LiveRunDelegationBinding,
   type LiveRunsInput,
 } from "@/lib/live-runs"
@@ -334,6 +335,20 @@ describe("transcriptBackgroundTasks", () => {
       "other-id",
       "only-here",
     ])
+  })
+})
+
+describe("withTranscriptCalls", () => {
+  it("names a task's call as the transcript does, where it has it", () => {
+    const [known, unknown] = withTranscriptCalls(
+      [
+        background({ task_id: "a1", tool_use_id: "toolu_1" }),
+        background({ task_id: "a2", tool_use_id: "toolu_2" }),
+      ],
+      [task({ task_id: "a1", tool_call_id: "seg:tool:toolu_1" })]
+    )
+    expect(known?.tool_use_id).toBe("seg:tool:toolu_1")
+    expect(unknown?.tool_use_id).toBe("toolu_2")
   })
 })
 

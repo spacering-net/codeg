@@ -16,7 +16,7 @@ import {
   adaptTimelineTurn,
   type AdaptedContentPart,
 } from "@/lib/adapters/ai-elements-adapter"
-import type { Item } from "@/lib/agent-contract"
+import type { Item, SubagentProgress } from "@/lib/agent-contract"
 import { getSessionTranscript } from "@/lib/api/history-transcript"
 import { BACKGROUND_TASK_MARKER } from "@/lib/background-agent"
 import type { AgentType } from "@/lib/types"
@@ -880,23 +880,21 @@ describe("sub-agent row: errors", () => {
   })
 })
 
-describe("sub-agent row: Grok's live progress", () => {
-  const running = (meta: Record<string, unknown>) =>
+describe("sub-agent row: how far a running child is", () => {
+  const running = (agentProgress: SubagentProgress) =>
     agent(
       JSON.stringify({ subagent_type: "explore", description: "map repo" }),
       "input-available",
-      { meta }
+      { agentProgress }
     )
 
   it("shows the progress ticker under the row while it runs", () => {
     renderRow(
       running({
-        grokSubagentProgress: {
-          durationMs: 4200,
-          turnCount: 1,
-          toolCallCount: 7,
-          contextUsagePct: 12.4,
-        },
+        duration_ms: 4200,
+        turns: 1,
+        tool_calls: 7,
+        context_percent: 12.4,
       })
     )
     expect(
@@ -904,12 +902,8 @@ describe("sub-agent row: Grok's live progress", () => {
     ).toBeInTheDocument()
   })
 
-  it("skips absent fields and shapes that are not numbers", () => {
-    renderRow(
-      running({
-        grokSubagentProgress: { toolCallCount: 3, contextUsagePct: "nope" },
-      })
-    )
+  it("skips absent fields", () => {
+    renderRow(running({ tool_calls: 3 }))
     expect(screen.getByText("3 tool calls")).toBeInTheDocument()
   })
 
@@ -920,7 +914,7 @@ describe("sub-agent row: Grok's live progress", () => {
         "output-available",
         {
           output: "final result",
-          meta: { grokSubagentProgress: { toolCallCount: 9 } },
+          agentProgress: { tool_calls: 9 },
         }
       )
     )
@@ -936,7 +930,7 @@ describe("sub-agent row: Grok's live progress", () => {
         "output-available",
         {
           output: "Subagent started in background.\nsubagent_id: sub-1",
-          meta: { grokSubagentProgress: { toolCallCount: 5 } },
+          agentProgress: { tool_calls: 5 },
         }
       )
     )
@@ -950,8 +944,7 @@ describe("sub-agent row: Grok's live progress", () => {
   })
 
   // A reloaded card holds the cold parse's pending marker, which alone can't
-  // say the child still runs. A tick that reached it since (out of turn, as
-  // `background_task_progress`) can.
+  // say the child still runs. A tick that reached it since can.
   const pendingMarker =
     '[[codeg-background-task]]{"task_id":"sub-1","status":null,"summary":null,"result":null}'
 
@@ -962,9 +955,7 @@ describe("sub-agent row: Grok's live progress", () => {
         "output-available",
         {
           output: pendingMarker,
-          meta: {
-            grokSubagentProgress: { toolCallCount: 4, durationMs: 9000 },
-          },
+          agentProgress: { tool_calls: 4, duration_ms: 9000 },
         }
       )
     )
@@ -1013,6 +1004,13 @@ describe("sub-agent row: the child's own session", () => {
       child_session_id: CHILD,
     },
   ]
+
+  it("says how far it is while it runs", () => {
+    const [launch, child] = spawn("in_progress")
+    const progress = { tool_calls: 6, turns: 2 }
+    renderThread(launchOf([launch!, { ...child!, progress } as Item]), "grok")
+    expect(screen.getByText("6 tool calls · 2 turns")).toBeInTheDocument()
+  })
 
   it("offers it while the child runs", () => {
     renderThread(launchOf(spawn("in_progress")), "grok")

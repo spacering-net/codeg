@@ -11,7 +11,7 @@ use codeg_history::history_events::{
 use codeg_history::item_ids::opencode;
 use codeg_protocol::agent::{
     AgentEvent, BackgroundTaskKind, Image, Item, ItemBody, ItemId, ItemStatus, Location,
-    NoticeSeverity, ToolCall, ToolCanonical, TurnId, UNMODELLED_PAYLOAD_CAP,
+    NoticeSeverity, SubagentProgress, ToolCall, ToolCanonical, TurnId, UNMODELLED_PAYLOAD_CAP,
 };
 use serde_json::{Map, Value};
 
@@ -72,6 +72,8 @@ pub(super) struct Call {
     images: Vec<Image>,
     meta: Option<Value>,
     child_session: Option<String>,
+    /// How far its sub-agent said it is.
+    progress: Option<SubagentProgress>,
     /// Its sign-in notice is up ([`ItemMapper::show_sign_in`]).
     sign_in: bool,
     /// The items as last sent.
@@ -102,6 +104,7 @@ impl Call {
             images: Vec::new(),
             meta: None,
             child_session: None,
+            progress: None,
             sign_in: false,
             shown: None,
             subagent: None,
@@ -147,7 +150,7 @@ impl Call {
         }
         if let Some(meta) = frame.meta {
             self.meta = Some(meta.clone());
-            self.take_child_session();
+            self.take_child(meta);
         }
         if let Some(images) = frame.images {
             self.images = images.iter().map(image_of).collect();
@@ -168,9 +171,13 @@ impl Call {
         }
     }
 
-    fn take_child_session(&mut self) {
-        if let Some(child) = names::child_session(self.meta.as_ref()) {
+    /// What a frame says of the sub-agent the call launched.
+    fn take_child(&mut self, meta: &Value) {
+        if let Some(child) = names::child_session(Some(meta)) {
             self.child_session = Some(child.to_owned());
+        }
+        if let Some(progress) = names::subagent_progress(Some(meta)) {
+            self.progress = Some(progress);
         }
     }
 
@@ -595,12 +602,13 @@ impl ItemMapper {
         let Some(child) = call.child_session.clone() else {
             return;
         };
+        // A launch can settle while its child runs on.
+        let status = call.task.unwrap_or_else(|| call.status());
         let item = Item {
             id: subagent_id(&call.item_id),
             turn_id: call.turn_id.clone(),
             parent_id: None,
-            // A launch can settle while its child runs on.
-            status: call.task.unwrap_or_else(|| call.status()),
+            status,
             at: Some(call.at),
             body: ItemBody::Subagent {
                 child_session_id: Some(child),
@@ -609,6 +617,7 @@ impl ItemMapper {
                     .input_field("subagent_type")
                     .or_else(|| call.input_field("agent_type")),
                 duration_ms: None,
+                progress: call.progress.clone().filter(|_| is_open(status)),
             },
         };
         if call.subagent.as_ref() != Some(&item) {
@@ -883,7 +892,8 @@ impl ItemMapper {
         }
     }
 
-    /// A background sub-agent's tick: which session it runs in, once known.
+    /// A background sub-agent's tick: which session it runs in, and how far
+    /// it is.
     pub(super) fn background_progress(
         &mut self,
         native: &str,
@@ -893,13 +903,8 @@ impl ItemMapper {
         let Some(call) = self.calls.get_mut(native) else {
             return;
         };
-        let known = call.child_session.is_some();
-        if let Some(child) = names::child_session(Some(meta)) {
-            call.child_session = Some(child.to_owned());
-        }
-        if !known && call.child_session.is_some() {
-            self.show_call(native, out);
-        }
+        call.take_child(meta);
+        self.show_call(native, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1222,6 +1227,8 @@ fn extra(meta: Option<&Value>, native: &str) -> Value {
         Some(Value::Object(meta)) => meta.clone(),
         _ => Map::new(),
     };
+    // The `subagent` item has it: a tick doesn't send the whole call again.
+    extra.remove(names::SUBAGENT_PROGRESS_META_KEY);
     extra.insert(
         NATIVE_CALL_ID_KEY.to_owned(),
         Value::String(native.to_owned()),

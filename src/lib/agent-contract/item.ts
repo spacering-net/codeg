@@ -230,6 +230,17 @@ export interface SubagentBody {
   agent?: string
   /** How long its run took, where the agent reports it. */
   duration_ms?: number
+  /** How far it is, where the agent reports it; only while it runs. */
+  progress?: SubagentProgress
+}
+
+/** How far a running subagent is. Live only: history has no record of it. */
+export interface SubagentProgress {
+  tool_calls?: number
+  turns?: number
+  duration_ms?: number
+  /** How much of its context window is used, 0 to 100. */
+  context_percent?: number
 }
 
 /** Work the agent left running; running = `in_progress`. */

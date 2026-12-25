@@ -2027,6 +2027,33 @@ describe("adaptTimelineTurn — nesting", () => {
     expect(part.agentStats?.tool_calls?.[0]?.tool_name).toBe("read")
   })
 
+  it("says how far a sub-agent is while it runs, and not after", () => {
+    const progress = { tool_calls: 7, turns: 2 }
+    const partOf = (status: "in_progress" | "completed") => {
+      const part = only(
+        adaptTimelineTurn(
+          view([
+            // A background launch settles while its child runs on.
+            call("task", "Task", "subagent", { subagent_ref: "task:subagent" }),
+            {
+              id: "task:subagent",
+              turn_id: TURN,
+              status,
+              type: "subagent",
+              child_session_id: "child-1",
+              progress,
+            },
+          ]),
+          CTX
+        )
+      ).content[0]
+      if (part?.type !== "tool-call") throw new Error("expected the Task card")
+      return part
+    }
+    expect(partOf("in_progress").agentProgress).toEqual(progress)
+    expect(partOf("completed").agentProgress).toBeUndefined()
+  })
+
   it("keeps each of the sub-agent's calls as the turn draws it", () => {
     const approval = {
       request_id: "r1",

@@ -114,44 +114,6 @@ function parseTaskOutcomeEnvelope(
   return null
 }
 
-interface GrokSubagentProgress {
-  durationMs: number | null
-  turnCount: number | null
-  toolCallCount: number | null
-  contextUsagePct: number | null
-}
-
-/**
- * Grok's live sub-agent progress, forwarded by the backend as
- * `meta.grokSubagentProgress` on the launching Agent tool call
- * (`connection.rs::map_grok_subagent_notification`, from grok 0.2.11x's
- * `subagent_progress` ext notification). Grok never streams a child's chunks
- * or tool calls over ACP, so this ticker is the only live signal of what the
- * child is doing. `null` for any other meta shape.
- */
-function parseGrokSubagentProgress(
-  meta: Record<string, unknown> | null | undefined
-): GrokSubagentProgress | null {
-  if (!meta || typeof meta !== "object") return null
-  const raw = (meta as Record<string, unknown>).grokSubagentProgress
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
-  const obj = raw as Record<string, unknown>
-  const num = (v: unknown): number | null =>
-    typeof v === "number" && Number.isFinite(v) ? v : null
-  const progress: GrokSubagentProgress = {
-    durationMs: num(obj.durationMs),
-    turnCount: num(obj.turnCount),
-    toolCallCount: num(obj.toolCallCount),
-    contextUsagePct: num(obj.contextUsagePct),
-  }
-  return progress.durationMs != null ||
-    progress.turnCount != null ||
-    progress.toolCallCount != null ||
-    progress.contextUsagePct != null
-    ? progress
-    : null
-}
-
 /**
  * The child's own session, when the sub-agent ran as a standalone session on
  * disk. Three agents do this (Grok's `spawn_subagent`, Codex's collab
@@ -214,15 +176,10 @@ export function useAgentCallModel(
   )
   const outcomeError = taskOutcome?.error ?? null
   const outcomeBackground = taskOutcome?.isBackground === true
-  // Grok live sub-agent ticker — the only live signal of the child's work
-  // (grok forwards no child chunks/tool calls). Shown while the child runs:
-  // in-turn for a blocking spawn, alongside the "running in background" state
-  // for a background one (its ticks reach the promoted card out of turn, as
-  // `background_task_progress`). Frozen values disappear with those states.
-  const grokProgress = useMemo(
-    () => parseGrokSubagentProgress(part.meta),
-    [part.meta]
-  )
+  // How far the child is, on its `subagent` item only while it runs. Grok
+  // reports it: it streams none of the child's text or tool calls, so this is
+  // the only live sign of the child's work.
+  const agentProgress = part.agentProgress ?? null
   const runningBackgroundAgents = useRunningBackgroundAgents()
   // Running in the background: the launch ack still stands for the card, or
   // the card holds the cold parse's pending marker but its child has ticked
@@ -234,7 +191,7 @@ export function useAgentCallModel(
       isAsyncLaunchAckText(part.output)) ||
     (backgroundLifecycle !== null &&
       backgroundLifecycle.status == null &&
-      (grokProgress !== null || runningBackgroundAgents.has(part.toolCallId)))
+      (agentProgress !== null || runningBackgroundAgents.has(part.toolCallId)))
   const backgroundSettled = backgroundLifecycle?.status != null
   const backgroundFailed =
     backgroundSettled && backgroundLifecycle?.status !== "completed"
@@ -430,28 +387,26 @@ export function useAgentCallModel(
   const viewerHost = useSessionViewerHost()
   const [sessionOpen, setSessionOpen] = useState(false)
   const [sessionInstance, setSessionInstance] = useState<AgentInstanceId>()
-  const grokProgressLine = useMemo(() => {
-    if (!grokProgress) return null
+  const progressLine = useMemo(() => {
+    if (!agentProgress) return null
     const pieces: string[] = []
-    if (grokProgress.toolCallCount != null) {
-      pieces.push(
-        t("agentProgressTools", { count: grokProgress.toolCallCount })
-      )
+    if (agentProgress.tool_calls != null) {
+      pieces.push(t("agentProgressTools", { count: agentProgress.tool_calls }))
     }
-    if (grokProgress.turnCount != null) {
-      pieces.push(t("agentProgressTurns", { count: grokProgress.turnCount }))
+    if (agentProgress.turns != null) {
+      pieces.push(t("agentProgressTurns", { count: agentProgress.turns }))
     }
-    const took = elapsedLabel(grokProgress.durationMs)
+    const took = elapsedLabel(agentProgress.duration_ms)
     if (took) pieces.push(took)
-    if (grokProgress.contextUsagePct != null) {
+    if (agentProgress.context_percent != null) {
       pieces.push(
         t("agentProgressContext", {
-          pct: Math.round(grokProgress.contextUsagePct),
+          pct: Math.round(agentProgress.context_percent),
         })
       )
     }
     return pieces.length > 0 ? pieces.join(" · ") : null
-  }, [grokProgress, t, elapsedLabel])
+  }, [agentProgress, t, elapsedLabel])
 
   const durationSuffix = elapsedLabel(
     agentStats?.total_duration_ms || taskOutcome?.durationMs
@@ -525,13 +480,12 @@ export function useAgentCallModel(
     agentStats,
     childCallParts,
     adaptedToolCalls,
-    grokProgress,
     childSession,
     viewerHost,
     sessionOpen,
     setSessionOpen,
     sessionInstance,
-    grokProgressLine,
+    progressLine,
     durationSuffix,
     openChildSession,
   }

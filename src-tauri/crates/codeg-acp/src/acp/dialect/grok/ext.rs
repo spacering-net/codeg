@@ -167,8 +167,8 @@ pub(crate) fn map_grok_ext_notification(frame: &RawFrame<'_>) -> Option<AcpEvent
 ///   other tick for a BACKGROUND child — and that is nearly all of them, since
 ///   grok 1.0.77 measured: the launch returns at once, the turn answers, and
 ///   the child's ticks (about every 10 s) all land after `TurnComplete` — goes
-///   out as `BackgroundTaskProgress` instead, which the frontend patches onto
-///   the promoted card in memory. A blocking child's tick out of its turn is
+///   out as `BackgroundTaskProgress` instead, which updates the launch's
+///   `subagent` item. A blocking child's tick out of its turn is
 ///   dropped (its turn was cancelled; no card takes it).
 /// * `subagent_finished` for a spawn whose CALL already settled (= a
 ///   BACKGROUND child; the launch ack was its final wire output) settles via
@@ -354,8 +354,8 @@ fn map_grok_subagent_notification_inner(
                 Some(serde_json::Value::Object(progress)),
             );
             if !card_is_live {
-                // Out of the launching turn: the frontend patches the promoted
-                // card in memory (see `AcpEvent::BackgroundTaskProgress`).
+                // Out of the launching turn: it goes to the launch's `subagent`
+                // item (see `AcpEvent::BackgroundTaskProgress`).
                 let session_id = params.get("sessionId").and_then(|v| v.as_str())?;
                 return Some(vec![AcpEvent::BackgroundTaskProgress {
                     session_id: session_id.to_string(),

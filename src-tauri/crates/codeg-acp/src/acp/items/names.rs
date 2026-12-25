@@ -9,7 +9,7 @@
 //! agent, and this file is the only one of the mapper that looks into `meta`.
 
 use codeg_history::canonical::canonical_tool;
-use codeg_protocol::agent::ToolCanonical;
+use codeg_protocol::agent::{SubagentProgress, ToolCanonical};
 use serde_json::{Map, Value};
 
 use crate::acp::connection::PARENT_TOOL_CALL_META_KEY;
@@ -269,6 +269,22 @@ pub(super) fn child_session(meta: Option<&Value>) -> Option<&str> {
     ["grokSubagentSession", "antigravitySubagent"]
         .into_iter()
         .find_map(|key| text_at(meta, key, "childSessionId"))
+}
+
+/// Where a running sub-agent's launch says how far the child is (Grok).
+pub(super) const SUBAGENT_PROGRESS_META_KEY: &str = "grokSubagentProgress";
+
+/// How far the sub-agent the call launched is, when the frame says.
+pub(super) fn subagent_progress(meta: Option<&Value>) -> Option<SubagentProgress> {
+    let said = meta?.get(SUBAGENT_PROGRESS_META_KEY)?;
+    let count = |key: &str| said.get(key).and_then(Value::as_u64);
+    let progress = SubagentProgress {
+        tool_calls: count("toolCallCount"),
+        turns: count("turnCount"),
+        duration_ms: count("durationMs"),
+        context_percent: said.get("contextUsagePct").and_then(Value::as_f64),
+    };
+    (progress != SubagentProgress::default()).then_some(progress)
 }
 
 /// Whether the call stands for a context compaction.

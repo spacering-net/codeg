@@ -1431,6 +1431,7 @@ fn map_item(cx: &ItemCx<'_>, item: &ThreadItem, completed: bool) -> (ItemBody, I
                 title: activity.agent_path.clone(),
                 agent: activity.model.clone(),
                 duration_ms: None,
+                progress: None,
             },
             phase,
         ),

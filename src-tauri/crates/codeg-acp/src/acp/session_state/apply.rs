@@ -935,7 +935,7 @@ impl SessionState {
                 self.background_activity_at = Some(Utc::now());
             }
             AcpEvent::BackgroundTaskProgress { .. } => {
-                // The card patch is frontend-only. The tick itself is the agent
+                // Its numbers go to the transcript's item. The tick itself is the agent
                 // saying a background child is alive right now, so it refreshes
                 // the keep-alive clock the outstanding count is bounded by.
                 self.background_activity_at = Some(Utc::now());

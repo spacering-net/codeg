@@ -144,6 +144,7 @@ import {
   runningSubAgentCalls,
   subAgentCallsById,
   transcriptBackgroundTasks,
+  withTranscriptCalls,
 } from "@/lib/live-runs"
 import {
   useOptionalDelegation,
@@ -2832,22 +2833,6 @@ export function MessageListView({
         : EMPTY_BINDINGS,
     [delegation, runsConnectionId]
   )
-  const backgroundTasks = liveRuns?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
-  const runningBackgroundAgents = useMemo<ReadonlySet<string>>(
-    () =>
-      new Set(
-        backgroundTasks.flatMap((task) =>
-          task.kind === "agent" && task.tool_use_id ? [task.tool_use_id] : []
-        )
-      ),
-    [backgroundTasks]
-  )
-  // A background sub-agent's row takes its title from its launch card. The
-  // thread is only searched while there is one, so the list is not rebuilt on
-  // every streaming batch for nothing.
-  const cardThread = backgroundTasks.some((task) => task.kind === "agent")
-    ? threadItems
-    : null
   // What the live transcript records as running in the background: its open
   // `background_task` items. Only while a connection backs the view — a
   // history's open item says nothing about now.
@@ -2860,6 +2845,28 @@ export function MessageListView({
         : EMPTY_ASYNC_TASKS,
     [transcriptFollowsConnection, timeline]
   )
+  const reportedTasks = liveRuns?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
+  const backgroundTasks = useMemo(
+    () => withTranscriptCalls(reportedTasks, transcriptTasks),
+    [reportedTasks, transcriptTasks]
+  )
+  // By its content: the timeline moves with every streaming batch, and every
+  // launch card reads this set.
+  const runningBackgroundCalls = backgroundTasks
+    .flatMap((task) =>
+      task.kind === "agent" && task.tool_use_id ? [task.tool_use_id] : []
+    )
+    .join("\n")
+  const runningBackgroundAgents = useMemo<ReadonlySet<string>>(
+    () => new Set(runningBackgroundCalls.split("\n").filter(Boolean)),
+    [runningBackgroundCalls]
+  )
+  // A background sub-agent's row takes its title from its launch card. The
+  // thread is only searched while there is one, so the list is not rebuilt on
+  // every streaming batch for nothing.
+  const cardThread = backgroundTasks.some((task) => task.kind === "agent")
+    ? threadItems
+    : null
   const liveRunList = useMemo<LiveRunsList>(
     () =>
       collectLiveRuns({

@@ -893,6 +893,7 @@ impl Items {
                     title: field("description"),
                     agent: field("subagent_type"),
                     duration_ms: None,
+                    progress: None,
                 },
             );
             tool.subagent = Some(subagent.clone());
@@ -2397,6 +2398,7 @@ mod tests {
                 title: Some("Heron sentence".to_string()),
                 agent: Some("general-purpose".to_string()),
                 duration_ms: None,
+                progress: None,
             }
         );
     }
@@ -2522,6 +2524,7 @@ mod tests {
                 title: Some("Look".to_string()),
                 agent: Some("general-purpose".to_string()),
                 duration_ms: Some(4100),
+                progress: None,
             }
         );
     }

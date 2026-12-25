@@ -105,6 +105,25 @@ export interface LiveRunsInput<
   delegationBindings: readonly B[]
 }
 
+/**
+ * The producer's background tasks with their `tool_use_id` as the transcript
+ * names the call. A connection reports the agent's own id for it, a launch
+ * card goes by its item id; an open `background_task` item knows both.
+ */
+export function withTranscriptCalls(
+  tasks: readonly BackgroundOutstandingTask[],
+  transcriptTasks: readonly AsyncTaskRecord[]
+): readonly BackgroundOutstandingTask[] {
+  if (tasks.length === 0 || transcriptTasks.length === 0) return tasks
+  const calls = new Map(
+    transcriptTasks.map((task) => [task.task_id, task.tool_call_id])
+  )
+  return tasks.map((task) => {
+    const call = calls.get(task.task_id)
+    return call ? { ...task, tool_use_id: call } : task
+  })
+}
+
 export function collectLiveRuns<B extends LiveRunDelegationBinding>(
   input: LiveRunsInput<B>
 ): LiveRuns<B> {

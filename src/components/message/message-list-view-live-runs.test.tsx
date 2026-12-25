@@ -305,6 +305,66 @@ describe("MessageListView: the live activity row", () => {
     }
   )
 
+  it("reads a background sub-agent's row off its launch card, however the agent names the call", async () => {
+    const call = "seg:grok:s:tool:call-1"
+    const base = { turn_id: TURN, status: "in_progress" as const }
+    seed({
+      reply: [
+        {
+          ...base,
+          id: call,
+          // A background launch settles at once.
+          status: "completed",
+          type: "tool_call",
+          name: "spawn_subagent",
+          canonical: "subagent",
+          input: { subagent_type: "explore", description: "map repo" },
+          output: "Subagent started in background.\nsubagent_id: sub-1",
+          subagent_ref: `${call}:subagent`,
+        },
+        {
+          ...base,
+          id: `${call}:subagent`,
+          type: "subagent",
+          agent: "explore",
+          child_session_id: "sub-1",
+          progress: { tool_calls: 6, turns: 2 },
+        },
+        {
+          ...base,
+          id: "seg:grok:s:task:sub-1",
+          parent_id: call,
+          type: "background_task",
+          task_id: "sub-1",
+          kind: "other",
+          name: "map repo",
+          tool_call: call,
+        },
+      ],
+    })
+    act(() => applyFixtureEvents(CID, ...completeTurnEvents(TURN)))
+    render(
+      view({
+        connStatus: "connected",
+        liveRuns: {
+          ...NO_RUNS,
+          backgroundTasks: [
+            {
+              task_id: "sub-1",
+              kind: "agent",
+              tool_use_id: "call-1",
+              description: "map repo",
+              started_at_ms: 1_000,
+            },
+          ],
+        },
+      })
+    )
+    await userEvent.click(chip(1)!)
+    expect(await screen.findByText("explore: map repo")).toBeVisible()
+    expect(screen.getByText(/6 tool calls · 2 turns/)).toBeVisible()
+  })
+
   it("counts the streaming reply's sub-agents still at work", () => {
     seed({
       reply: [

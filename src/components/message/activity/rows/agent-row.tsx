@@ -141,7 +141,7 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
     : ((m.taskOutcome || m.isLiveBackgroundLaunch ? null : step.part.output) ??
       null)
   const latest = live
-    ? (m.grokProgressLine ??
+    ? (m.progressLine ??
       (m.hasTimeline
         ? previewLine(
             [...m.transcript].reverse().find((e) => e.type !== "tool_call")
