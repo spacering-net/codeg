@@ -46,15 +46,14 @@ pub struct AddFolderParams {
     pub path: String,
 }
 
-/// Add the folder to the workspace (upsert + set is_open=true) and return its full detail.
-/// Previously this spawned a new window; the new single-window workspace model
-/// simply returns the folder info so the client can update its local state.
+/// Add the folder to the workspace (upsert + set is_open=true), broadcast
+/// `folder://changed` so peer clients converge, and return its full detail.
 pub async fn open_folder(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AddFolderParams>,
 ) -> Result<Json<FolderDetail>, AppCommandError> {
     Ok(Json(
-        folder_commands::open_folder_core(&state.db, params.path).await?,
+        folder_commands::open_folder_core(&state.emitter, &state.db, params.path).await?,
     ))
 }
 
@@ -81,6 +80,7 @@ pub async fn open_worktree_folder(
 ) -> Result<Json<FolderDetail>, AppCommandError> {
     Ok(Json(
         folder_commands::open_worktree_folder_core(
+            &state.emitter,
             &state.db,
             params.path,
             params.source_folder_id,
@@ -144,7 +144,8 @@ pub async fn open_folder_by_id(
     Json(params): Json<FolderIdParams>,
 ) -> Result<Json<FolderDetail>, AppCommandError> {
     Ok(Json(
-        folder_commands::open_folder_by_id_core(&state.db, params.folder_id).await?,
+        folder_commands::open_folder_by_id_core(&state.emitter, &state.db, params.folder_id)
+            .await?,
     ))
 }
 

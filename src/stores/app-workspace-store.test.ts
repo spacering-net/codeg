@@ -37,12 +37,18 @@ const {
   listAllFolderDetails,
   listOpenFolderDetails,
   listFolderGroups: readFolderGroups,
+  openFolder: apiOpenFolder,
+  openFolderById: apiOpenFolderById,
+  openWorktreeFolder: apiOpenWorktreeFolder,
 } = await import("@/lib/api")
 const mockGetFolder = vi.mocked(getFolder)
 const mockGetGitHead = vi.mocked(getGitHead)
 const mockListAllFolders = vi.mocked(listAllFolderDetails)
 const mockListOpenFolders = vi.mocked(listOpenFolderDetails)
 const mockListFolderGroups = vi.mocked(readFolderGroups)
+const mockOpenFolder = vi.mocked(apiOpenFolder)
+const mockOpenFolderById = vi.mocked(apiOpenFolderById)
+const mockOpenWorktreeFolder = vi.mocked(apiOpenWorktreeFolder)
 
 function makeSummary(
   overrides: Partial<DbConversationSummary> & { id: number }
@@ -345,6 +351,48 @@ describe("refreshFolder — branch null-guard", () => {
     await useAppWorkspaceStore.getState().refreshFolder(1)
 
     expect(useAppWorkspaceStore.getState().branches.get(1)).toBe("main")
+  })
+})
+
+describe("openFolder / openWorktreeFolder / addFolderToWorkspaceById — branch null-guard", () => {
+  it("preserves an already-resolved branch when openFolder returns git_branch: null", async () => {
+    useAppWorkspaceStore.getState().setBranch(1, "feature/live")
+    mockOpenFolder.mockResolvedValue(makeFolder({ id: 1, git_branch: null }))
+
+    await useAppWorkspaceStore.getState().openFolder("/tmp/f-1")
+
+    expect(useAppWorkspaceStore.getState().branches.get(1)).toBe("feature/live")
+  })
+
+  it("preserves an already-resolved branch when openWorktreeFolder returns git_branch: null", async () => {
+    useAppWorkspaceStore.getState().setBranch(2, "wt/branch")
+    mockOpenWorktreeFolder.mockResolvedValue(
+      makeFolder({ id: 2, parent_id: 1, git_branch: null })
+    )
+
+    await useAppWorkspaceStore.getState().openWorktreeFolder("/tmp/f-2", 1)
+
+    expect(useAppWorkspaceStore.getState().branches.get(2)).toBe("wt/branch")
+  })
+
+  it("preserves an already-resolved branch when addFolderToWorkspaceById returns git_branch: null", async () => {
+    useAppWorkspaceStore.getState().setBranch(3, "release/1")
+    mockOpenFolderById.mockResolvedValue(
+      makeFolder({ id: 3, git_branch: null })
+    )
+
+    await useAppWorkspaceStore.getState().addFolderToWorkspaceById(3)
+
+    expect(useAppWorkspaceStore.getState().branches.get(3)).toBe("release/1")
+  })
+
+  it("adopts a non-null git_branch returned by openFolder", async () => {
+    useAppWorkspaceStore.getState().setBranch(4, "old")
+    mockOpenFolder.mockResolvedValue(makeFolder({ id: 4, git_branch: "main" }))
+
+    await useAppWorkspaceStore.getState().openFolder("/tmp/f-4")
+
+    expect(useAppWorkspaceStore.getState().branches.get(4)).toBe("main")
   })
 })
 

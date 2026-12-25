@@ -960,6 +960,13 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 /// minting a second one — keeping the connection's cwd put across the lazy
 /// create. `None` mints a fresh dir (the send-before-dir-ready fallback).
 /// `create_dir_all` is idempotent, so re-ensuring an existing dir is harmless.
+///
+/// Note: this is an event-free persistence primitive (callers such as personal
+/// agent dispatch stamp additional metadata before broadcasting). Client-facing
+/// callers must broadcast `emit_folder_upsert` before `emit_conversation_upsert`
+/// (or use `commands::conversations::create_chat_conversation_and_broadcast_core`)
+/// so peer clients have the hidden chat folder in `allFolders` before the
+/// conversation arrives.
 #[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
     conn: &sea_orm::DatabaseConnection,

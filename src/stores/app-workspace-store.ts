@@ -684,7 +684,13 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       const detail = await apiOpenFolder(path)
       const { upsertFolder, setBranch, refreshConversations } = get()
       upsertFolder(detail)
-      setBranch(detail.id, detail.git_branch ?? null)
+      // Same null-guard as `refreshFolder` and the `folder://changed` handler:
+      // `folder://changed` can arrive before this response (or the folder may
+      // already be open with a live polled branch), so a null DB `git_branch`
+      // must not clobber the resolved branch.
+      if (detail.git_branch != null) {
+        setBranch(detail.id, detail.git_branch)
+      }
       void refreshConversations()
       return detail
     },
@@ -693,7 +699,9 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       const detail = await apiOpenWorktreeFolder(path, sourceFolderId)
       const { upsertFolder, setBranch, refreshConversations } = get()
       upsertFolder(detail)
-      setBranch(detail.id, detail.git_branch ?? null)
+      if (detail.git_branch != null) {
+        setBranch(detail.id, detail.git_branch)
+      }
       void refreshConversations()
       return detail
     },
@@ -702,7 +710,9 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       const detail = await apiOpenFolderById(folderId)
       const { upsertFolder, setBranch, refreshConversations } = get()
       upsertFolder(detail)
-      setBranch(detail.id, detail.git_branch ?? null)
+      if (detail.git_branch != null) {
+        setBranch(detail.id, detail.git_branch)
+      }
       void refreshConversations()
       return detail
     },

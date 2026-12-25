@@ -2372,7 +2372,7 @@ impl TaskEngine {
         // own branch, so the names it was fetched under can go.
         self.drop_pr_fetch_refs(task, root).await;
 
-        let wt = open_worktree_folder_core(&self.db, wt_path, task.folder_id)
+        let wt = open_worktree_folder_core(&self.emitter, &self.db, wt_path, task.folder_id)
             .await
             .map_err(|e| e.to_string())?;
         emit_worktree_created(&wt, root.id, &branch_used);
@@ -2610,7 +2610,7 @@ impl TaskEngine {
         }
         // The add returned: the hook result is used.
         drop(admitted.guard);
-        let wt = match open_worktree_folder_core(&self.db, path.clone(), task.folder_id).await {
+        let wt = match open_worktree_folder_core(&self.emitter, &self.db, path.clone(), task.folder_id).await {
             Ok(wt) => wt,
             Err(e) => {
                 // The checkout exists but has no folder row; the fresh-mint
@@ -12166,7 +12166,7 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let root_id = seed_folder(&db, "/tmp/repo").await;
-        let wt = open_worktree_folder_core(&db, "/tmp/repo-task-1".to_string(), root_id)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/repo-task-1".to_string(), root_id)
             .await
             .expect("worktree folder");
         let conv = conversation_service::create(&db.conn, wt.id, AgentType::ClaudeCode, None, None)
@@ -12281,7 +12281,7 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let root_id = seed_folder(&db, "/tmp/repo3").await;
-        let wt = open_worktree_folder_core(&db, "/tmp/repo3-task-1".to_string(), root_id)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/repo3-task-1".to_string(), root_id)
             .await
             .expect("worktree folder");
         let conv = conversation_service::create(&db.conn, wt.id, AgentType::ClaudeCode, None, None)

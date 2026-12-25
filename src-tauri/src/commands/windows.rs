@@ -935,6 +935,11 @@ pub async fn open_folder_window(
         .map_err(AppCommandError::from)?
         .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))?;
 
+    crate::commands::folders::emit_folder_upsert(
+        &crate::web::event_bridge::EventEmitter::from_app(&app),
+        folder.clone(),
+    );
+
     // Bring the main window to focus if it exists
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();

@@ -1195,6 +1195,7 @@ impl CliRunService {
             .unwrap_or(false);
         if root_open {
             let detail = crate::commands::folders::open_worktree_folder_core(
+                &self.emitter,
                 &self.db,
                 worktree.workspace.clone(),
                 source_folder_id,
@@ -1202,7 +1203,6 @@ impl CliRunService {
             .await
             .map_err(|e| unavailable(e.to_string()))?;
             let id = detail.id;
-            crate::commands::folders::emit_folder_upsert(&self.emitter, detail);
             emit_worktree_created(worktree, id, root_id);
             return Ok((id, root_id));
         }
