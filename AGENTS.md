@@ -124,7 +124,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **`moves/`** — 把会话移到另一个账号（手动、删除账号、额度切换共用同一套）；**`limit_relay/`** — 达到用量上限时自动切换，在同一个逻辑回合里继续；会话的 `instance_pinned`（「留在此账号」）只挡自动切换，手动移动会清除它
 - **`native_cutover.rs`** — 适配器时代保存的程序路径与选项的一次性转换；再改选项 id 时要考虑它、旧备份和配置同步的导入
 
-上游协议变化由 `scripts/agent-schema-diff/`（CI 定时）比对，说明见其中的 README。
+上游协议变化由 `scripts/agent-schema-diff/`（CI 定时）比对，说明见其中的 README。真 CLI 的端到端检查在 `scripts/agent-e2e/`（改动驱动时在 CI 跑，每天再用最新版 CLI 跑一次）；改了驱动、账号搬移或安装，就在那里补对应场景。
 
 ### 前端（`src/`）
 

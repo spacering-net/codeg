@@ -1,7 +1,8 @@
 /**
  * The live activity row above the composer: the running turn's figures, and
  * the "N running" chip for work that outlives the turn — so the row stays
- * after the turn ends while any of that work still runs.
+ * after the turn ends while any of that work still runs. And the account a
+ * sub-agent's session is read on, as the thread tells its parts.
  *
  * Renders the real `MessageListView` against the runtime store, with the
  * virtual list stubbed out.
@@ -26,10 +27,12 @@ import {
   userItem,
 } from "./__fixtures__/runtime-session"
 import type { ThreadRenderItem } from "./message-list-view"
+import type { TurnAgent } from "./turn-agent-context"
 
 const { rendered } = vi.hoisted(() => ({
   rendered: {
     rows: [] as { key: string; item: ThreadRenderItem }[],
+    thread: null as TurnAgent | null,
   },
 }))
 
@@ -79,9 +82,18 @@ vi.mock("@/components/chat/agent-plan-overlay", async (importOriginal) => ({
 vi.mock("@/components/chat/sub-agent-overlay", () => ({
   SubAgentOverlay: () => null,
 }))
-vi.mock("@/components/message/session-viewer-host", () => ({
-  SessionViewerHost: ({ children }: { children: ReactNode }) => <>{children}</>,
-}))
+vi.mock("@/components/message/session-viewer-host", async () => {
+  const { useEffect } = await import("react")
+  const { useTurnAgent } = await import("./turn-agent-context")
+  function SessionViewerHost({ children }: { children: ReactNode }) {
+    const thread = useTurnAgent()
+    useEffect(() => {
+      rendered.thread = thread
+    })
+    return <>{children}</>
+  }
+  return { SessionViewerHost }
+})
 vi.mock("@/components/message/selection-action-bubble", () => ({
   SelectionActionBubble: () => null,
 }))
@@ -181,6 +193,7 @@ const chip = (count: number) =>
 beforeEach(() => {
   resetConversationRuntimeStore()
   rendered.rows = []
+  rendered.thread = null
 })
 
 afterEach(() => {
@@ -315,5 +328,44 @@ describe("MessageListView: the live activity row", () => {
     render(view({ connStatus: "prompting", liveRuns: NO_RUNS }))
     expect(timer()).not.toBeNull()
     expect(chip(1)).not.toBeNull()
+  })
+})
+
+describe("MessageListView: a sub-agent's account", () => {
+  it("is the one its part of the conversation ran on", () => {
+    const launch = (id: string, turnId: string): Item => ({
+      id,
+      turn_id: turnId,
+      status: "completed",
+      type: "tool_call",
+      name: "Agent",
+      canonical: "subagent",
+    })
+    const transcript = fixtureTranscript(
+      [
+        { turn_id: "t1", attempt: 1, stop_reason: "end_turn" },
+        { turn_id: "t2", attempt: 1, stop_reason: "end_turn" },
+      ],
+      [
+        userItem("u1", "t1", "Look around"),
+        launch("agent-1", "t1"),
+        {
+          id: "s0:move:1",
+          status: "completed",
+          type: "segment_boundary",
+          from_instance: "claude_code@work",
+          to_instance: "claude_code@home",
+          method: "fresh_with_handoff",
+          reason: "manual",
+        },
+        userItem("u2", "t2", "And again"),
+        launch("agent-2", "t2"),
+      ]
+    )
+    transcript.session = { instance: "claude_code@home" }
+    seedRuntimeSessions(runtimeSession(CID, { transcript }))
+    render(view({ connStatus: "connected", liveRuns: NO_RUNS }))
+    expect(rendered.thread?.accountOf?.("agent-1")).toBe("claude_code@work")
+    expect(rendered.thread?.accountOf?.("agent-2")).toBe("claude_code@home")
   })
 })

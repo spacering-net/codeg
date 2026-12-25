@@ -294,7 +294,7 @@ impl Inner {
         let update = {
             let mut state = self.state();
             let settings = state.settings();
-            state.turns.dispatching = Some(Dispatching {
+            state.turns.dispatching.push(Dispatching {
                 op_id: dispatch.op_id.clone(),
                 turn: dispatch.turn.clone(),
                 settings,
@@ -305,7 +305,9 @@ impl Inner {
             compact_settings(&state.overrides, &state.sources, thread)
         };
         let wait = turn_wait(&command);
-        let sent = self.start_turn(thread, &update, command).await;
+        let sent = self
+            .start_turn(&dispatch.op_id, thread, &update, command)
+            .await;
         let named = sent.is_ok() && self.turn_named(&dispatch.op_id, wait).await;
         let outcome = match sent {
             Err(error) => refused(error),
@@ -321,6 +323,7 @@ impl Inner {
     /// Send `command`, after the settings its turn runs with.
     async fn start_turn(
         self: &Arc<Self>,
+        op_id: &str,
         thread: &str,
         update: &ThreadSettingsUpdateParams,
         command: TurnCommand,
@@ -352,7 +355,7 @@ impl Inner {
                 let started = self
                     .call_ok(self.transport.call::<ReviewStart>(&params))
                     .await?;
-                self.bind_turn(thread, &started.turn.id);
+                self.bind_turn(op_id, thread, &started.turn.id);
             }
         }
         Ok(())
@@ -363,10 +366,8 @@ impl Inner {
         let mut echoes = self.echoes.subscribe();
         let named = || {
             let state = self.state();
-            let dispatching = state.turns.dispatching.as_ref();
-            dispatching.is_some_and(|dispatch| {
-                dispatch.op_id == op_id && dispatch.native.is_some()
-            })
+            let mut dispatching = state.turns.dispatching.iter();
+            dispatching.any(|dispatch| dispatch.op_id == op_id && dispatch.native.is_some())
         };
         let bound = async {
             while !named() {

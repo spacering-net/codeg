@@ -1,3 +1,5 @@
+import { extractAppCommandError } from "@/lib/app-error"
+
 /**
  * What an ACP `error` event is, keyed on its stable `code` — which decides
  * what it leaves behind besides its notification.
@@ -101,6 +103,37 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
 
 export function routeAcpError(code: string | null | undefined): AcpErrorRoute {
   return (code && ROUTES[code]) || DEFAULT_ROUTE
+}
+
+/** The codes of `session_load_failed`: the agent is up, but would not open the
+ *  saved session. */
+const SESSION_LOAD_FAILURES: ReadonlySet<string> = new Set([
+  "resource_not_found",
+  "session_unavailable",
+  "session_archived",
+  "session_busy",
+  "provider_mismatch",
+  "permissions_mismatch",
+])
+
+export function isSessionLoadFailure(code: string | null): code is string {
+  return code !== null && SESSION_LOAD_FAILURES.has(code)
+}
+
+/** The server's `connect_error` names its reason under this `i18n_key`. */
+const CONNECT_CODE_PREFIX = "acpConnect."
+
+/**
+ * The code a failed `acp_connect` gives its reason by: that of the `error` or
+ * `session_load_failed` event the connection raised, which a web client never
+ * saw. Null when it gives none — on the desktop always: there the reason is a
+ * plain string, and the events do arrive.
+ */
+export function connectErrorCode(error: unknown): string | null {
+  const key = extractAppCommandError(error)?.i18n_key
+  return key?.startsWith(CONNECT_CODE_PREFIX)
+    ? key.slice(CONNECT_CODE_PREFIX.length)
+    : null
 }
 
 /** OS notifications are for a session that broke while the user was away —

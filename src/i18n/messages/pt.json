@@ -3801,6 +3801,8 @@
         "signInForModels": "Entre para ver os modelos",
         "accountOff": "Esta conta está desativada. Ative-a ou escolha outra para enviar.",
         "accountRemoved": "A conta escolhida foi removida. Escolha outra para enviar.",
+        "accountStranded": "A conta usada por esta conversa foi removida, então ela não pode continuar aqui.",
+        "continueInNew": "Continuar em uma nova conversa",
         "lock": {
           "afterTurn": "Poderá ser alterado quando este turno terminar",
           "modelsLoading": "Carregando modelos…",
@@ -4511,6 +4513,7 @@
         "scheduledTask": "Tarefa agendada"
       },
       "liveRuns": {
+        "stopAll": "Parar tudo",
         "count": "{count} em execução",
         "awaiting": "Um subagente está aguardando você",
         "groupDelegations": "Delegações",
@@ -15819,6 +15822,8 @@
     "continuation": "Continuando de onde parou",
     "notice": {
       "requests_withdrawn": "{count, plural, one {# solicitação foi retirada} other {# solicitações foram retiradas}}",
+      "agent_restarted": "{agent} não respondeu ao Parar, então o Codeg o reiniciou. A conversa pode continuar.{count, plural, =0 {} one { # tarefa em segundo plano também foi interrompida.} other { # tarefas em segundo plano também foram interrompidas.}}",
+      "stop_waiting": "{agent} ainda está concluindo este turno. Sua próxima mensagem será enviada quando ele terminar.",
       "background_work_stopped": "Trabalho em segundo plano interrompido: {tasks}",
       "folder_config_skipped": "Configuração da pasta em {path} ignorada",
       "shared_folder_repaired": "Pasta compartilhada reparada: {moved}"

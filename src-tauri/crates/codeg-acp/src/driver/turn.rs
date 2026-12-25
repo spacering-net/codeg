@@ -242,6 +242,12 @@ pub enum SessionEnd {
     /// [`TurnController::release_deferred`]. A turn being stopped is not
     /// continued: it settles `cancelled`.
     Continued,
+    /// Closed because the agent let a stop go unanswered, or its process went
+    /// under one: another process takes the session. The turn being stopped
+    /// stays open, so nothing is sent meanwhile, until the shell settles it
+    /// ([`TurnController::settle_cancelled`]). Any other open turn settles as
+    /// with [`Self::Closed`].
+    Restarting,
 }
 
 /// Where a usage limit met the turn.
@@ -550,6 +556,8 @@ impl TurnController {
         match end {
             SessionEnd::Continued => txn.hand_over(),
             SessionEnd::Closed { failure } => txn.close_open(failure),
+            SessionEnd::Restarting if txn.is_stopping() => {}
+            SessionEnd::Restarting => txn.close_open(None),
         }
         self.finish(txn, ())
     }
@@ -1073,6 +1081,12 @@ impl Txn<'_> {
             .unwrap_or_else(TurnOutcome::cancelled);
         open.hold = None;
         open.deferred = Some(outcome);
+    }
+
+    /// Someone stops the open turn.
+    fn is_stopping(&self) -> bool {
+        let open = self.state.open.as_ref();
+        open.is_some_and(|open| open.cancel_requested)
     }
 
     /// [`SessionEnd::Closed`]: settle the open turn.
@@ -1605,6 +1619,32 @@ mod tests {
                 StopReason::Cancelled,
                 None
             ))
+        );
+    }
+
+    #[test]
+    fn a_restart_leaves_only_a_stopped_turn_open() {
+        let host = FakeHost::new(Fence(1));
+        let turns = TurnController::new(host.clone(), Fence(1));
+        let first = turns.begin_prompt("op1").expect("idle");
+        turns.session_ended(SessionEnd::Restarting);
+
+        reconnect(&host, &turns, Fence(2));
+        let second = turns.begin_prompt("op2").expect("idle");
+        turns.request_cancel(None);
+        turns.session_ended(SessionEnd::Restarting);
+        reconnect(&host, &turns, Fence(3));
+        assert_eq!(turns.status().open.map(|open| open.turn), Some(second.clone()));
+        assert_eq!(turns.begin_prompt("op3"), None, "nothing goes out before it ends");
+        assert!(turns.settle_cancelled(&second));
+        assert_eq!(
+            events(&host),
+            vec![
+                started(&first, TurnOrigin::Prompt),
+                completed(&first, TurnOrigin::Prompt, StopReason::Cancelled, None),
+                started(&second, TurnOrigin::Prompt),
+                completed(&second, TurnOrigin::Prompt, StopReason::Cancelled, None),
+            ]
         );
     }
 

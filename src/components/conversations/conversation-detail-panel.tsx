@@ -68,6 +68,10 @@ import {
   GoalControlProvider,
   type GoalControlValue,
 } from "@/components/message/goal-control-context"
+import {
+  OwnConnectionProvider,
+  type OwnConnection,
+} from "@/components/message/own-connection-context"
 import { useAdvertisedGoalActions } from "@/hooks/use-goal-actions"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import { SessionConfigStaleBanner } from "@/components/chat/session-config-stale-banner"
@@ -93,6 +97,7 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
+import { StrandedConversationNotice } from "@/components/chat/stranded-conversation"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { AgentGuide } from "@/components/agents/agent-guide"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
@@ -2486,6 +2491,13 @@ export const ConversationTabView = memo(function ConversationTabView({
         {accountHold !== null
           ? (readinessNotice ?? <ComposerAccountHoldLine hold={accountHold} />)
           : (trustNotice ?? readinessNotice)}
+        {dbConversationId != null && accountKnown ? (
+          <StrandedConversationNotice
+            conversationId={dbConversationId}
+            loadedRow={detail?.summary}
+            account={composerAccount}
+          />
+        ) : null}
         {dbConversationId != null ? (
           <UnsentPromptList
             conversationId={dbConversationId}
@@ -2498,8 +2510,11 @@ export const ConversationTabView = memo(function ConversationTabView({
     ),
     [
       accountHold,
+      accountKnown,
       canSendAgain,
+      composerAccount,
       dbConversationId,
+      detail?.summary,
       handleSendAgain,
       readinessNotice,
       trustNotice,
@@ -2877,7 +2892,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // chip on the live activity row. The stop is for owners of a live connection
   // only — same gate as the failure actions: a viewer has no connection to send
   // it on.
-  const canStopAsyncTask = conn.connectionId !== null && !conn.isViewer
+  const ownsConnection = conn.connectionId !== null && !conn.isViewer
   const runsAgentName = getAgentLabel(selectedAgent)
   const liveRuns = useMemo<LiveRunsSource>(
     () => ({
@@ -2885,7 +2900,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       asyncTasks: conn.asyncTasks,
       backgroundTasks: conn.backgroundTasks,
       delegatedChildren: conn.delegatedChildren,
-      onStopAsyncTask: canStopAsyncTask ? handleStopAsyncTask : undefined,
+      onStopAsyncTask: ownsConnection ? handleStopAsyncTask : undefined,
       agentName: runsAgentName,
     }),
     [
@@ -2893,10 +2908,18 @@ export const ConversationTabView = memo(function ConversationTabView({
       conn.asyncTasks,
       conn.backgroundTasks,
       conn.delegatedChildren,
-      canStopAsyncTask,
+      ownsConnection,
       handleStopAsyncTask,
       runsAgentName,
     ]
+  )
+  // The connection a notice in the transcript may reconnect (same gate).
+  const ownConnection = useMemo<OwnConnection | null>(
+    () =>
+      ownsConnection
+        ? { contextKey: tabId, conversationId: effectiveConversationId }
+        : null,
+    [ownsConnection, tabId, effectiveConversationId]
   )
 
   // Extension traces on user messages (plan §7.3 "display", deltas D4): "sent
@@ -2954,72 +2977,77 @@ export const ConversationTabView = memo(function ConversationTabView({
   }, [promptTraces.promptRewrites, hasAppendedText, effectiveConversationId])
 
   const messageListNode = (
-    <GoalControlProvider value={goalControlValue}>
-      <ActivityLiveProvider value={activityLive}>
-        <MessageListView
-          conversationId={effectiveConversationId}
-          userTurnHeader={promptExtensionHeader}
-          userTurnFooter={renderUserTurnFooter}
-          imageRoot={workingDirForConnection ?? null}
-          agentType={selectedAgent}
-          availableCommands={connectionCommands}
-          connStatus={connStatus}
-          isActive={isActive}
-          isVisible={isVisible}
-          sendSignal={sendSignal}
-          detailLoading={detailLoading}
-          detailError={detailError}
-          acpLoadError={acpLoadError}
-          hideEmptyState={!hasPersistedConversation || hasSentMessage}
-          // The conversation page's navigator, plan and sub-agents show in the
-          // Session Details side panel rather than over the messages.
-          insightsInSidebar
-          liveRuns={liveRuns}
-          offerLimitSwitch
-          onReload={canShowDetailErrorActions ? handleReloadDetail : undefined}
-          onNewSession={
-            canShowDetailErrorActions ? handleOpenNewSession : undefined
-          }
-          onQuoteSelection={
-            composerAvailable ? handleQuoteSelection : undefined
-          }
-          // Asking opens its own conversation, so it needs a folder to open it in
-          // rather than a usable composer here — a transcript whose composer is
-          // blocked (session/load failure) can still spawn the question elsewhere.
-          renderAskComposer={canAskSelection ? renderAskComposer : undefined}
-          // The ask drawer is mounted beside this transcript (below): a
-          // check's conversation opens in it.
-          checksOpenInDrawer
-          // Fork carries no draft, so — unlike a send — a non-empty queue is
-          // not at risk of being jumped and needs no guard here. A turn in
-          // flight is still rejected, by the backend, which is the only place
-          // that can see it without racing.
-          //
-          // "prompting" belongs on this side of the gate (same shape as the
-          // goal-control gate above): this answers "can this surface fork at
-          // all", and a turn in flight is a passing "not right now" that the
-          // view greys the button out for. Dropping the handler instead made
-          // every reply's fork icon disappear for the length of each reply.
-          // `handleForkFromTurn` re-checks liveness at click time.
-          onForkFromTurn={
-            (connStatus === "connected" || connStatus === "prompting") &&
-            hasPersistedConversation &&
-            conn.supportsFork
-              ? handleForkFromTurn
-              : undefined
-          }
-          // Same gate as fork: a turn in flight greys the button out.
-          onEditUserTurn={
-            (connStatus === "connected" || connStatus === "prompting") &&
-            hasPersistedConversation &&
-            conn.supportsRewind &&
-            !conn.isViewer
-              ? handleEditUserTurn
-              : undefined
-          }
-        />
-      </ActivityLiveProvider>
-    </GoalControlProvider>
+    <OwnConnectionProvider value={ownConnection}>
+      <GoalControlProvider value={goalControlValue}>
+        <ActivityLiveProvider value={activityLive}>
+          <MessageListView
+            conversationId={effectiveConversationId}
+            userTurnHeader={promptExtensionHeader}
+            userTurnFooter={renderUserTurnFooter}
+            imageRoot={workingDirForConnection ?? null}
+            agentType={selectedAgent}
+            availableCommands={connectionCommands}
+            connStatus={connStatus}
+            isActive={isActive}
+            isVisible={isVisible}
+            sendSignal={sendSignal}
+            detailLoading={detailLoading}
+            detailError={detailError}
+            acpLoadError={acpLoadError}
+            hideEmptyState={!hasPersistedConversation || hasSentMessage}
+            // The conversation page's navigator, plan and sub-agents show in
+            // the Session Details side panel rather than over the messages.
+            insightsInSidebar
+            liveRuns={liveRuns}
+            offerLimitSwitch
+            onReload={
+              canShowDetailErrorActions ? handleReloadDetail : undefined
+            }
+            onNewSession={
+              canShowDetailErrorActions ? handleOpenNewSession : undefined
+            }
+            onQuoteSelection={
+              composerAvailable ? handleQuoteSelection : undefined
+            }
+            // Asking opens its own conversation, so it needs a folder to open
+            // it in rather than a usable composer here — a transcript whose
+            // composer is blocked (session/load failure) can still spawn the
+            // question elsewhere.
+            renderAskComposer={canAskSelection ? renderAskComposer : undefined}
+            // The ask drawer is mounted beside this transcript (below): a
+            // check's conversation opens in it.
+            checksOpenInDrawer
+            // Fork carries no draft, so — unlike a send — a non-empty queue is
+            // not at risk of being jumped and needs no guard here. A turn in
+            // flight is still rejected, by the backend, which is the only place
+            // that can see it without racing.
+            //
+            // "prompting" belongs on this side of the gate (same shape as the
+            // goal-control gate above): this answers "can this surface fork at
+            // all", and a turn in flight is a passing "not right now" that the
+            // view greys the button out for. Dropping the handler instead made
+            // every reply's fork icon disappear for the length of each reply.
+            // `handleForkFromTurn` re-checks liveness at click time.
+            onForkFromTurn={
+              (connStatus === "connected" || connStatus === "prompting") &&
+              hasPersistedConversation &&
+              conn.supportsFork
+                ? handleForkFromTurn
+                : undefined
+            }
+            // Same gate as fork: a turn in flight greys the button out.
+            onEditUserTurn={
+              (connStatus === "connected" || connStatus === "prompting") &&
+              hasPersistedConversation &&
+              conn.supportsRewind &&
+              !conn.isViewer
+                ? handleEditUserTurn
+                : undefined
+            }
+          />
+        </ActivityLiveProvider>
+      </GoalControlProvider>
+    </OwnConnectionProvider>
   )
 
   // Live-feedback bar gating + the "agent never read your note" resend fallback.

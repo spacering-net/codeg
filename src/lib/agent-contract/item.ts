@@ -302,6 +302,10 @@ export interface NoticeBody {
  * - `background_work_stopped`: `tasks` (newline-separated names).
  * - `folder_config_skipped`: `path`.
  * - `shared_folder_repaired`: `moved` (newline-separated paths).
+ * - `agent_restarted`: `instance`, whose process didn't respond to a stop, and
+ *   `count` when background tasks ended with it.
+ * - `stop_waiting`: `instance`, which hasn't answered a stop yet: the turn
+ *   stays open until it ends, and what is sent meanwhile waits for it.
  */
 export const NOTICE_CODES = [
   "account_switched",
@@ -311,6 +315,8 @@ export const NOTICE_CODES = [
   "background_work_stopped",
   "folder_config_skipped",
   "shared_folder_repaired",
+  "agent_restarted",
+  "stop_waiting",
   "other",
 ] as const
 export type NoticeCode = (typeof NOTICE_CODES)[number]

@@ -2265,6 +2265,7 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
       detail: "429",
       code: null,
       params: null,
+      itemId: "n",
     })
     expect(messages[3]?.content[0]).toEqual({
       type: "turn-error",
@@ -2296,6 +2297,7 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
         detail: null,
         code: "account_switched",
         params: { from: "work", to: "home" },
+        itemId: "n",
       },
     ])
   })

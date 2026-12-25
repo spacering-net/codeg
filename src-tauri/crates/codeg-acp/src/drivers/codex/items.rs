@@ -30,8 +30,15 @@
 //! **Stop.** What a stopped turn was waiting on ends `cancelled`, also when
 //! Codex closes it as failed because of the stop ([`Items::stop_turn`]). A
 //! command that already gave the model its turn back (a dev server in the
-//! background, [`Items::commands_returned`]) is not stopped: it runs on, and
-//! ends `completed` with the turn, as history has it.
+//! background, [`Items::commands_returned`]) is not stopped, unless the user
+//! stops everything: it runs on, and ends `completed` with the turn, as
+//! history has it.
+//!
+//! **Background.** A command its turn leaves running gets a card of its own,
+//! a background task, which stays until the command ends
+//! ([`Items::leave_running`], [`Items::command_ended`]). The card goes up with
+//! the turn's end, so the session never looks idle, and goes again unless
+//! Codex then lists the command ([`Items::terminals_listed`]).
 //!
 //! **Native ids.** A tool call's `extra` holds the id Codex gave the item
 //! ([`NATIVE_CALL_ID_KEY`]), as in history: what Codeg recorded about the
@@ -50,9 +57,9 @@ use codeg_history::parsers::codex_agent_message_text::{
     render_agent_message_text, AgentMessageTextStream,
 };
 use codeg_protocol::agent::{
-    AgentEvent, Failure, FileChange, FileOp, Image, Item, ItemBody, ItemId, ItemStatus,
-    NoticeSeverity, TextChannel, TodoEntry, TodoStatus, ToolCall, ToolKind, TurnId, UserBlock,
-    UserMessageSource, UNMODELLED_PAYLOAD_CAP,
+    AgentEvent, BackgroundTaskKind, Failure, FileChange, FileOp, Image, Item, ItemBody, ItemId,
+    ItemStatus, NoticeSeverity, TextChannel, TodoEntry, TodoStatus, ToolCall, ToolKind, TurnId,
+    UserBlock, UserMessageSource, UNMODELLED_PAYLOAD_CAP,
 };
 use codeg_protocol::models::agent::AgentType;
 use serde_json::{json, Map, Value};
@@ -89,6 +96,39 @@ impl StoppedCommands {
     pub fn is_empty(&self) -> bool {
         self.processes.is_empty() && self.unnamed.is_empty()
     }
+}
+
+/// A running command, as Codex lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Terminal {
+    /// The native id of its item.
+    pub item: String,
+    /// Its process. A command's start may leave it out, the list never does.
+    pub process: Option<String>,
+    /// The command line.
+    pub command: String,
+}
+
+impl Terminal {
+    /// Whether the command `item`, run as `process`, is this one.
+    fn is(&self, item: &str, process: Option<&str>) -> bool {
+        let same_process = match (self.process.as_deref(), process) {
+            (Some(own), Some(process)) => own == process,
+            _ => true,
+        };
+        self.item == item && same_process
+    }
+}
+
+/// A command that runs on in the background, and the card that says so.
+#[derive(Debug, Clone)]
+struct Background {
+    terminal: Terminal,
+    card: Item,
+    /// Codex listed it.
+    listed: bool,
+    /// The user stopped it: a failure after that is the stop's.
+    stopped: bool,
 }
 
 /// Where a frame's item belongs.
@@ -249,6 +289,8 @@ pub struct Items {
     turn_order: Vec<(String, String)>,
     /// The `(thread, turn)`s the user stopped.
     stopped_turns: Vec<(String, String)>,
+    /// The commands of the session's own thread that run in the background.
+    background: Vec<Background>,
     /// Counter for the ids of Codeg's own notices.
     notices: u64,
 }
@@ -263,6 +305,7 @@ impl Items {
             retracted: Vec::new(),
             turn_order: Vec::new(),
             stopped_turns: Vec::new(),
+            background: Vec::new(),
             notices: 0,
         }
     }
@@ -663,16 +706,17 @@ impl Items {
         }
     }
 
-    /// The user stops the turn: what it waits on is stopped with it. Its
-    /// commands, whose processes `turn/interrupt` leaves running.
-    pub fn stop_turn(&mut self, thread: &str, turn: &str) -> StoppedCommands {
+    /// The user stops the turn: what it waits on is stopped with it, and with
+    /// `all` what it left running in the background too. Its commands, whose
+    /// processes `turn/interrupt` leaves running.
+    pub fn stop_turn(&mut self, thread: &str, turn: &str, all: bool) -> StoppedCommands {
         if !self.is_stopped(thread, turn) {
             self.stopped_turns
                 .push((thread.to_owned(), turn.to_owned()));
         }
         let mut stopped = StoppedCommands::default();
         for tracked in self.tracked.values_mut() {
-            if tracked.is_of(thread, turn) && tracked.is_open() && !tracked.returned {
+            if tracked.is_of(thread, turn) && tracked.is_open() && (all || !tracked.returned) {
                 tracked.stopped = true;
                 match &tracked.process {
                     Some(process) => stopped.processes.push(process.clone()),
@@ -703,6 +747,257 @@ impl Items {
                 tracked.stopped = true;
             }
         }
+        for task in &mut self.background {
+            if task.terminal.process.as_deref() == Some(process) {
+                task.stopped = true;
+            }
+        }
+    }
+
+    /// The turn is about to end: each command the model started in it that
+    /// still runs, and that a stop doesn't end, gets its card. Codex may know
+    /// better: ask it, and tell [`Items::terminals_listed`].
+    pub fn leave_running(&mut self, thread: &str, turn: &str) -> Vec<AgentEvent> {
+        let running: Vec<ItemId> = self
+            .tracked
+            .iter()
+            .filter(|(_, tracked)| {
+                tracked.is_of(thread, turn)
+                    && tracked.is_open()
+                    && tracked.model_command
+                    && !tracked.stopped
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut events = Vec::new();
+        for id in sorted(running) {
+            let Some(tracked) = self.tracked.get(&id) else {
+                continue;
+            };
+            let command = match &tracked.body {
+                Some(ItemBody::ToolCall(call)) => call.title.clone(),
+                _ => None,
+            };
+            let terminal = Terminal {
+                item: tracked.native_id.clone(),
+                process: tracked.process.clone(),
+                command: command.unwrap_or_else(|| tracked.native_id.clone()),
+            };
+            let turn_id = tracked.turn_id.clone();
+            let card = self.background_card(thread, &terminal, turn_id, Some(id));
+            events.push(self.runs_on(terminal, card, false));
+        }
+        events
+    }
+
+    /// The user stops everything: the commands in the background as well.
+    pub fn stop_background(&mut self) -> StoppedCommands {
+        let mut stopped = StoppedCommands::default();
+        for task in &mut self.background {
+            task.stopped = true;
+            match &task.terminal.process {
+                Some(process) => stopped.processes.push(process.clone()),
+                None => stopped.unnamed.push(task.terminal.item.clone()),
+            }
+        }
+        stopped
+    }
+
+    /// Whether a command runs in the background.
+    pub fn has_background(&self) -> bool {
+        !self.background.is_empty()
+    }
+
+    /// The cards of the commands in the background: what to ask Codex about.
+    pub fn background_cards(&self) -> Vec<ItemId> {
+        self.background
+            .iter()
+            .map(|task| task.card.id.clone())
+            .collect()
+    }
+
+    /// Codex listed the thread's running commands, all of them when
+    /// `complete`, for the cards `asked`. One it lists stays (and is sent
+    /// again, which counts as a sign of life). One it doesn't was never in the
+    /// background, or ended without Codeg hearing of it. With `adopt` every
+    /// command it lists gets a card: the ones from before the session was
+    /// opened here.
+    pub fn terminals_listed(
+        &mut self,
+        thread: &str,
+        asked: &[ItemId],
+        listed: &[Terminal],
+        complete: bool,
+        adopt: bool,
+    ) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        for mut task in std::mem::take(&mut self.background) {
+            if !asked.contains(&task.card.id) {
+                self.background.push(task);
+                continue;
+            }
+            let own = &task.terminal;
+            let found = listed
+                .iter()
+                .find(|listed| listed.is(&own.item, own.process.as_deref()));
+            let Some(found) = found else {
+                if task.listed && !complete {
+                    self.background.push(task);
+                    continue;
+                }
+                let status = if task.listed {
+                    ItemStatus::Completed
+                } else {
+                    ItemStatus::Retracted
+                };
+                events.push(close_of(&task.card.id, status));
+                continue;
+            };
+            if task.terminal.process.is_none() {
+                // The card names its process, by which it is stopped: this
+                // one needs another.
+                events.push(close_of(&task.card.id, ItemStatus::Retracted));
+                task.terminal.process = found.process.clone();
+                let Item {
+                    turn_id, parent_id, ..
+                } = task.card;
+                task.card = self.background_card(thread, &task.terminal, turn_id, parent_id);
+            }
+            task.listed = true;
+            events.push(AgentEvent::ItemUpsert {
+                item: task.card.clone(),
+            });
+            self.background.push(task);
+        }
+        if !adopt {
+            return events;
+        }
+        for terminal in listed {
+            let shown = self
+                .background
+                .iter()
+                .any(|task| terminal.is(&task.terminal.item, task.terminal.process.as_deref()));
+            // Its end was read before the list was.
+            let ended = self.tracked.values().any(|tracked| {
+                tracked.thread == thread
+                    && !tracked.is_open()
+                    && terminal.is(&tracked.native_id, tracked.process.as_deref())
+            });
+            if !shown && !ended {
+                let card = self.background_card(thread, terminal, None, None);
+                events.push(self.runs_on(terminal.clone(), card, true));
+            }
+        }
+        events
+    }
+
+    /// `command` of the thread's `turn` ended ([`Items::observe`] has read
+    /// it): so does its card in the background, if it has one.
+    pub fn command_ended(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        command: &CommandExecutionItem,
+    ) -> Vec<AgentEvent> {
+        let process = command.process_id.as_deref();
+        let at = self
+            .background
+            .iter()
+            .position(|task| task.terminal.is(&command.id, process));
+        let Some(at) = at else {
+            return Vec::new();
+        };
+        let task = self.background.remove(at);
+        let id = self.live_id(thread, turn, "commandExecution", &command.id);
+        let status = match self.tracked.get(&id).map(|tracked| tracked.status) {
+            Some(ItemStatus::Failed) if task.stopped => ItemStatus::Cancelled,
+            Some(status @ (ItemStatus::Failed | ItemStatus::Cancelled)) => status,
+            _ => ItemStatus::Completed,
+        };
+        vec![close_of(&task.card.id, status)]
+    }
+
+    /// Codex ended the background command that ran as `process`.
+    pub fn background_stopped(&mut self, process: &str) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.background.retain(|task| {
+            let stopped = task.terminal.process.as_deref() == Some(process);
+            if stopped {
+                events.push(close_of(&task.card.id, ItemStatus::Cancelled));
+            }
+            !stopped
+        });
+        events
+    }
+
+    /// The session is over, and its background commands with it.
+    pub fn end_background(&mut self) -> Vec<AgentEvent> {
+        self.background
+            .drain(..)
+            .map(|task| close_of(&task.card.id, ItemStatus::Cancelled))
+            .collect()
+    }
+
+    /// Keep `terminal` as running in the background, and show its card.
+    fn runs_on(&mut self, terminal: Terminal, card: Item, listed: bool) -> AgentEvent {
+        self.background.push(Background {
+            terminal,
+            card: card.clone(),
+            listed,
+            stopped: false,
+        });
+        AgentEvent::ItemUpsert { item: card }
+    }
+
+    /// The card of a command in the background, which the call `call` of
+    /// `turn_id` started, when Codeg saw that.
+    fn background_card(
+        &self,
+        thread: &str,
+        terminal: &Terminal,
+        turn_id: Option<TurnId>,
+        call: Option<ItemId>,
+    ) -> Item {
+        let Terminal {
+            item,
+            process,
+            command,
+        } = terminal;
+        let task_id = process.as_ref().unwrap_or(item);
+        let id = ItemId::new(format!(
+            "{}:{}:{thread}:~background@{item}@{task_id}",
+            self.segment,
+            ids::PROVIDER,
+        ));
+        Item {
+            id,
+            turn_id,
+            parent_id: call.clone(),
+            status: ItemStatus::InProgress,
+            at: Some(Utc::now()),
+            body: ItemBody::BackgroundTask {
+                task_id: task_id.clone(),
+                kind: BackgroundTaskKind::Shell,
+                name: command.clone(),
+                description: None,
+                can_stop: process.is_some(),
+                summary: None,
+                output_path: None,
+                tool_call: call,
+                phase: None,
+                current_agent: None,
+                last_tool: None,
+            },
+        }
+    }
+
+    /// Whether the call of `command` was sent, by a frame or a replay of its
+    /// turn.
+    pub fn is_shown(&mut self, thread: &str, turn: &str, command: &str) -> bool {
+        let id = self.live_id(thread, turn, "commandExecution", command);
+        self.tracked
+            .get(&id)
+            .is_some_and(|tracked| tracked.body.is_some())
     }
 
     /// The turn ended (`status` from its end): close every item of it still
@@ -972,6 +1267,13 @@ fn asks(item: &ThreadItem) -> bool {
 fn sorted(mut ids: Vec<ItemId>) -> Vec<ItemId> {
     ids.sort();
     ids
+}
+
+fn close_of(id: &ItemId, status: ItemStatus) -> AgentEvent {
+    AgentEvent::ItemClose {
+        item_id: id.clone(),
+        status,
+    }
 }
 
 /// Append `delta` to a streaming item's text.

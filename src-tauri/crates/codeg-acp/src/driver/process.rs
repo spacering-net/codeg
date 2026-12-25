@@ -1723,6 +1723,32 @@ mod tests {
         assert!(rest.contains("term"), "SIGTERM never reached the group: {rest:?}");
     }
 
+    /// A child that is stopped (`SIGSTOP`), as a hung agent looks: it sees
+    /// neither its stdin close nor a SIGTERM, and both policies still end it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_ends_a_child_that_is_stopped() {
+        use std::os::unix::process::ExitStatusExt;
+
+        const GRACE: Duration = Duration::from_millis(100);
+        for policy in [
+            ShutdownPolicy::close_stdin_then_kill(GRACE),
+            ShutdownPolicy::close_stdin_then_terminate(GRACE, GRACE),
+        ] {
+            let mut child = spawn(&sh("echo ready; cat > /dev/null"), policy).expect("spawn");
+            let mut stdout = tokio::io::BufReader::new(child.stdout.take().expect("stdout"));
+            ready(&mut stdout).await;
+            let pid = child.id().expect("it runs") as libc::pid_t;
+            // SAFETY: a signal to the child this test spawned and hasn't reaped.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+            let status = tokio::time::timeout(Duration::from_secs(5), child.shutdown())
+                .await
+                .expect("bounded")
+                .expect("reaped");
+            assert_eq!(status.signal(), Some(libc::SIGKILL));
+        }
+    }
+
     /// Letting go of a `ChildProcess` runs its policy in the background:
     /// stdin closes, and a child that leaves on that exits cleanly.
     #[cfg(unix)]

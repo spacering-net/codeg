@@ -17,6 +17,7 @@ import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
 } from "@/lib/adapters/ai-elements-adapter"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentToolCall, AgentType } from "@/lib/types"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import { extractJsonField, tryParseJson } from "@/lib/activity/json"
@@ -26,7 +27,7 @@ import {
 } from "@/lib/background-agent"
 import { useRunningBackgroundAgents } from "./running-background-agents-context"
 import { useSessionViewerHost } from "./session-viewer-host-context"
-import { useTurnAgent } from "./turn-agent-context"
+import { childAccountOf, useTurnAgent } from "./turn-agent-context"
 
 /** Convert AgentToolCall[] to tool-call parts: the sub-agent's own steps, as
  *  its nested timeline draws them, for a card built without items (which
@@ -415,7 +416,8 @@ export function useAgentCallModel(
   // The child's own session, when it has one (grok, codex, antigravity).
   // Available live as well as in history, so a running child can be watched
   // while it works instead of only after it reports back.
-  const { agentType: threadAgentType } = useTurnAgent()
+  const thread = useTurnAgent()
+  const threadAgentType = thread.agentType
   const childSession = useMemo(
     () =>
       childSessionOf(
@@ -427,6 +429,7 @@ export function useAgentCallModel(
   )
   const viewerHost = useSessionViewerHost()
   const [sessionOpen, setSessionOpen] = useState(false)
+  const [sessionInstance, setSessionInstance] = useState<AgentInstanceId>()
   const grokProgressLine = useMemo(() => {
     if (!grokProgress) return null
     const pieces: string[] = []
@@ -460,26 +463,35 @@ export function useAgentCallModel(
   // to expand. Same handler as the body version it replaces.
   const openChildSession = useMemo(() => {
     if (!childSession) return null
-    return () =>
+    return () => {
+      const { sessionId, agentType } = childSession
+      const instance = childAccountOf(thread, part.toolCallId, agentType)
       // Preferred: the transcript-level host, which survives this card
       // scrolling out of the virtual list. Falls back to owning the drawer here
       // when there is no host (this part also renders inside the grok child
       // transcript, which is not virtualized).
-      viewerHost
-        ? viewerHost.open({
-            kind: "agentSession",
-            sessionId: childSession.sessionId,
-            agentType: childSession.agentType,
-            subagentType,
-            description,
-            // Keep re-reading the child's transcript from disk while its launch
-            // call is unsettled or the background child is still out. A snapshot
-            // once handed over — see the note on `AgentSessionRequest.live`.
-            live: isRunning || isLiveBackgroundLaunch,
-          })
-        : setSessionOpen(true)
+      if (viewerHost) {
+        viewerHost.open({
+          kind: "agentSession",
+          sessionId,
+          agentType,
+          instance,
+          subagentType,
+          description,
+          // Keep re-reading the child's transcript from disk while its launch
+          // call is unsettled or the background child is still out. A snapshot
+          // once handed over — see the note on `AgentSessionRequest.live`.
+          live: isRunning || isLiveBackgroundLaunch,
+        })
+        return
+      }
+      setSessionInstance(instance)
+      setSessionOpen(true)
+    }
   }, [
     childSession,
+    thread,
+    part.toolCallId,
     viewerHost,
     subagentType,
     description,
@@ -518,6 +530,7 @@ export function useAgentCallModel(
     viewerHost,
     sessionOpen,
     setSessionOpen,
+    sessionInstance,
     grokProgressLine,
     durationSuffix,
     openChildSession,

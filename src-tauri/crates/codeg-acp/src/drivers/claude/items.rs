@@ -31,9 +31,11 @@
 //!   (`parent_tool_use_id`) nest under its call.
 //! - Background work outlives the turn: a background subagent, its items and
 //!   the background task stay open until `task_notification` (or the task
-//!   leaving `background_tasks_changed`) ends them. A task that started in
-//!   the foreground is one once the CLI says it moved there (`task_updated`,
-//!   or `background_tasks_changed` listing it).
+//!   leaving `background_tasks_changed`) ends them. How one that left ended is
+//!   what `task_updated` or the notification says, before or after it left;
+//!   until one does, it reads completed. A task that started in the foreground
+//!   is one once the CLI says it moved there (`task_updated`, or
+//!   `background_tasks_changed` listing it).
 //! - A compaction shows from its start under an id of its own
 //!   (`compaction:<status uuid>`); its boundary binds it to `t:<uuid>`, the id
 //!   history gives it (see [`super::compaction`]).
@@ -165,6 +167,18 @@ struct Tool {
 struct Task {
     tool_use_id: Option<String>,
     item: Item,
+    /// How it ended, once `task_updated` said.
+    ended: Option<ItemStatus>,
+}
+
+/// A task that ended by leaving the list, and what closed with it: how it
+/// ended may be told after.
+#[derive(Debug)]
+struct LeftTask {
+    item: Item,
+    subagent: Option<ItemId>,
+    /// The subagent's own calls that were still open.
+    calls: Vec<ItemId>,
 }
 
 /// The stream → item state of one session.
@@ -175,6 +189,9 @@ pub struct Items {
     tools: HashMap<String, Tool>,
     /// Background tasks still running, by task id.
     tasks: HashMap<String, Task>,
+    /// Background tasks that left the list before their notification, by task
+    /// id.
+    left: HashMap<String, LeftTask>,
     /// What `background_tasks_changed` last said of each task.
     task_info: HashMap<String, Value>,
     /// The `task_started` of the tasks running in the foreground, and the
@@ -197,6 +214,7 @@ impl Items {
             streams: Vec::new(),
             tools: HashMap::new(),
             tasks: HashMap::new(),
+            left: HashMap::new(),
             task_info: HashMap::new(),
             foreground: HashMap::new(),
             last_api_message_id: None,
@@ -1136,7 +1154,12 @@ impl Items {
             },
         );
         out.push(AgentEvent::ItemUpsert { item: item.clone() });
-        self.tasks.insert(task_id.to_string(), Task { tool_use_id, item });
+        let task = Task {
+            tool_use_id,
+            item,
+            ended: None,
+        };
+        self.tasks.insert(task_id.to_string(), task);
     }
 
     /// The task `task_id`, if it runs in the foreground, moved to the
@@ -1150,11 +1173,20 @@ impl Items {
     }
 
     /// `system/task_updated`: whether a foreground task moved to the
-    /// background. Its end comes as a notification too.
+    /// background, and how a background one ended (it closes as it leaves the
+    /// list or its notification comes).
     pub fn task_updated(&mut self, raw: &Value, out: &mut Vec<AgentEvent>) {
+        let task_id = text_field(raw, "task_id");
         let patch = raw.get("patch").unwrap_or(&Value::Null);
         if patch.get("is_backgrounded").and_then(Value::as_bool) == Some(true) {
-            self.moved_to_background(text_field(raw, "task_id"), out);
+            self.moved_to_background(task_id, out);
+        }
+        let Some(status) = end_status(patch) else {
+            return;
+        };
+        match self.tasks.get_mut(task_id) {
+            Some(task) => task.ended = Some(status),
+            None => self.correct_end(task_id, status, None, out),
         }
     }
 
@@ -1218,19 +1250,21 @@ impl Items {
         let Some(task_id) = raw.get("task_id").and_then(Value::as_str) else {
             return;
         };
-        let status = match raw.get("status").and_then(Value::as_str) {
-            Some("completed") => ItemStatus::Completed,
-            Some("failed" | "error") => ItemStatus::Failed,
-            Some("killed" | "stopped" | "cancelled" | "canceled") => ItemStatus::Cancelled,
+        let Some(status) = end_status(raw) else {
             // Still running (an interim notification).
-            _ => return,
+            return;
         };
         self.foreground.remove(task_id);
         let summary = raw
             .get("summary")
             .and_then(Value::as_str)
             .map(str::to_string);
-        self.end_task(task_id, status, summary, out);
+        if self.tasks.contains_key(task_id) {
+            self.end_task(task_id, status, summary, out);
+        } else {
+            self.correct_end(task_id, status, summary, out);
+            self.left.remove(task_id);
+        }
     }
 
     /// `system/background_tasks_changed`: the tasks running now. One that
@@ -1250,7 +1284,11 @@ impl Items {
             .cloned()
             .collect();
         for task_id in gone {
-            self.end_task(&task_id, ItemStatus::Completed, None, out);
+            let told = self.tasks.get(&task_id).and_then(|task| task.ended);
+            let status = told.unwrap_or(ItemStatus::Completed);
+            if let Some(left) = self.end_task(&task_id, status, None, out) {
+                self.left.insert(task_id, left);
+            }
         }
         let mut moved: Vec<String> = self
             .foreground
@@ -1270,23 +1308,22 @@ impl Items {
         status: ItemStatus,
         summary: Option<String>,
         out: &mut Vec<AgentEvent>,
-    ) {
+    ) -> Option<LeftTask> {
         self.task_info.remove(task_id);
-        let Some(mut task) = self.tasks.remove(task_id) else {
-            return;
+        let task = self.tasks.remove(task_id)?;
+        let mut left = LeftTask {
+            item: task.item,
+            subagent: None,
+            calls: Vec::new(),
         };
-        if let ItemBody::BackgroundTask { summary: kept, .. } = &mut task.item.body {
-            if summary.is_some() {
-                *kept = summary;
-            }
-        }
-        task.item.status = status;
-        out.push(AgentEvent::ItemUpsert { item: task.item });
-        let Some(call) = task.tool_use_id else {
-            return;
-        };
-        let Some(tool) = self.tools.get_mut(&call) else {
-            return;
+        set_summary(&mut left.item, summary);
+        left.item.status = status;
+        out.push(AgentEvent::ItemUpsert {
+            item: left.item.clone(),
+        });
+        let tool = task.tool_use_id.and_then(|call| self.tools.get_mut(&call));
+        let Some(tool) = tool else {
+            return Some(left);
         };
         tool.background = false;
         let call_id = tool.item.id.clone();
@@ -1296,19 +1333,54 @@ impl Items {
                 out.push(AgentEvent::ItemUpsert {
                     item: subagent.clone(),
                 });
+                left.subagent = Some(subagent.id.clone());
             }
         }
         // The subagent's own work is over with it.
-        let child_status = if status == ItemStatus::Completed {
-            ItemStatus::Completed
-        } else {
-            ItemStatus::Cancelled
-        };
-        self.close_children(&call_id, child_status, out);
+        left.calls = self.close_children(&call_id, work_status(status), out);
+        Some(left)
     }
 
-    /// Close the open items nested under the call `call_id`.
-    fn close_children(&mut self, call_id: &ItemId, status: ItemStatus, out: &mut Vec<AgentEvent>) {
+    /// How a task ended that left the list before this was told.
+    fn correct_end(
+        &mut self,
+        task_id: &str,
+        status: ItemStatus,
+        summary: Option<String>,
+        out: &mut Vec<AgentEvent>,
+    ) {
+        let Some(left) = self.left.get_mut(task_id) else {
+            return;
+        };
+        let shown = left.item.clone();
+        set_summary(&mut left.item, summary);
+        left.item.status = status;
+        if left.item != shown {
+            out.push(AgentEvent::ItemUpsert {
+                item: left.item.clone(),
+            });
+        }
+        if status == shown.status {
+            return;
+        }
+        let subagent = left.subagent.iter().map(|id| (id, status));
+        let calls = left.calls.iter().map(|id| (id, work_status(status)));
+        for (item_id, status) in subagent.chain(calls) {
+            out.push(AgentEvent::ItemClose {
+                item_id: item_id.clone(),
+                status,
+            });
+        }
+    }
+
+    /// Close the open items nested under the call `call_id`; the calls among
+    /// them.
+    fn close_children(
+        &mut self,
+        call_id: &ItemId,
+        status: ItemStatus,
+        out: &mut Vec<AgentEvent>,
+    ) -> Vec<ItemId> {
         let streams: Vec<Stream> = {
             let (children, kept): (Vec<Stream>, Vec<Stream>) =
                 std::mem::take(&mut self.streams)
@@ -1326,6 +1398,7 @@ impl Items {
             .filter(|tool| !tool.closed && tool.item.parent_id.as_ref() == Some(call_id))
             .collect();
         children.sort_by(|a, b| a.item.id.cmp(&b.item.id));
+        let mut calls = Vec::new();
         for tool in children {
             tool.closed = true;
             tool.item.status = status;
@@ -1333,7 +1406,9 @@ impl Items {
                 item_id: tool.item.id.clone(),
                 status,
             });
+            calls.push(tool.item.id.clone());
         }
+        calls
     }
 
     /// Close a stream block at its turn's end: a framed one with `status`
@@ -1563,7 +1638,7 @@ impl Items {
         for task in tasks {
             out.push(AgentEvent::ItemClose {
                 item_id: task.item.id,
-                status: ItemStatus::Cancelled,
+                status: task.ended.unwrap_or(ItemStatus::Cancelled),
             });
         }
         let mut tools: Vec<Tool> = self.tools.drain().map(|(_, tool)| tool).collect();
@@ -1644,6 +1719,35 @@ fn tool_body(
 
 fn is_open(status: ItemStatus) -> bool {
     matches!(status, ItemStatus::Pending | ItemStatus::InProgress)
+}
+
+/// How a task ended, in the CLI's word for it (`status`); `None` while it
+/// runs.
+fn end_status(raw: &Value) -> Option<ItemStatus> {
+    match text_field(raw, "status") {
+        "completed" => Some(ItemStatus::Completed),
+        "failed" | "error" => Some(ItemStatus::Failed),
+        "killed" | "stopped" | "cancelled" | "canceled" => Some(ItemStatus::Cancelled),
+        _ => None,
+    }
+}
+
+/// What was open under a task that ended with `status`.
+fn work_status(status: ItemStatus) -> ItemStatus {
+    if status == ItemStatus::Completed {
+        ItemStatus::Completed
+    } else {
+        ItemStatus::Cancelled
+    }
+}
+
+/// Set the task `item`'s summary, when there is a new one.
+fn set_summary(item: &mut Item, new: Option<String>) {
+    if let ItemBody::BackgroundTask { summary, .. } = &mut item.body {
+        if new.is_some() {
+            *summary = new;
+        }
+    }
 }
 
 fn text_field<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -2522,6 +2626,74 @@ mod tests {
             items.task_notification(&ended, &mut out);
             assert!(!items.background_running());
             assert!(upserted(&out).iter().all(|item| !is_open(item.status)));
+        }
+    }
+
+    /// What the CLI says of how a task ended counts, whether it comes before
+    /// the task leaves the list or after.
+    #[test]
+    fn a_killed_agent_reads_cancelled_in_either_order() {
+        use crate::acp::session_state::Transcript;
+
+        let turn = TurnId::new("t1");
+        for (word, ended) in [
+            ("killed", ItemStatus::Cancelled),
+            ("failed", ItemStatus::Failed),
+            ("completed", ItemStatus::Completed),
+        ] {
+            let mut ends = Vec::new();
+            for told_first in [true, false] {
+                let mut items = Items::new("s0", "sess");
+                let mut out = feed(
+                    &mut items,
+                    json!({"type": "assistant", "uuid": "a1", "session_id": "sess",
+                        "parent_tool_use_id": null,
+                        "message": {"id": "msg_1", "content": [
+                            {"type": "tool_use", "id": "toolu_1", "name": "Agent",
+                                "input": {"description": "Look", "prompt": "Look."}},
+                        ]}}),
+                    &turn,
+                );
+                let started = json!({"task_id": "k1", "tool_use_id": "toolu_1",
+                    "description": "Look", "task_type": "local_agent", "is_backgrounded": true});
+                items.task_started(&started, Some(&turn), &mut out);
+                // At work on a call of its own.
+                out.extend(feed(
+                    &mut items,
+                    json!({"type": "assistant", "uuid": "a2", "session_id": "sess",
+                        "parent_tool_use_id": "toolu_1",
+                        "message": {"id": "msg_2", "content": [
+                            {"type": "tool_use", "id": "toolu_2", "name": "Bash",
+                                "input": {"command": "sleep 60"}},
+                        ]}}),
+                    &turn,
+                ));
+
+                let updated = json!({"task_id": "k1", "patch": {"status": word}});
+                if told_first {
+                    items.task_updated(&updated, &mut out);
+                    items.background_changed(&[], &mut out);
+                } else {
+                    items.background_changed(&[], &mut out);
+                    items.task_updated(&updated, &mut out);
+                }
+                assert!(!items.background_running());
+                let notified = json!({"task_id": "k1", "status": word, "summary": "Over"});
+                items.task_notification(&notified, &mut out);
+
+                let mut shown = Transcript::new();
+                for (seq, event) in (1..).zip(&out) {
+                    shown.apply_event(seq, event, Utc::now());
+                }
+                let end = |id: &str| shown.item(&ItemId::new(id)).expect("shown").clone();
+                let task = end("s0:claude:sess:t:toolu_1:background");
+                assert_eq!(task.status, ended, "{word}, told first: {told_first}");
+                assert!(matches!(&task.body, ItemBody::BackgroundTask { summary, .. }
+                    if summary.as_deref() == Some("Over")));
+                assert_eq!(end("s0:claude:sess:t:toolu_1:subagent").status, ended);
+                ends.push(end("s0:claude:sess:t:toolu_2").status);
+            }
+            assert_eq!(ends, [work_status(ended); 2], "{word}");
         }
     }
 

@@ -455,6 +455,10 @@ type DrainingChildren = Vec<DrainingChild>;
 /// location, while a false negative unlinks a file an agent is writing.
 const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a session that is opened again waits for the connection it was on
+/// to close: longer than a driver takes to end a process that won't go.
+const CLOSING_WAIT: Duration = Duration::from_secs(15);
+
 /// Drop entries that are provably finished: a hosted connection's thread
 /// ended, or its pid back to zero and long enough ago that it cannot be a
 /// spawn still in flight.
@@ -901,6 +905,10 @@ pub struct SpawnOutcome {
     pub connection_id: String,
     /// The connection already existed and was handed back by the dedup.
     pub reused: bool,
+    /// The connection ended before its session opened, and this is why.
+    /// `None` too when it gave no reason, and for a new session, whose start
+    /// isn't waited for.
+    pub failure: Option<crate::acp::session_state::SessionLastError>,
 }
 
 impl Default for ConnectionManager {
@@ -1235,7 +1243,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
         conversation_id: Option<i32>,
         folder_id: Option<i32>,
-    ) -> Result<String, AcpError> {
+    ) -> Result<SpawnOutcome, AcpError> {
         self.spawn_agent_seeded(
             purpose,
             instance,
@@ -1253,7 +1261,6 @@ impl ConnectionManager {
             },
         )
         .await
-        .map(|outcome| outcome.connection_id)
     }
 
     /// A fresh connection for the root of a `codeg-cli` run, marked as the
@@ -1410,7 +1417,11 @@ impl ConnectionManager {
             return Ok(SpawnOutcome {
                 connection_id: existing,
                 reused: true,
+                failure: None,
             });
+        }
+        if let Some(session_id) = session_id.as_deref() {
+            self.wait_until_let_go(session_id).await;
         }
 
         // Extension seam (§7.2): a real launch for a session asks the
@@ -1455,6 +1466,7 @@ impl ConnectionManager {
             .or_else(|| hosted::driver_of(agent_type));
         seed.unattended |= purpose == crate::acp::ext_launch::LaunchPurpose::Probe;
         seed.instance = Some(instance.clone());
+        let start_failure = Arc::clone(&seed.start_failure);
 
         // Both spawns insert the entry into `self.connections`,
         // install the SessionStarted dedup signal on the state, register
@@ -1519,6 +1531,7 @@ impl ConnectionManager {
         // died, or the timeout fires.
         // Logged on every wait so production can audit real-world handshake
         // latencies and tune `CODEG_ACP_SPAWN_HANDSHAKE_TIMEOUT_SECS`.
+        let mut failure = None;
         if dedup_lock.is_some() {
             let timeout = self.spawn_handshake_timeout;
             let (outcome, elapsed) = wait_for_session_started(session_started_rx, timeout).await;
@@ -1531,6 +1544,12 @@ impl ConnectionManager {
                 elapsed.as_millis(),
                 timeout.as_millis(),
             );
+            if outcome == HandshakeWaitOutcome::Aborted {
+                failure = start_failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+            }
         }
         // session_started_rx (in the no-dedup branch) is dropped here. tx
         // staying inside SessionState gets dropped naturally when the
@@ -1541,6 +1560,7 @@ impl ConnectionManager {
         Ok(SpawnOutcome {
             connection_id,
             reused: false,
+            failure,
         })
     }
 
@@ -3843,8 +3863,9 @@ impl ConnectionManager {
             let conversation_id = conversation_id.ok_or_else(|| {
                 AcpError::protocol("Editing a message requires a saved conversation".to_string())
             })?;
+            // What the agent can cut is in its current session.
             let (detail, _) =
-                crate::commands::conversation_ops::get_folder_conversation_core(
+                crate::commands::conversation_ops::get_current_session_conversation_core(
                     &db.conn,
                     conversation_id,
                 )
@@ -4284,7 +4305,7 @@ impl ConnectionManager {
                     let s = state_arc.read().await;
                     (s.agent_type, session_capabilities(&s).fork)
                 };
-                match crate::commands::conversation_ops::get_folder_conversation_core(
+                match crate::commands::conversation_ops::get_current_session_conversation_core(
                     &db.conn,
                     conversation_id,
                 )
@@ -4848,6 +4869,32 @@ impl ConnectionManager {
             Ok(true)
         } else {
             Err(AcpError::ConnectionNotFound(conn_id.into()))
+        }
+    }
+
+    /// Wait until no connection that was disconnected is still closing the
+    /// native session `session_id`: an agent refuses a second writer on it, or
+    /// lets both write. Bounded ([`CLOSING_WAIT`]).
+    async fn wait_until_let_go(&self, session_id: &str) {
+        let closing: Vec<_> = {
+            let mut draining = self.draining.lock().await;
+            prune_reaped(&mut draining);
+            draining
+                .iter()
+                .filter_map(|child| hosted::of(child.hosted.as_deref()?))
+                .collect()
+        };
+        let let_go = async {
+            for connection in &closing {
+                if connection.is_on(session_id).await {
+                    connection.ended().await;
+                }
+            }
+        };
+        if tokio::time::timeout(CLOSING_WAIT, let_go).await.is_err() {
+            tracing::warn!(target: "codeg_lib::acp::manager",
+                "[ACP] session {session_id} is opened again while the connection it was on still closes"
+            );
         }
     }
 

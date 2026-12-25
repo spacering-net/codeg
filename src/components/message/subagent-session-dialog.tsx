@@ -37,6 +37,10 @@ import { Loader2 } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import { ContentPartsRenderer } from "@/components/message/content-parts-renderer"
 import { DelegationStatusIndexProvider } from "@/components/message/delegation-status-index-context"
+import {
+  TurnAgentProvider,
+  useTurnAgent,
+} from "@/components/message/turn-agent-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import {
   Drawer,
@@ -57,7 +61,7 @@ import {
   getSessionTranscript,
 } from "@/lib/api/history-transcript"
 import { getTranscriptItem } from "@/lib/api/transcript"
-import type { ItemId } from "@/lib/agent-contract"
+import type { AgentInstanceId, ItemId } from "@/lib/agent-contract"
 import {
   replaceItem,
   transcriptFromSnapshot,
@@ -86,6 +90,8 @@ interface Props {
    *  read by it, ahead of the session id. */
   conversationId?: number | null
   agentType: AgentType
+  /** The account the session is kept on; absent for the agent's default. */
+  instance?: AgentInstanceId
   /** The sub-agent's declared type ("general-purpose", "explore", …) — the
    *  dialog's subtitle, since a child session has no user-set title. */
   subagentType?: string | null
@@ -100,6 +106,7 @@ export function SubagentSessionDialog({
   onOpenChange,
   sessionId,
   agentType,
+  instance,
   conversationId = null,
   subagentType,
   description,
@@ -143,7 +150,7 @@ export function SubagentSessionDialog({
         const snapshot =
           conversationId != null
             ? await getConversationTranscript(conversationId)
-            : await getSessionTranscript(agentType, sessionId)
+            : await getSessionTranscript(agentType, sessionId, instance)
         if (!mountedRef.current || seq !== seqRef.current) return
         setTranscript(transcriptFromSnapshot(snapshot, null))
         setError(null)
@@ -162,7 +169,7 @@ export function SubagentSessionDialog({
         if (mountedRef.current && initial) setLoading(false)
       }
     },
-    [conversationId, agentType, sessionId]
+    [conversationId, agentType, sessionId, instance]
   )
 
   useEffect(() => {
@@ -235,6 +242,13 @@ export function SubagentSessionDialog({
     [indexDelegationStatus, messages]
   )
 
+  // The sub-agents it started in turn are kept where it is.
+  const thread = useTurnAgent()
+  const childThread = useMemo(
+    () => ({ ...thread, accountOf: () => instance ?? null }),
+    [thread, instance]
+  )
+
   const subtitle = [subagentType, description].filter(Boolean).join(" · ")
 
   return (
@@ -282,27 +296,29 @@ export function SubagentSessionDialog({
               {error}
             </p>
           ) : messages && messages.length > 0 ? (
-            <DelegationStatusIndexProvider value={delegationStatusIndex}>
-              <div className="flex flex-col gap-4">
-                {messages.map((message, i) => (
-                  <div
-                    key={`${message.id ?? "turn"}-${i}`}
-                    className={cn(
-                      "flex flex-col gap-2",
-                      // The kickoff prompt (and any later user turn) reads as
-                      // an aside — the child's own work is the content here.
-                      message.role === "user" &&
-                        "rounded-lg bg-muted/50 px-3 py-2 text-sm"
-                    )}
-                  >
-                    <ContentPartsRenderer
-                      parts={message.content}
-                      role={message.role}
-                    />
-                  </div>
-                ))}
-              </div>
-            </DelegationStatusIndexProvider>
+            <TurnAgentProvider value={childThread}>
+              <DelegationStatusIndexProvider value={delegationStatusIndex}>
+                <div className="flex flex-col gap-4">
+                  {messages.map((message, i) => (
+                    <div
+                      key={`${message.id ?? "turn"}-${i}`}
+                      className={cn(
+                        "flex flex-col gap-2",
+                        // The kickoff prompt (and any later user turn) reads as
+                        // an aside — the child's own work is the content here.
+                        message.role === "user" &&
+                          "rounded-lg bg-muted/50 px-3 py-2 text-sm"
+                      )}
+                    >
+                      <ContentPartsRenderer
+                        parts={message.content}
+                        role={message.role}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </DelegationStatusIndexProvider>
+            </TurnAgentProvider>
           ) : (
             <p className="text-xs text-muted-foreground">
               {t("agentSessionEmpty")}

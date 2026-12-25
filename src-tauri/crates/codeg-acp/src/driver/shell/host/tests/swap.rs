@@ -11,12 +11,12 @@ fn limit() -> Failure {
     Failure::new(FailureClass::UsageLimit, "You've hit your usage limit")
 }
 
-fn signed_out() -> DriverError {
+pub(super) fn signed_out() -> DriverError {
     DriverError::Failed(Box::new(Failure::new(FailureClass::Auth, "signed out")))
 }
 
 /// The first driver, its prompt's turn parked on a usage limit.
-async fn limited(h: &Harness) -> (Arc<FakeDriver>, TurnRef) {
+pub(super) async fn limited(h: &Harness) -> (Arc<FakeDriver>, TurnRef) {
     let driver = h.factory.driver(0).await;
     opened(&h.shell).await;
     h.tx.send(prompt("work")).await.unwrap();
@@ -30,7 +30,7 @@ async fn limited(h: &Harness) -> (Arc<FakeDriver>, TurnRef) {
 }
 
 /// Release the session for a relay.
-async fn release(h: &Harness) -> ReleasedSession {
+pub(super) async fn release(h: &Harness) -> ReleasedSession {
     h.shell
         .release_session(SessionEnd::Continued, CancelCause::Moved)
         .await
@@ -45,7 +45,7 @@ fn backup() -> ResolvedLaunch {
 }
 
 /// A session under the backup account, on the segment the connection is on.
-fn on_backup() -> SessionSwap {
+pub(super) fn on_backup() -> SessionSwap {
     SessionSwap {
         launch: backup(),
         session: SessionTarget::Resume {
@@ -100,22 +100,22 @@ async fn carry_on(h: &Harness, turn: &TurnRef) -> TurnRef {
     next
 }
 
-fn open_turn(h: &Harness) -> Option<OpenTurn> {
+pub(super) fn open_turn(h: &Harness) -> Option<OpenTurn> {
     h.shell.turn_status().open
 }
 
 /// A script that keeps its call from returning until "hold" is answered.
-fn held_call() -> Vec<FakeStep> {
+pub(super) fn held_call() -> Vec<FakeStep> {
     vec![FakeStep::OpenRequest(approval("hold", None))]
 }
 
-async fn let_go_of_held_call(h: &Harness) {
+pub(super) async fn let_go_of_held_call(h: &Harness) {
     let hold = request_open(&h.shell, "hold").await;
     let answered = h.shell.respond(&hold, allow(), AnswerOrigin::User).await;
     answered.expect("a hosted connection answers");
 }
 
-fn unfinished(id: &str, turn: &TurnRef, body: serde_json::Value) -> FakeStep {
+pub(super) fn unfinished(id: &str, turn: &TurnRef, body: serde_json::Value) -> FakeStep {
     let mut item = serde_json::json!({
         "id": id,
         "turn_id": turn.turn_id,
@@ -127,12 +127,12 @@ fn unfinished(id: &str, turn: &TurnRef, body: serde_json::Value) -> FakeStep {
     FakeStep::Emit(AgentEvent::ItemUpsert { item })
 }
 
-fn status_of(h: &Harness, id: &str) -> ItemStatus {
+pub(super) fn status_of(h: &Harness, id: &str) -> ItemStatus {
     let item = h.shell.transcript_item(&ItemId::new(id));
     item.expect("the item").status
 }
 
-async fn disconnect(h: &Harness) {
+pub(super) async fn disconnect(h: &Harness) {
     h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
 }
 

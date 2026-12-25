@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   acpErrorNotifiesDesktop,
+  connectErrorCode,
   cursorUntrustedFolder,
   declinedTrustFolder,
   isFailedTurnVerdict,
@@ -229,5 +230,24 @@ describe("declinedTrustFolder", () => {
       level: "warning",
       rawAsDetail: false,
     })
+  })
+})
+
+describe("connectErrorCode", () => {
+  const refused = { code: "task_execution_failed", message: "in use" }
+
+  it("reads the code the server names the reason by", () => {
+    expect(
+      connectErrorCode({ ...refused, i18n_key: "acpConnect.session_busy" })
+    ).toBe("session_busy")
+  })
+
+  it("is null for any other error", () => {
+    expect(connectErrorCode(refused)).toBeNull()
+    expect(
+      connectErrorCode({ ...refused, i18n_key: "errors.upload.tooLarge" })
+    ).toBeNull()
+    expect(connectErrorCode("ACP protocol error: boom")).toBeNull()
+    expect(connectErrorCode(new Error("Request timed out"))).toBeNull()
   })
 })

@@ -28,10 +28,15 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
+import { StrandedConversationNotice } from "@/components/chat/stranded-conversation"
 import {
   MessageListView,
   type LiveRunsSource,
 } from "@/components/message/message-list-view"
+import {
+  OwnConnectionProvider,
+  type OwnConnection,
+} from "@/components/message/own-connection-context"
 import {
   getCachedSelectors,
   useAcpActions,
@@ -1033,6 +1038,15 @@ export function CanvasConversationSurface({
       runsAgentName,
     ]
   )
+  // The connection a notice in the transcript may reconnect.
+  const ownsConnection = conn.connectionId !== null && !conn.isViewer
+  const ownConnection = useMemo<OwnConnection | null>(
+    () =>
+      ownsConnection
+        ? { contextKey, conversationId: effectiveConversationId }
+        : null,
+    [ownsConnection, contextKey, effectiveConversationId]
+  )
 
   /** Turn Claude Code's Remote Control off the way the user would: by sending
    *  `/remote-control off`, which the adapter answers itself. */
@@ -1189,6 +1203,13 @@ export function CanvasConversationSurface({
         {accountHold !== null
           ? (readinessNotice ?? <ComposerAccountHoldLine hold={accountHold} />)
           : (trustNotice ?? readinessNotice)}
+        {dbConversationId != null && accountKnown ? (
+          <StrandedConversationNotice
+            conversationId={dbConversationId}
+            loadedRow={detail?.summary}
+            account={composerAccount}
+          />
+        ) : null}
         {dbConversationId != null ? (
           <UnsentPromptList
             conversationId={dbConversationId}
@@ -1201,8 +1222,11 @@ export function CanvasConversationSurface({
     ),
     [
       accountHold,
+      accountKnown,
       canSendAgain,
+      composerAccount,
       dbConversationId,
+      detail?.summary,
       handleSend,
       readinessNotice,
       trustNotice,
@@ -1263,28 +1287,30 @@ export function CanvasConversationSurface({
           folderPickerOverride={folderPickerOverride}
           isActive={isActive}
         >
-          <MessageListView
-            conversationId={effectiveConversationId}
-            // The card's own cwd, which it already knows before any
-            // conversation row exists — a draft's first reply has no persisted
-            // detail to derive a folder from, so without this its screenshots
-            // stay unresolved until a later refetch. `undefined` (never a
-            // wrong guess) leaves MessageListView's folder fallback in place.
-            imageRoot={workingDir}
-            agentType={agentType}
-            availableCommands={connectionCommands}
-            connStatus={connStatus}
-            isActive={isActive}
-            sendSignal={sendSignal}
-            detailLoading={detailLoading}
-            detailError={detailError}
-            acpLoadError={acpLoadError}
-            hideEmptyState={isDraft}
-            onSaveNoteSelection={onSaveSelectionAsNote}
-            checksOpenInDrawer={checksOpenInDrawer}
-            liveRuns={liveRuns}
-            offerLimitSwitch
-          />
+          <OwnConnectionProvider value={ownConnection}>
+            <MessageListView
+              conversationId={effectiveConversationId}
+              // The card's own cwd, which it already knows before any
+              // conversation row exists — a draft's first reply has no persisted
+              // detail to derive a folder from, so without this its screenshots
+              // stay unresolved until a later refetch. `undefined` (never a
+              // wrong guess) leaves MessageListView's folder fallback in place.
+              imageRoot={workingDir}
+              agentType={agentType}
+              availableCommands={connectionCommands}
+              connStatus={connStatus}
+              isActive={isActive}
+              sendSignal={sendSignal}
+              detailLoading={detailLoading}
+              detailError={detailError}
+              acpLoadError={acpLoadError}
+              hideEmptyState={isDraft}
+              onSaveNoteSelection={onSaveSelectionAsNote}
+              checksOpenInDrawer={checksOpenInDrawer}
+              liveRuns={liveRuns}
+              offerLimitSwitch
+            />
+          </OwnConnectionProvider>
         </ConversationShell>
         {readinessDialogs}
       </div>

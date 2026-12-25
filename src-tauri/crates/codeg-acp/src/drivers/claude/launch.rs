@@ -234,9 +234,10 @@ impl SessionStart {
     /// - A session that has no transcript yet (it was opened but never
     ///   prompted, so the CLI wrote nothing) is started again under its id
     ///   with `--session-id`: `--resume` would fail with
-    ///   `resume_target_not_found`. A fork among those
-    ///   ([`TranscriptLookup::fork_point`]) is forked again at its point; if
-    ///   its parent is gone, the CLI says so.
+    ///   `resume_target_not_found`. (The driver doesn't take that for a
+    ///   session it was told to expect: `AgentDriver::expect_saved`.) A fork
+    ///   among those ([`TranscriptLookup::fork_point`]) is forked again at its
+    ///   point; if its parent is gone, the CLI says so.
     /// - A fork whose own transcript exists is a session of its own now and
     ///   resumes as one. Without its transcript it forks from the parent
     ///   again; with neither, it starts fresh under its id.

@@ -2502,9 +2502,12 @@ impl PersonalAgentEngine {
             return None;
         }
         let (detail, _) =
-            crate::commands::conversation_ops::get_folder_conversation_core(&self.db.conn, conversation_id)
-                .await
-                .ok()?;
+            crate::commands::conversation_ops::get_current_session_conversation_core(
+                &self.db.conn,
+                conversation_id,
+            )
+            .await
+            .ok()?;
         let stats = detail.session_stats?;
         let percent = stats
             .context_window_usage_percent

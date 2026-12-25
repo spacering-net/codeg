@@ -201,6 +201,42 @@ export function defaultTarget(
   )
 }
 
+/** Whether a move there starts afresh with a summary, which the conversation's
+ *  current session writes. */
+export function needsSummary(read: MovePlanRead | undefined): boolean {
+  return read?.state === "ready" && read.plan.type === "fresh_with_handoff"
+}
+
+/**
+ * The accounts that could start a new conversation in place of one whose own
+ * was removed: the usable ones, where none of `accounts` can take it with its
+ * history. Empty where one can or might — an answer still out, a check that
+ * failed, something about the conversation that passes — as that one moves.
+ */
+export function newStartAccounts(
+  accounts: readonly InstanceChoice[],
+  plans: ReadonlyMap<AgentInstanceId, MovePlanRead>
+): InstanceChoice[] {
+  const starts: InstanceChoice[] = []
+  for (const choice of accounts) {
+    const read = plans.get(choice.id)
+    if (read?.state !== "ready") return []
+    const refused = read.plan.type === "refuse" ? read.plan.reason.type : null
+    if (refused === "target_not_ready") continue
+    // A summary is no way on either: the session that would write it can't
+    // be opened without its account.
+    if (
+      read.plan.type !== "fresh_with_handoff" &&
+      refused !== "codeg_transcript" &&
+      refused !== "other"
+    ) {
+      return []
+    }
+    starts.push(choice)
+  }
+  return starts
+}
+
 export interface MoveWords {
   /** Why it can't move. */
   refusal: (reason: RefuseReason) => string

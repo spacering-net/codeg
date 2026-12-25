@@ -69,6 +69,13 @@ one every six hours.
 Running Codeg instances pick it up on their next check; builds made after the
 merge carry it compiled in.
 
+### Raising a tested version
+
+Raise `tested` (and Codex's `supported`) only to a version the end-to-end run
+has passed with on Linux and macOS (**Agent end-to-end** → Run workflow, `cli` =
+the version; `scripts/agent-e2e/README.md`). The catalog's `tested_version`
+follows it.
+
 ### Signing keys
 
 The workflow signs with the `AGENT_MANIFEST_SIGNING_KEY` secret, an Ed25519

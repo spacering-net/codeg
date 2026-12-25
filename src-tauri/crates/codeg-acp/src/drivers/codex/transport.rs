@@ -36,6 +36,14 @@
 //! and delivery happen under one lock, so nothing the reader has taken in
 //! can overtake `Closed`, and frames read after it are dropped.
 //!
+//! **Silence** ([`CodexTransport::hangs`]). Some requests take Codex minutes
+//! (`thread/start` with a slow MCP server, a compaction), so an old request
+//! says nothing about the process. While one is unanswered and no frame of any
+//! kind came for [`SILENCE`], it is asked for something it has at hand
+//! (`account/read` without a refresh: 0.179.0 answers in milliseconds, signed
+//! out as well). Two such probes in a row without a frame, and it hangs. One
+//! alone may be a computer that just woke up.
+//!
 //! **Over-long lines** (over 8 MiB) can't be read, only attributed from
 //! their first 4 KiB ([`FrameError::LineTooLong`]'s prefix): see
 //! [`RequestError::ResponseTooLarge`] for responses and requests, and
@@ -49,17 +57,18 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Shared};
 use futures::FutureExt;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::time::Instant;
 
 use super::types::{
-    error_frame, frame_thread_id, notification_frame, request_frame, response_frame,
-    ClientMethod, Incoming, Initialize, InitializeParams, InitializeResponse, RequestId,
-    RpcError, ServerNotification, ServerRequest,
+    error_frame, frame_thread_id, notification_frame, request_frame, response_frame, AccountRead,
+    ClientMethod, Incoming, Initialize, InitializeParams, InitializeResponse, RequestId, RpcError,
+    ServerNotification, ServerRequest,
 };
 use crate::acp::stderr_tail::sanitize_diagnostic;
 use crate::driver::framing::{FrameError, JsonlReader, JsonlWriter, MAX_LINE_BYTES};
@@ -73,6 +82,16 @@ pub const SHUTDOWN_POLICY: ShutdownPolicy =
 /// How long the reader waits, after stdout ends, for the exit status and
 /// the stderr text that go into [`TransportClosed`].
 const EXIT_REPORT_WAIT: Duration = Duration::from_secs(2);
+
+/// How long an app-server that owes an answer may say nothing before it is
+/// probed.
+const SILENCE: Duration = Duration::from_secs(15);
+/// How long it has for any sign of life after a probe, and after one because
+/// the user stops a turn ([`CodexTransport::urge`]).
+const PROBE_WAIT: Duration = Duration::from_secs(10);
+const URGED_PROBE_WAIT: Duration = Duration::from_secs(8);
+/// How many probes in a row go unanswered before it counts as hung.
+const PROBES: u32 = 2;
 
 /// Limits of one transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +216,9 @@ pub enum CloseCause {
     /// Codeg closed it ([`CodexTransport::close`]) or dropped the last
     /// handle.
     Shutdown,
+    /// It stopped responding, and Codeg gave it up
+    /// ([`CodexTransport::give_up`]).
+    Hung,
     ReadFailed(String),
     WriteFailed(String),
 }
@@ -264,6 +286,7 @@ impl fmt::Display for TransportClosed {
         match &self.cause {
             CloseCause::Eof => f.write_str("codex app-server exited")?,
             CloseCause::Shutdown => f.write_str("codex app-server was shut down")?,
+            CloseCause::Hung => f.write_str("Codex stopped responding, so Codeg restarted it.")?,
             CloseCause::ReadFailed(error) => {
                 write!(f, "reading from codex app-server failed: {error}")?
             }
@@ -388,7 +411,97 @@ struct Inner {
     /// The process, for a real app-server. Dropping it ends the process by
     /// [`SHUTDOWN_POLICY`].
     child: Mutex<Option<ChildProcess>>,
+    gone: Gone,
+    hearing: Arc<Hearing>,
 }
+
+/// When the app-server was last heard, for [`CodexTransport::hangs`].
+struct Hearing {
+    /// Since when it has owed an answer and said nothing. `None` while it owes
+    /// none. Receivers only hear of it becoming one or the other.
+    silent_since: watch::Sender<Option<Instant>>,
+    /// Told at every frame.
+    heard: Notify,
+    /// Told when the user stops a turn: probe at once.
+    urged: Notify,
+}
+
+impl Hearing {
+    fn new() -> Self {
+        Self {
+            silent_since: watch::channel(None).0,
+            heard: Notify::new(),
+            urged: Notify::new(),
+        }
+    }
+
+    /// A request goes out.
+    fn asked(&self) {
+        self.silent_since.send_if_modified(|since| {
+            let first = since.is_none();
+            since.get_or_insert_with(Instant::now);
+            first
+        });
+    }
+
+    /// A frame came; whether it still `owes` an answer.
+    fn heard(&self, owes: bool) {
+        self.silent_since.send_if_modified(|since| {
+            let turned = since.is_some() != owes;
+            *since = owes.then(Instant::now);
+            turned
+        });
+        self.heard.notify_waiters();
+    }
+
+    /// Resolves once the app-server hangs. No timer runs while it owes
+    /// nothing.
+    async fn lost(&self, transport: &Weak<Inner>) {
+        let mut silent = self.silent_since.subscribe();
+        loop {
+            let _ = silent.wait_for(Option::is_some).await;
+            let Some(since) = *self.silent_since.borrow() else {
+                continue;
+            };
+            let urged = tokio::select! {
+                () = tokio::time::sleep_until(since + SILENCE) => false,
+                () = self.urged.notified() => true,
+            };
+            if !urged && *self.silent_since.borrow() != Some(since) {
+                continue;
+            }
+            let wait = if urged { URGED_PROBE_WAIT } else { PROBE_WAIT };
+            let mut missed = 0;
+            while missed < PROBES && !self.probe(transport, wait).await {
+                missed += 1;
+            }
+            if missed == PROBES {
+                return;
+            }
+        }
+    }
+
+    /// Ask for something local, and whether anything is heard within `wait`.
+    /// Any frame will do, a refusal as well.
+    async fn probe(&self, transport: &Weak<Inner>, wait: Duration) -> bool {
+        // Counts what comes from here on.
+        let heard = self.heard.notified();
+        let id = match transport.upgrade() {
+            Some(transport) => transport.send_probe(),
+            // The last handle went: its end is told, not this.
+            None => std::future::pending().await,
+        };
+        let alive = tokio::time::timeout(wait, heard).await.is_ok();
+        // A missed one is owed no answer, or it had the next ones sent.
+        if let Some(transport) = transport.upgrade() {
+            transport.lock().pending.remove(&id);
+        }
+        alive
+    }
+}
+
+/// Resolves once a process is gone; `false` when nobody can say any more.
+pub(super) type Gone = Shared<BoxFuture<'static, bool>>;
 
 enum WriterCommand {
     Line(String),
@@ -457,6 +570,7 @@ impl CodexTransport {
             .stderr
             .take()
             .map(|stderr| process::pump_stderr(stderr, None));
+        let gone = child.exit_status().map(|status| status.is_some()).boxed();
         let exit = child.exit_status();
         let report = async move {
             let status = exit.await;
@@ -467,7 +581,12 @@ impl CodexTransport {
             ExitReport { status, stderr }
         }
         .boxed();
-        Ok(Self::start_with(stdout, stdin, config, Some(child), Some(report)))
+        let process = Process {
+            child,
+            gone,
+            report,
+        };
+        Ok(Self::start_with(stdout, stdin, config, Some(process)))
     }
 
     /// Speak JSON-RPC over `reader` / `writer` (an in-memory duplex in
@@ -477,20 +596,29 @@ impl CodexTransport {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start_with(reader, writer, config, None, None)
+        Self::start_with(reader, writer, config, None)
     }
 
     fn start_with<R, W>(
         reader: R,
         writer: W,
         config: TransportConfig,
-        child: Option<ChildProcess>,
-        exit: Option<BoxFuture<'static, ExitReport>>,
+        process: Option<Process>,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let (reading, stream_end) = oneshot::channel::<()>();
+        let (child, gone, exit) = match process {
+            Some(Process {
+                child,
+                gone,
+                report,
+            }) => (Some(child), gone, Some(report)),
+            // Without a process the end of its stream has to do.
+            None => (None, stream_end.map(|_| true).boxed(), None),
+        };
         let (writer_tx, writer_rx) = mpsc::unbounded_channel();
         let reader = JsonlReader::with_max_line(reader, config.max_line_bytes);
         let inner = Arc::new(Inner {
@@ -503,13 +631,19 @@ impl CodexTransport {
             closing: AtomicBool::new(false),
             next_claim: AtomicU64::new(1),
             child: Mutex::new(child),
+            gone: gone.shared(),
+            hearing: Arc::new(Hearing::new()),
         });
         tokio::spawn(run_writer(
             Arc::downgrade(&inner),
             JsonlWriter::new(writer),
             writer_rx,
         ));
-        tokio::spawn(run_reader(Arc::downgrade(&inner), reader, exit));
+        let read = run_reader(Arc::downgrade(&inner), reader, exit);
+        tokio::spawn(async move {
+            read.await;
+            drop(reading);
+        });
         Self { inner }
     }
 
@@ -609,6 +743,7 @@ impl CodexTransport {
                 });
             }
             state.pending.insert(id, Pending { tx });
+            self.inner.hearing.asked();
         }
         // From here a dropped call forgets its id.
         let guard = PendingGuard {
@@ -736,6 +871,46 @@ impl CodexTransport {
         drop(child);
     }
 
+    /// [`Self::close`], and when the process is gone.
+    pub(super) fn end(&self) -> Gone {
+        self.close();
+        self.inner.gone.clone()
+    }
+
+    /// When the process is gone, once somebody ends it.
+    pub(super) fn ending(&self) -> Option<Gone> {
+        let closing = self.inner.closing.load(Ordering::SeqCst);
+        closing.then(|| self.inner.gone.clone())
+    }
+
+    /// Resolves once the app-server hangs (see the module docs), `false` when
+    /// it ends first. Doesn't keep the process alive.
+    pub(super) fn hangs(&self) -> BoxFuture<'static, bool> {
+        let transport = Arc::downgrade(&self.inner);
+        let hearing = Arc::clone(&self.inner.hearing);
+        let mut closed = self.inner.closed.subscribe();
+        async move {
+            tokio::select! {
+                biased;
+                _ = closed.wait_for(Option::is_some) => false,
+                () = hearing.lost(&transport) => true,
+            }
+        }
+        .boxed()
+    }
+
+    /// The user stops a turn: an app-server that owes an answer is probed at
+    /// once.
+    pub(super) fn urge(&self) {
+        self.inner.hearing.urged.notify_one();
+    }
+
+    /// It hangs: end the transport for everyone who uses it. The process is
+    /// still there ([`Self::end`]).
+    pub(super) fn give_up(&self) {
+        self.inner.finish(CloseCause::Hung, ExitReport::default());
+    }
+
     pub fn is_closed(&self) -> bool {
         self.inner.lock().closed.is_some()
     }
@@ -803,6 +978,26 @@ impl Inner {
         self.writer
             .send(WriterCommand::Line(line))
             .map_err(|_| SendError::Closed(self.closed_or_shutdown()))
+    }
+
+    /// Something came from the app-server.
+    fn heard(&self) {
+        let state = self.lock();
+        self.hearing.heard(!state.pending.is_empty());
+    }
+
+    /// Ask for something Codex answers from memory. Nobody reads the answer.
+    fn send_probe(&self) -> i64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, _) = oneshot::channel();
+        self.lock().pending.insert(id, Pending { tx });
+        let params = serde_json::json!({ "refreshToken": false });
+        let _ = self.send_frame(&request_frame(
+            &RequestId::Integer(id),
+            AccountRead::METHOD,
+            params,
+        ));
+        id
     }
 
     fn closed_or_shutdown(&self) -> Arc<TransportClosed> {
@@ -1357,7 +1552,9 @@ fn integer_at(bytes: &[u8], at: usize) -> Option<i64> {
     std::str::from_utf8(&bytes[at..end]).ok()?.parse().ok()
 }
 
-/// Removes a pending request whose call was dropped.
+/// Removes a pending request whose call was dropped. The app-server goes on
+/// owing the answer until it is heard ([`Hearing::silent_since`]): most calls
+/// are given up on before [`SILENCE`] is over, and would never show a hang.
 struct PendingGuard<'a> {
     inner: &'a Inner,
     id: i64,
@@ -1435,6 +1632,13 @@ impl Drop for ThreadSubscription {
 // Tasks.
 // ---------------------------------------------------------------------------
 
+/// A spawned app-server.
+struct Process {
+    child: ChildProcess,
+    gone: BoxFuture<'static, bool>,
+    report: BoxFuture<'static, ExitReport>,
+}
+
 #[derive(Debug, Default)]
 struct ExitReport {
     status: Option<ExitStatus>,
@@ -1497,6 +1701,7 @@ async fn run_reader<R: AsyncRead + Unpin>(
             }
             Some(Err(error)) => break CloseCause::ReadFailed(error.to_string()),
         }
+        transport.heard();
     };
     let report = match exit {
         Some(exit) => tokio::time::timeout(EXIT_REPORT_WAIT, exit)
@@ -1608,6 +1813,7 @@ mod tests {
         ThreadUnsubscribe, TurnStart, TurnStartParams, TurnStatus, UserInput,
     };
     use serde_json::json;
+    use tokio::task::JoinHandle;
 
     fn turn(id: &str, status: &str) -> Value {
         json!({
@@ -2388,6 +2594,88 @@ mod tests {
         assert!(server.recv_eof().await.is_none());
         server.hang_up().await;
         assert_eq!(transport.closed().await.cause, CloseCause::Shutdown);
+    }
+
+    /// `transport`'s watch, while the server owes the answer to a request.
+    async fn watched(transport: &CodexTransport, server: &mut FakeServer) -> JoinHandle<bool> {
+        let hangs = tokio::spawn(transport.hangs());
+        let asking = transport.clone();
+        tokio::spawn(async move { asking.request("thread/start", json!({})).await.is_ok() });
+        assert_eq!(server.recv().await["method"], "thread/start");
+        hangs
+    }
+
+    /// Says nothing from `since` on: it hangs `after` that.
+    async fn hung(hangs: JoinHandle<bool>, since: Instant, after: Duration) {
+        assert!(hangs.await.expect("watched"));
+        let took = since.elapsed();
+        assert!(took >= after, "{took:?}");
+        assert!(took < after + Duration::from_secs(1), "{took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_reply_counts_as_alive() {
+        let (transport, mut server) = FakeServer::pair(TransportConfig::default());
+        let hangs = watched(&transport, &mut server).await;
+        for _ in 0..4 {
+            let probe = server.recv().await;
+            assert_eq!(probe["method"], "account/read");
+            assert_eq!(probe["params"], json!({"refreshToken": false}));
+            server
+                .send(json!({"id": probe["id"], "error": {"code": -32600, "message": "no"}}))
+                .await;
+        }
+        assert!(!hangs.is_finished());
+        hung(hangs, Instant::now(), SILENCE + PROBE_WAIT * 2).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_has_a_silent_server_probed_at_once() {
+        let (transport, mut server) = FakeServer::pair(TransportConfig::default());
+        let hangs = watched(&transport, &mut server).await;
+        transport.urge();
+        hung(hangs, Instant::now(), URGED_PROBE_WAIT * 2).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_owes_nothing_is_not_probed() {
+        let (transport, mut server) = FakeServer::pair(TransportConfig::default());
+        let hangs = watched(&transport, &mut server).await;
+        server.send(json!({"id": 1, "result": {}})).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(!hangs.is_finished());
+        transport.close();
+        assert_eq!(server.recv_eof().await, None);
+        server.hang_up().await;
+        assert!(!hangs.await.expect("watched"), "it ended, it didn't hang");
+    }
+
+    /// A missed probe has no others sent once everything else is answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_missed_probe_is_owed_no_answer() {
+        let (transport, mut server) = FakeServer::pair(TransportConfig::default());
+        let hangs = watched(&transport, &mut server).await;
+        assert_eq!(server.recv().await["method"], "account/read");
+        let second = server.recv().await;
+        server.send(json!({"id": second["id"], "result": {}})).await;
+        server.send(json!({"id": 1, "result": {}})).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(!hangs.is_finished());
+        transport.close();
+        assert_eq!(server.recv_eof().await, None);
+    }
+
+    /// Closing a session waits two seconds for Codex: that it is frozen shows
+    /// all the same, before the next session gets it.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_given_up_on_still_shows_a_hang() {
+        let (transport, _server) = FakeServer::pair(TransportConfig::default());
+        let hangs = tokio::spawn(transport.hangs());
+        let asked = Instant::now();
+        let asking = transport.request("thread/unsubscribe", json!({}));
+        let answer = tokio::time::timeout(Duration::from_secs(2), asking).await;
+        assert!(answer.is_err());
+        hung(hangs, asked, SILENCE + PROBE_WAIT * 2).await;
     }
 
     #[test]

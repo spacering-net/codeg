@@ -192,11 +192,11 @@ pub enum ToolCallOutput {
 }
 
 /// 上下文 / 模型用量。
-/// Snapshot of the most recent `AcpEvent::Error`. Carried on
-/// `SessionState` so post-mortem readers (e.g. the delegation-settings
-/// probe) can surface the agent's own error after the connection task
-/// has already cleaned up.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Snapshot of the most recent `AcpEvent::Error` or `SessionLoadFailed`.
+/// Carried on `SessionState` so post-mortem readers (e.g. the
+/// delegation-settings probe) can surface the agent's own error after the
+/// connection task has already cleaned up.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionLastError {
     pub message: String,
     pub code: Option<String>,
@@ -206,6 +206,11 @@ pub struct SessionLastError {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub details: Option<String>,
 }
+
+/// Where a connection that ends before its session opened leaves its reason
+/// for the connect that waits for it. The wait ends when the state is
+/// dropped, so the reason can't be read from the state itself.
+pub type StartFailure = Arc<std::sync::Mutex<Option<SessionLastError>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UsageInfo {
@@ -651,6 +656,10 @@ pub struct SessionState {
     /// connection). Lives only on the in-memory `SessionState`; not
     /// transmitted on the wire (`LiveSessionSnapshot` doesn't include it).
     pub session_started_tx: Option<tokio::sync::oneshot::Sender<()>>,
+
+    /// See [`StartFailure`]; written only while `session_started_tx` is
+    /// still there.
+    pub start_failure: StartFailure,
 
     // 事件锚点
     /// The number of events applied: what the envelopes of the in-process
@@ -1186,6 +1195,7 @@ impl SessionState {
             selection_finalized: false,
             last_error: None,
             session_started_tx: None,
+            start_failure: StartFailure::default(),
             event_seq: 0,
             last_activity_at: Utc::now(),
             event_stream: Arc::new(ConnectionEventStream::new()),

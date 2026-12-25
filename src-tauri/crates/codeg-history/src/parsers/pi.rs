@@ -382,7 +382,7 @@ impl PiParser {
     }
 
     fn parse_summary(&self, path: &Path) -> Option<ConversationSummary> {
-        let parsed = parse_session(path);
+        let parsed = parse_session(path).ok()?;
         // A file with no header AND no content events is treated as empty.
         let started_at = parsed.first_ts?;
         if parsed.content_events == 0 {
@@ -414,7 +414,7 @@ impl PiParser {
         path: &Path,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
-        let parsed = parse_session(path);
+        let parsed = parse_session(path)?;
 
         let mut turns = group_into_turns(parsed.messages);
         relocate_orphaned_tool_results(&mut turns);
@@ -529,7 +529,7 @@ impl AgentParser for PiParser {
         segment: &str,
     ) -> Result<Vec<AgentEvent>, ParseError> {
         let path = self.session_path(conversation_id)?;
-        Ok(pi_session_events(&path, segment).1)
+        Ok(session_events(&path, parse_session(&path)?, segment).1)
     }
 }
 
@@ -579,9 +579,17 @@ pub fn pi_session_file(sessions_dir: &Path, conversation_id: &str) -> Option<Pat
 /// [`AgentParser::read_events`] gives them: the id is the header id, as
 /// listing reports it, even when the file was found by its filename uuid
 /// (#1068) — live, it is `get_state.sessionId`; without a header, the
-/// filename uuid.
+/// filename uuid. A file that can't be opened has no items.
 pub fn pi_session_events(path: &Path, segment: &str) -> (String, Vec<AgentEvent>) {
-    let mut parsed = parse_session(path);
+    session_events(path, parse_session(path).unwrap_or_default(), segment)
+}
+
+/// [`pi_session_events`] of the file `parsed` was read from.
+fn session_events(
+    path: &Path,
+    mut parsed: SessionParse,
+    segment: &str,
+) -> (String, Vec<AgentEvent>) {
     let session = parsed
         .session_id
         .take()
@@ -896,12 +904,11 @@ struct SessionRecord {
 /// Parse a `pi` session `.jsonl` into a flat, chronologically-ordered list of
 /// `UnifiedMessage`s plus session metadata, covering only the ACTIVE branch (see
 /// the type docs). Unknown / malformed lines are skipped so a forward-compatible
-/// or partially-written log never panics.
-fn parse_session(path: &Path) -> SessionParse {
+/// or partially-written log never panics. Fails when the file can't be opened,
+/// which is not an empty session.
+fn parse_session(path: &Path) -> std::io::Result<SessionParse> {
     let mut sp = SessionParse::default();
-    let Ok(file) = fs::File::open(path) else {
-        return sp;
-    };
+    let file = fs::File::open(path)?;
 
     // Pass 1 — read every line, splitting the header off the tree. `entries`
     // mirrors pi's `_buildIndex`, which skips EVERY `type:"session"` record (not
@@ -983,7 +990,7 @@ fn parse_session(path: &Path) -> SessionParse {
     sp.messages.extend(sp.truncated.take());
     sp.spend_elsewhere
         .extend(spend_off_the_rendered_path(&entries, active.as_ref()));
-    sp
+    Ok(sp)
 }
 
 /// Each entry's reference for item IDs, by index in `entries`: its `id`, else
@@ -2850,6 +2857,24 @@ mod tests {
             parser.get_conversation("nope"),
             Err(ParseError::ConversationNotFound(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_file_that_cant_be_opened_is_no_empty_session() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        let id = "locked-0001";
+        write_session(dir.path(), "--w--", "ts_locked-0001.jsonl", &sample_records(id));
+        let file = dir.path().join("--w--/ts_locked-0001.jsonl");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::File::open(&file).is_ok() {
+            return; // root reads it anyway
+        }
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        assert!(matches!(parser.get_conversation(id), Err(ParseError::Io(_))));
+        assert!(matches!(parser.read_events(id, "s0"), Err(ParseError::Io(_))));
     }
 
     /// Collect every `Thinking` block's text across a detail.

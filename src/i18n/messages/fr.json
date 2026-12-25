@@ -3801,6 +3801,8 @@
         "signInForModels": "Connectez-vous pour voir les modèles",
         "accountOff": "Ce compte est désactivé. Activez-le ou choisissez-en un autre pour envoyer.",
         "accountRemoved": "Le compte choisi a été supprimé. Choisissez-en un autre pour envoyer.",
+        "accountStranded": "Le compte utilisé par cette conversation a été supprimé, elle ne peut donc pas continuer ici.",
+        "continueInNew": "Continuer dans une nouvelle conversation",
         "lock": {
           "afterTurn": "Modifiable une fois ce tour terminé",
           "modelsLoading": "Chargement des modèles…",
@@ -4511,6 +4513,7 @@
         "scheduledTask": "Tâche planifiée"
       },
       "liveRuns": {
+        "stopAll": "Tout arrêter",
         "count": "{count} en cours",
         "awaiting": "Un sous-agent attend votre réponse",
         "groupDelegations": "Délégations",
@@ -15819,6 +15822,8 @@
     "continuation": "Reprise au point d’interruption",
     "notice": {
       "requests_withdrawn": "{count, plural, one {# demande a été retirée} other {# demandes ont été retirées}}",
+      "agent_restarted": "{agent} n’a pas répondu à l’arrêt, Codeg l’a donc redémarré. La conversation peut continuer.{count, plural, =0 {} one { # tâche en arrière-plan a aussi été arrêtée.} other { # tâches en arrière-plan ont aussi été arrêtées.}}",
+      "stop_waiting": "{agent} termine encore ce tour. Votre prochain message partira dès qu’il sera fini.",
       "background_work_stopped": "Travail en arrière-plan arrêté : {tasks}",
       "folder_config_skipped": "Configuration du dossier ignorée dans {path}",
       "shared_folder_repaired": "Dossier partagé réparé : {moved}"

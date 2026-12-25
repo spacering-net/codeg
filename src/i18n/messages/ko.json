@@ -3801,6 +3801,8 @@
         "signInForModels": "로그인하면 모델을 볼 수 있습니다",
         "accountOff": "이 계정은 꺼져 있습니다. 보내려면 계정을 켜거나 다른 계정을 선택하세요.",
         "accountRemoved": "선택한 계정이 삭제되었습니다. 보내려면 다른 계정을 선택하세요.",
+        "accountStranded": "이 대화에서 사용하던 계정이 삭제되어 여기서는 계속할 수 없습니다.",
+        "continueInNew": "새 대화에서 계속하기",
         "lock": {
           "afterTurn": "이번 턴이 끝나면 변경할 수 있습니다",
           "modelsLoading": "모델을 불러오는 중…",
@@ -4511,6 +4513,7 @@
         "scheduledTask": "예약된 작업"
       },
       "liveRuns": {
+        "stopAll": "모두 중지",
         "count": "{count}개 실행 중",
         "awaiting": "처리를 기다리는 서브 에이전트가 있습니다",
         "groupDelegations": "위임",
@@ -15819,6 +15822,8 @@
     "continuation": "중단된 지점부터 계속합니다",
     "notice": {
       "requests_withdrawn": "{count, plural, other {요청 #개가 철회되었습니다}}",
+      "agent_restarted": "{agent}이(가) 중지에 응답하지 않아 다시 시작했습니다. 대화를 계속할 수 있습니다.{count, plural, =0 {} other { 백그라운드 작업 #개도 중지되었습니다.}}",
+      "stop_waiting": "{agent}이(가) 이번 턴을 마무리하는 중입니다. 끝나면 다음 메시지가 전송됩니다.",
       "background_work_stopped": "백그라운드 작업을 중지했습니다: {tasks}",
       "folder_config_skipped": "{path}의 폴더 구성을 건너뛰었습니다",
       "shared_folder_repaired": "공유 폴더를 복구했습니다: {moved}"

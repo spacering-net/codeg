@@ -2238,6 +2238,46 @@ mod tests {
         assert_eq!(bridge.lock().await.all_sessions().count(), 1);
     }
 
+    /// `/resume` of a session the agent refuses to open says why.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_load_failure_reaches_chat_channels() {
+        use crate::commands::acp::connect_testing::{RefusingAgent, REFUSAL};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = RefusingAgent::register(tmp.path());
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let folder_id = seed_folder(&db, &tmp.path().to_string_lossy()).await;
+        let conv_id = seed_conversation(&db, folder_id, agent.agent_type).await;
+        conversation_service::bind_external_id(&db.conn, conv_id, "s-held", &[])
+            .await
+            .expect("the conversation has a session");
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+
+        let message = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(tmp.path()),
+            handle_resume(
+                &db.conn,
+                &conv_id.to_string(),
+                channel_id,
+                "sender-1",
+                &ChannelMessageTarget::channel(channel_id),
+                &ChatChannelManager::new(),
+                &ConnectionManager::new(),
+                &EventEmitter::Noop,
+                &bridge,
+                Lang::En,
+                "/",
+                &tmp.path().join("data"),
+            ),
+        )
+        .await;
+
+        assert!(message.body.contains(REFUSAL), "{}", message.body);
+        assert_eq!(bridge.lock().await.all_sessions().count(), 0);
+    }
+
     #[tokio::test]
     async fn permission_response_clears_stale_topic_binding_connection() {
         let db = fresh_in_memory_db().await;

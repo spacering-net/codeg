@@ -76,7 +76,7 @@ use crate::driver::shell::SessionTarget;
 use crate::driver::{
     AgentDriver, Compacting, Dispatch, DispatchUpdate, DriverContext, DriverError, DriverFactory,
     Fence, Forked, Forking, Initialized, OpenSession, ResumeSession, Rewinding, SessionOpened,
-    Steering, TurnEnd, TurnRef,
+    Steering, StopVerdict, TurnEnd, TurnRef,
 };
 
 /// The model option's id.
@@ -188,6 +188,7 @@ impl DriverFactory for PiFactory {
             spawner: self.spawner.clone(),
             extension_root: self.extension_root.clone(),
             live: watch::channel(None).0,
+            started: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
         }))
@@ -205,6 +206,9 @@ pub struct PiDriver {
     /// The running process, once a session is open; `exited` follows it
     /// across a fork or a rewind.
     live: watch::Sender<Option<Arc<Live>>>,
+    /// The process started last. That of an open that was dropped isn't
+    /// `live`, and is the close's to end.
+    started: Mutex<Option<Arc<Transport>>>,
     /// Serializes opening, closing, forking and rewinding.
     lifecycle: tokio::sync::Mutex<()>,
     closed: AtomicBool,
@@ -701,6 +705,7 @@ impl PiDriver {
             )))
         })?;
         let transport = Arc::new(transport);
+        *lock(&self.started) = Some(Arc::clone(&transport));
         let state = match transport
             .request_within(json!({"type": "get_state"}), RESPONSE_WAIT)
             .await
@@ -1931,14 +1936,15 @@ async fn handle_exit(shared: &Shared, report: ExitReport) -> Ended {
             Ended::ByItself(failure.clone())
         };
         if let Some(compact) = state.compact_turn.take() {
+            // As `on_exit` ends the others: a stop Pi never answered included.
             effects.push(Effect::TurnEnded(TurnEnd {
                 turn: compact.turn,
-                stop_reason: if state.closing || compact.cancelled {
+                stop_reason: if state.closing {
                     StopReason::Cancelled
                 } else {
                     StopReason::Error
                 },
-                failure: (!state.closing && !compact.cancelled).then(|| failure.clone()),
+                failure: (!state.closing).then(|| failure.clone()),
             }));
         }
         effects.extend(state.turns.on_exit(state.closing, failure));
@@ -2211,6 +2217,16 @@ impl AgentDriver for PiDriver {
         Ok(())
     }
 
+    /// Pi answers a stop by ending the turn, so one whose turn is still open
+    /// hangs.
+    fn stop_verdict(&self, fence: Fence) -> StopVerdict {
+        if self.check(fence).is_ok() {
+            StopVerdict::Restart
+        } else {
+            StopVerdict::Settle
+        }
+    }
+
     async fn set_option(
         &self,
         fence: Fence,
@@ -2295,6 +2311,10 @@ impl AgentDriver for PiDriver {
         let live = self.live.send_replace(None);
         if let Some(live) = live {
             Self::stop_live(&live).await;
+        }
+        let started = lock(&self.started).take();
+        if let Some(transport) = started {
+            transport.shutdown().await;
         }
         Ok(())
     }
@@ -2710,7 +2730,9 @@ impl PiDriver {
                         }));
                     }
                     let (stop_reason, failure) = match result {
-                        _ if compact.cancelled => (StopReason::Cancelled, None),
+                        // Unanswered, the process went (or hangs): no answer
+                        // to the stop either.
+                        _ if compact.cancelled && answered => (StopReason::Cancelled, None),
                         Ok(_) => (StopReason::EndTurn, None),
                         Err(failure) => (StopReason::Error, Some(failure)),
                     };

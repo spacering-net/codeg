@@ -5,6 +5,7 @@
 
 use super::*;
 
+use codeg_history::segments::SegmentStore;
 use codeg_protocol::agent::{AgentInstanceId, CredentialBinding, ProviderBinding, ResolvedLaunch};
 
 use crate::agents::resolver::{
@@ -630,11 +631,77 @@ struct InstanceEnv {
     bound: Option<(BindingView, ProviderBinding)>,
 }
 
-/// The instance overlaid on its kind (`resolver::plan`), then the env funnel
-/// over the result, split into what the child gets set and removed, and a
-/// Codex launch's model providers defined and, for a shadow group member,
-/// picked (`resolver::route_codex_launch`).
+/// Where `instance` keeps its sessions: the folders its launch would name,
+/// whether or not it may launch (turned off; deleted, its folder left behind;
+/// its model provider gone). `None`: it names none its history can be read
+/// from.
+pub(crate) async fn resolve_history_store(
+    db: &AppDatabase,
+    instance: &AgentInstanceId,
+    data_dir: &Path,
+) -> Result<Option<SegmentStore>, AcpError> {
+    let InstanceEnv {
+        launch_env: LaunchEnv {
+            env_set,
+            env_remove,
+        },
+        ..
+    } = unrouted_instance_env(db, instance, None, data_dir, true, &ProcessEnvironment).await?;
+    let kind = instance.kind();
+    let runtime_env = resolver::runtime_env(&env_set, &env_remove);
+    let home = resolver::home_dirs(kind, &runtime_env, &ProcessEnvironment);
+    Ok(SegmentStore::from_home(kind, &home, &env_set, &env_remove))
+}
+
+/// [`unrouted_instance_env`] with a Codex launch's model providers defined
+/// and, for a shadow group member, picked (`resolver::route_codex_launch`).
 async fn resolve_instance_env(
+    db: &AppDatabase,
+    instance: &AgentInstanceId,
+    session_id: Option<&str>,
+    data_dir: &Path,
+    allow_disabled: bool,
+    environment: &dyn LaunchEnvironment,
+) -> Result<InstanceEnv, AcpError> {
+    let InstanceEnv {
+        mut plan,
+        mut launch_env,
+        bound,
+    } = unrouted_instance_env(
+        db,
+        instance,
+        session_id,
+        data_dir,
+        allow_disabled,
+        environment,
+    )
+    .await?;
+    let route = bound.as_ref().map(|(view, _)| CodexProviderRoute {
+        provider_id: view.provider_id,
+        base_url: &view.base_url,
+        api_key: &view.api_key,
+    });
+    let rows = codex_provider_rows(db, instance.kind()).await;
+    let providers: Vec<CodexProviderRoute<'_>> = rows
+        .iter()
+        .map(|(provider_id, base_url, api_key)| CodexProviderRoute {
+            provider_id: *provider_id,
+            base_url,
+            api_key,
+        })
+        .collect();
+    resolver::route_codex_launch(&mut plan, &mut launch_env, route, &providers, environment)
+        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    Ok(InstanceEnv {
+        plan,
+        launch_env,
+        bound,
+    })
+}
+
+/// The instance overlaid on its kind (`resolver::plan`), then the env funnel
+/// over the result, split into what the child gets set and removed.
+async fn unrouted_instance_env(
     db: &AppDatabase,
     instance: &AgentInstanceId,
     session_id: Option<&str>,
@@ -678,23 +745,7 @@ async fn resolve_instance_env(
     let bound_id = bound.as_ref().map(|(view, _)| view.provider_id);
     settle_codex_route(&mut plan, bound_id, environment);
     let runtime_env = runtime_env_for_setting(db, &plan, session_id, data_dir, environment).await;
-    let mut launch_env = resolver::split_env(&plan, runtime_env, environment);
-    let route = bound.as_ref().map(|(view, _)| CodexProviderRoute {
-        provider_id: view.provider_id,
-        base_url: &view.base_url,
-        api_key: &view.api_key,
-    });
-    let rows = codex_provider_rows(db, kind).await;
-    let providers: Vec<CodexProviderRoute<'_>> = rows
-        .iter()
-        .map(|(provider_id, base_url, api_key)| CodexProviderRoute {
-            provider_id: *provider_id,
-            base_url,
-            api_key,
-        })
-        .collect();
-    resolver::route_codex_launch(&mut plan, &mut launch_env, route, &providers, environment)
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    let launch_env = resolver::split_env(&plan, runtime_env, environment);
     Ok(InstanceEnv {
         plan,
         launch_env,

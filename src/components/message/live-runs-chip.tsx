@@ -23,6 +23,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { Button } from "@/components/ui/button"
 import {
   DelegationIdentityAvatar,
   DelegationIdentityName,
@@ -162,10 +163,29 @@ export function LiveRunsGroups({
   const tTasks = useTranslations("Folder.chat.asyncTasks")
   const tSub = useTranslations("Folder.chat.subAgentOverlay")
   const t = useTranslations("Folder.chat.liveRuns")
+  const stoppable = runs.tasks.filter((task) => task.can_stop)
+  const toStop = stoppable.filter((task) => !stopping.has(task.task_id))
   return (
     <>
       {runs.tasks.length > 0 && (
-        <RunGroup title={tTasks("title")} count={runs.tasks.length}>
+        <RunGroup
+          title={tTasks("title")}
+          count={runs.tasks.length}
+          action={
+            onStop && stoppable.length > 1 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={toStop.length === 0}
+                className="ms-auto me-3 px-2 text-muted-foreground hover:text-destructive"
+                onClick={() => toStop.forEach((task) => onStop(task.task_id))}
+              >
+                {t("stopAll")}
+              </Button>
+            ) : null
+          }
+        >
           {runs.tasks.map((task) => (
             <AsyncTaskRow
               key={task.task_id}
@@ -202,18 +222,24 @@ export function LiveRunsGroups({
 function RunGroup({
   title,
   count,
+  action,
   children,
 }: {
   title: string
   count: number
+  /** What can be done to the whole group, at the end of its heading. */
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="py-0.5">
-      <h3 className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
-        <span className="min-w-0 truncate">{title}</span>
-        <span className="tabular-nums">{count}</span>
-      </h3>
+      <div className="flex items-center">
+        <h3 className="flex min-w-0 items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
+          <span className="min-w-0 truncate">{title}</span>
+          <span className="tabular-nums">{count}</span>
+        </h3>
+        {action}
+      </div>
       {children}
     </section>
   )

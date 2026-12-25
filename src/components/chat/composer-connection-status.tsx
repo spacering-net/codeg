@@ -7,7 +7,6 @@ import {
   HeartPulse,
   HeartCrack,
   HeartOff,
-  RefreshCw,
   type LucideIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -16,7 +15,11 @@ import {
   useConnectionStore,
 } from "@/contexts/acp-connections-context"
 import { AgentIcon } from "@/components/agent-icon"
-import { Button } from "@/components/ui/button"
+import {
+  ReconnectButton,
+  ReconnectInterrupts,
+  useReconnect,
+} from "@/components/chat/reconnect-button"
 import {
   Popover,
   PopoverContent,
@@ -93,9 +96,10 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const t = useTranslations("Folder.statusBar.connection")
   const store = useConnectionStore()
-  const { reconnect, getReconnectInfo } = useAcpActions()
+  const { getReconnectInfo } = useAcpActions()
   const [open, setOpen] = useState(false)
-  const [pending, setPending] = useState(false)
+  // Held here, not in the popover: closed and opened again, it still says so.
+  const reconnect = useReconnect(tabId)
 
   const subscribeConn = useCallback(
     (cb: () => void) => {
@@ -202,17 +206,6 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const destructive = conn != null && !conn.isViewer && isConnectionBusy(conn)
   const canReconnect = reconnectInfo !== null
 
-  const handleReconnect = useCallback(() => {
-    if (!tabId) return
-    setPending(true)
-    void reconnect(tabId)
-      .catch(() => {
-        // connect() notifies its own failures (with the agent-settings
-        // action); the status icon flipping to `error` is the local signal.
-      })
-      .finally(() => setPending(false))
-  }, [reconnect, tabId])
-
   // The trigger keeps the native `title` (hover tooltip) it had as a plain span,
   // so the detail is still one hover away now that a click opens the popover.
   return (
@@ -276,23 +269,13 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
           </p>
         ) : null}
 
-        {canReconnect && destructive ? (
-          <p className="text-2xs leading-snug text-amber-600 dark:text-amber-500">
-            {t("reconnectInterrupts")}
-          </p>
-        ) : null}
+        {canReconnect && destructive ? <ReconnectInterrupts /> : null}
 
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
+        <ReconnectButton
+          control={reconnect}
+          disabled={!canReconnect}
           className="w-full"
-          disabled={!canReconnect || pending}
-          onClick={handleReconnect}
-        >
-          <RefreshCw className={cn(pending && "animate-spin")} />
-          {pending ? t("reconnecting") : t("reconnect")}
-        </Button>
+        />
 
         {!canReconnect ? (
           <p className="text-2xs leading-snug text-muted-foreground">

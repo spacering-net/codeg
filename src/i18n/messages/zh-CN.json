@@ -3801,6 +3801,8 @@
         "signInForModels": "登录后可查看模型",
         "accountOff": "这个账号已关闭。请开启它，或改选其他账号后再发送。",
         "accountRemoved": "所选账号已删除。请改选其他账号后再发送。",
+        "accountStranded": "这个会话使用的账号已删除，无法在这里继续。",
+        "continueInNew": "在新会话中继续",
         "lock": {
           "afterTurn": "本轮结束后可更改",
           "modelsLoading": "正在加载模型…",
@@ -4511,6 +4513,7 @@
         "scheduledTask": "定时任务"
       },
       "liveRuns": {
+        "stopAll": "全部停止",
         "count": "{count} 个运行中",
         "awaiting": "有子智能体在等你处理",
         "groupDelegations": "委派",
@@ -15819,6 +15822,8 @@
     "continuation": "从中断处继续",
     "notice": {
       "requests_withdrawn": "已撤回 {count} 个请求",
+      "agent_restarted": "{agent} 没有响应停止，已重新启动，会话可以继续。{count, plural, =0 {} other {# 个后台任务也已停止。}}",
+      "stop_waiting": "{agent} 正在收尾这一轮，结束后会发送你的下一条消息。",
       "background_work_stopped": "已停止后台任务：{tasks}",
       "folder_config_skipped": "已跳过文件夹配置：{path}",
       "shared_folder_repaired": "已修复共享文件夹：{moved}"

@@ -31,6 +31,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use codeg_protocol::agent::NoticeSeverity;
+use futures::future::Shared;
+use futures::FutureExt;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -232,6 +234,8 @@ pub struct Transport {
     pending: Pending,
     next_id: AtomicU64,
     child: Mutex<Option<ChildProcess>>,
+    /// The process's end, for whoever waits for it.
+    ended: Option<Shared<ExitFuture>>,
     pid: Option<u32>,
 }
 
@@ -324,12 +328,14 @@ impl Transport {
             stderr_tail,
             exit,
         ));
+        let ended = child.as_ref().map(|child| child.exit_status().boxed().shared());
         let transport = Self {
             writer: Mutex::new(Some(out_tx)),
             writer_task: Mutex::new(Some(writer_task)),
             pending,
             next_id: AtomicU64::new(0),
             child: Mutex::new(child),
+            ended,
             pid,
         };
         (transport, inbound_rx)
@@ -496,7 +502,8 @@ impl Transport {
 
     /// End the process: close stdin, give it [`SHUTDOWN_GRACE`], then kill
     /// the group. Returns once it has been reaped (at once without a
-    /// process). Idempotent; stdout's end still arrives as
+    /// process), also when a call before this one is ending it, or was dropped
+    /// while it did. Idempotent; stdout's end still arrives as
     /// [`Inbound::Exited`].
     pub async fn shutdown(&self) {
         self.close_stdin().await;
@@ -509,6 +516,8 @@ impl Transport {
                 ?status,
                 "pi process ended"
             );
+        } else if let Some(ended) = self.ended.clone() {
+            ended.await;
         }
     }
 }
@@ -717,6 +726,28 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncWriteExt, DuplexStream};
+
+    /// An open that is dropped while it ends its process leaves the wait for
+    /// that to the driver's close.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shutdown_after_a_dropped_one_waits_for_the_process() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let gone = dir.path().join("gone");
+        let (transport, _inbound) = Transport::spawn(&LaunchSpec {
+            args: vec![
+                "-c".to_owned(),
+                "cat > /dev/null; sleep 0.5; : > \"$0\"".to_owned(),
+                gone.to_string_lossy().into_owned(),
+            ],
+            ..LaunchSpec::new("/bin/sh")
+        })
+        .expect("a shell");
+        let dropped = tokio::time::timeout(Duration::from_millis(100), transport.shutdown());
+        assert!(dropped.await.is_err(), "it takes its time");
+        transport.shutdown().await;
+        assert!(gone.exists(), "its process has gone");
+    }
 
     struct Wire {
         transport: Transport,

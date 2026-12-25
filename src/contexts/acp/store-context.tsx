@@ -57,6 +57,9 @@ export interface ConnectErrorInfo {
   detail: string | null
   /** The fix lives in Settings → Agents (install, enable, configure). */
   opensAgentSettings: boolean
+  /** The agent would not open the session: the load-error banner says it, as
+   *  it does from a connection's `loadError` where there is an entry. */
+  loadFailure?: { message: string; command: string | null }
 }
 
 export interface InternalStore {

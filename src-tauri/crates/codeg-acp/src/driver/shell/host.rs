@@ -24,17 +24,23 @@
 //!    in the TurnController before it goes to the driver (one at a time: a
 //!    prompt sent while a turn is open waits for it to settle); a steer is
 //!    injected when the session steers, and goes out as the next prompt when
-//!    it doesn't or no turn takes it; cancel, permission answers and stop_task
-//!    run on the control lane, also while a dispatch is out; a prompt stopped
-//!    before it was written never goes. An option change follows the
-//!    option's `apply`. Requests are published under per-generation
+//!    it doesn't or no turn takes it (a turn being stopped turns it away, and
+//!    its sender keeps it); cancel, permission answers and stop_task run on
+//!    the control lane, also while a dispatch is out; a prompt stopped before
+//!    it was written never goes. An option change follows the option's
+//!    `apply`. Requests are published under per-generation
 //!    ids ([`super::request_id_for`]), and answers delivered by the shell
 //!    whatever becomes of their caller. Edits and forks
 //!    name items (`_API.md` "Edit-and-resend and fork on items"): a rewind
 //!    goes back to before the `user_message` item its cursor names, a fork
 //!    from a turn goes at the turn's first item, both looked up in the
 //!    connection's transcript. A capability the session lacks answers the
-//!    same "not supported" errors the ACP loop gives.
+//!    same "not supported" errors the ACP loop gives. A stopped turn whose
+//!    end doesn't come within [`CANCEL_GRACE`] is the driver's to judge
+//!    ([`AgentDriver::stop_verdict`]): settled, waited for, or, when the agent
+//!    let the stop go unanswered, its process is replaced
+//!    ([`Host::restart`]). Background work outlives a cancel; `StopWork` stops
+//!    each of its tasks too, a turn running or not.
 //! 3. **Swap the session.** Two halves. Release
 //!    ([`ConnectionShell::release_session`]): the session ends
 //!    (TurnController and RequestBroker) and its driver closes; once it says
@@ -54,30 +60,31 @@
 //!    driver is closed. The caller runs [`ConnectionShell::finish`] after.
 //!    Whenever the loop waits on a live driver it also waits for its process
 //!    to go by itself ([`AgentDriver::exited`]): the connection then ends with
-//!    [`HostError::Exited`], unless it was closing already. Nothing restarts
-//!    it here; the next send connects again.
+//!    [`HostError::Exited`], unless it was closing already; the next send
+//!    connects again. Only a process that goes while a turn is being stopped
+//!    is replaced here, as one that never answered the stop.
 //!
 //! The loop runs on the connection's own thread
 //! ([`super::spawn_connection_thread`]), like the ACP loop: its futures are
 //! not `Send`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::Utc;
 use codeg_extension::hooks::PermissionDecision;
 use codeg_history::segments::Boundary;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, ApprovalOption, ApprovalSubject, CancelCause, ConfigOption,
     DispatchOutcome, Failure, FailureClass, ForkSupport, GoalAction, InitialOption,
-    InitialOptionResult, IntentAction, IntentScope, ItemId, ItemStatus, OptionApply,
-    OptionCategory, OptionIntent, OptionKind,
-    OptionValue, Request, RequestAnswer, RequestId, RequestPayload,
-    ResolvedLaunch, RespondOutcome, RewindSupport, SessionCapabilities, SessionPatch,
-    SetterOutcome as DriverSetterOutcome, SteerOutcome as DriverSteerOutcome, SteeringMode,
-    StopReason, TurnId, TurnOrigin,
+    InitialOptionResult, IntentAction, IntentScope, Item, ItemBody, ItemId, ItemStatus, NoticeCode,
+    NoticeSeverity, OptionApply, OptionCategory, OptionIntent, OptionKind, OptionValue, Request,
+    RequestAnswer, RequestId, RequestPayload, ResolvedLaunch, RespondOutcome, RewindSupport,
+    SessionCapabilities, SessionPatch, SetterOutcome as DriverSetterOutcome,
+    SteerOutcome as DriverSteerOutcome, SteeringMode, StopReason, TurnId, TurnOrigin,
 };
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -93,7 +100,7 @@ use super::{
 };
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
 use crate::acp::connection::{
-    ConnectionCommand, DelegationInjection, GoalControlAction, SetterOutcome, SetterReply,
+    hosted, ConnectionCommand, DelegationInjection, GoalControlAction, SetterOutcome, SetterReply,
     SteerOutcome,
 };
 use crate::acp::emit::emit_with_state;
@@ -110,11 +117,11 @@ use crate::app_error::AppCommandError;
 use crate::driver::broker::{CardOutcome, OpenError};
 use crate::driver::capabilities;
 use crate::driver::registry::trust_store_for;
-use crate::driver::turn::{SessionEnd, TerminalRecord};
+use crate::driver::turn::{SessionEnd, TerminalRecord, TurnController};
 use crate::driver::{
-    create_driver, AgentDriver, BrokerHandle, Dispatch, DriverContext, DriverError,
+    create_driver, AgentDriver, BrokerHandle, Dispatch, DispatchUpdate, DriverContext, DriverError,
     DriverFactory, EventSink, Fence, Forked, McpServer, OneShot, OpenSession, ResumeSession,
-    TrustAnswer, TrustDecision, TrustStore, TurnHandle, TurnRef,
+    StopVerdict, TrustAnswer, TrustDecision, TrustStore, TurnEnd, TurnHandle, TurnHold, TurnRef,
 };
 use crate::drivers::claude::control::VERSION_BELOW_FLOOR;
 use crate::models::ConversationSelection;
@@ -122,8 +129,11 @@ use crate::native_cutover::to_native;
 use crate::web::event_bridge::EventEmitter;
 
 /// How long a cancelled turn waits for the driver's own end before the shell
-/// settles it `cancelled` itself.
+/// decides what becomes of it ([`AgentDriver::stop_verdict`]).
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
+/// How often a driver that answered [`StopVerdict::Wait`] is asked again.
+const STOP_RECHECK: Duration = Duration::from_secs(1);
 
 /// How long a connection stands without a session, from its release or the
 /// last one that didn't open. Longer than a move takes (copying the native
@@ -529,7 +539,87 @@ enum Next<'a> {
     Stop,
 }
 
-type Ops<'a> = FuturesUnordered<LocalBoxFuture<'a, ()>>;
+/// What runs beside the loop; one that waited on a stop says when it is due.
+type Ops<'a> = FuturesUnordered<LocalBoxFuture<'a, Option<StopDue>>>;
+
+/// The stop of `turn` had its time: the loop decides what becomes of it.
+struct StopDue {
+    turn: TurnRef,
+    /// The driver was asked before, and said to wait.
+    again: bool,
+}
+
+/// `work`, beside the loop.
+fn aside<'a>(work: impl Future<Output = ()> + 'a) -> LocalBoxFuture<'a, Option<StopDue>> {
+    async move {
+        work.await;
+        None
+    }
+    .boxed_local()
+}
+
+/// The TurnController as a driver reports to it. That the agent's process went
+/// is no end for a turn someone is stopping: the turn stays open until the
+/// loop has given the session another process ([`Host::restart`]), or settles
+/// it as the stop falls due.
+struct DriverTurns {
+    turns: Arc<TurnController>,
+    /// The turn last left open that way.
+    cut_off: Mutex<Option<TurnRef>>,
+}
+
+impl DriverTurns {
+    /// Record what `prompt` returned.
+    fn record_dispatch(&self, op_id: &str, turn: &TurnRef, outcome: DispatchOutcome) {
+        if let DispatchOutcome::Rejected { failure } = &outcome {
+            if self.cuts_off(turn, Some(failure)) {
+                return;
+            }
+        }
+        self.turns.record_dispatch(op_id, turn, outcome);
+    }
+
+    /// Whether `failure` is the process going while `turn` is being stopped,
+    /// noted if so.
+    fn cuts_off(&self, turn: &TurnRef, failure: Option<&Failure>) -> bool {
+        let went = failure.is_some_and(|failure| failure.class == FailureClass::Transport);
+        let open = self.turns.status().open;
+        let cut_off = went && open.is_some_and(|open| open.turn == *turn && open.cancel_requested);
+        if cut_off {
+            *lock(&self.cut_off) = Some(turn.clone());
+        }
+        cut_off
+    }
+
+    /// Whether the driver is done with `turn`, which was left open.
+    fn is_cut_off(&self, turn: &TurnRef) -> bool {
+        lock(&self.cut_off).as_ref() == Some(turn)
+    }
+}
+
+impl TurnHandle for DriverTurns {
+    fn agent_turn_started(&self, fence: Fence) -> Option<TurnRef> {
+        self.turns.agent_turn_started(fence)
+    }
+
+    fn dispatch_update(&self, fence: Fence, update: DispatchUpdate) {
+        self.turns.dispatch_update(fence, update);
+    }
+
+    fn steer_consumed(&self, fence: Fence, op_id: &str) {
+        self.turns.steer_consumed(fence, op_id);
+    }
+
+    fn turn_ended(&self, fence: Fence, end: TurnEnd) {
+        if !self.cuts_off(&end.turn, end.failure.as_ref()) {
+            self.turns.turn_ended(fence, end);
+        }
+    }
+
+    fn set_hold(&self, fence: Fence, turn: &TurnRef, hold: Option<TurnHold>) {
+        self.turns.set_hold(fence, turn, hold);
+    }
+}
 
 /// The current generation's driver.
 #[derive(Clone)]
@@ -583,6 +673,9 @@ struct Host<'a> {
     attempts: mpsc::UnboundedReceiver<AttemptOrder>,
     reloads: mpsc::UnboundedReceiver<ReloadReply>,
     live: Option<Live>,
+    /// The close of the live driver a disconnect came during: the connection
+    /// ends once it is done ([`Host::teardown`]).
+    closing: Option<LocalBoxFuture<'static, Result<(), DriverError>>>,
     /// Set from a release until a session is open again.
     released: Option<Released>,
     /// The boundary item published as the current segment opened.
@@ -604,6 +697,24 @@ struct Host<'a> {
     prompt_turn: Option<TurnRef>,
     /// A prompt began its turn on this connection.
     prompted: bool,
+    /// What the drivers report turns to.
+    turns: Arc<DriverTurns>,
+    /// The session, when this connection opened it new.
+    new_session: Option<NewSession>,
+    /// The next session is opened for a restart, and may be an empty one in
+    /// the place of one the agent has nothing of: nothing was said in it but
+    /// the message that was stopped.
+    restarting: Option<bool>,
+    /// The stopped turn the driver said to wait for: told, and asked about
+    /// every [`STOP_RECHECK`].
+    waited_for: Option<TurnRef>,
+}
+
+/// A native session the connection opened new.
+struct NewSession {
+    session_id: String,
+    /// The turn of its first message, once one was sent.
+    first: Option<TurnId>,
 }
 
 /// A native session and the file it was opened from, while it is the same
@@ -666,6 +777,7 @@ impl<'a> Host<'a> {
             attempts,
             reloads,
             live: None,
+            closing: None,
             released: None,
             boundary: None,
             native: None,
@@ -675,6 +787,13 @@ impl<'a> Host<'a> {
             unsent: Arc::new(Mutex::new(None)),
             prompt_turn: None,
             prompted: false,
+            turns: Arc::new(DriverTurns {
+                turns: Arc::clone(&shell.turns),
+                cut_off: Mutex::new(None),
+            }),
+            new_session: None,
+            restarting: None,
+            waited_for: None,
         };
         (host, session)
     }
@@ -699,11 +818,12 @@ impl<'a> Host<'a> {
         // Read before anything waits: a first prompt typed while the session
         // opens links the chat's row, and is still its first.
         let never_prompted = self.never_prompted().await;
+        let restarting = self.restarting.take();
         // The driver's native request ids, published per generation.
         let requests: Arc<dyn BrokerHandle> = Arc::new(DriverRequests(Arc::clone(&shell.requests)));
         let ctx = DriverContext {
             events: Arc::clone(&shell.published) as Arc<dyn EventSink>,
-            turns: Arc::clone(&shell.turns) as Arc<dyn TurnHandle>,
+            turns: Arc::clone(&self.turns) as Arc<dyn TurnHandle>,
             requests,
         };
         let created = during(
@@ -764,7 +884,13 @@ impl<'a> Host<'a> {
             trust,
             one_shot: self.one_shot.clone(),
         };
-        let fresh = (never_prompted && target != SessionTarget::New).then(|| open.clone());
+        let mut opens_new = target == SessionTarget::New;
+        let may_be_empty = restarting.unwrap_or(never_prompted);
+        let fresh = (may_be_empty && !opens_new).then(|| open.clone());
+        // Something was said in it: an agent that has nothing of it says so.
+        if !may_be_empty && !opens_new {
+            driver.expect_saved();
+        }
         let mut store = match &target {
             SessionTarget::New => None,
             SessionTarget::Load { store, .. } | SessionTarget::Resume { store, .. } => {
@@ -794,11 +920,12 @@ impl<'a> Host<'a> {
         if let Some(open) = fresh {
             if opened.as_ref().is_err_and(session_not_found) {
                 tracing::info!(target: "codeg_lib::driver::shell::host",
-                    "[shell][{}] the agent saved nothing of this chat, which was never \
-                     prompted: starting it afresh",
+                    "[shell][{}] the agent saved nothing of this chat, and nothing it \
+                     answered is lost: starting it afresh",
                     shell.connection_id()
                 );
                 store = None;
+                opens_new = true;
                 let opening = driver.new_session(fence, open);
                 opened = during(shell, &self.state, self.live.as_ref(), opening).await?;
             }
@@ -816,6 +943,10 @@ impl<'a> Host<'a> {
         self.native = Some(NativeSession {
             session_id: opened.session_id.clone(),
             store,
+        });
+        self.new_session = opens_new.then(|| NewSession {
+            session_id: opened.session_id.clone(),
+            first: None,
         });
         let options = if opened.options.is_empty() {
             init.options
@@ -977,12 +1108,9 @@ impl<'a> Host<'a> {
                         // (its delivery evidence still lands) and no longer
                         // holds the next dispatch back.
                         if let Some(dispatch) = in_flight.take() {
-                            ops.push(
-                                async move {
-                                    let _ = dispatch.await;
-                                }
-                                .boxed_local(),
-                            );
+                            ops.push(aside(async move {
+                                let _ = dispatch.await;
+                            }));
                         }
                     }
                 }
@@ -1019,7 +1147,15 @@ impl<'a> Host<'a> {
                 Some(reply) = self.reloads.recv(), if in_flight.is_none() => {
                     in_flight = self.reload_history(reply);
                 }
-                Some(()) = ops.next(), if !ops.is_empty() => {}
+                Some(due) = ops.next(), if !ops.is_empty() => {
+                    let restart = due.and_then(|due| self.stop_is_due(due, &mut ops));
+                    // In this same step: nothing queued reaches the agent
+                    // that didn't answer.
+                    if let Some(turn) = restart {
+                        in_flight = None;
+                        self.restart(turn, &mut ops).await?;
+                    }
+                }
                 done = async { in_flight.as_mut().expect("guarded by is_some").await },
                     if in_flight.is_some() =>
                 {
@@ -1034,6 +1170,10 @@ impl<'a> Host<'a> {
                             });
                         }
                         Done::Lost(op) => {
+                            if let Some(turn) = self.restarts_on_exit() {
+                                self.restart(turn, &mut ops).await?;
+                                continue;
+                            }
                             // Its process may be why: then in its words.
                             if let Some(failure) = exited(self.live.as_ref()).now_or_never() {
                                 return Err(self.on_exit(failure, None, &mut ops));
@@ -1049,7 +1189,11 @@ impl<'a> Host<'a> {
                 // After what the driver said before it went, and before a
                 // command would reach a driver that is gone.
                 failure = exited(self.live.as_ref()) => {
-                    return Err(self.on_exit(failure, in_flight.take(), &mut ops));
+                    let Some(turn) = self.restarts_on_exit() else {
+                        return Err(self.on_exit(failure, in_flight.take(), &mut ops));
+                    };
+                    in_flight = None;
+                    self.restart(turn, &mut ops).await?;
                 }
                 command = shell.next_command(take) => {
                     // Every sender is gone: nobody can reach the connection.
@@ -1112,10 +1256,9 @@ impl<'a> Host<'a> {
                 if record.outcome.stop_reason != StopReason::EndTurn {
                     if let Some(delegation) = self.delegation.clone() {
                         let parent = self.shell.connection_id().to_string();
-                        ops.push(
-                            async move { delegation.broker.detach_parent_turn(&parent).await }
-                                .boxed_local(),
-                        );
+                        ops.push(aside(async move {
+                            delegation.broker.detach_parent_turn(&parent).await
+                        }));
                     }
                 }
                 let release =
@@ -1224,9 +1367,10 @@ impl<'a> Host<'a> {
                 let emitter = self.emitter.clone();
                 let receipts = Arc::clone(&self.receipts);
                 let unsent = Arc::clone(&self.unsent);
+                let turns = Arc::clone(&self.turns);
                 *lock(unsent.as_ref()) = Some((turn.clone(), op_id.clone()));
                 self.prompt_turn = Some(turn.clone());
-                self.prompted = true;
+                self.note_message(&turn);
                 Next::Dispatch(
                     async move {
                         // The turn before it is told to its end, and its own
@@ -1297,7 +1441,7 @@ impl<'a> Host<'a> {
                         };
                         shell.note_dispatch(&dispatch);
                         let outcome = driver.prompt(fence, dispatch).await;
-                        shell.turns.record_dispatch(&op_id, &turn, outcome.clone());
+                        turns.record_dispatch(&op_id, &turn, outcome.clone());
                         // Its own answer settles its receipt, whatever the
                         // controller still holds of its turn by now (a
                         // stopped prompt's call may return turns later).
@@ -1319,11 +1463,13 @@ impl<'a> Host<'a> {
                 recorded,
             } => {
                 let status = shell.turns.status();
-                // Aimed at a turn that is over: the idle answer, and the
-                // caller reroutes it.
+                // Aimed at a turn that is over, or being stopped (the session
+                // may not outlive that, nor what waits in it): the idle
+                // answer. The message stays with the caller, who sends it
+                // after the turn.
                 let wrong_turn = status.completed != admitted_turns_completed
                     || expect_turns_completed.is_some_and(|expect| status.completed != expect);
-                if wrong_turn {
+                if wrong_turn || stopping(shell) {
                     let _ = reply.send(Err(AcpError::NoActiveTurn));
                     return Next::Continue;
                 }
@@ -1336,10 +1482,10 @@ impl<'a> Host<'a> {
                 };
                 let input = steer_wire_blocks(&blocks, extension_frames).into_owned();
                 let Some(turn) = turn else {
-                    // No turn takes it (idle, stopping, or the agent queues
-                    // mid-turn prompts): it goes out as the next prompt.
+                    // No turn takes it (idle, or the agent queues mid-turn
+                    // prompts): it goes out as the next prompt.
                     let _ = reply.send(Ok(SteerOutcome::Submitted));
-                    return Next::Dispatch(resend_as_prompt(shell, input, recorded));
+                    return Next::Dispatch(resend_as_prompt(shell, input, op_id, recorded));
                 };
                 Next::Dispatch(
                     async move {
@@ -1361,11 +1507,17 @@ impl<'a> Host<'a> {
                                         let _ = recorded.await;
                                         Done::Idle
                                     }
+                                    // Not consumed, and the turn is being
+                                    // stopped by now: as above, the caller's.
+                                    DriverSteerOutcome::PromptRequired if stopping(shell) => {
+                                        let _ = reply.send(Err(AcpError::NoActiveTurn));
+                                        Done::Idle
+                                    }
                                     // The turn settled first: not consumed, so
                                     // it goes out as the next prompt.
                                     DriverSteerOutcome::PromptRequired => {
                                         let _ = reply.send(Ok(SteerOutcome::Submitted));
-                                        resend_as_prompt(shell, input, recorded).await
+                                        resend_as_prompt(shell, input, op_id, recorded).await
                                     }
                                 }
                             }
@@ -1398,13 +1550,10 @@ impl<'a> Host<'a> {
                                 let stopped = shell.turns.request_cancel(Some(&open.turn));
                                 if stopped.is_some() {
                                     let state = Arc::clone(&self.state);
-                                    ops.push(
-                                        async move {
-                                            state.write().await.cancel_applied_for_turn =
-                                                Some(expect_turns_completed);
-                                        }
-                                        .boxed_local(),
-                                    );
+                                    ops.push(aside(async move {
+                                        state.write().await.cancel_applied_for_turn =
+                                            Some(expect_turns_completed);
+                                    }));
                                 }
                                 stopped
                             }
@@ -1416,13 +1565,11 @@ impl<'a> Host<'a> {
                 if stop_work {
                     if let Some(delegation) = self.delegation.clone() {
                         let parent = shell.connection_id().to_string();
-                        ops.push(
-                            async move {
-                                delegation.broker.cancel_children_of_parent(&parent).await
-                            }
-                            .boxed_local(),
-                        );
+                        ops.push(aside(async move {
+                            delegation.broker.cancel_children_of_parent(&parent).await
+                        }));
                     }
+                    self.stop_background(&driver, fence, ops);
                 }
                 if let Some(turn) = stopped {
                     let unsent = lock(self.unsent.as_ref())
@@ -1434,7 +1581,7 @@ impl<'a> Host<'a> {
                         // never sent, and the prompt sees it and never goes.
                         settle_unsent(shell, &op_id, &turn);
                     } else {
-                        ops.push(cancel_turn(shell, driver, fence, turn));
+                        ops.push(cancel_turn(driver, fence, turn, stop_work));
                     }
                 }
                 Next::Continue
@@ -1445,13 +1592,10 @@ impl<'a> Host<'a> {
                 origin,
                 reply,
             } => {
-                ops.push(
-                    async move {
-                        let settled = answer_option(shell, request_id, option_id, origin);
-                        let _ = reply.send(settled.await);
-                    }
-                    .boxed_local(),
-                );
+                ops.push(aside(async move {
+                    let settled = answer_option(shell, request_id, option_id, origin);
+                    let _ = reply.send(settled.await);
+                }));
                 Next::Continue
             }
             ConnectionCommand::RespondPermissionDecision {
@@ -1461,13 +1605,10 @@ impl<'a> Host<'a> {
                 origin,
                 reply,
             } => {
-                ops.push(
-                    async move {
-                        let settled = answer_decision(shell, request_id, decision, reason, origin);
-                        let _ = reply.send(settled.await);
-                    }
-                    .boxed_local(),
-                );
+                ops.push(aside(async move {
+                    let settled = answer_decision(shell, request_id, decision, reason, origin);
+                    let _ = reply.send(settled.await);
+                }));
                 Next::Continue
             }
             command @ (ConnectionCommand::SetMode { .. }
@@ -1508,17 +1649,14 @@ impl<'a> Host<'a> {
                     return Next::Continue;
                 }
                 // Not turn-scoped: background work outlives its turn.
-                ops.push(
-                    async move {
-                        let result = match driver.task_control() {
-                            Some(tasks) => tasks.stop_task(fence, &task_id).await,
-                            None => Err(DriverError::Unsupported { op: "stop_task" }),
-                        };
-                        let _ = reply
-                            .send(result.map_err(|error| AcpError::protocol(error.to_string())));
-                    }
-                    .boxed_local(),
-                );
+                ops.push(aside(async move {
+                    let result = match driver.task_control() {
+                        Some(tasks) => tasks.stop_task(fence, &task_id).await,
+                        None => Err(DriverError::Unsupported { op: "stop_task" }),
+                    };
+                    let _ =
+                        reply.send(result.map_err(|error| AcpError::protocol(error.to_string())));
+                }));
                 Next::Continue
             }
             ConnectionCommand::Rewind { cursor_id, reply } => {
@@ -1903,6 +2041,179 @@ impl<'a> Host<'a> {
         }
     }
 
+    /// A message begins `turn`.
+    fn note_message(&mut self, turn: &TurnRef) {
+        self.prompted = true;
+        if let Some(new) = &mut self.new_session {
+            new.first.get_or_insert_with(|| turn.turn_id.clone());
+        }
+    }
+
+    /// Stop each background task by itself, which a turn's cancel leaves
+    /// running. Its item closes when the agent says that it ended: a stop that
+    /// was taken is no proof (Claude takes one for a task it doesn't know).
+    fn stop_background(&self, driver: &Arc<dyn AgentDriver>, fence: Fence, ops: &mut Ops<'a>) {
+        if !self.caps.async_tasks {
+            return;
+        }
+        let shell = self.shell;
+        for (task_id, can_stop) in shell.background_tasks() {
+            if !can_stop {
+                continue;
+            }
+            let driver = Arc::clone(driver);
+            ops.push(aside(async move {
+                let Some(tasks) = driver.task_control() else {
+                    return;
+                };
+                let stopped = tasks.stop_task(fence, &task_id).await;
+                if !matches!(stopped, Ok(true)) {
+                    tracing::info!(target: "codeg_lib::driver::shell::host",
+                        "[shell][{}] the background task {task_id} was not stopped: {stopped:?}",
+                        shell.connection_id()
+                    );
+                }
+            }));
+        }
+    }
+
+    // ── Unanswered stops ────────────────────────────────────────────────
+
+    /// What becomes of a turn whose stop had its time: the turn, when the
+    /// agent is to be restarted for it, in the step the loop asks. Nothing
+    /// here waits.
+    fn stop_is_due(&mut self, due: StopDue, ops: &mut Ops<'a>) -> Option<TurnRef> {
+        let shell = self.shell;
+        let StopDue { turn, again } = due;
+        if shell.turns.current().as_ref() != Some(&turn) {
+            // It ended meanwhile.
+            return None;
+        }
+        let verdict = match &self.live {
+            Some(live) if self.can_restart() && !self.turns.is_cut_off(&turn) => {
+                live.driver.stop_verdict(live.fence)
+            }
+            _ => StopVerdict::Settle,
+        };
+        match verdict {
+            StopVerdict::Settle => {
+                shell.turns.settle_cancelled(&turn);
+                None
+            }
+            StopVerdict::Restart => Some(turn),
+            StopVerdict::Wait => {
+                let waits = self.waited_for.as_ref() == Some(&turn);
+                // A second stop of a turn already waited for.
+                if waits && !again {
+                    return None;
+                }
+                if !waits {
+                    self.waited_for = Some(turn.clone());
+                    let text = format!(
+                        "{} is still ending this turn. Your next message goes out after it.",
+                        self.launch.instance
+                    );
+                    self.tell(&turn, NoticeSeverity::Info, NoticeCode::StopWaiting, text, None);
+                }
+                ops.push(
+                    async move {
+                        tokio::time::sleep(STOP_RECHECK).await;
+                        Some(StopDue { turn, again: true })
+                    }
+                    .boxed_local(),
+                );
+                None
+            }
+        }
+    }
+
+    /// Whether the agent's process may be replaced under the session: it has
+    /// one, somebody goes on with it, and it isn't on its way elsewhere.
+    fn can_restart(&self) -> bool {
+        self.live.is_some()
+            && self.one_shot.is_none()
+            && self.shell.close_cause().is_none()
+            && hosted::of(self.shell.connection_id()).is_none_or(|hosted| !hosted.is_moving())
+    }
+
+    /// The turn whose stop the agent's process leaves unanswered by going now,
+    /// which another process ends as the driver's own [`StopVerdict::Restart`]
+    /// would.
+    fn restarts_on_exit(&self) -> Option<TurnRef> {
+        let open = self.shell.turns.status().open?;
+        (open.cancel_requested && self.can_restart()).then_some(open.turn)
+    }
+
+    /// Give the session another process, for a stop of `turn` the agent let go
+    /// unanswered: its own is closed, the same session opens again under the
+    /// next generation, and only then the stopped turn ends. Until then the
+    /// connection is as busy as in any turn: what is sent meanwhile is turned
+    /// away and stays with its sender, so none of it is lost should the
+    /// session not open, which ends the connection.
+    ///
+    /// The turn may have ended just now, on the driver's own threads: the
+    /// process goes all the same, as a [`StopVerdict::Restart`] promises.
+    async fn restart(&mut self, turn: TurnRef, ops: &mut Ops<'a>) -> Result<(), Halt> {
+        let shell = self.shell;
+        tracing::warn!(target: "codeg_lib::driver::shell::host",
+            "[shell][{}] the agent left a stop unanswered: restarting it",
+            shell.connection_id()
+        );
+        let tasks = shell.background_tasks().len();
+        let session = self.native_session().map(|native| native.session_id);
+        self.restarting = Some(self.new_session.as_ref().is_some_and(|new| {
+            Some(&new.session_id) == session.as_ref() && new.first.as_ref() == Some(&turn.turn_id)
+        }));
+        let restart = Reconnect {
+            end: SessionEnd::Restarting,
+            ..Reconnect::default()
+        };
+        self.reconnect(restart, ops).await?;
+        let mut text = format!(
+            "{} didn't respond to the stop, so it was restarted. The conversation can go on.",
+            self.launch.instance
+        );
+        if tasks > 0 {
+            text.push_str(&format!(" Background tasks stopped with it: {tasks}."));
+        }
+        let count = (tasks > 0).then_some(tasks);
+        self.tell(&turn, NoticeSeverity::Warning, NoticeCode::AgentRestarted, text, count);
+        shell.turns.settle_cancelled(&turn);
+        Ok(())
+    }
+
+    /// One of Codeg's own notices about the agent, in `turn`.
+    fn tell(
+        &self,
+        turn: &TurnRef,
+        severity: NoticeSeverity,
+        code: NoticeCode,
+        text: String,
+        count: Option<usize>,
+    ) {
+        let instance = self.launch.instance.to_string();
+        let mut params = BTreeMap::from([("instance".to_owned(), instance)]);
+        if let Some(count) = count {
+            params.insert("count".to_owned(), count.to_string());
+        }
+        let item = Item {
+            id: ItemId::new(format!("codeg:stop:{}", uuid::Uuid::new_v4())),
+            turn_id: Some(turn.turn_id.clone()),
+            parent_id: None,
+            status: ItemStatus::Completed,
+            at: Some(Utc::now()),
+            body: ItemBody::Notice {
+                severity,
+                text,
+                detail: None,
+                code: Some(code),
+                params,
+            },
+        };
+        let shell = self.shell;
+        shell.published.emit(shell.current(), AgentEvent::ItemUpsert { item });
+    }
+
     // ── Generations ─────────────────────────────────────────────────────
 
     /// Both halves of a swap (module docs, 3).
@@ -1944,19 +2255,25 @@ impl<'a> Host<'a> {
             // never two writers on one native session. Closing is bounded by
             // the driver's own shutdown policy, not here; a driver that can't
             // confirm it ends the connection instead.
-            match during(shell, &self.state, None, old.driver.close(old.fence)).await? {
-                Ok(()) | Err(DriverError::Closed) => {}
-                Err(source) => return Err(HostError::Driver { op: "close", source }.into()),
+            let mut closing = close(&old);
+            match during(shell, &self.state, None, &mut closing).await {
+                Ok(Ok(()) | Err(DriverError::Closed)) => {}
+                Ok(Err(source)) => return Err(HostError::Driver { op: "close", source }.into()),
+                Err(halt) => {
+                    // A second close would find nothing left to end, and not
+                    // wait for the process that still goes.
+                    self.closing = Some(closing);
+                    return Err(halt);
+                }
             }
             self.live = None;
             shell.set_driver(None);
-            // What it didn't finish itself on its way out.
-            if let Some(turn) = shell.turns.current() {
-                for item_id in shell.unfinished_items(&turn.turn_id) {
-                    let status = ItemStatus::Cancelled;
-                    let event = AgentEvent::ItemClose { item_id, status };
-                    shell.published.emit(shell.current(), event);
-                }
+            // What it didn't finish itself on its way out. Work it left
+            // running in the background ended with it.
+            for item_id in shell.unfinished_items() {
+                let status = ItemStatus::Cancelled;
+                let event = AgentEvent::ItemClose { item_id, status };
+                shell.published.emit(shell.current(), event);
             }
             // One that didn't open leaves the session before it to go back to.
             if self.released.is_none() {
@@ -2108,7 +2425,7 @@ impl<'a> Host<'a> {
         let Live { fence, driver } = self.live.clone()?;
         let turn = dispatch.turn.clone();
         self.prompt_turn = Some(turn.clone());
-        self.prompted = true;
+        self.note_message(&turn);
         Some(
             async move {
                 // In the same step as the write: a stop that came first means
@@ -2160,7 +2477,8 @@ impl<'a> Host<'a> {
         shell.requests.end_session(ending_cause(Some(cause)));
         if let Some(live) = self.live.take() {
             // Bounded by the driver's own shutdown policy.
-            if let Err(error) = live.driver.close(live.fence).await {
+            let closing = self.closing.take().unwrap_or_else(|| close(&live));
+            if let Err(error) = closing.await {
                 tracing::debug!(target: "codeg_lib::driver::shell::host",
                     "[shell][{}] closing the driver of {:?} failed: {error}",
                     shell.connection_id(),
@@ -2210,6 +2528,12 @@ fn readable(shell: &ConnectionShell, read: Result<Transcript, AppCommandError>) 
     })
 }
 
+/// The close of `live`, which goes on for whoever holds it.
+fn close(live: &Live) -> LocalBoxFuture<'static, Result<(), DriverError>> {
+    let Live { fence, driver } = live.clone();
+    async move { driver.close(fence).await }.boxed_local()
+}
+
 /// The process of `live` gone by itself, and why; never while no driver is
 /// live. Cancel-safe.
 async fn exited(live: Option<&Live>) -> Failure {
@@ -2248,9 +2572,9 @@ fn exit_halt(shell: &ConnectionShell, failure: Failure) -> Halt {
 }
 
 /// `work`, answering control commands meanwhile (no turn runs; one may wait
-/// to be carried on by the next session, and a stop settles it); a disconnect
-/// stops it, and so does the process of `live` going by itself (`None`: no
-/// driver yet, or one being closed).
+/// to be carried on by the next session, and a stop settles it, or have been
+/// stopped already); a disconnect stops it, and so does the process of `live`
+/// going by itself (`None`: no driver yet, or one being closed).
 async fn during<T>(
     shell: &ConnectionShell,
     state: &Arc<RwLock<SessionState>>,
@@ -2340,24 +2664,29 @@ async fn startup_control(
     }
 }
 
-/// Cancel the driver's turn, and settle `turn` `cancelled` if its own end
-/// doesn't come within [`CANCEL_GRACE`] (a cancel call that hangs included).
-fn cancel_turn<'a>(
-    shell: &'a ConnectionShell,
+/// Cancel the driver's turn (with `all`, [`AgentDriver::cancel_all`]), and say
+/// when `turn` had [`CANCEL_GRACE`] to end (a cancel call that hangs included),
+/// or at once when the call fails.
+fn cancel_turn(
     driver: Arc<dyn AgentDriver>,
     fence: Fence,
     turn: TurnRef,
-) -> LocalBoxFuture<'a, ()> {
+    all: bool,
+) -> LocalBoxFuture<'static, Option<StopDue>> {
     async move {
         let _ = tokio::time::timeout(CANCEL_GRACE, async {
-            if driver.cancel(fence).await.is_ok() {
+            let cancelled = if all {
+                driver.cancel_all(fence).await
+            } else {
+                driver.cancel(fence).await
+            };
+            if cancelled.is_ok() {
                 // Its end settles the turn meanwhile, or the grace runs out.
                 std::future::pending::<()>().await;
             }
         })
         .await;
-        // `false` when the driver's end settled it already.
-        shell.turns.settle_cancelled(&turn);
+        Some(StopDue { turn, again: false })
     }
     .boxed_local()
 }
@@ -2471,18 +2800,26 @@ fn settle_unsent(shell: &ConnectionShell, op_id: &str, turn: &TurnRef) {
         .record_dispatch(op_id, turn, DispatchOutcome::Rejected { failure });
 }
 
-/// A steer no turn took, sent as the next prompt once the manager has
-/// recorded its note (`recorded` names it): the prompt goes out under the
-/// note's id, which the frontend matches the note's `user_message` by. Held
-/// out as the dispatch meanwhile, so nothing else is taken before it.
+/// Whether the open turn is being stopped.
+fn stopping(shell: &ConnectionShell) -> bool {
+    let open = shell.turns.status().open;
+    open.is_some_and(|open| open.cancel_requested)
+}
+
+/// A steer no turn took, sent as the next prompt, under the id of its note,
+/// which the frontend matches the note's `user_message` by. Queued at once:
+/// its sender was told that it goes out, whatever becomes of the session
+/// meanwhile. It waits there until the manager has `recorded` the note, held
+/// out as the dispatch, so nothing else is taken before it.
 fn resend_as_prompt<'a>(
     shell: &'a ConnectionShell,
     blocks: Vec<PromptInputBlock>,
+    note_id: String,
     recorded: tokio::sync::oneshot::Receiver<String>,
 ) -> LocalBoxFuture<'a, Done> {
+    shell.put_back(prompt_command(blocks, Some(note_id)));
     async move {
-        let note_id = recorded.await.ok().filter(|id| !id.is_empty());
-        shell.put_back(prompt_command(blocks, note_id));
+        let _ = recorded.await;
         Done::Idle
     }
     .boxed_local()

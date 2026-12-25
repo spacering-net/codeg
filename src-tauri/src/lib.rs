@@ -913,7 +913,9 @@ mod tauri_app {
                 // other runtime of this data directory, never with a private
                 // `codeg-cli --standalone` server that has it alone. The
                 // window does not wait for that one: it says so and leaves.
-                let refused = match crate::runtime_lock::try_shared(&effective_data_dir) {
+                // First, whether anyone is there at all (used further down).
+                let alone_since = crate::runtime_lock::alone_since(&effective_data_dir);
+                let refused = match crate::runtime_lock::shared_for_window(&effective_data_dir) {
                     Ok(Some(lock)) => {
                         app.manage(HeldRuntimeLock(lock));
                         None
@@ -970,6 +972,14 @@ mod tauri_app {
                 tauri::async_runtime::block_on(crate::native_cutover::run(&database.conn));
                 app.manage(database);
 
+                // Where each account keeps its history (mirrored in
+                // `bin/codeg_server.rs`): before anything reads a conversation.
+                crate::commands::conversations::install_history_source(std::sync::Arc::new(
+                    crate::commands::history_transcript::StoredSegments::new(
+                        effective_data_dir.clone(),
+                    ),
+                ));
+
                 // Broadcast every turn's end, so each client sees the
                 // conversation turn unread. As soon as there is a database:
                 // before anything that can end a turn starts (the chat
@@ -978,6 +988,13 @@ mod tauri_app {
                     web::event_bridge::EventEmitter::from_app(app.handle()),
                     app.state::<db::AppDatabase>().conn.clone(),
                 );
+                // What a crash left running, isn't (mirrored in
+                // `bin/codeg_server.rs`).
+                tauri::async_runtime::block_on(crate::commands::conversations::repair_left_running(
+                    &web::event_bridge::EventEmitter::from_app(app.handle()),
+                    &app.state::<db::AppDatabase>().conn,
+                    alone_since,
+                ));
 
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the

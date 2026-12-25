@@ -18,7 +18,7 @@ use crate::db::entities::conversation;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::service::conversation_service;
 use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
-use crate::driver::fake::{FakeCommand, FakeDriver, FakeStep};
+use crate::driver::fake::{FakeCall, FakeCommand, FakeDriver, FakeStep};
 use crate::driver::registry::install_trust_stores;
 use crate::driver::shell::testing::{
     approval, eventually, every_capability, launch, trust_card, FakeFactory,
@@ -371,17 +371,25 @@ impl TrustStore for MarkedFolders {
     }
 }
 
+/// A [`Rig`] whose folder asks to be trusted.
+fn untrusted_rig() -> Rig {
+    fn marked_folders(_kind: AgentType) -> Option<Arc<dyn TrustStore>> {
+        Some(Arc::new(MarkedFolders))
+    }
+    static INSTALLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| install_trust_stores(marked_folders));
+    assert!(*INSTALLED, "nothing else did");
+    let rig = Rig::new();
+    std::fs::write(rig.home.path().join(ASKS_TRUST), "").unwrap();
+    rig
+}
+
 /// The client can show a trust card only once it has the connection: neither
 /// the connect that brings it up nor one that opens the conversation again
 /// meanwhile waits for the answer, and both get the same connection.
 #[tokio::test]
 async fn a_trust_card_holds_no_connect_back_and_starts_no_second_connection() {
-    fn marked_folders(_kind: AgentType) -> Option<Arc<dyn TrustStore>> {
-        Some(Arc::new(MarkedFolders))
-    }
-    assert!(install_trust_stores(marked_folders), "nothing else did");
-    let rig = Rig::new();
-    std::fs::write(rig.home.path().join(ASKS_TRUST), "").unwrap();
+    let rig = untrusted_rig();
     let limit = std::time::Duration::from_secs(10);
 
     let connect = rig.connect(AgentType::Codex, Some(SESSION), None);
@@ -407,6 +415,67 @@ async fn a_trust_card_holds_no_connect_back_and_starts_no_second_connection() {
         .await
         .expect("the card is answered");
     eventually("the session is open", || hosted.is_open()).await;
+}
+
+/// The next driver refuses to open its session.
+fn refuse_next(rig: &Rig, native_code: Option<&str>, message: &str) {
+    let mut failure = Failure::new(FailureClass::Request, message);
+    failure.native_code = native_code.map(str::to_string);
+    rig.factory.prepare_next(move |driver| {
+        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
+    });
+}
+
+/// The connect that opens a session ends with it and gives its reason, be it
+/// told in the clients' banner or as the connection's error.
+#[tokio::test]
+async fn a_failed_start_is_reported_at_once() {
+    let gone = Some(SessionTarget::NOT_FOUND);
+    for (native_code, message, code) in [
+        (gone, "no rollout found", Some("resource_not_found")),
+        (None, "the settings file is broken", None),
+    ] {
+        let rig = Rig::new();
+        refuse_next(&rig, native_code, message);
+        // Of a saved conversation: one never prompted would start afresh.
+        let connect = rig.connect(AgentType::Codex, Some(SESSION), Some(7));
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), connect)
+            .await
+            .expect("the wait ends with the connection");
+        let told = ended.failure.expect("the reason");
+        assert_eq!(told.message, message);
+        assert_eq!(told.code.as_deref(), code);
+    }
+}
+
+/// A connect let go for a trust card has not failed. A session refused after
+/// the answer is told on the connection, its state included.
+#[tokio::test]
+async fn a_trust_card_still_returns_early() {
+    let rig = untrusted_rig();
+    refuse_next(&rig, Some(SessionTarget::NOT_FOUND), "no rollout found");
+    let connect = rig.connect(AgentType::Codex, Some(SESSION), Some(7));
+    let opened = tokio::time::timeout(std::time::Duration::from_secs(10), connect)
+        .await
+        .expect("the connect doesn't wait for the answer");
+    assert_eq!(opened.failure, None);
+    let id = opened.connection_id;
+    let hosted = of(&id).expect("a driver hosts it");
+    assert!(hosted.waits_on_answer());
+    let state = rig.manager.get_state(&id).await.expect("it is in the map");
+
+    let card = hosted
+        .shell()
+        .read_transcript(|transcript| transcript.open_requests()[0].request_id.clone());
+    // The connection may be gone before it says the answer counted.
+    let _ = rig
+        .manager
+        .respond_permission(&id, card.as_str(), "trust")
+        .await;
+    ended_connection(&id).await;
+    let told = state.read().await.last_error.clone().expect("the reason");
+    assert_eq!(told.message, "no rollout found");
+    assert_eq!(told.code.as_deref(), Some("resource_not_found"));
 }
 
 #[tokio::test]
@@ -559,6 +628,33 @@ async fn the_controls_reach_the_driver() {
 
     manager.disconnect(id).await.unwrap();
     ended_connection(id).await;
+}
+
+/// An agent refuses a second writer on a session, or lets both write.
+#[tokio::test]
+async fn a_session_opened_again_at_once_waits_until_it_is_let_go() {
+    let rig = Rig::new();
+    let (closing, _) = rig.spawn(AgentType::Codex, Some(SESSION)).await;
+    let let_go = rig.factory.driver(0).await.hold_close();
+    rig.manager
+        .disconnect(&closing.connection_id)
+        .await
+        .unwrap();
+
+    let reopening = rig.spawn(AgentType::Codex, Some(SESSION));
+    tokio::pin!(reopening);
+    let early = std::time::Duration::from_millis(200);
+    let early = tokio::time::timeout(early, &mut reopening).await;
+    assert!(early.is_err() && rig.factory.created() == 1);
+    // Another conversation has nothing to wait for.
+    rig.spawn(AgentType::Codex, None).await;
+    assert_eq!(rig.factory.created(), 2);
+
+    drop(let_go);
+    let (reopened, reused) = reopening.await;
+    assert!(!reused);
+    assert_ne!(reopened.connection_id, closing.connection_id);
+    assert_eq!(rig.factory.created(), 3);
 }
 
 #[tokio::test]

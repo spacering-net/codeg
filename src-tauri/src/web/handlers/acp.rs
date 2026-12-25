@@ -86,6 +86,18 @@ pub struct AcpConnectParams {
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
+/// Why a connect failed, for a client that sees none of the connection's
+/// events: the step's own words, and the code it knows the reason by (that of
+/// an `error` or `session_load_failed` event) as `i18n_key`
+/// `acpConnect.<code>`.
+fn connect_error(error: AcpError) -> AppCommandError {
+    let told = AppCommandError::task_execution_failed(error.to_string());
+    match error.told_code() {
+        Some(code) => told.with_i18n(format!("acpConnect.{code}"), BTreeMap::new()),
+        None => told,
+    }
+}
+
 pub async fn acp_connect(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpConnectParams>,
@@ -101,7 +113,7 @@ pub async fn acp_connect(
         params.agent_instance,
     )
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    .map_err(connect_error)?;
     let launch = acp_commands::resolve_for_spawn(
         db,
         &instance,
@@ -109,14 +121,14 @@ pub async fn acp_connect(
         &state.data_dir,
     )
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    .map_err(connect_error)?;
 
     // Guard: the session page must never trigger a download or install.
     // If the agent isn't ready, return SdkNotInstalled here so the frontend
     // can prompt the user to install it from Agent Settings.
     acp_commands::verify_agent_installed(params.agent_type)
         .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+        .map_err(connect_error)?;
 
     let emitter = state.emitter.clone();
     let connection_id = acp_commands::spawn_with_conversation_selection(
@@ -133,7 +145,7 @@ pub async fn acp_connect(
         params.preferred_config_values.unwrap_or_default(),
     )
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    .map_err(connect_error)?;
 
     Ok(Json(connection_id))
 }
@@ -1755,6 +1767,38 @@ mod tests {
         assert!(std::fs::read_to_string(directory.join("SKILL.md"))
             .unwrap()
             .ends_with("body"));
+    }
+
+    /// A resume the agent refuses: the answer to the connect says why, with the
+    /// code the desktop app reads from the connection's events.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_resume_tells_the_web_client_why() {
+        use crate::commands::acp::connect_testing::{RefusingAgent, REFUSAL};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_string_lossy().into_owned();
+        let agent = RefusingAgent::register(tmp.path());
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, &folder).await;
+        let conversation = seed_conversation(&db, folder_id, agent.agent_type).await;
+        let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
+        let params = serde_json::from_value(serde_json::json!({
+            "agentType": agent.agent_type,
+            "workingDir": folder,
+            "sessionId": "s-held",
+            "conversationId": conversation
+        }))
+        .unwrap();
+        let refused = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(tmp.path()),
+            acp_connect(Extension(state), Json(params)),
+        )
+        .await
+        .expect_err("the session can't be opened");
+        assert!(refused.message.contains(REFUSAL), "{refused:?}");
+        assert_eq!(refused.i18n_key.as_deref(), Some("acpConnect.session_busy"));
     }
 
     #[test]

@@ -3801,6 +3801,8 @@
         "signInForModels": "サインインするとモデルが表示されます",
         "accountOff": "このアカウントはオフになっています。送信するには、オンにするか別のアカウントを選んでください。",
         "accountRemoved": "選択したアカウントは削除されました。送信するには、別のアカウントを選んでください。",
+        "accountStranded": "この会話で使っていたアカウントは削除されたため、ここでは続けられません。",
+        "continueInNew": "新しい会話で続ける",
         "lock": {
           "afterTurn": "このターンが終わると変更できます",
           "modelsLoading": "モデルを読み込み中…",
@@ -4511,6 +4513,7 @@
         "scheduledTask": "スケジュールされたタスク"
       },
       "liveRuns": {
+        "stopAll": "すべて停止",
         "count": "{count} 件実行中",
         "awaiting": "対応待ちのサブエージェントがあります",
         "groupDelegations": "委任",
@@ -15819,6 +15822,8 @@
     "continuation": "止まったところから続行しています",
     "notice": {
       "requests_withdrawn": "{count, plural, other {# 件のリクエストを取り下げました}}",
+      "agent_restarted": "{agent} が停止に応答しなかったため、再起動しました。会話はこのまま続けられます。{count, plural, =0 {} other {バックグラウンドタスク # 件も停止しました。}}",
+      "stop_waiting": "{agent} はこのターンを終えている途中です。終わると次のメッセージが送信されます。",
       "background_work_stopped": "バックグラウンド作業を停止しました：{tasks}",
       "folder_config_skipped": "{path} のフォルダー設定をスキップしました",
       "shared_folder_repaired": "共有フォルダーを修復しました：{moved}"

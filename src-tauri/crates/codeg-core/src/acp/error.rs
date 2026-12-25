@@ -123,6 +123,16 @@ pub enum AcpError {
     /// keeps the editor open.
     #[error("edited message refused: {0}")]
     RewindRefused(String),
+    /// A connection ended before the session it was started for opened: the
+    /// session is gone or in use elsewhere, or the agent failed to start.
+    /// Carries what the connection told its own clients, for a caller that
+    /// was not among them: the message, and the code of its `Error` or
+    /// `SessionLoadFailed` event ([`Self::told_code`]).
+    #[error("{message}")]
+    SessionNotOpened {
+        message: String,
+        code: Option<String>,
+    },
 }
 
 impl AcpError {
@@ -182,7 +192,16 @@ impl AcpError {
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::RewindRefused(_) => Some("rewind_refused"),
-            Self::Protocol(_) => None,
+            Self::SessionNotOpened { .. } | Self::Protocol(_) => None,
+        }
+    }
+
+    /// The code a client is told: the connection's own for
+    /// [`Self::SessionNotOpened`], else [`Self::code`].
+    pub fn told_code(&self) -> Option<&str> {
+        match self {
+            Self::SessionNotOpened { code, .. } => code.as_deref(),
+            other => other.code(),
         }
     }
 }

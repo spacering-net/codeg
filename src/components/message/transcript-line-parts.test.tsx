@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -8,10 +8,14 @@ import type {
   AdaptedSegmentBoundaryPart,
 } from "@/lib/adapters/ai-elements-adapter"
 
-const { openInSystemBrowser } = vi.hoisted(() => ({
+const { openInSystemBrowser, reconnect } = vi.hoisted(() => ({
   openInSystemBrowser: vi.fn<(url: string) => Promise<void>>(async () => {}),
+  reconnect: vi.fn<(contextKey: string) => Promise<boolean>>(),
 }))
 vi.mock("@/lib/link-open", () => ({ openInSystemBrowser }))
+vi.mock("@/contexts/acp-connections-context", () => ({
+  useAcpActions: () => ({ reconnect }),
+}))
 // The accounts name themselves; here none is read, so an added one keeps
 // what its id says.
 vi.mock("@/lib/api/agent-instances", () => ({
@@ -23,6 +27,19 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   onTransportReconnect: () => null,
 }))
 
+import type { Item } from "@/lib/agent-contract"
+
+import {
+  applyFixtureEvents,
+  completeTurnEvents,
+  fixtureTranscript,
+  runtimeSession,
+  seedRuntimeSessions,
+} from "./__fixtures__/runtime-session"
+import {
+  OwnConnectionProvider,
+  type OwnConnection,
+} from "./own-connection-context"
 import {
   ContinuationPart,
   NoticePart,
@@ -154,6 +171,103 @@ describe("NoticePart", () => {
     expect(screen.getByRole("note")).toHaveTextContent(
       "2 requests were withdrawn"
     )
+  })
+})
+
+describe("a stop the agent didn't answer", () => {
+  const copy = enMessages.Folder.statusBar.connection
+  const waiting = notice({
+    text: "still finishing",
+    code: "stop_waiting",
+    params: { instance: "codex@work" },
+    itemId: "n1",
+  })
+  const own: OwnConnection = { contextKey: "tab-1", conversationId: 7 }
+
+  /** Conversation 7, whose running turn `t1` holds the notice. */
+  function seedWaiting() {
+    const item: Item = {
+      id: "n1",
+      turn_id: "t1",
+      status: "completed",
+      type: "notice",
+      severity: "info",
+      text: "still finishing",
+      code: "stop_waiting",
+      params: { instance: "codex@work" },
+    }
+    seedRuntimeSessions(
+      runtimeSession(7, {
+        transcript: fixtureTranscript([{ turn_id: "t1", attempt: 1 }], [item]),
+      })
+    )
+  }
+
+  function renderWaiting(connection: OwnConnection | null) {
+    return renderEn(
+      <OwnConnectionProvider value={connection}>
+        <NoticePart part={waiting} />
+      </OwnConnectionProvider>
+    )
+  }
+
+  beforeEach(() => {
+    reconnect.mockReset()
+    seedWaiting()
+  })
+
+  it("says the agent was restarted, and the work that ended with it", () => {
+    const restarted = (params: Record<string, string>) =>
+      notice({ text: "restarted", code: "agent_restarted", params })
+    const { rerender } = renderEn(
+      <NoticePart part={restarted({ instance: "codex@work" })} />
+    )
+    expect(screen.getByRole("note").textContent).toBe(
+      "Codex (work) didn't respond to Stop, so Codeg restarted it. The conversation can go on."
+    )
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <NoticePart part={restarted({ instance: "codex", count: "2" })} />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByRole("note").textContent).toBe(
+      "Codex didn't respond to Stop, so Codeg restarted it. The conversation can go on. 2 background tasks were stopped too."
+    )
+  })
+
+  it("offers to reconnect while the turn it waits for is open", async () => {
+    let back: (connected: boolean) => void = () => {}
+    reconnect.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        back = resolve
+      })
+    )
+    renderWaiting(own)
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "Codex (work) is still finishing this turn. Your next message goes out once it ends."
+    )
+    // What the connection popover says before it interrupts an agent at work.
+    expect(screen.getByText(copy.reconnectInterrupts)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: copy.reconnect }))
+    expect(reconnect).toHaveBeenCalledExactlyOnceWith("tab-1")
+    expect(
+      screen.getByRole("button", { name: copy.reconnecting })
+    ).toBeDisabled()
+    await act(async () => back(true))
+
+    act(() => applyFixtureEvents(7, ...completeTurnEvents("t1")))
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.queryByText(copy.reconnectInterrupts)).toBeNull()
+    expect(screen.getByRole("note")).toHaveTextContent("Codex (work)")
+  })
+
+  it("offers nothing where the connection isn't this surface's", () => {
+    renderWaiting(null)
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "Codex (work) is still finishing this turn."
+    )
+    expect(screen.queryByRole("button")).toBeNull()
   })
 })
 

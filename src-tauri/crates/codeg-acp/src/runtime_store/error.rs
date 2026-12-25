@@ -36,6 +36,8 @@ pub enum StoreError {
     },
     #[error("release signature: {0}")]
     Signature(String),
+    /// The package itself is damaged or not what it should be. A disk that
+    /// can't take it is [`StoreError::Io`].
     #[error("cannot unpack the download: {0}")]
     Unpack(String),
     /// The installed copy doesn't start or doesn't say the expected version.
@@ -44,6 +46,9 @@ pub enum StoreError {
         cli: Cli,
         version: String,
         reason: String,
+        /// It ran to its end and said so itself; otherwise it didn't start,
+        /// or not in time.
+        ran: bool,
     },
     #[error("{cli} {version} is marked broken")]
     Broken { cli: Cli, version: String },

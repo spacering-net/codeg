@@ -13,6 +13,11 @@ import {
 
 import { StartFreshAction } from "@/components/chat/history-unreadable"
 import { useAccountName } from "@/components/chat/move-accounts"
+import {
+  ReconnectButton,
+  ReconnectInterrupts,
+  useReconnect,
+} from "@/components/chat/reconnect-button"
 import { isRelayNotice, RelayNoticeText } from "@/components/chat/relay-notice"
 import { BrowserLink } from "@/components/ui/browser-link"
 import type {
@@ -21,6 +26,7 @@ import type {
 } from "@/lib/adapters/ai-elements-adapter"
 import { openInSystemBrowser } from "@/lib/link-open"
 import { cn } from "@/lib/utils"
+import { useConnectionOfOpenTurn } from "./own-connection-context"
 
 type Translate = ReturnType<typeof useTranslations<"ChatTranscript">>
 
@@ -66,7 +72,8 @@ export function LinkifiedText({
 
 /** A notice's words: Codeg's own from its `code` and `params`; anything
  *  else (an agent's, or a code this build doesn't know) as it was sent. The
- *  usage-limit ones have their own (`RelayNoticeText`). */
+ *  usage-limit ones have their own (`RelayNoticeText`), and so do the ones
+ *  about a stop (`StopNoticeText`). */
 export function noticeText(part: AdaptedNoticePart, t: Translate): string {
   const params = part.params ?? {}
   switch (part.code) {
@@ -98,6 +105,45 @@ function listOf(value: string | undefined): string {
     .map((entry) => entry.trim())
     .filter(Boolean)
     .join(", ")
+}
+
+function isStopNotice(part: AdaptedNoticePart): boolean {
+  return part.code === "agent_restarted" || part.code === "stop_waiting"
+}
+
+/** What became of a stop the agent didn't answer. */
+function StopNoticeText({ part }: { part: AdaptedNoticePart }) {
+  const t = useTranslations("ChatTranscript")
+  const nameOf = useAccountName()
+  const { instance, count } = part.params ?? {}
+  if (!instance) return <>{part.text}</>
+  const agent = nameOf(instance)
+  if (part.code === "stop_waiting") {
+    return <>{t("notice.stop_waiting", { agent })}</>
+  }
+  // No count: nothing else ended with it.
+  return (
+    <>{t("notice.agent_restarted", { agent, count: Number(count) || 0 })}</>
+  )
+}
+
+/** Beside a stop still waiting on the agent: reconnecting ends its turn now.
+ *  Only while that turn is open, on a surface with a connection of its own. */
+function StopWaitingAction({ part }: { part: AdaptedNoticePart }) {
+  const own = useConnectionOfOpenTurn(part.itemId)
+  return own ? <ReconnectNow contextKey={own.contextKey} /> : null
+}
+
+function ReconnectNow({ contextKey }: { contextKey: string }) {
+  const control = useReconnect(contextKey)
+  return (
+    <>
+      <ReconnectButton control={control} />
+      <div className="basis-full">
+        <ReconnectInterrupts />
+      </div>
+    </>
+  )
 }
 
 const NOTICE_ICON = {
@@ -137,13 +183,20 @@ export function NoticePart({ part }: { part: AdaptedNoticePart }) {
           )}
         />
         <div className="min-w-0 space-y-0.5">
-          <p className="whitespace-pre-wrap wrap-break-word">
-            {isRelayNotice(part) ? (
-              <RelayNoticeText part={part} />
-            ) : (
-              <LinkifiedText text={noticeText(part, t)} onOpen={open} />
-            )}
-          </p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="min-w-0 whitespace-pre-wrap wrap-break-word">
+              {isRelayNotice(part) ? (
+                <RelayNoticeText part={part} />
+              ) : isStopNotice(part) ? (
+                <StopNoticeText part={part} />
+              ) : (
+                <LinkifiedText text={noticeText(part, t)} onOpen={open} />
+              )}
+            </p>
+            {part.code === "stop_waiting" ? (
+              <StopWaitingAction part={part} />
+            ) : null}
+          </div>
           {part.detail ? (
             <p className="whitespace-pre-wrap wrap-break-word opacity-80">
               <LinkifiedText text={part.detail} onOpen={open} />

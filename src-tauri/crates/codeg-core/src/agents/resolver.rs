@@ -1435,9 +1435,10 @@ fn without_set_names(
 /// down (removed), the provider keys of one its launch sets. A member whose
 /// settings bind it to a provider that `route` doesn't resolve (deleted, no
 /// endpoint it talks, unreadable), or to one Codex can't use, is refused: it
-/// never falls back to OpenAI. A base bound to no provider whose own
-/// `config.toml` routes it comes here as in no group
-/// (`InstancePlan::codex_group`), and its file decides.
+/// never falls back to OpenAI. A deleted member, which launches nothing any
+/// more, still names the provider that is gone: its threads are of no other.
+/// A base bound to no provider whose own `config.toml` routes it comes here
+/// as in no group (`InstancePlan::codex_group`), and its file decides.
 ///
 /// Only the keys the catalog lets Codeg pass go on argv
 /// (`config_override_keys`, §16.3). Nothing changes for another kind. Runs
@@ -1463,7 +1464,10 @@ pub fn route_codex_launch<'a>(
         .setting
         .as_ref()
         .and_then(|setting| setting.model_provider_id);
-    if let (true, Some(provider_id), None) = (plan.codex_group, bound_id, route.as_ref()) {
+    let removed = plan.availability == Availability::Removed;
+    if let (true, Some(provider_id), None, false) =
+        (plan.codex_group, bound_id, route.as_ref(), removed)
+    {
         return Err(ResolveError::BoundProviderUnavailable {
             instance: plan.instance.clone(),
             provider_id,
@@ -1525,8 +1529,8 @@ pub fn route_codex_launch<'a>(
     }
 
     if plan.codex_group {
-        let picked = match route {
-            Some(route) => codex_provider_id(route.provider_id),
+        let picked = match route.map(|route| route.provider_id).or(bound_id) {
+            Some(provider_id) => codex_provider_id(provider_id),
             None => match env.codex_allowed_model_providers() {
                 Some(allowed) if !allowed.iter().any(|id| id == CODEX_OPENAI_PROVIDER_ID) => {
                     CODEX_BUILT_IN_PROVIDER.to_owned()
@@ -3039,6 +3043,15 @@ mod tests {
             ResolveError::BoundProviderUnavailable { provider_id: 9, .. }
         ));
         assert!(plan.args.iter().all(|arg| !arg.contains("model_provider")));
+
+        // Deleted, it launches nothing, and says what its threads ran on.
+        let mut removed = added.clone();
+        removed[0].removed_at = Some(DateTime::<Utc>::UNIX_EPOCH);
+        let mut plan = plan_of("codex@bound", &kind, &removed, &fixture).unwrap();
+        let mut env = split_env(&plan, BTreeMap::new(), &fixture);
+        route_codex_launch(&mut plan, &mut env, None, &[], &fixture).unwrap();
+        let named = strings(&["-c", "model_provider=\"codeg-provider-9\""]);
+        assert!(plan.args.ends_with(&named));
 
         // The base, bound in its kind's settings, alike.
         kind.model_provider_id = Some(4);

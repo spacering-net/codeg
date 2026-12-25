@@ -39,7 +39,7 @@ use crate::acp::InternalEventBus;
 use crate::commands::acp::{resolve_for_spawn, verify_agent_installed};
 use crate::commands::conversation_ops::{
     create_conversation_core_on, discard_refused_conversation, emit_conversation_upsert,
-    get_folder_conversation_core,
+    get_current_session_conversation_core,
 };
 use crate::commands::folders::{
     emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add_at,
@@ -3336,7 +3336,7 @@ impl TaskEngine {
             );
             return None;
         }
-        let (detail, _) = get_folder_conversation_core(&self.db.conn, conversation_id)
+        let (detail, _) = get_current_session_conversation_core(&self.db.conn, conversation_id)
             .await
             .ok()?;
         let stats = detail.session_stats?;

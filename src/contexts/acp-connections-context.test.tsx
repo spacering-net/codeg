@@ -6453,6 +6453,149 @@ describe("connect failures land on the surface that asked", () => {
     expect(h.toastDismiss).toHaveBeenCalledWith(`acp-connect:${TAB}`)
   })
 
+  /** A connect the server refused, as the web transport throws it: the parsed
+   *  body, with the reason's code (if it has one) as `i18n_key`. */
+  function refusal(message: string, code?: string) {
+    return {
+      code: "task_execution_failed",
+      message,
+      ...(code ? { i18n_key: `acpConnect.${code}`, i18n_params: {} } : {}),
+    }
+  }
+
+  it("shows a refused resume in the load-error banner, and only there", async () => {
+    const sid = "019bf0c4-4d1a-7c3e-9f21-6a0e5b8d2c47"
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "codex", "/tmp/x", sid)
+    })
+    emitAcpEvent(latestAttachHandlers(), {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "disconnected",
+    })
+    h.toastError.mockClear()
+    h.recordAlert.mockClear()
+
+    h.acpConnect.mockRejectedValueOnce(
+      refusal(`session ${sid} is archived.`, "session_archived")
+    )
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "codex", "/tmp/x", sid)
+      ).rejects.toThrow("backendErrors.sessionArchived")
+    })
+    const conn = h.store!.getConnection(TAB)!
+    expect(conn.loadError).toBe("backendErrors.sessionArchived")
+    expect(conn.loadErrorCommand).toBe(`codex unarchive ${sid}`)
+    expect(h.store!.getConnectError(TAB)).toBeUndefined()
+    expect(h.toastError).not.toHaveBeenCalled()
+    expect(h.recordAlert).not.toHaveBeenCalled()
+  })
+
+  it("keeps a refused resume for the banner where there is no entry yet", async () => {
+    h.acpConnect.mockRejectedValueOnce(
+      refusal("thread is held by another client", "session_busy")
+    )
+    await mountProvider()
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "codex", "/tmp/x", "sess-1")
+      ).rejects.toThrow("backendErrors.sessionLoadBusy")
+    })
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+    expect(h.store!.getConnectError(TAB)).toEqual({
+      agentType: "codex",
+      title: "connectFailedTitle",
+      detail: "backendErrors.sessionLoadBusy",
+      opensAgentSettings: false,
+      loadFailure: { message: "backendErrors.sessionLoadBusy", command: null },
+    })
+    expect(h.toastError).not.toHaveBeenCalled()
+
+    // The banner's Reload.
+    act(() => h.actions!.clearAcpLoadError(TAB))
+    expect(h.store!.getConnectError(TAB)).toBeUndefined()
+  })
+
+  it("words a code the server answers with as that code's event", async () => {
+    const reason = "codex 0.99.0 is installed; 0.166.0 or later is needed"
+    h.acpConnect.mockRejectedValueOnce(
+      refusal(reason, "agent_runtime_outdated")
+    )
+    await mountProvider()
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "codex", "/tmp/x", "sess-1")
+      ).rejects.toThrow("backendErrors.agentRuntimeOutdated")
+    })
+    expect(h.store!.getConnectError(TAB)).toEqual({
+      agentType: "codex",
+      title: "backendErrors.agentRuntimeOutdated",
+      detail: reason,
+      opensAgentSettings: true,
+    })
+  })
+
+  it.each([
+    ["a code this build doesn't know", "some_future_code"],
+    ["no code", undefined],
+  ])("shows the agent's own words for %s", async (_what, code) => {
+    const words = "the rollout file is unreadable"
+    h.acpConnect.mockRejectedValueOnce(refusal(words, code))
+    await mountProvider()
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "codex", "/tmp/x", "sess-1")
+      ).rejects.toMatchObject({ message: words })
+    })
+    expect(h.store!.getConnectError(TAB)).toEqual({
+      agentType: "codex",
+      title: "connectFailedTitle",
+      detail: words,
+      opensAgentSettings: false,
+    })
+  })
+
+  it("offers the agent settings when the server finds the agent gone", async () => {
+    h.acpConnect.mockRejectedValueOnce(
+      refusal("Claude Code is not installed", "sdk_not_installed")
+    )
+    await mountProvider()
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+      ).rejects.toThrow("blocked.adapterMissing")
+    })
+    expect(h.store!.getConnectError(TAB)).toEqual({
+      agentType: "claude_code",
+      title: "blocked.adapterMissing",
+      detail: null,
+      opensAgentSettings: true,
+    })
+    expect(toastOptions(h.toastError.mock.calls[0]).action?.label).toBe(
+      "actions.openAgentsSettings"
+    )
+  })
+
+  it("keeps the desktop's plain string as it is", async () => {
+    const reason = "ACP protocol error: Internal error"
+    h.acpConnect.mockRejectedValueOnce(reason)
+    await mountProvider()
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+      ).rejects.toBe(reason)
+    })
+    expect(h.store!.getConnectError(TAB)).toEqual({
+      agentType: "claude_code",
+      title: "connectFailedTitle",
+      detail: reason,
+      opensAgentSettings: false,
+    })
+  })
+
   it("retries from the toast only while that failure is still the latest", async () => {
     h.acpConnect.mockRejectedValue(new Error("boom"))
     await mountProvider()

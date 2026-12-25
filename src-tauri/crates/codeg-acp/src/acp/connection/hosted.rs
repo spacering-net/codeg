@@ -85,6 +85,8 @@ pub(crate) struct Hosted {
     /// The connection's own ([`AgentConnection::prompt_lock`]): a prompt is
     /// admitted, and the session restarted between turns, under it.
     prompt_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Its driver has closed, and its thread is done ([`Registration`]).
+    ended: CancellationToken,
 }
 
 /// What [`Hosted::reload_if_changed`] has left to do.
@@ -128,7 +130,8 @@ pub(crate) fn moves_write(connection_id: &str, session_id: &str) -> bool {
         .is_some_and(|hosted| hosted.is_moving() || hosted.opened_by_move(session_id))
 }
 
-/// Keeps a connection in [`HOSTED`]; dropped after its teardown.
+/// Keeps a connection in [`HOSTED`]; dropped after its teardown, which it
+/// tells whoever waits for it ([`Hosted::ended`]).
 struct Registration(String);
 
 impl Registration {
@@ -140,7 +143,10 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        lock(&HOSTED).remove(&self.0);
+        let hosted = lock(&HOSTED).remove(&self.0);
+        if let Some(hosted) = hosted {
+            hosted.ended.cancel();
+        }
     }
 }
 
@@ -178,6 +184,19 @@ pub(crate) fn turns_completed(state: &SessionState) -> u64 {
 impl Hosted {
     pub(crate) fn shell(&self) -> &Arc<ConnectionShell> {
         &self.shell
+    }
+
+    /// Whether it is on the native session `session_id`, or about to be.
+    pub(crate) async fn is_on(&self, session_id: &str) -> bool {
+        let open = self.state.read().await.external_id.clone();
+        // Still opening it: a trust card may hold that back.
+        let on = open.or_else(|| self.started_on.clone());
+        on.as_deref() == Some(session_id) || self.holds_session(session_id)
+    }
+
+    /// Resolves once its driver has closed, and let the session go.
+    pub(crate) async fn ended(&self) {
+        self.ended.cancelled().await;
     }
 
     /// What the session runs on now: its account and credential.
@@ -925,6 +944,7 @@ pub(crate) async fn spawn_hosted_connection(
         &owner_window_label,
         &mut seed,
     );
+    initial_state.start_failure = std::mem::take(&mut seed.start_failure);
     // Every driver takes Codeg's instructions with the session.
     initial_state.ext_system_prompt_supported = true;
     let trust = trust_policy(&owner_window_label, &seed);
@@ -990,6 +1010,7 @@ pub(crate) async fn spawn_hosted_connection(
         state: Arc::clone(&state),
         emitter: emitter.clone(),
         prompt_lock: Arc::clone(&prompt_lock),
+        ended: CancellationToken::new(),
     });
     let registration = Registration::new(&connection_id, Arc::clone(&hosted));
     // A one-shot generation is over with its answer.

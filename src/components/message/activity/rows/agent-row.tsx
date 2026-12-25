@@ -376,6 +376,7 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
           onOpenChange={m.setSessionOpen}
           sessionId={m.childSession.sessionId}
           agentType={m.childSession.agentType}
+          instance={m.sessionInstance}
           subagentType={m.subagentType}
           description={m.description}
           live={m.isRunning || m.isLiveBackgroundLaunch}

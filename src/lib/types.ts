@@ -1091,6 +1091,12 @@ export interface DbConversationDetail {
    * than this bound (its persisted twin is then provably inside the window).
    */
   uncovered_prefix_max_ts?: string | null
+  /**
+   * Part of the history could not be read (a session's file is gone, its
+   * account's folder can't be found): `turns` and `session_stats` are what
+   * could. Absent when all of it was read.
+   */
+  incomplete?: boolean
 }
 
 export type ConversationStatus =

@@ -22,6 +22,7 @@ use crate::driver::{
 };
 use crate::models::agent::AgentType;
 
+mod stop;
 mod swap;
 
 struct Harness {
@@ -540,11 +541,11 @@ async fn a_steer_with_no_running_turn_goes_out_as_a_prompt() {
         assert!(matches!(answered.await.unwrap(), Ok(SteerOutcome::Submitted)));
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         assert!(prompts(&driver).is_empty(), "not before its note is recorded");
-        recorded.send("note-1".to_string()).unwrap();
+        recorded.send("note".to_string()).unwrap();
         eventually("it goes out as a prompt", || prompts(&driver).len() == 1).await;
         let resent = prompts(&driver).remove(0);
         assert_eq!(resent.input, vec![block("nudge")]);
-        assert_eq!(resent.op_id, "note-1", "under the note's id");
+        assert_eq!(resent.op_id, "note", "under the note's id");
         assert!(
             !driver
                 .commands()
@@ -1599,6 +1600,7 @@ fn assert_not_found(result: Result<(), HostError>, driver: &FakeDriver) {
     };
     assert_eq!(*op, "open_session");
     assert!(session_not_found(source), "{source:?}");
+    assert!(driver.expects_saved(), "the driver is not to open one either");
     assert!(
         !driver
             .commands()
@@ -1623,6 +1625,7 @@ async fn a_chat_never_prompted_starts_afresh_when_its_session_was_not_saved() {
         };
         let (result, driver) = refused_open(&h, session, not_found(), linked).await;
         result.expect("a clean end");
+        assert!(!driver.expects_saved());
         let commands = driver.commands();
         let (FakeCommand::ResumeSession(refused) | FakeCommand::LoadSession(refused)) =
             &commands[1]

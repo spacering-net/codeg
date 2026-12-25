@@ -49,10 +49,10 @@ use std::time::SystemTime;
 
 use chrono::Utc;
 use codeg_protocol::agent::{
-    AgentEvent, AnswerOrigin, CancelCause, DispatchOutcome, EventEnvelope, Failure, FailureClass,
-    Item, ItemBody, ItemId, ItemStatus, OlderCursor, Request, RequestAnswer, RequestId,
-    RequestPayload, RespondOutcome, SessionPatch, TranscriptPage, TranscriptSnapshot, TurnId,
-    TurnOrigin, UserBlock,
+    AgentEvent, AnswerOrigin, BackgroundTaskKind, CancelCause, DispatchOutcome, EventEnvelope,
+    Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, OlderCursor, Request, RequestAnswer,
+    RequestId, RequestPayload, RespondOutcome, SessionPatch, TranscriptPage, TranscriptSnapshot,
+    TurnId, TurnOrigin, UserBlock,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, RwLock};
@@ -1155,28 +1155,40 @@ impl<C> ConnectionShell<C> {
         lock(&self.hosting).is_some()
     }
 
-    /// The items of the open turn `turn_id` that are not finished, in order:
-    /// the ones naming it, and the ones naming no turn that came after its
-    /// first. A delegated child is not among them: Codeg runs it, and it goes
-    /// on whatever becomes of the session.
-    fn unfinished_items(&self, turn_id: &TurnId) -> Vec<ItemId> {
+    /// The items that are not finished, in order: the open turn's, and what
+    /// outlived the turn that started it (background work, its subagents). A
+    /// delegated child is not among them: Codeg runs it, and it goes on
+    /// whatever becomes of the session.
+    fn unfinished_items(&self) -> Vec<ItemId> {
         self.published.read(|transcript| {
-            let mut begun = false;
             transcript
                 .items()
-                .filter(|item| match &item.turn_id {
-                    Some(id) => {
-                        let of_turn = id == turn_id;
-                        begun |= of_turn;
-                        of_turn
-                    }
-                    None => begun,
-                })
                 .filter(|item| {
                     matches!(item.status, ItemStatus::Pending | ItemStatus::InProgress)
                         && !matches!(item.body, ItemBody::Delegation { .. })
                 })
                 .map(|item| item.id.clone())
+                .collect()
+        })
+    }
+
+    /// The work that runs in the background: each task's id, and whether
+    /// `stop_task` is offered for it. A turn the agent started itself is not
+    /// listed.
+    fn background_tasks(&self) -> Vec<(String, bool)> {
+        self.published.read(|transcript| {
+            transcript
+                .items()
+                .filter(|item| item.status == ItemStatus::InProgress)
+                .filter_map(|item| match &item.body {
+                    ItemBody::BackgroundTask {
+                        task_id,
+                        kind,
+                        can_stop,
+                        ..
+                    } if *kind != BackgroundTaskKind::Turn => Some((task_id.clone(), *can_stop)),
+                    _ => None,
+                })
                 .collect()
         })
     }
@@ -1729,6 +1741,9 @@ impl ConnectionShell {
         crate::acp::ext_launch::release_fork_credentials(conn_id);
 
         if let Err(e) = result {
+            tracing::warn!(target: "codeg_lib::driver::shell",
+                "[shell][{conn_id}] the connection to {agent_type} ended: {e}"
+            );
             let code = e.failure_code().map(String::from);
             emit_with_state(
                 &state,
@@ -1772,6 +1787,9 @@ impl ConnectionShell {
             },
         )
         .await;
+        // A connect that still waits for the session to open hears now that it
+        // won't, whoever else keeps the state.
+        drop(state.write().await.session_started_tx.take());
     }
 }
 

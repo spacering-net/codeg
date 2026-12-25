@@ -1943,6 +1943,7 @@ export function MessageInput({
       if (customEvent.detail.tabId !== attachmentTabId) return
       const editor = editorRef.current?.getEditor()
       if (!editor) return
+      customEvent.detail.accepted = true
       const { reference } = sessionToSuggestion(customEvent.detail.conversation)
       if (
         reference.uri &&

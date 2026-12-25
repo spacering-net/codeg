@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,14 +16,15 @@ use codeg_history::item_ids::codex::{history_id, HistoryRef};
 use codeg_history::parsers::codex::CodexParser;
 use codeg_history::parsers::AgentParser;
 use codeg_protocol::agent::{
-    AgentEvent, AgentInstanceId, CancelCause, ContextUsage, CredentialBinding, DispatchOutcome,
-    Failure, FailureClass, GoalAction, Item, ItemBody, ItemId, ItemStatus, OptionKind, OptionValue,
-    QuestionReply, Request, RequestAnswer, ResolvedLaunch, SessionPatch, SetterOutcome,
-    SteerOutcome, StopReason, ToolCall, ToolCanonical, TurnId,
+    AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ContextUsage, CredentialBinding,
+    DispatchOutcome, Failure, FailureClass, GoalAction, Item, ItemBody, ItemId, ItemStatus,
+    OptionKind, OptionValue, QuestionReply, Request, RequestAnswer, ResolvedLaunch, SessionPatch,
+    SetterOutcome, SteerOutcome, StopReason, ToolCall, ToolCanonical, TurnId,
 };
 use codeg_protocol::cli_run::CLI_CALLER_ENV;
 use codeg_protocol::models::agent::AgentType;
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use super::items::{ItemCx, Items};
 use super::pool::{CodexPool, PoolConfig};
@@ -30,12 +32,15 @@ use super::session::{mcp_name, split_launch};
 use super::testing::{FakeCodex, ScriptedSpawner};
 use super::transport::TransportConfig;
 use super::types::ThreadItem;
-use super::{lock, CodexFactory, LIST_BACKGROUND, TERMINATE_BACKGROUND};
+use super::{
+    lock, CodexFactory, LIST_BACKGROUND, LOOK_UP_AGAIN, QUERY_WAIT, TERMINATE_BACKGROUND,
+};
+use crate::acp::session_state::Transcript;
 use crate::driver::fake::{FakeHost, FakeHostLog, FakeTurnCall};
 use crate::driver::shell::SessionTarget;
 use crate::driver::{
     create_driver, AgentDriver, Dispatch, DriverError, Fence, McpServer, OneShot, OpenSession,
-    ResumeSession, TrustDecision, TurnEnd, TurnRef,
+    ResumeSession, StopVerdict, TrustDecision, TurnEnd, TurnRef,
 };
 
 const FENCE: Fence = Fence(1);
@@ -2123,6 +2128,57 @@ async fn stop_leaves_background_and_user_commands_running() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stopping_everything_ends_a_returned_command_too() {
+    // Its start may leave the process out: Codex lists it.
+    for process in [json!("12"), Value::Null] {
+        let rig = session(listing(&[("call-1", "12")])).await;
+        let native = running(&rig).await;
+        let mut server = model_command("call-1", "12", "inProgress", None);
+        server["processId"] = process;
+        item(&rig.fake, "item/started", &native, server);
+        token_usage(&rig.fake, &native);
+        until(&rig.host, "the command's return", |log| {
+            patched(log, |patch| patch.context_usage.is_some())
+        })
+        .await;
+
+        rig.driver.cancel_all(FENCE).await.expect("cancel");
+        sent(&rig.fake, "turn/interrupt", 1).await;
+        sent(&rig.fake, TERMINATE_BACKGROUND, 1).await;
+        assert_eq!(terminated(&rig.fake), vec![json!("12")]);
+        complete(&rig.fake, &native, "interrupted");
+        until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+        caught_up().await;
+        let log = rig.host.log();
+        assert!(tasks(&log).is_empty(), "nothing is left running");
+        let id = item_id(&native, "call-1");
+        assert_eq!(closes(&log, &id), vec![ItemStatus::Cancelled]);
+    }
+}
+
+/// The turn ended just before: its command is a background task, which the
+/// host may not have heard of.
+#[tokio::test(start_paused = true)]
+async fn stopping_everything_ends_the_background_commands_too() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] == TERMINATE_BACKGROUND {
+            fake.respond(frame, json!({ "terminated": true }));
+            return true;
+        }
+        listing(&[("call-1", "12")])(fake, frame)
+    })
+    .await;
+    leave_running(&rig).await;
+    rig.driver.cancel(FENCE).await.expect("cancel");
+    caught_up().await;
+    assert!(terminated(&rig.fake).is_empty(), "a plain stop leaves it");
+    rig.driver.cancel_all(FENCE).await.expect("cancel all");
+    let done = task("12", ItemStatus::Cancelled);
+    until(&rig.host, "the command's end", |log| tasks(log) == done).await;
+    assert_eq!(terminated(&rig.fake), vec![json!("12")]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_command_started_while_stopping_is_ended_too() {
     let rig = session(plain).await;
     let native = running(&rig).await;
@@ -2279,6 +2335,335 @@ async fn a_background_command_the_user_stops_is_cancelled() {
         closes(&rig.host.log(), &id),
         vec![ItemStatus::Completed, ItemStatus::Cancelled]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Commands in the background.
+// ---------------------------------------------------------------------------
+
+/// The background tasks on screen: the process and the state of each.
+fn tasks(log: &FakeHostLog) -> Vec<(String, ItemStatus)> {
+    let mut shown: Vec<(ItemId, String, ItemStatus)> = Vec::new();
+    for event in &log.events {
+        match event {
+            AgentEvent::ItemUpsert { item } => {
+                if let ItemBody::BackgroundTask { task_id, .. } = &item.body {
+                    shown.retain(|(id, ..)| *id != item.id);
+                    shown.push((item.id.clone(), task_id.clone(), item.status));
+                }
+            }
+            AgentEvent::ItemClose { item_id, status } => {
+                if *status == ItemStatus::Retracted {
+                    shown.retain(|(id, ..)| id != item_id);
+                }
+                for (id, _, state) in &mut shown {
+                    if id == item_id {
+                        *state = *status;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    shown
+        .into_iter()
+        .map(|(_, task_id, status)| (task_id, status))
+        .collect()
+}
+
+fn task(process: &str, status: ItemStatus) -> Vec<(String, ItemStatus)> {
+    vec![(process.to_owned(), status)]
+}
+
+/// A page with the running commands `running`: item and process.
+fn terminals(running: &[(&str, &str)]) -> Value {
+    let data: Vec<Value> = running
+        .iter()
+        .map(|(item, process)| {
+            json!({ "itemId": item, "processId": process, "command": "cargo test" })
+        })
+        .collect();
+    json!({ "data": data, "nextCursor": null })
+}
+
+/// Codex lists `running` as its running commands, whenever asked.
+fn listing(
+    running: &'static [(&'static str, &'static str)],
+) -> impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static {
+    move |fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != LIST_BACKGROUND {
+            return false;
+        }
+        fake.respond(frame, terminals(running));
+        true
+    }
+}
+
+/// A turn that starts the command `call-1` as process 12 and ends without
+/// waiting for it.
+async fn leave_running(rig: &Rig) -> String {
+    let native = running(rig).await;
+    let server = model_command("call-1", "12", "inProgress", None);
+    item(&rig.fake, "item/started", &native, server);
+    token_usage(&rig.fake, &native);
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    native
+}
+
+/// Let everything that is due run.
+async fn caught_up() {
+    for _ in 0..500 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_returned_command_becomes_a_background_task() {
+    let rig = session(listing(&[("call-1", "12"), ("call-0", "11")])).await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    let log = rig.host.log();
+    // Only what this session left running.
+    assert_eq!(tasks(&log), task("12", ItemStatus::InProgress));
+    let shown = log.events.iter().rev().find_map(|event| match event {
+        AgentEvent::ItemUpsert { item } => match &item.body {
+            ItemBody::BackgroundTask { .. } => Some(item.body.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    match shown {
+        Some(ItemBody::BackgroundTask {
+            kind,
+            name,
+            can_stop,
+            tool_call,
+            ..
+        }) => {
+            assert_eq!(kind, BackgroundTaskKind::Shell);
+            assert_eq!(name, "cargo test");
+            assert!(can_stop);
+            assert_eq!(tool_call, Some(item_id(&native, "call-1")));
+        }
+        other => panic!("no background task: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_gone_from_the_list_does_not() {
+    for refused in [false, true] {
+        let rig = session(move |fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != LIST_BACKGROUND {
+                return false;
+            }
+            if refused {
+                fake.respond_error(frame, -32603, "no list today");
+            } else {
+                fake.respond(frame, terminals(&[]));
+            }
+            true
+        })
+        .await;
+        leave_running(&rig).await;
+        sent(&rig.fake, LIST_BACKGROUND, 1).await;
+        caught_up().await;
+        let tasks = tasks(&rig.host.log());
+        assert!(tasks.is_empty(), "refused: {refused}, {tasks:?}");
+    }
+}
+
+/// A command that asked for approval starts without its process: its card
+/// can't stop it until the list names it.
+#[tokio::test(start_paused = true)]
+async fn a_background_task_is_named_by_the_listed_process() {
+    let rig = session(listing(&[("call-1", "12")])).await;
+    let native = running(&rig).await;
+    let mut server = model_command("call-1", "12", "inProgress", None);
+    server["processId"] = Value::Null;
+    item(&rig.fake, "item/started", &native, server);
+    complete(&rig.fake, &native, "completed");
+    let running = task("12", ItemStatus::InProgress);
+    until(&rig.host, "the named task", |log| tasks(log) == running).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completion_during_the_lookup_wins() {
+    let held = Arc::new(Mutex::new(None::<Value>));
+    let rig = session({
+        let held = held.clone();
+        move |_: &FakeCodex, frame: &Value| {
+            if frame["method"] != LIST_BACKGROUND {
+                return false;
+            }
+            *lock(&held) = Some(frame.clone());
+            true
+        }
+    })
+    .await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    let ended = model_command("call-1", "12", "completed", Some(0));
+    item(&rig.fake, "item/completed", &native, ended);
+    let done = task("12", ItemStatus::Completed);
+    until(&rig.host, "the command's end", |log| tasks(log) == done).await;
+    // The list was made before it ended.
+    let frame = lock(&held).clone().expect("the list request");
+    rig.fake.respond(&frame, terminals(&[("call-1", "12")]));
+    caught_up().await;
+    assert_eq!(tasks(&rig.host.log()), done);
+}
+
+#[tokio::test(start_paused = true)]
+async fn its_late_completion_closes_the_task() {
+    let rig = session(listing(&[("call-1", "12")])).await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    // Input to it is a command of its own.
+    let mut poll = model_command("call-2", "12", "completed", Some(0));
+    poll["source"] = json!("unifiedExecInteraction");
+    item(&rig.fake, "item/completed", &native, poll);
+    caught_up().await;
+    assert_eq!(tasks(&rig.host.log()), task("12", ItemStatus::InProgress));
+    let ended = model_command("call-1", "12", "failed", Some(1));
+    item(&rig.fake, "item/completed", &native, ended);
+    let failed = task("12", ItemStatus::Failed);
+    until(&rig.host, "the command's end", |log| tasks(log) == failed).await;
+}
+
+/// Its end belongs to a turn from before the session was opened: it starts
+/// none, and the call shows in history only.
+#[tokio::test(start_paused = true)]
+async fn reopening_lists_running_commands() {
+    let rig = rig(listing(&[("call-1", "12")])).await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let resume = ResumeSession {
+        session_id: THREAD.to_owned(),
+        store: None,
+        open: open_session(),
+    };
+    rig.driver
+        .resume_session(FENCE, resume)
+        .await
+        .expect("resumed");
+    let running = task("12", ItemStatus::InProgress);
+    until(&rig.host, "the running command", |log| tasks(log) == running).await;
+
+    rig.fake.notify(
+        "item/commandExecution/outputDelta",
+        json!({ "threadId": THREAD, "turnId": "old", "itemId": "call-1", "delta": "ok\n" }),
+    );
+    let ended = model_command("call-1", "12", "completed", Some(0));
+    item(&rig.fake, "item/completed", "old", ended);
+    let done = task("12", ItemStatus::Completed);
+    until(&rig.host, "the command's end", |log| tasks(log) == done).await;
+    let log = rig.host.log();
+    assert!(log.turns.is_empty(), "{:?}", log.turns);
+    assert_eq!(upserted(&log, &item_id("old", "call-1")), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lookup_blocks_the_idle_sweep() {
+    // The list never comes.
+    let rig = session(|_: &FakeCodex, frame: &Value| frame["method"] == LIST_BACKGROUND).await;
+    leave_running(&rig).await;
+    let busy = |log: &FakeHostLog| {
+        let now = chrono::Utc::now();
+        let mut transcript = Transcript::new();
+        for event in &log.events {
+            transcript.apply_event(0, event, now);
+        }
+        transcript.has_active_background_work(now)
+    };
+    assert!(busy(&rig.host.log()), "as soon as the turn ended");
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    tokio::time::sleep(QUERY_WAIT + Duration::from_secs(1)).await;
+    caught_up().await;
+    assert!(!busy(&rig.host.log()), "but not for ever");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_background_task_is_looked_up_again_before_it_counts_as_quiet() {
+    let asked = Arc::new(Mutex::new(0_u32));
+    let rig = session({
+        let asked = asked.clone();
+        move |fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != LIST_BACKGROUND {
+                return false;
+            }
+            let mut asked = lock(&asked);
+            *asked += 1;
+            let running: &[(&str, &str)] = if *asked < 3 { &[("call-1", "12")] } else { &[] };
+            fake.respond(frame, terminals(running));
+            true
+        }
+    })
+    .await;
+    leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    let renewals = |log: &FakeHostLog| {
+        let upserts = log.events.iter().filter(|event| {
+            matches!(event, AgentEvent::ItemUpsert { item }
+                if matches!(item.body, ItemBody::BackgroundTask { .. }))
+        });
+        upserts.count()
+    };
+    let before = renewals(&rig.host.log());
+    tokio::time::sleep(LOOK_UP_AGAIN + Duration::from_secs(1)).await;
+    caught_up().await;
+    let log = rig.host.log();
+    assert_eq!(*lock(&asked), 2);
+    assert_eq!(renewals(&log), before + 1, "still there: it counts from now");
+    assert_eq!(tasks(&log), task("12", ItemStatus::InProgress));
+    // It ended, and Codeg never heard.
+    tokio::time::sleep(LOOK_UP_AGAIN).await;
+    caught_up().await;
+    assert_eq!(tasks(&rig.host.log()), task("12", ItemStatus::Completed));
+    tokio::time::sleep(LOOK_UP_AGAIN * 2).await;
+    assert_eq!(*lock(&asked), 3, "nothing is left to ask about");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_background_task_is_cancelled_at_once() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] == TERMINATE_BACKGROUND {
+            fake.respond(frame, json!({ "terminated": true }));
+            return true;
+        }
+        listing(&[("call-1", "12")])(fake, frame)
+    })
+    .await;
+    leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    let control = rig.driver.task_control().expect("task control");
+    assert!(control.stop_task(FENCE, "12").await.expect("stopped"));
+    assert_eq!(tasks(&rig.host.log()), task("12", ItemStatus::Cancelled));
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_or_losing_the_session_ends_its_background_tasks() {
+    for lost in [false, true] {
+        let rig = session(listing(&[("call-1", "12")])).await;
+        leave_running(&rig).await;
+        sent(&rig.fake, LIST_BACKGROUND, 1).await;
+        caught_up().await;
+        assert_eq!(tasks(&rig.host.log()), task("12", ItemStatus::InProgress));
+        if lost {
+            rig.fake.exit();
+            exited_within(&rig.driver).await.expect("exited resolves");
+        } else {
+            rig.driver.close(FENCE).await.expect("closed");
+        }
+        assert_eq!(
+            tasks(&rig.host.log()),
+            task("12", ItemStatus::Cancelled),
+            "lost: {lost}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3059,6 +3444,32 @@ async fn close_declines_what_is_open_and_unsubscribes() {
     }
 }
 
+/// Codex lets nobody write a thread that is open somewhere, in another
+/// process either.
+#[tokio::test(start_paused = true)]
+async fn close_returns_once_the_thread_is_free() {
+    let close = |thread_closes: bool| async move {
+        let rig = session(move |fake, frame| {
+            if thread_closes {
+                return unsubscribes(fake, frame);
+            }
+            let unsubscribe = frame["method"] == "thread/unsubscribe";
+            if unsubscribe {
+                fake.respond(frame, json!({ "status": "unsubscribed" }));
+            }
+            unsubscribe
+        })
+        .await;
+        rig.fake.linger(Duration::from_secs(5));
+        let asked = Instant::now();
+        rig.driver.close(FENCE).await.expect("closed");
+        asked.elapsed()
+    };
+    assert!(close(true).await < Duration::from_secs(1));
+    // Never told that the thread closed: it does with its process.
+    assert!(close(false).await >= Duration::from_secs(5));
+}
+
 // ---------------------------------------------------------------------------
 // The process going away by itself (`exited`).
 // ---------------------------------------------------------------------------
@@ -3137,37 +3548,54 @@ async fn a_late_thread_closed_after_a_resume_leaves_the_session_live() {
     assert_eq!(ends(&rig.host.log())[0].stop_reason, StopReason::EndTurn);
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_session_on_an_exited_pooled_process_hears_it() {
-    let started = Arc::new(Mutex::new(0_u32));
-    let spawner = ScriptedSpawner::new(move |fake: FakeCodex| {
-        let mut frames = fake.frames();
-        let started = started.clone();
-        tokio::spawn(async move {
-            while let Some(frame) = frames.recv().await {
-                if fake.handshake(&frame) {
-                    continue;
+/// App-servers that answer like [`default_answer`], with a thread of its own
+/// for each `thread/start`: several sessions share one.
+struct Servers {
+    spawner: Arc<ScriptedSpawner>,
+    factory: CodexFactory,
+    /// This many of them, the oldest, say nothing any more.
+    silent: Arc<AtomicUsize>,
+}
+
+impl Servers {
+    fn new(script: impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static) -> Self {
+        let script = Arc::new(script);
+        let threads = Arc::new(AtomicUsize::new(0));
+        let started = AtomicUsize::new(0);
+        let silent = Arc::new(AtomicUsize::new(0));
+        let quiet = silent.clone();
+        let spawner = ScriptedSpawner::new(move |fake: FakeCodex| {
+            let server = started.fetch_add(1, Ordering::Relaxed);
+            let mut frames = fake.frames();
+            let (script, threads, quiet) = (script.clone(), threads.clone(), quiet.clone());
+            tokio::spawn(async move {
+                while let Some(frame) = frames.recv().await {
+                    let silent = server < quiet.load(Ordering::Relaxed);
+                    if silent || fake.handshake(&frame) || script(&fake, &frame) {
+                        continue;
+                    }
+                    if frame["method"] != "thread/start" {
+                        default_answer(&fake, &frame);
+                        continue;
+                    }
+                    let thread = threads.fetch_add(1, Ordering::Relaxed) + 1;
+                    let id = format!("thread-{thread}");
+                    fake.respond(&frame, json!({ "thread": { "id": id }, "model": MODEL }));
                 }
-                if frame["method"] != "thread/start" {
-                    default_answer(&fake, &frame);
-                    continue;
-                }
-                // A thread of its own for each session.
-                let id = {
-                    let mut started = lock(&started);
-                    *started += 1;
-                    format!("thread-{started}")
-                };
-                fake.respond(&frame, json!({ "thread": { "id": id }, "model": MODEL }));
-            }
+            });
         });
-    });
-    let pool = CodexPool::with_spawner(PoolConfig::default(), spawner.clone());
-    let factory = CodexFactory::new(pool);
-    let mut sessions = Vec::new();
-    for _ in 0..2 {
+        let pool = CodexPool::with_spawner(PoolConfig::default(), spawner.clone());
+        Self {
+            spawner,
+            factory: CodexFactory::new(pool),
+            silent,
+        }
+    }
+
+    /// Open a session; the first one's thread is [`THREAD`].
+    async fn session(&self) -> (Arc<FakeHost>, Arc<dyn AgentDriver>) {
         let host = FakeHost::new(FENCE);
-        let driver = create_driver(&factory, FENCE, launch(), host.context())
+        let driver = create_driver(&self.factory, FENCE, launch(), host.context())
             .await
             .expect("the driver is created");
         driver.initialize(FENCE).await.expect("initialize");
@@ -3175,15 +3603,126 @@ async fn every_session_on_an_exited_pooled_process_hears_it() {
             .new_session(FENCE, open_session())
             .await
             .expect("new_session");
-        sessions.push((host, driver));
+        (host, driver)
     }
-    let spawned = spawner.spawned();
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_session_on_an_exited_pooled_process_hears_it() {
+    let servers = Servers::new(plain);
+    let sessions = [servers.session().await, servers.session().await];
+    let spawned = servers.spawner.spawned();
     assert_eq!(spawned.len(), 1, "one shared app-server");
     spawned[0].exit();
     for (_, driver) in &sessions {
         let failure = exited_within(driver).await.expect("exited resolves");
         assert_eq!(failure.class, FailureClass::Transport);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_server_is_retired_and_its_sessions_told() {
+    let servers = Servers::new(plain);
+    let (host, stopping) = servers.session().await;
+    let (_, other) = servers.session().await;
+    let outcome = stopping.prompt(FENCE, dispatch("op-1", "t1")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    servers.silent.store(1, Ordering::Relaxed);
+    let stopped = Instant::now();
+    stopping.cancel(FENCE).await.expect("cancel");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(stopping.stop_verdict(FENCE), StopVerdict::Wait, "shared");
+    for driver in [&stopping, &other] {
+        let failure = exited_within(driver).await.expect("exited resolves");
+        assert_eq!(
+            failure.message,
+            "Codex stopped responding, so Codeg restarted it."
+        );
+        assert_eq!(failure.class, FailureClass::Transport);
+        assert!(failure.retryable);
+    }
+    assert!(stopped.elapsed() < Duration::from_secs(17));
+    assert_eq!(ends(&host.log())[0].stop_reason, StopReason::Error);
+    // Whoever comes back gets a new server.
+    stopping.close(FENCE).await.expect("closed");
+    let (_, again) = servers.session().await;
+    assert_eq!(servers.spawner.spawned().len(), 2);
+    let outcome = again.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_healthy_server_keeps_the_turn_open() {
+    // Codex answers an interrupt once the turn has ended: this one goes on.
+    let servers = Servers::new(|_, frame| frame["method"] == "turn/interrupt");
+    let (host, stopping) = servers.session().await;
+    let (_, other) = servers.session().await;
+    let outcome = stopping.prompt(FENCE, dispatch("op-1", "t1")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    stopping.cancel(FENCE).await.expect("cancel");
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(stopping.stop_verdict(FENCE), StopVerdict::Wait);
+    }
+    assert!(ends(&host.log()).is_empty());
+    assert_eq!(exited_within(&other).await, None);
+
+    // Alone on it, the session gets a new one.
+    other.close(FENCE).await.expect("closed");
+    assert_eq!(stopping.stop_verdict(FENCE), StopVerdict::Restart);
+    let next = servers.session();
+    tokio::pin!(next);
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut next).await;
+    assert!(early.is_err(), "it waits until the old server is gone");
+    stopping.close(FENCE).await.expect("the old server is gone");
+    next.await;
+    assert_eq!(servers.spawner.spawned().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_turn_start_answer_stays_with_its_own_turn() {
+    let servers = Servers::new(|_, frame| frame["method"] == "turn/start");
+    let (host, driver) = servers.session().await;
+    let _other = servers.session().await;
+    let fake = servers.spawner.spawned().remove(0);
+    let prompt = |op_id: &'static str, turn_id: &'static str| {
+        let driver = driver.clone();
+        tokio::spawn(async move { driver.prompt(FENCE, dispatch(op_id, turn_id)).await })
+    };
+    let first = prompt("op-1", "t1");
+    sent(&fake, "turn/start", 1).await;
+    driver.cancel(FENCE).await.expect("cancel");
+    assert_eq!(driver.stop_verdict(FENCE), StopVerdict::Wait);
+    // The host gave the first one up and sends the next.
+    let second = prompt("op-2", "t2");
+    let starts = sent(&fake, "turn/start", 2).await;
+    fake.respond(&starts[0], json!({ "turn": turn("n1", "inProgress") }));
+    started(&fake, "n1", "op-1");
+    let interrupts = sent(&fake, "turn/interrupt", 1).await;
+    assert_eq!(interrupts[0]["params"]["turnId"], "n1");
+    complete(&fake, "n1", "interrupted");
+    fake.respond(&starts[1], json!({ "turn": turn("n2", "inProgress") }));
+    started(&fake, "n2", "op-2");
+    for prompted in [first, second] {
+        let outcome = prompted.await.expect("prompted");
+        assert_eq!(outcome, DispatchOutcome::Accepted);
+    }
+    // Every start and interrupt is answered.
+    assert_eq!(driver.stop_verdict(FENCE), StopVerdict::Settle);
+    complete(&fake, "n2", "completed");
+    until(&host, "both ends", |log| ends(log).len() == 2).await;
+    let ended: Vec<(TurnRef, StopReason)> = ends(&host.log())
+        .into_iter()
+        .map(|end| (end.turn, end.stop_reason))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (turn_ref("t1"), StopReason::Cancelled),
+            (turn_ref("t2"), StopReason::EndTurn),
+        ]
+    );
+    assert_eq!(fake.requests("turn/interrupt").len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

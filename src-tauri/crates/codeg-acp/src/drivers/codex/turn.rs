@@ -9,8 +9,10 @@
 //!   `clientUserMessageId`; the turn's first user message when Codex leaves
 //!   `clientId` null) makes it `Accepted`, at once when it comes within
 //!   [`ECHO_WAIT`], later through `dispatch_update`. Frames of a native turn
-//!   nobody bound yet belong to the dispatch in flight, so a `turn/completed`
-//!   that beats the `turn/start` response ends the right turn.
+//!   nobody bound yet belong to the oldest dispatch without one, so a
+//!   `turn/completed` that beats the `turn/start` response ends the right
+//!   turn. A response names the turn of the dispatch it answers, also when
+//!   the host has given that one up and sent the next.
 //! - **Turn ends.** `turn/completed` ends the native turn once ([`Turns::end`]
 //!   ignores repeats): `completed` → `end_turn`, `interrupted` → `cancelled`,
 //!   `failed` → `error` with D3's classification
@@ -66,6 +68,8 @@ pub struct NativeTurn {
     pub system_error: bool,
     /// A retry status is showing (`session.patch.retry`).
     pub retrying: bool,
+    /// An interrupt was sent and Codex hasn't answered it.
+    pub interrupting: bool,
     pub ended: bool,
 }
 
@@ -84,12 +88,13 @@ impl NativeTurn {
             failure: None,
             system_error: false,
             retrying: false,
+            interrupting: false,
             ended: false,
         }
     }
 }
 
-/// The prompt in flight.
+/// A prompt in flight.
 #[derive(Debug, Clone)]
 pub struct Dispatching {
     pub op_id: String,
@@ -125,10 +130,10 @@ pub enum Echo {
 pub enum Owner {
     /// The driver knows the turn.
     Known,
-    /// It was unknown and now carries the dispatch in flight.
+    /// It was unknown and now carries a dispatch in flight.
     Bound,
-    /// Unknown with no dispatch in flight: the agent started it; ask the
-    /// controller for a turn.
+    /// Unknown with no dispatch waiting for one: the agent started it; ask
+    /// the controller for a turn.
     Agent,
 }
 
@@ -136,7 +141,9 @@ pub enum Owner {
 #[derive(Debug, Default)]
 pub struct Turns {
     turns: Vec<NativeTurn>,
-    pub dispatching: Option<Dispatching>,
+    /// The dispatches in flight, oldest first. More than one when a stopped
+    /// one's `turn/start` is still unanswered as the next is sent.
+    pub dispatching: Vec<Dispatching>,
     /// The error of a review that never began, which Codex reports again as
     /// the next turn's.
     review_error: Option<String>,
@@ -182,27 +189,39 @@ impl Turns {
         self.get(native).and_then(|turn| turn.turn.clone())
     }
 
-    /// Who owns a frame of `native`; binds an unknown turn to the dispatch
-    /// in flight.
+    /// Who owns a frame of `native`; binds an unknown turn to the oldest
+    /// dispatch in flight that has none.
     pub fn owner(&mut self, native: &str) -> Owner {
         if self.get(native).is_some() {
             return Owner::Known;
         }
-        match self.dispatching.as_mut() {
-            Some(dispatch) if dispatch.native.is_none() => {
-                dispatch.native = Some(native.to_owned());
-                let mut turn = NativeTurn::new(
-                    native,
-                    Some(dispatch.turn.clone()),
-                    Some(dispatch.op_id.clone()),
-                    dispatch.settings.clone(),
-                );
-                turn.review = dispatch.review;
-                self.turns.push(turn);
-                Owner::Bound
-            }
-            _ => Owner::Agent,
+        if self.bind(native, |_| true) {
+            Owner::Bound
+        } else {
+            Owner::Agent
         }
+    }
+
+    /// Bind the new turn `native` to the oldest dispatch without one that
+    /// `takes` it.
+    fn bind(&mut self, native: &str, takes: impl Fn(&Dispatching) -> bool) -> bool {
+        let dispatch = self
+            .dispatching
+            .iter_mut()
+            .find(|dispatch| dispatch.native.is_none() && takes(dispatch));
+        let Some(dispatch) = dispatch else {
+            return false;
+        };
+        dispatch.native = Some(native.to_owned());
+        let mut turn = NativeTurn::new(
+            native,
+            Some(dispatch.turn.clone()),
+            Some(dispatch.op_id.clone()),
+            dispatch.settings.clone(),
+        );
+        turn.review = dispatch.review;
+        self.turns.push(turn);
+        true
     }
 
     /// `native` failed with `message` (no retry). Whether that ends it: Codex
@@ -231,25 +250,29 @@ impl Turns {
         !failed && message == Some(leaked.as_str())
     }
 
-    /// Mark the dispatch in flight for interrupting, when no native turn is
-    /// bound to it yet.
+    /// Mark the dispatches in flight that no native turn is bound to yet for
+    /// interrupting.
     pub fn cancel_unbound(&mut self) {
-        let unbound = self.dispatching.as_mut().filter(|dispatch| dispatch.native.is_none());
-        if let Some(dispatch) = unbound {
-            dispatch.cancel = true;
+        for dispatch in &mut self.dispatching {
+            dispatch.cancel |= dispatch.native.is_none();
         }
     }
 
-    /// The native turn just bound to the dispatch in flight, when a
-    /// `cancel` waits for it; the wait is over.
+    /// The native turn just bound to a dispatch in flight, when a `cancel`
+    /// waits for it; the wait is over.
     pub fn take_cancel(&mut self) -> Option<String> {
-        let dispatch = self.dispatching.as_mut()?;
-        if !dispatch.cancel {
-            return None;
-        }
-        let native = dispatch.native.clone()?;
+        let bound = |dispatch: &&mut Dispatching| dispatch.cancel && dispatch.native.is_some();
+        let dispatch = self.dispatching.iter_mut().find(bound)?;
         dispatch.cancel = false;
-        Some(native)
+        dispatch.native.clone()
+    }
+
+    /// Whether Codex left a stop unanswered: the interrupt of an open turn, or
+    /// the start of one that has no name to interrupt it by.
+    pub fn stop_unanswered(&self) -> bool {
+        let unnamed = |dispatch: &Dispatching| dispatch.native.is_none();
+        let interrupting = |turn: &NativeTurn| turn.interrupting && !turn.ended;
+        self.dispatching.iter().any(unnamed) || self.turns.iter().any(interrupting)
     }
 
     /// Record a turn the agent started (`turn` from the controller).
@@ -259,10 +282,12 @@ impl Turns {
         }
     }
 
-    /// The `turn/start` response named `native`: bind it to the dispatch
-    /// unless a frame did already.
-    pub fn bind_response(&mut self, native: &str) {
-        let _ = self.owner(native);
+    /// The response to the dispatch `op_id` named `native`: bind it unless a
+    /// frame did already.
+    pub fn bind_response(&mut self, op_id: &str, native: &str) {
+        if self.get(native).is_none() {
+            self.bind(native, |dispatch| dispatch.op_id == op_id);
+        }
     }
 
     /// A user message of `native` came (`item_id` its native id,
@@ -441,7 +466,7 @@ mod tests {
     #[test]
     fn an_unknown_turn_binds_to_the_dispatch_in_flight_once() {
         let mut turns = Turns {
-            dispatching: Some(dispatching("op-1", "t1")),
+            dispatching: vec![dispatching("op-1", "t1")],
             ..Turns::default()
         };
         assert_eq!(turns.owner("n1"), Owner::Bound);
@@ -452,12 +477,31 @@ mod tests {
     }
 
     #[test]
+    fn a_response_names_the_turn_of_its_own_dispatch() {
+        let mut turns = Turns {
+            dispatching: vec![dispatching("op-1", "t1")],
+            ..Turns::default()
+        };
+        turns.cancel_unbound();
+        assert!(turns.stop_unanswered());
+        turns.dispatching.push(dispatching("op-2", "t2"));
+        turns.bind_response("op-2", "n2");
+        assert_eq!(turns.take_cancel(), None);
+        // The stopped one's answer comes last.
+        turns.bind_response("op-1", "n1");
+        assert_eq!(turns.turn_ref("n1"), Some(turn_ref("t1")));
+        assert_eq!(turns.turn_ref("n2"), Some(turn_ref("t2")));
+        assert_eq!(turns.take_cancel().as_deref(), Some("n1"));
+        assert!(!turns.stop_unanswered());
+    }
+
+    #[test]
     fn a_review_that_never_began_ends_with_its_error_once() {
         let mut turns = Turns {
-            dispatching: Some(Dispatching {
+            dispatching: vec![Dispatching {
                 review: true,
                 ..dispatching("op-1", "t1")
-            }),
+            }],
             ..Turns::default()
         };
         assert_eq!(turns.owner("n1"), Owner::Bound);
@@ -475,10 +519,10 @@ mod tests {
     #[test]
     fn the_prompt_echo_is_the_correlated_or_first_user_message() {
         let mut turns = Turns {
-            dispatching: Some(dispatching("op-1", "t1")),
+            dispatching: vec![dispatching("op-1", "t1")],
             ..Turns::default()
         };
-        turns.bind_response("n1");
+        turns.bind_response("op-1", "n1");
         assert_eq!(
             turns.user_message("n1", "u0", Some("someone-else")),
             Some(Echo::None)
@@ -495,10 +539,10 @@ mod tests {
         assert_eq!(turns.user_message("n1", "u1", Some("op-1")), None);
 
         let mut nulls = Turns {
-            dispatching: Some(dispatching("op-2", "t2")),
+            dispatching: vec![dispatching("op-2", "t2")],
             ..Turns::default()
         };
-        nulls.bind_response("n2");
+        nulls.bind_response("op-2", "n2");
         nulls.get_mut("n2").expect("bound").admitted = true;
         assert!(matches!(
             nulls.user_message("n2", "u1", None),
@@ -518,10 +562,10 @@ mod tests {
     #[test]
     fn a_turn_ends_once() {
         let mut turns = Turns {
-            dispatching: Some(dispatching("op-1", "t1")),
+            dispatching: vec![dispatching("op-1", "t1")],
             ..Turns::default()
         };
-        turns.bind_response("n1");
+        turns.bind_response("op-1", "n1");
         assert_eq!(turns.end("n1"), Some(Some(turn_ref("t1"))));
         assert_eq!(turns.end("n1"), None);
         assert_eq!(turns.end("unknown"), None);

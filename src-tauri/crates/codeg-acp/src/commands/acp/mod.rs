@@ -127,6 +127,8 @@ pub use self::connect::{
     resolve_connect_selection, spawn_and_bind_conversation_selection,
     spawn_with_conversation_selection, ConnectSelection, SpawnedConversationConnection,
 };
+#[cfg(all(unix, any(test, feature = "test-utils")))]
+pub use self::connect::testing as connect_testing;
 #[cfg(feature = "tauri-runtime")]
 pub use self::connect::{
     __cmd__acp_answer_plan_approval, __cmd__acp_answer_question, __cmd__acp_cancel,
@@ -158,7 +160,7 @@ pub use self::env::{
     build_session_runtime_env, launch_env_map, launch_fingerprint, resolve_for_spawn,
     resolve_launch_for_instance,
 };
-pub(crate) use self::env::{rebind_credentials, usage_account_of};
+pub(crate) use self::env::{rebind_credentials, resolve_history_store, usage_account_of};
 pub use self::install::{
     acp_clear_binary_cache, acp_download_agent_binary_core, acp_install_uv_tool_core,
     acp_prepare_npx_agent_core, acp_uninstall_agent_core, acp_update_system_agent_core,

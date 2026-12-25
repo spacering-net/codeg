@@ -54,7 +54,7 @@ pub mod trust;
 pub mod turn;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_trait::async_trait;
@@ -84,10 +84,11 @@ use self::transport::{
 use self::turn::{TurnSetup, TurnState};
 use crate::acp::claude_model_picker;
 use crate::acp::stderr_tail::StderrTail;
+use crate::driver::shell::SessionTarget;
 use crate::driver::{
     AgentDriver, Dispatch, DriverContext, DriverError, DriverFactory, Fence, Forked, Forking,
     Initialized, McpServer, OneShot, OpenSession, OptionProbe, ResumeSession, Rewinding,
-    SessionOpened, Steering, TaskControl,
+    SessionOpened, Steering, StopVerdict, TaskControl,
 };
 use crate::trust::claude::ClaudeTrustStore;
 
@@ -547,6 +548,8 @@ pub struct ClaudeDriver {
     attempts: AtomicU64,
     /// Counts the times the driver's session changed.
     swaps: watch::Sender<u64>,
+    /// `expect_saved`: a session without a transcript is not started anew.
+    expect_saved: AtomicBool,
 }
 
 /// The runtime the calling future runs on.
@@ -574,6 +577,7 @@ impl ClaudeDriver {
             state: Mutex::new(DriverState::Idle),
             attempts: AtomicU64::new(0),
             swaps: watch::channel(0).0,
+            expect_saved: AtomicBool::new(false),
         }
     }
 
@@ -758,6 +762,18 @@ impl ClaudeDriver {
         let args = plan
             .start
             .resolve(&ConfigDirTranscripts::for_launch(&self.launch));
+        let resumes = matches!(plan.start, SessionStart::Resume { .. });
+        if resumes
+            && matches!(args, StartArgs::SessionId(_))
+            && self.expect_saved.load(Ordering::Relaxed)
+        {
+            let mut failure = Failure::new(
+                FailureClass::Request,
+                format!("Claude Code has no transcript of session {}.", args.session_id()),
+            );
+            failure.native_code = Some(SessionTarget::NOT_FOUND.to_owned());
+            return Err(DriverError::failed(failure));
+        }
         let files_dir = host.files_root.join(uuid::Uuid::new_v4().to_string());
         let launch = ClaudeLaunch::session(
             &self.launch,
@@ -902,6 +918,7 @@ fn initialize_request(one_shot: Option<&OneShot>) -> InitializeRequest {
         return InitializeRequest {
             prompt_suggestions: true,
             forward_subagent_text: true,
+            per_task_stop: true,
             ..InitializeRequest::default()
         };
     };
@@ -1043,6 +1060,18 @@ impl AgentDriver for ClaudeDriver {
             | DriverState::Lost(_) => return Ok(()),
         };
         turn::cancel(&session).await
+    }
+
+    fn stop_verdict(&self, fence: Fence) -> StopVerdict {
+        if self.check(fence).is_err() {
+            return StopVerdict::Settle;
+        }
+        let live = lock(&self.state).live();
+        live.map_or(StopVerdict::Settle, |session| session.turn.stop_verdict())
+    }
+
+    fn expect_saved(&self) {
+        self.expect_saved.store(true, Ordering::Relaxed);
     }
 
     async fn set_option(
@@ -1261,7 +1290,8 @@ mod tests {
     use std::time::Duration;
 
     use super::transport::memory::{
-        answering_initialize, control_success, silent, MemorySpawner, PeerEvent, Responder,
+        answering_initialize, control_error, control_success, silent, MemorySpawner, PeerEvent,
+        Responder,
     };
     use super::transport::ClaudeIo;
     use super::*;
@@ -1705,6 +1735,16 @@ mod tests {
         rig.driver.close(FENCE).await.unwrap();
     }
 
+    /// Without it, every Stop ends the background agents too.
+    #[tokio::test]
+    async fn initialize_declares_the_per_task_stop() {
+        let (rig, peer) = open_rig().await;
+        let request = &peer.received()[0]["request"];
+        assert_eq!(request["subtype"], "initialize");
+        assert_eq!(request["perTaskStopAffordance"], true);
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_saved_mode_the_cli_doesnt_know_opens_in_the_default_one() {
         let mut answer = init_answer("2.1.352");
@@ -1777,6 +1817,8 @@ mod tests {
         assert_eq!(request["systemPrompt"], json!(["You write text."]));
         assert_eq!(request["title"], "Text");
         assert_eq!(request["promptSuggestions"], false);
+        // Nobody is there to stop a task of its.
+        assert_eq!(request.get("perTaskStopAffordance"), None);
         assert!(!received
             .iter()
             .any(|sent| sent["request"]["subtype"] == "remote_control"));
@@ -1891,6 +1933,74 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--session-id", id]));
         assert!(!args.iter().any(|arg| arg == "--resume"));
         rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// A session that was in use has a transcript: without one it isn't
+    /// opened, and no empty one takes its place.
+    #[tokio::test]
+    async fn a_session_in_use_without_a_transcript_is_not_started_anew() {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))))
+        .await;
+        rig.driver.expect_saved();
+        let resume = ResumeSession {
+            session_id: "2b23fda0-279c-4a1a-beb3-1dce35f8dca4".to_string(),
+            store: None,
+            open: open_session(Vec::new()),
+        };
+        let Err(DriverError::Failed(failure)) = rig.driver.resume_session(FENCE, resume).await
+        else {
+            panic!("it opened, or failed without a reason");
+        };
+        assert_eq!(failure.native_code.as_deref(), Some(SessionTarget::NOT_FOUND));
+        assert!(rig.spawner.launches().is_empty(), "nothing was started for it");
+        // The driver still takes a new session.
+        rig.driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// Any answer to the interrupt shows a sound CLI, whatever its turn does.
+    #[tokio::test(start_paused = true)]
+    async fn only_an_unanswered_interrupt_has_claude_restarted() {
+        type Answer = fn(&str) -> Vec<Value>;
+        let cases: [(Answer, StopVerdict); 3] = [
+            (|id| vec![control_success(id, json!({}))], StopVerdict::Settle),
+            (|id| vec![control_error(id, "nothing runs")], StopVerdict::Settle),
+            (|_| Vec::new(), StopVerdict::Restart),
+        ];
+        for (answer, verdict) in cases {
+            let others = answering_initialize(init_answer("2.1.352"));
+            let rig = rig(MemorySpawner::new(Arc::new(move |frame: &Value| {
+                if frame["request"]["subtype"] == "interrupt" {
+                    return answer(frame["request_id"].as_str().unwrap_or_default());
+                }
+                others(frame)
+            })))
+            .await;
+            rig.driver
+                .new_session(FENCE, open_session(Vec::new()))
+                .await
+                .unwrap();
+            let work = Dispatch {
+                input: vec![codeg_history::acp::types::PromptInputBlock::Text {
+                    text: "work".to_string(),
+                }],
+                ..dispatch()
+            };
+            rig.driver.prompt(FENCE, work).await;
+            assert_eq!(rig.driver.stop_verdict(FENCE), StopVerdict::Settle, "no stop yet");
+            rig.driver.cancel(FENCE).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(rig.driver.stop_verdict(FENCE), verdict);
+            // A second stop of the turn takes no answer back.
+            rig.driver.cancel(FENCE).await.unwrap();
+            assert_eq!(rig.driver.stop_verdict(FENCE), verdict);
+            rig.driver.close(FENCE).await.unwrap();
+        }
     }
 
     #[tokio::test]

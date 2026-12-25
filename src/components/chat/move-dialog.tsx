@@ -19,12 +19,15 @@ import {
   useAgentInstances,
   type InstanceChoice,
 } from "@/components/agents/instance-picker"
+import { accountHoldOf } from "@/components/chat/composer/composer-account"
 import {
   backgroundWorkOf,
   canTake,
   defaultTarget,
   ineligibleReason,
   movedByHand,
+  needsSummary,
+  newStartAccounts,
   openAccounts,
   useAccountName,
   useMovePlans,
@@ -32,6 +35,10 @@ import {
   type MovePlanRead,
   type MoveWords,
 } from "@/components/chat/move-accounts"
+import {
+  ContinueInNewButton,
+  type ContinuedConversation,
+} from "@/components/chat/stranded-conversation"
 import { Button } from "@/components/ui/button"
 import { ContextMenuItem } from "@/components/ui/context-menu"
 import {
@@ -60,11 +67,10 @@ import type {
 } from "@/stores/conversation-runtime/shape"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 
-/** What a move needs to know about the conversation. */
-export type AccountMovable = Pick<
-  DbConversationSummary,
-  "id" | "title" | "agent_type" | "kind" | "agent_instance"
->
+/** What a move, or a new conversation in its place, needs to know about the
+ *  conversation. */
+export type AccountMovable = ContinuedConversation &
+  Pick<DbConversationSummary, "kind" | "agent_instance">
 
 /**
  * "Move to account…" in a conversation's menu: there while the agent has two
@@ -127,6 +133,7 @@ export function MoveDialog({
   onClose: () => void
 }) {
   const t = useTranslations("ConversationMove")
+  const tNotices = useTranslations("Folder.chat.composerNotices")
   const [conversation] = useState(opened)
   const words = useMoveWords()
   const nameOf = useAccountName()
@@ -163,7 +170,18 @@ export function MoveDialog({
   // The backend's word on where the conversation is; the recorded account
   // while it says nothing about it.
   const current = ids.find((id) => isSameAccount(plans.get(id))) ?? recorded
-  const targets = accounts.filter((choice) => choice.id !== current)
+  const others = accounts.filter((choice) => choice.id !== current)
+  // Its account was removed and none can take it: nothing to move to, only a
+  // new conversation to go on in.
+  const removed =
+    accountHoldOf(conversation.agent_type, current, instances) === "removed"
+  const newStarts = removed ? newStartAccounts(others, plans) : []
+  const stranded = newStarts.length > 0
+  // Where one can, those that need a summary are left out: the session that
+  // would write it can't be opened without its account.
+  const targets = removed
+    ? others.filter((choice) => !needsSummary(plans.get(choice.id)))
+    : others
   // What holds for every account is said once, above them.
   const blocker = targets
     .map((choice) => plans.get(choice.id))
@@ -262,7 +280,7 @@ export function MoveDialog({
           disabled={moving}
         />
 
-        {blocker ? (
+        {blocker && !stranded ? (
           <div
             role="alert"
             className="flex items-start gap-2 rounded-xl border border-border/70 bg-muted/40 px-3 py-2.5 text-sm"
@@ -278,7 +296,14 @@ export function MoveDialog({
           </div>
         ) : null}
 
-        {instances !== null && rows.length === 0 ? (
+        {stranded ? (
+          <p
+            role="status"
+            className="rounded-xl border border-dashed px-3 py-2.5 text-sm text-muted-foreground"
+          >
+            {tNotices("accountStranded")}
+          </p>
+        ) : instances !== null && rows.length === 0 ? (
           <p className="rounded-xl border border-dashed px-3 py-2.5 text-sm text-muted-foreground">
             {t("noAccounts")}
           </p>
@@ -336,7 +361,7 @@ export function MoveDialog({
           </RadioGroup>
         )}
 
-        {pickAgain ? (
+        {pickAgain && !stranded ? (
           <p role="status" className="text-xs text-tone-warning">
             {t("pickAgain", { account: picked.name })}
           </p>
@@ -361,10 +386,18 @@ export function MoveDialog({
           <Button variant="outline" onClick={close} disabled={moving}>
             {t("cancel")}
           </Button>
-          <Button onClick={() => void move()} disabled={!target || moving}>
-            {moving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            {tasks ? t("stopAndMove") : t("move")}
-          </Button>
+          {stranded ? (
+            <ContinueInNewButton
+              conversation={conversation}
+              accounts={newStarts}
+              onOpened={onClose}
+            />
+          ) : (
+            <Button onClick={() => void move()} disabled={!target || moving}>
+              {moving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {tasks ? t("stopAndMove") : t("move")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

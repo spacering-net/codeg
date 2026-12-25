@@ -11,6 +11,7 @@ use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch, TrustRecord};
 use crate::agents::resolver::LaunchCommand;
 use crate::app_error::AppCommandError;
 use crate::commands::acp::resolve_launch_for_instance;
+use crate::db::service::agent_instance_service;
 use crate::db::AppDatabase;
 use crate::driver::DriverError;
 use crate::trust::TrustStores;
@@ -32,7 +33,8 @@ pub async fn agent_trust_list_core(
 }
 
 /// Clear one saved entry, as [`agent_trust_list_core`] listed it. Codex
-/// clears its own, through an app-server this may have to start.
+/// clears its own, through an app-server this may have to start: never for a
+/// deleted account.
 #[codeg_macros::boxed_async]
 pub async fn agent_trust_revoke_core(
     stores: &TrustStores,
@@ -44,6 +46,14 @@ pub async fn agent_trust_revoke_core(
     let Some(store) = stores.store_for(instance.kind()) else {
         return Err(command_error(DriverError::Unsupported { op: "revoke_trust" }));
     };
+    let row = agent_instance_service::get_row(&db.conn, &instance)
+        .await
+        .map_err(AppCommandError::db)?;
+    if row.is_some_and(|row| row.removed_at.is_some()) {
+        return Err(AppCommandError::invalid_input(format!(
+            "agent instance {instance} was deleted"
+        )));
+    }
     let launch = instance_launch(db, data_dir, &instance).await?;
     store.revoke(&launch, &record).await.map_err(command_error)
 }
@@ -109,12 +119,13 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use codeg_protocol::agent::ApprovalSubject;
+    use codeg_protocol::agent::{AccountMode, ApprovalSubject};
     use codeg_protocol::models::agent::AgentType;
     use serde_json::json;
 
     use super::*;
     use crate::app_error::AppErrorCode;
+    use crate::db::service::agent_instance_service::NewInstance;
     use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::drivers::codex::pool::{CodexPool, PoolConfig, CODEX_HOME_ENV};
@@ -187,6 +198,42 @@ mod tests {
         let started = codex.specs();
         assert_eq!(started.len(), 1);
         assert_eq!(started[0].current_dir.as_deref(), Some(home.path()));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_cleared_for_a_deleted_account() {
+        let db = fresh_in_memory_db().await;
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        add_codex(&db, home.path()).await;
+        let new = NewInstance {
+            kind: AgentType::Codex,
+            slug: "work".to_owned(),
+            name: "Work".to_owned(),
+            color: None,
+            account_mode: AccountMode::SeparateFolder,
+            home_dir: Some(home.path().join("work").to_string_lossy().into_owned()),
+            share_with: None,
+            env: BTreeMap::new(),
+        };
+        let account = agent_instance_service::create(&db.conn, new).await.unwrap();
+        agent_instance_service::tombstone(&db.conn, &account.id)
+            .await
+            .unwrap();
+        let codex = Arc::new(FakeCodex::default());
+        let stores = stores(data.path(), &codex);
+
+        let record = TrustRecord {
+            path: "/fixture/ws".to_owned(),
+            subject: ApprovalSubject::WorkspaceTrust,
+            value: "trusted".to_owned(),
+            detail: None,
+        };
+        let error = agent_trust_revoke_core(&stores, &db, data.path(), account.id, record)
+            .await
+            .unwrap_err();
+        assert!(matches!(error.code, AppErrorCode::InvalidInput), "{error:?}");
+        assert!(codex.specs().is_empty(), "no Codex was started");
     }
 
     /// Answered before anything is resolved: the kind has no settings row.

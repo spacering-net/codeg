@@ -19701,6 +19701,7 @@ async fn parsed_session(
         user_turns_before_offset: None,
         prefix_hash: None,
         uncovered_prefix_max_ts: None,
+        incomplete: false,
     };
     (c.id, detail)
 }

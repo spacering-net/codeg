@@ -3801,6 +3801,8 @@
         "signInForModels": "登入後即可查看模型",
         "accountOff": "這個帳號已停用。請啟用它，或改選其他帳號再傳送。",
         "accountRemoved": "所選的帳號已移除。請改選其他帳號再傳送。",
+        "accountStranded": "這個對話使用的帳號已移除，無法在這裡繼續。",
+        "continueInNew": "在新對話中繼續",
         "lock": {
           "afterTurn": "這一回合結束後即可變更",
           "modelsLoading": "正在載入模型…",
@@ -4511,6 +4513,7 @@
         "scheduledTask": "定時任務"
       },
       "liveRuns": {
+        "stopAll": "全部停止",
         "count": "{count} 個執行中",
         "awaiting": "有子智慧體在等你處理",
         "groupDelegations": "委派",
@@ -15819,6 +15822,8 @@
     "continuation": "從中斷處繼續",
     "notice": {
       "requests_withdrawn": "{count, plural, other {已撤回 # 個請求}}",
+      "agent_restarted": "{agent} 沒有回應停止，已重新啟動，對話可以繼續。{count, plural, =0 {} other {# 個背景工作也已停止。}}",
+      "stop_waiting": "{agent} 正在收尾這一輪，結束後會送出你的下一則訊息。",
       "background_work_stopped": "已停止背景工作：{tasks}",
       "folder_config_skipped": "已略過資料夾設定：{path}",
       "shared_folder_repaired": "已修復共用資料夾：{moved}"

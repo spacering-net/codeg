@@ -9,7 +9,8 @@ use codeg_protocol::agent::ReadinessFix;
 use serde_json::json;
 
 use super::*;
-use crate::runtime_store::install::sha256_bytes;
+use crate::runtime_store::install::{blames_the_release, sha256_bytes, unpack_blocking};
+use crate::runtime_store::vendor::ArtifactKind;
 
 const CLAUDE_BASE: &str = "https://downloads.claude.ai/claude-code-releases";
 const CODEX_BASE: &str = "https://releases.openai.com/codex";
@@ -723,6 +724,114 @@ async fn auto_upgrade_moves_to_a_released_version_and_remembers_a_failed_one() {
             previous: Some("2.1.300".to_owned()),
         }
     );
+}
+
+/// An auto-upgrade from 2.1.300 to 2.1.400 over `fetch` that fails: why, and
+/// the versions held back from then on.
+async fn failed_upgrade(fetch: FakeFetch) -> (StoreError, Vec<String>) {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    let fetch = fetch.with(format!("{CLAUDE_BASE}/latest"), "2.1.400\n");
+    let compat = TestCompat::default();
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store
+        .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
+        .await
+        .unwrap_err();
+    assert_eq!(store.active(cli).unwrap().version, "2.1.300");
+    (err, store.failed_versions(cli))
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_validation_timeout_does_not_blame_the_release() {
+    let slow = "#!/bin/sh\nexec sleep 600\n";
+    let (err, held_back) = failed_upgrade(claude_fetch("2.1.400", slow, slow)).await;
+    let said = err.to_string();
+    assert!(said.contains("did not answer within 60 s"), "{said}");
+    assert!(held_back.is_empty());
+}
+
+#[tokio::test]
+async fn a_portal_page_does_not_blame_the_release() {
+    // In place of the build; the release data came through before.
+    let page = "<html>Sign in to use the hotel's Wi-Fi</html>";
+    let binary = claude_binary("2.1.400");
+    let (err, held_back) = failed_upgrade(claude_fetch("2.1.400", &binary, page)).await;
+    assert!(matches!(err, StoreError::Size { .. }), "{err}");
+    assert!(held_back.is_empty());
+
+    // In place of the release data too.
+    let manifest = format!("{CLAUDE_BASE}/2.1.400/manifest.json");
+    let (_dir, store) = new_store();
+    let fetch = FakeFetch::new().with(manifest, page);
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store.install(Cli::Claude, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Vendor { .. }), "{err}");
+    assert!(!blames_the_release(&err));
+}
+
+#[test]
+fn a_full_disk_while_unpacking_does_not_blame_the_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pi.tar.gz");
+    std::fs::write(&archive, tar_gz(&[("pi/pi", b"build", 0o755)])).unwrap();
+    // Stands in for a full disk: the package is sound, writing it out fails.
+    let dest = dir.path().join("unpacked");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("pi"), "in the way").unwrap();
+    let err = unpack_blocking(ArtifactKind::TarGz, &archive, &dest).unwrap_err();
+    assert!(matches!(err, StoreError::Io { .. }), "{err}");
+    assert!(!blames_the_release(&err));
+}
+
+#[test]
+fn a_damaged_package_blames_the_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pi.tar.gz");
+    // Hashes barely compress, so half the package ends inside the file.
+    let body: String = (0..4096_u32)
+        .map(|n| sha256_bytes(&n.to_le_bytes()))
+        .collect();
+    let mut package = tar_gz(&[("pi/pi", body.as_bytes(), 0o755)]);
+    package.truncate(package.len() / 2);
+    std::fs::write(&archive, package).unwrap();
+    let dest = dir.path().join("unpacked");
+    let err = unpack_blocking(ArtifactKind::TarGz, &archive, &dest).unwrap_err();
+    assert!(matches!(err, StoreError::Unpack(_)), "{err}");
+    assert!(blames_the_release(&err));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_wrong_version_blames_the_release() {
+    let wrong = claude_binary("2.1.401");
+    let (err, held_back) = failed_upgrade(claude_fetch("2.1.400", &wrong, &wrong)).await;
+    assert!(matches!(err, StoreError::Validate { ran: true, .. }), "{err}");
+    assert_eq!(held_back, vec!["2.1.400"]);
+
+    // So does a build that gives up by itself: it would every time.
+    let refuses = "#!/bin/sh\necho 'this system is too old' >&2\nexit 1\n";
+    let (err, held_back) = failed_upgrade(claude_fetch("2.1.400", refuses, refuses)).await;
+    assert!(err.to_string().contains("this system is too old"), "{err}");
+    assert_eq!(held_back, vec!["2.1.400"]);
 }
 
 #[cfg(unix)]

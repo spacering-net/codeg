@@ -260,6 +260,8 @@ export interface AdaptedNoticePart {
   /** Absent, or `other`: `text` is what shows. */
   code: NoticeCode | null
   params: Readonly<Record<string, string>> | null
+  /** The item it was read from. */
+  itemId?: string
 }
 
 /** Where the conversation moved to another instance; the renderer words it. */
@@ -2385,6 +2387,7 @@ function noticePart(item: NoticeItem): AdaptedNoticePart {
     detail: item.detail ?? null,
     code: item.code ?? null,
     params: item.params ?? null,
+    itemId: item.id,
   }
 }
 

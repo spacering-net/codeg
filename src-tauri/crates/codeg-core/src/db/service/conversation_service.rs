@@ -8,6 +8,7 @@ use sea_orm::{
 };
 
 use crate::db::entities::conversation::ConversationKind;
+use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::entities::{conversation, folder};
 use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
@@ -476,6 +477,71 @@ pub async fn update_status_if(
         notify_turn_ended(conversation_id);
     }
     Ok(written)
+}
+
+/// Settle what a runtime that is gone left `in_progress` (a crash, a `kill
+/// -9`): rows last written before `started` become `cancelled`. Returns them.
+/// Only sound when no other runtime was alive at `started`
+/// (`runtime_lock::alone_since`).
+///
+/// No turn ended just now, so nothing says one did: the [`TurnEndSink`] isn't
+/// told, `updated_at` stays, and the `turn_ended_at` the trigger stamps is put
+/// back, or the conversation would turn unread.
+#[codeg_macros::boxed_async]
+pub async fn cancel_left_running(
+    conn: &DatabaseConnection,
+    started: chrono::DateTime<Utc>,
+) -> Result<Vec<i32>, DbError> {
+    use sea_orm::sea_query::Expr;
+    use sea_orm::TransactionTrait;
+
+    let left_running = Condition::all()
+        .add(conversation::Column::Status.eq(conversation::ConversationStatus::InProgress))
+        .add(conversation::Column::UpdatedAt.lt(started))
+        .add(conversation::Column::DeletedAt.is_null());
+    let txn = conn.begin().await?;
+    // A write that changes nothing comes first, to read under the write lock:
+    // SQLite refuses the lock to a transaction that read before another wrote.
+    let found = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::UpdatedAt,
+            Expr::col(conversation::Column::UpdatedAt),
+        )
+        .filter(left_running.clone())
+        .exec(&txn)
+        .await?;
+    if found.rows_affected == 0 {
+        txn.rollback().await?;
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(i32, Option<i64>)> = conversation::Entity::find()
+        .select_only()
+        .column(conversation::Column::Id)
+        .column(conversation::Column::TurnEndedAt)
+        .filter(left_running.clone())
+        .into_tuple()
+        .all(&txn)
+        .await?;
+    conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::Status,
+            Expr::value(conversation::ConversationStatus::Cancelled),
+        )
+        .filter(left_running)
+        .exec(&txn)
+        .await?;
+    for (id, turn_ended_at) in &rows {
+        conversation::Entity::update_many()
+            .col_expr(
+                conversation::Column::TurnEndedAt,
+                Expr::value(*turn_ended_at),
+            )
+            .filter(conversation::Column::Id.eq(*id))
+            .exec(&txn)
+            .await?;
+    }
+    txn.commit().await?;
+    Ok(rows.into_iter().map(|(id, _)| id).collect())
 }
 
 /// Observer of a turn's end: told the id of a conversation whose
@@ -2105,6 +2171,36 @@ pub async fn get_by_id(
     let mut summary = conv_to_summary(conv);
     fill_summary_extras(conn, std::slice::from_mut(&mut summary)).await?;
     Ok(summary)
+}
+
+/// [`get_by_id`] with the conversation's committed account moves, in order,
+/// for a reader of its history. One read transaction: a move that commits
+/// between two reads would pair the row of before with the moves of after, and
+/// the session it left would be read twice.
+#[codeg_macros::boxed_async]
+pub async fn get_with_moves(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<(DbConversationSummary, Vec<conversation_instance_move::Model>), DbError> {
+    use sea_orm::TransactionTrait;
+
+    let txn = conn.begin().await?;
+    let conv = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .one(&txn)
+        .await?
+        .ok_or_else(|| DbError::Migration(format!("Conversation not found: {conversation_id}")))?;
+    let moves = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+        .order_by_asc(conversation_instance_move::Column::Seq)
+        .all(&txn)
+        .await?;
+    txn.commit().await?;
+
+    let mut summary = conv_to_summary(conv);
+    fill_summary_extras(conn, std::slice::from_mut(&mut summary)).await?;
+    Ok((summary, moves))
 }
 
 /// Resolve a `codeg://session/<ref>` path to a live (non-deleted) conversation.
@@ -5637,6 +5733,100 @@ mod tests {
         let second = read_state(&db.conn, id).await.0.expect("stamped");
         assert!(second > first, "{second} > {first}");
         assert_eq!(told_of(id), 2);
+    }
+
+    /// Put `id` where a runtime killed mid-turn an hour ago left it: running,
+    /// after `turns` turns that ended.
+    async fn left_running(conn: &DatabaseConnection, id: i32, turns: usize) {
+        use conversation::ConversationStatus::*;
+        for _ in 0..turns {
+            update_status(conn, id, PendingReview).await.expect("end");
+            update_status(conn, id, InProgress).await.expect("again");
+        }
+        conversation::ActiveModel {
+            id: Set(id),
+            updated_at: Set(Utc::now() - chrono::Duration::hours(1)),
+            ..Default::default()
+        }
+        .update(conn)
+        .await
+        .expect("an hour ago");
+    }
+
+    #[tokio::test]
+    async fn a_row_started_after_boot_is_not_repaired() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-after").await;
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            ids.push(conv.expect("create").id);
+        }
+        left_running(&db.conn, ids[0], 0).await;
+        left_running(&db.conn, ids[1], 1).await;
+        update_status(&db.conn, ids[1], Completed).await.expect("over");
+        // Another runtime that started since runs the third one.
+        let started = Utc::now() - chrono::Duration::minutes(1);
+
+        let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
+        assert_eq!(repaired, vec![ids[0]]);
+        let mut statuses = Vec::new();
+        for id in ids {
+            statuses.push(get_by_id(&db.conn, id).await.expect("row").status);
+        }
+        assert_eq!(statuses, ["cancelled", "completed", "in_progress"]);
+    }
+
+    #[tokio::test]
+    async fn repair_keeps_read_state_and_sort_time() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-read").await;
+        let mut ids = Vec::new();
+        for turns in [0, 1, 1] {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            left_running(&db.conn, id, turns).await;
+            ids.push(id);
+        }
+        let [fresh, read, unread] = ids[..] else {
+            panic!("three conversations");
+        };
+        let ended = read_state(&db.conn, read).await.0.expect("stamped");
+        mark_read(&db.conn, read, ended).await.expect("mark");
+        let mut before = Vec::new();
+        for id in [fresh, read, unread] {
+            before.push(get_by_id(&db.conn, id).await.expect("row"));
+        }
+        assert_eq!(
+            before.iter().map(|row| row.unread()).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+
+        let repaired = cancel_left_running(&db.conn, Utc::now()).await.expect("repair");
+        assert_eq!(repaired.len(), 3);
+        for was in before {
+            let now = get_by_id(&db.conn, was.id).await.expect("row");
+            assert_eq!(now.status, "cancelled");
+            assert_eq!(now.turn_ended_at, was.turn_ended_at);
+            assert_eq!(now.read_through_at, was.read_through_at);
+            assert_eq!(now.updated_at, was.updated_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn repair_sends_no_turn_end() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-quiet").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        left_running(&db.conn, id, 0).await;
+        install_recording_sink();
+        let repaired = cancel_left_running(&db.conn, Utc::now()).await.expect("repair");
+        assert_eq!(repaired, vec![id]);
+        assert_eq!(told_of(id), 0);
     }
 
     #[tokio::test]

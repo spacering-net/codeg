@@ -31,11 +31,13 @@ import {
   setConversationStayOnAccount,
   switchConversationInstance,
 } from "@/lib/api/conversation-move"
-import type { ConversationKind } from "@/lib/types"
+import type { ConversationKind, FolderDetail } from "@/lib/types"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime/store"
+import { resetTabStore, useTabStore } from "@/stores/tab-store"
 
 import {
   account,
@@ -68,6 +70,9 @@ const CONVERSATION: AccountMovable = {
   agent_type: "claude_code",
   kind: "regular",
   agent_instance: "claude_code@work",
+  folder_id: 3,
+  status: "completed",
+  git_branch: null,
 }
 const SAME: MovePlan = { type: "refuse", reason: { type: "same_instance" } }
 const RUNNING: MovePlan = {
@@ -297,6 +302,57 @@ describe("MoveDialog", () => {
     await waitFor(async () => expect(await option("Claude Code")).toBeEnabled())
     expect(moveButton()).toBeDisabled()
     expect(switched).not.toHaveBeenCalled()
+  })
+
+  describe("whose account was removed", () => {
+    const copy = enMessages.Folder.chat.composerNotices
+
+    beforeEach(() => {
+      resetTabStore()
+      useAppWorkspaceStore.setState({
+        allFolders: [
+          { id: 3, name: "repo", path: "/repo", kind: "regular" },
+        ] as unknown as FolderDetail[],
+      })
+      vi.mocked(listAgentInstances).mockResolvedValue([
+        account("claude_code", "Claude Code"),
+        account("claude_code@backup", "Backup"),
+      ])
+      plans = { claude_code: HANDOFF, "claude_code@backup": HANDOFF }
+    })
+
+    it("offers a new conversation when no account can take it", async () => {
+      const onClose = openDialog()
+      const start = await screen.findByRole("button", {
+        name: copy.continueInNew,
+      })
+      expect(screen.getByText(copy.accountStranded)).toBeInTheDocument()
+      expect(screen.queryByRole("radio")).toBeNull()
+      expect(screen.queryByRole("button", { name: "Move" })).toBeNull()
+
+      await userEvent.click(start)
+      expect(onClose).toHaveBeenCalledOnce()
+      expect(switched).not.toHaveBeenCalled()
+      expect(useTabStore.getState().rawTabs).toEqual([
+        expect.objectContaining({
+          conversationId: null,
+          folderId: 3,
+          agentType: "claude_code",
+        }),
+      ])
+    })
+
+    it("moves only to one that can take it as it is", async () => {
+      plans["claude_code@backup"] = { type: "transplant" }
+      openDialog()
+      await waitFor(async () => expect(await option("Backup")).toBeEnabled())
+      // The other needs a summary that nothing can write any more.
+      await waitFor(() => expect(screen.getAllByRole("radio")).toHaveLength(1))
+      expect(moveButton()).toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: copy.continueInNew })
+      ).toBeNull()
+    })
   })
 
   it("moves its preselection along while nothing was picked", async () => {

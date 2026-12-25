@@ -9,22 +9,29 @@ use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_history::models::{ConversationDetail, ConversationSummary};
 use codeg_history::segments::Boundary;
 use codeg_protocol::agent::{
-    MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin,
+    AccountMode, MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin,
     TRANSCRIPT_TAIL_TURNS,
 };
-use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, IntoActiveModel, Set};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::NotSet, EntityTrait, IntoActiveModel, Set, TransactionTrait,
+};
 use serde_json::{json, Value};
 
 use super::*;
 use crate::acp::connection::ConnectionCommand;
 use crate::acp::delegation::link::DelegationLink;
+use crate::acp::rewind::{reply_before, resolve_rewind_cursor, MessagePlace};
 use crate::app_error::AppErrorCode;
-use crate::db::entities::conversation::ConversationKind;
+use crate::commands::conversation_ops::conversation_detail;
+use crate::db::entities::conversation::{self, ConversationKind};
+use crate::db::entities::conversation_instance_move::MoveStatus;
+use crate::db::service::agent_instance_service::{self, NewInstance};
 use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 use crate::driver::shell::testing::{
     eventually, every_capability, host_launch, session_state, FakeFactory,
 };
 use crate::driver::shell::{ConnectionShell, SessionTarget};
+use crate::models::DbConversationDetail;
 use crate::web::event_bridge::EventEmitter;
 
 // ── Hand-built streams ──────────────────────────────────────────────────
@@ -604,6 +611,17 @@ fn plain_turns(session: &str, turns: usize) -> Vec<Value> {
         .collect()
 }
 
+/// [`plain_turns`], each answer costing 3 tokens in and `output` out.
+fn counted_turns(session: &str, turns: usize, output: u64) -> Vec<Value> {
+    let mut records = plain_turns(session, turns);
+    for record in &mut records {
+        if record["type"] == "assistant" {
+            record["message"]["usage"] = json!({"input_tokens": 3, "output_tokens": output});
+        }
+    }
+    records
+}
+
 /// A Claude config dir holding `session`'s transcript.
 fn write_session(config_dir: &Path, session: &str, records: &[Value]) {
     let project = config_dir.join("projects").join("-Users-test-proj");
@@ -1036,6 +1054,334 @@ async fn every_reply_of_a_moved_conversation_gets_what_it_cost() {
     assert!(replies
         .iter()
         .all(|reply| reply.models == ["claude-opus-5-5"]));
+}
+
+// ── The conversation detail over the same segments ──────────────────────
+
+/// The segments of `id` as the app's installed source gives them.
+async fn segments_at(db: &AppDatabase, data_dir: &Path, id: i32) -> ConversationSegments {
+    StoredSegments::new(data_dir)
+        .of(&db.conn, id)
+        .await
+        .expect("the segments")
+}
+
+async fn detail_at(db: &AppDatabase, data_dir: &Path, id: i32) -> DbConversationDetail {
+    let segments = segments_at(db, data_dir, id).await;
+    conversation_detail(&db.conn, segments)
+        .await
+        .expect("the detail")
+        .0
+}
+
+/// The output tokens of the turns, and of the whole.
+fn output_of(detail: &DbConversationDetail) -> (Vec<u64>, Option<u64>) {
+    let turns = detail.turns.iter().filter_map(|turn| turn.usage.as_ref());
+    let whole = detail.session_stats.as_ref();
+    (
+        turns.map(|usage| usage.output_tokens).collect(),
+        whole
+            .and_then(|stats| stats.total_usage.as_ref())
+            .map(|usage| usage.output_tokens),
+    )
+}
+
+/// `A:x → Fresh B:y` (move 1), committed.
+async fn move_afresh(db: &AppDatabase, id: i32, stores: (&Path, &Path)) {
+    record_move(
+        db,
+        id,
+        Move {
+            seq: 1,
+            method: "fresh_with_handoff",
+            instances: ("claude_code", "claude_code@b"),
+            external_ids: ("x", "y"),
+            stores,
+            anchor: None,
+            status: MoveStatus::Committed,
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn detail_reads_the_accounts_own_store() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let default_home = homes.path().join("default");
+    let work_home = homes.path().join("work");
+    // The default account's folder has sessions by the same names.
+    write_session(&default_home, "x", &counted_turns("x", 1, 1));
+    write_session(&default_home, "z", &counted_turns("z", 1, 1));
+    write_session(&work_home, "x", &counted_turns("x", 3, 10));
+    let db = fresh_in_memory_db().await;
+    agent_setting_service::ensure_defaults(
+        &db.conn,
+        &[agent_setting_service::AgentDefaultInput {
+            agent_type: AgentType::ClaudeCode,
+            registry_id: "claude-code".into(),
+            default_sort_order: 0,
+        }],
+    )
+    .await
+    .expect("the agent's row");
+    agent_setting_service::update_preferences(
+        &db.conn,
+        AgentType::ClaudeCode,
+        true,
+        Some(json!({ "CLAUDE_CONFIG_DIR": default_home }).to_string()),
+    )
+    .await
+    .expect("its folder");
+    agent_instance_service::create(
+        &db.conn,
+        NewInstance {
+            kind: AgentType::ClaudeCode,
+            slug: "work".into(),
+            name: "Work".into(),
+            color: None,
+            account_mode: AccountMode::SeparateFolder,
+            home_dir: Some(work_home.to_str().expect("a UTF-8 temp dir").to_owned()),
+            share_with: None,
+            env: BTreeMap::new(),
+        },
+    )
+    .await
+    .expect("the account");
+    let data_dir = homes.path().join("data");
+
+    let (id, folder_id) = moved_conversation(&db, "x", "claude_code@work").await;
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(output_of(&detail), (vec![10, 10, 10], Some(30)));
+    assert!(!detail.incomplete);
+
+    // Deleted, its folder left behind: read all the same.
+    agent_instance_service::tombstone(&db.conn, &instance("claude_code@work"))
+        .await
+        .expect("delete the account");
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(output_of(&detail), (vec![10, 10, 10], Some(30)));
+    assert!(!detail.incomplete);
+
+    // An account nothing knows the folder of: not the default account's.
+    let (lost, _) = moved_conversation(&db, "z", "claude_code@nobody").await;
+    let detail = detail_at(&db, &data_dir, lost).await;
+    assert!(detail.turns.is_empty());
+    assert!(detail.incomplete);
+
+    // The default account's own conversation reads as it always did.
+    let own = conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+        .await
+        .expect("a conversation of the default account");
+    conversation_service::bind_external_id(&db.conn, own.id, "own", &[])
+        .await
+        .expect("bind session");
+    write_session(&default_home, "own", &counted_turns("own", 2, 5));
+    let detail = detail_at(&db, &data_dir, own.id).await;
+    assert_eq!(output_of(&detail), (vec![5, 5], Some(10)));
+    assert!(!detail.incomplete);
+}
+
+/// `A:x → Fresh B:y`: both sessions' turns in order and their usage added up,
+/// everything about now from y. With A's folder gone it is incomplete, though
+/// y alone has more turns than what was counted before the move.
+#[tokio::test]
+async fn a_moved_conversation_counts_every_segment() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let store_a = homes.path().join("a");
+    let store_b = homes.path().join("b");
+    let mut x = counted_turns("x", 2, 1000);
+    for record in &mut x {
+        if record["type"] == "assistant" {
+            record["message"]["model"] = json!("claude-sonnet-4-5");
+        }
+    }
+    write_session(&store_a, "x", &x);
+    write_session(&store_b, "y", &counted_turns("y", 3, 10));
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "y", "claude_code@b").await;
+    move_afresh(&db, id, (&store_a, &store_b)).await;
+    let data_dir = homes.path().join("data");
+
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(
+        output_of(&detail),
+        (vec![1000, 1000, 10, 10, 10], Some(2030))
+    );
+    assert!(!detail.incomplete);
+    let ids: HashSet<&str> = detail.turns.iter().map(|turn| turn.id.as_str()).collect();
+    assert_eq!(ids.len(), 10, "each turn has an id of its own");
+    let models: Vec<&str> = detail
+        .turns
+        .iter()
+        .filter(|turn| turn.usage.is_some())
+        .filter_map(|turn| turn.model.as_deref())
+        .collect();
+    assert_eq!(
+        models,
+        [
+            "claude-sonnet-4-5",
+            "claude-sonnet-4-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5",
+        ]
+    );
+    assert_eq!(detail.summary.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(detail.summary.external_id.as_deref(), Some("y"));
+    // The context window is what y holds, whatever x held.
+    let y_alone = conversation_detail(
+        &db.conn,
+        segments_at(&db, &data_dir, id).await.current_only(),
+    )
+    .await
+    .expect("y alone")
+    .0;
+    let window = |detail: &DbConversationDetail| {
+        detail
+            .session_stats
+            .as_ref()
+            .and_then(|stats| stats.context_window_used_tokens)
+    };
+    assert_eq!(window(&detail), window(&y_alone));
+    assert_eq!(detail.transcript_watermark, y_alone.transcript_watermark);
+    assert_eq!(output_of(&y_alone), (vec![10, 10, 10], Some(30)));
+
+    std::fs::remove_dir_all(&store_a).expect("drop A's folder");
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(output_of(&detail), (vec![10, 10, 10], Some(30)));
+    assert!(detail.incomplete);
+}
+
+/// A native move carries the session on: its history is in the new folder, a
+/// copy left in the old one.
+#[tokio::test]
+async fn a_native_move_is_not_counted_twice() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let store_a = homes.path().join("a");
+    let store_b = homes.path().join("b");
+    write_session(&store_a, "x", &counted_turns("x", 2, 10));
+    write_session(&store_b, "x", &counted_turns("x", 3, 10));
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "x", "claude_code@b").await;
+    record_move(
+        &db,
+        id,
+        Move {
+            seq: 1,
+            method: "transplant",
+            instances: ("claude_code", "claude_code@b"),
+            external_ids: ("x", "x"),
+            stores: (&store_a, &store_b),
+            anchor: None,
+            status: MoveStatus::Committed,
+        },
+    )
+    .await;
+
+    let detail = detail_at(&db, &homes.path().join("data"), id).await;
+    assert_eq!(output_of(&detail), (vec![10, 10, 10], Some(30)));
+    assert!(!detail.incomplete);
+}
+
+/// A move commits while the history is being looked up. The one connection of
+/// the test database serves whoever asks first: without one transaction over
+/// the row and the moves, the move gets it between the two.
+#[tokio::test]
+async fn a_move_between_the_two_reads_is_not_doubled() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let store_a = homes.path().join("a");
+    let store_b = homes.path().join("b");
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "x", "claude_code@a").await;
+    record_move(
+        &db,
+        id,
+        Move {
+            seq: 1,
+            method: "fresh_with_handoff",
+            instances: ("claude_code@a", "claude_code@b"),
+            external_ids: ("x", "y"),
+            stores: (&store_a, &store_b),
+            anchor: None,
+            status: MoveStatus::Pending,
+        },
+    )
+    .await;
+    let commit = async {
+        let txn = db.conn.begin().await.expect("begin");
+        conversation::ActiveModel {
+            id: Set(id),
+            agent_instance: Set(Some("claude_code@b".into())),
+            external_id: Set(Some("y".into())),
+            ..Default::default()
+        }
+        .update(&txn)
+        .await
+        .expect("move the row");
+        conversation_instance_move::Entity::update_many()
+            .col_expr(
+                conversation_instance_move::Column::Status,
+                sea_orm::sea_query::Expr::value(MoveStatus::Committed),
+            )
+            .exec(&txn)
+            .await
+            .expect("commit the move");
+        txn.commit().await.expect("commit");
+    };
+
+    let data_dir = homes.path().join("data");
+    let (read, ()) = tokio::join!(segments_at(&db, &data_dir, id), commit);
+    let sessions: Vec<Option<&str>> = read
+        .segments
+        .iter()
+        .map(|segment| segment.external_id.as_deref())
+        .collect();
+    assert_eq!(sessions, [Some("x")], "as it stood before the move");
+    assert_eq!(read.summary.external_id.as_deref(), Some("x"));
+
+    let after = segments_at(&db, &data_dir, id).await;
+    let sessions: Vec<(Option<&str>, bool)> = after
+        .segments
+        .iter()
+        .map(|segment| (segment.external_id.as_deref(), segment.is_current))
+        .collect();
+    assert_eq!(sessions, [(Some("x"), false), (Some("y"), true)]);
+}
+
+/// Editing a message and forking name a turn to the agent, which knows its
+/// current session only.
+#[tokio::test]
+async fn fork_and_rewind_see_only_the_current_segment() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let store_a = homes.path().join("a");
+    let store_b = homes.path().join("b");
+    write_session(&store_a, "x", &plain_turns("x", 2));
+    write_session(&store_b, "y", &plain_turns("y", 1));
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "y", "claude_code@b").await;
+    move_afresh(&db, id, (&store_a, &store_b)).await;
+    let data_dir = homes.path().join("data");
+    let current = segments_at(&db, &data_dir, id).await.current_only();
+    let turns = conversation_detail(&db.conn, current)
+        .await
+        .expect("the current session")
+        .0
+        .turns;
+
+    let place = |text: &str| MessagePlace {
+        text: text.to_owned(),
+        repeats: 0,
+        unanswered: None,
+    };
+    resolve_rewind_cursor(&turns, &place("prompt xu1"))
+        .expect_err("the agent's session never had this message");
+    assert_eq!(
+        resolve_rewind_cursor(&turns, &place("prompt yu1")).expect("its own message"),
+        Some("before:yu1".to_owned())
+    );
+    // Before its first message there is no reply to fork at.
+    assert_eq!(reply_before(&turns, Some(&place("prompt yu1"))), None);
+    assert_eq!(reply_before(&turns, None), Some("turn-1"));
 }
 
 /// A launch of `instance_id` whose Claude home is `config_dir`; nothing runs it.

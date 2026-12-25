@@ -23,6 +23,7 @@ import {
   type TranscriptSnapshot,
 } from "@/lib/agent-contract"
 import {
+  accountLeftWith,
   applyAgentEvent,
   applyAgentEvents,
   prependPage,
@@ -1336,5 +1337,48 @@ describe("contract fixtures", () => {
     const t = run(parsed.map(upsert))
     expect(ids(t)).toEqual(parsed.map((item) => item.id))
     for (const item of parsed) expect(itemOf(t, item.id)).toEqual(item)
+  })
+})
+
+describe("accountLeftWith", () => {
+  const move = (
+    id: string,
+    method: "resume_in_group" | "transplant" | "fresh_with_handoff",
+    from: string,
+    to: string
+  ): Item => ({
+    id,
+    status: "completed",
+    type: "segment_boundary",
+    from_instance: from,
+    to_instance: to,
+    method,
+    reason: "manual",
+  })
+
+  it("is the account a session was on when another one took over", () => {
+    const t = transcriptFromSnapshot(
+      {
+        seq: 1,
+        session: { instance: "codex@d" },
+        items: [
+          toolCall("c1"),
+          move("m1", "transplant", "codex", "codex@b"),
+          toolCall("c2"),
+          move("m2", "fresh_with_handoff", "codex@b", "codex@c"),
+          toolCall("c3"),
+          move("m3", "resume_in_group", "codex@c", "codex@d"),
+          toolCall("c4"),
+        ],
+      },
+      null
+    )
+    // The first move took the session along, so it was left on `codex@b`.
+    expect(accountLeftWith(t, "c1")).toBe("codex@b")
+    expect(accountLeftWith(t, "c2")).toBe("codex@b")
+    // In the session it runs now.
+    expect(accountLeftWith(t, "c3")).toBeNull()
+    expect(accountLeftWith(t, "c4")).toBeNull()
+    expect(accountLeftWith(t, "not loaded")).toBeNull()
   })
 })

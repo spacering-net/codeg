@@ -27,9 +27,9 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     AgentDriver, BrokerHandle, Compacting, Dispatch, DispatchUpdate, DriverContext, DriverError,
-    EventSink, Fence, Forked, Forking, Goals, Initialized, OpenSession, OptionProbe,
-    ResumeSession, Rewinding, SessionOpened, Steering, TaskControl, TurnEnd, TurnHandle,
-    TurnHold, TurnRef,
+    EventSink, Fence, Forked, Forking, Goals, Initialized, OpenSession, OptionProbe, ResumeSession,
+    Rewinding, SessionOpened, Steering, StopVerdict, TaskControl, TurnEnd, TurnHandle, TurnHold,
+    TurnRef,
 };
 
 /// Which driver call a script, outcome or failure is for.
@@ -86,6 +86,7 @@ pub enum FakeCommand {
     ResumeSession(ResumeSession),
     Prompt(Dispatch),
     Cancel,
+    CancelAll,
     SetOption {
         id: String,
         value: OptionValue,
@@ -163,12 +164,17 @@ struct FakeState {
     outcomes: VecDeque<DispatchOutcome>,
     steer_outcomes: VecDeque<SteerOutcome>,
     setter_outcomes: VecDeque<SetterOutcome>,
+    stop_verdicts: VecDeque<StopVerdict>,
+    verdicts_asked: usize,
+    ends_after_verdict: Option<TurnEnd>,
+    expects_saved: bool,
     capabilities: SessionCapabilities,
     options: Vec<ConfigOption>,
     session_id: String,
     ignored_initial_options: HashSet<String>,
     commands: Vec<FakeCommand>,
     waiting: HashMap<RequestId, oneshot::Sender<RequestAnswer>>,
+    close_held: Option<oneshot::Receiver<()>>,
     closed: bool,
 }
 
@@ -216,6 +222,36 @@ impl FakeDriver {
     /// value asked for).
     pub fn push_setter_outcome(&self, outcome: SetterOutcome) {
         self.lock().setter_outcomes.push_back(outcome);
+    }
+
+    /// What `stop_verdict` says (default `Settle`), one after the other; the
+    /// last one from then on.
+    pub fn set_stop_verdicts(&self, verdicts: impl IntoIterator<Item = StopVerdict>) {
+        self.lock().stop_verdicts = verdicts.into_iter().collect();
+    }
+
+    /// How often `stop_verdict` was asked.
+    pub fn verdicts_asked(&self) -> usize {
+        self.lock().verdicts_asked
+    }
+
+    /// The next `stop_verdict` is followed by `end` at once, before the host
+    /// has done what it says: the agent answered just then.
+    pub fn end_after_verdict(&self, end: TurnEnd) {
+        self.lock().ends_after_verdict = Some(end);
+    }
+
+    /// Whether `expect_saved` was called.
+    pub fn expects_saved(&self) -> bool {
+        self.lock().expects_saved
+    }
+
+    /// `close` takes until the sender is used or dropped: a process that is
+    /// slow to go.
+    pub fn hold_close(&self) -> oneshot::Sender<()> {
+        let (let_go, held) = oneshot::channel();
+        self.lock().close_held = Some(held);
+        let_go
     }
 
     /// The next `call` fails with `error` (its script stays queued). For
@@ -522,6 +558,34 @@ impl AgentDriver for FakeDriver {
         self.run(FakeCall::Cancel, fence, FakeCommand::Cancel).await
     }
 
+    async fn cancel_all(&self, fence: Fence) -> Result<(), DriverError> {
+        self.run(FakeCall::Cancel, fence, FakeCommand::CancelAll)
+            .await
+    }
+
+    fn stop_verdict(&self, fence: Fence) -> StopVerdict {
+        if self.check_fence(fence).is_err() {
+            return StopVerdict::Settle;
+        }
+        let mut state = self.lock();
+        state.verdicts_asked += 1;
+        let next = if state.stop_verdicts.len() > 1 {
+            state.stop_verdicts.pop_front()
+        } else {
+            state.stop_verdicts.front().copied()
+        };
+        let end = state.ends_after_verdict.take();
+        drop(state);
+        if let Some(end) = end {
+            self.ctx.turns.turn_ended(self.fence, end);
+        }
+        next.unwrap_or(StopVerdict::Settle)
+    }
+
+    fn expect_saved(&self) {
+        self.lock().expects_saved = true;
+    }
+
     async fn set_option(
         &self,
         fence: Fence,
@@ -556,6 +620,10 @@ impl AgentDriver for FakeDriver {
         let steps = self.start(FakeCall::Close, fence, FakeCommand::Close)?;
         self.close_now();
         self.play(steps).await;
+        let held = self.lock().close_held.take();
+        if let Some(held) = held {
+            let _ = held.await;
+        }
         Ok(())
     }
 

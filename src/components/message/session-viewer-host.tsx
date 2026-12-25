@@ -108,6 +108,7 @@ export function SessionViewerHost({
           sessionId={request.sessionId}
           conversationId={request.conversationId ?? null}
           agentType={request.agentType}
+          instance={request.instance}
           subagentType={request.subagentType}
           description={request.description}
           live={request.live}

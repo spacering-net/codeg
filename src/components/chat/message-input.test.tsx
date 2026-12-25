@@ -1230,6 +1230,19 @@ describe("MessageInput session-mention attach", () => {
     expect(text.slice(at + link.length)).toContain("world")
   })
 
+  it("tells the sender whether a composer took it", async () => {
+    await mountWithEditor()
+    const conversation = summary(42, "Fix auth")
+    const took: boolean[] = []
+    act(() => {
+      took.push(emitAttachSessionToSession({ tabId: "tab-1", conversation }))
+      // There already: nothing to add, and nothing left to do.
+      took.push(emitAttachSessionToSession({ tabId: "tab-1", conversation }))
+      took.push(emitAttachSessionToSession({ tabId: "tab-2", conversation }))
+    })
+    expect(took).toEqual([true, true, false])
+  })
+
   it("falls back to #id for an untitled conversation", async () => {
     const editor = await mountWithEditor()
     act(() => {

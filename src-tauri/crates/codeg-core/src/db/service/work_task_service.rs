@@ -2757,6 +2757,12 @@ pub async fn mark_running(
             crate::db::entities::conversation::Column::Status,
             Expr::value(crate::db::entities::conversation::ConversationStatus::InProgress),
         )
+        // Running since now: a runtime starting beside this one settles the
+        // rows older than itself (`conversation_service::cancel_left_running`).
+        .col_expr(
+            crate::db::entities::conversation::Column::UpdatedAt,
+            Expr::value(now),
+        )
         .filter(crate::db::entities::conversation::Column::Id.eq(conversation_id))
         .exec(&txn)
         .await?;
@@ -7970,6 +7976,45 @@ mod tests {
             ConversationStatus::InProgress,
             "the new generation must not inherit the canceled run's status"
         );
+    }
+
+    /// The run a task resumes counts as started now, not when its conversation
+    /// was last written: a runtime starting beside this one leaves it alone.
+    #[tokio::test]
+    async fn a_resumed_board_task_is_not_repaired() {
+        use crate::db::entities::conversation::{self, ConversationStatus};
+        use crate::db::service::conversation_service;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-resume-boot-repair").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let conv_id =
+            bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+        conversation::ActiveModel {
+            id: Set(conv_id),
+            status: Set(ConversationStatus::PendingReview),
+            updated_at: Set(Utc::now() - chrono::Duration::hours(1)),
+            ..Default::default()
+        }
+        .update(&db.conn)
+        .await
+        .unwrap();
+        let started = Utc::now() - chrono::Duration::minutes(1);
+
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, conv_id, "c1")
+            .await
+            .unwrap());
+        let repaired = conversation_service::cancel_left_running(&db.conn, started)
+            .await
+            .unwrap();
+        assert!(repaired.is_empty());
+        let conv = conversation_service::get_by_id(&db.conn, conv_id)
+            .await
+            .unwrap();
+        assert_eq!(conv.status, "in_progress");
     }
 
     /// A bound task's work-order edit leaves the marker a resumed retry reads

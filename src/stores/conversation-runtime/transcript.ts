@@ -8,6 +8,7 @@
 
 import type {
   AgentEvent,
+  AgentInstanceId,
   AgentRequest,
   AnswerOrigin,
   Item,
@@ -1049,4 +1050,25 @@ export function turnOfItem(t: ClientTranscript, item: Item): TurnId | null {
 export function runningTurnOf(t: ClientTranscript): TurnSummary | null {
   const last = t.turns[t.turns.length - 1]
   return last && last.stop_reason === undefined ? last : null
+}
+
+/** The account the native session `itemId` is in was left on; `null` for the
+ *  session's own current one. Only a move that starts a new session leaves
+ *  one behind: the others take it along, its sub-agents' sessions included. */
+export function accountLeftWith(
+  t: ClientTranscript,
+  itemId: ItemId
+): AgentInstanceId | null {
+  const at = t.index.get(itemId)
+  if (at === undefined) return null
+  for (let i = at + 1; i < t.items.length; i += 1) {
+    const item = t.items[i]
+    if (
+      item.type === "segment_boundary" &&
+      item.method === "fresh_with_handoff"
+    ) {
+      return item.from_instance
+    }
+  }
+  return null
 }

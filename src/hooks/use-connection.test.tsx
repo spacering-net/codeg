@@ -1,6 +1,9 @@
 import { act, renderHook } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import type { ConnectionState } from "@/contexts/acp-connections-context"
+import type {
+  ConnectErrorInfo,
+  ConnectionState,
+} from "@/contexts/acp-connections-context"
 
 // Minimal fake connection store: one mutable connection + a listener set the
 // hook subscribes to. `setConn` mutates and notifies (like a dispatch would).
@@ -9,11 +12,13 @@ const fake = vi.hoisted(() => {
   // The in-flight-connect() marker, which lives beside the connections map and
   // rides the same per-key listeners.
   let pending: { agentType: string; workingDir: string | null } | undefined
+  let failed: ConnectErrorInfo | undefined
   const listeners = new Set<() => void>()
   return {
     reset() {
       conn = undefined
       pending = undefined
+      failed = undefined
       listeners.clear()
     },
     setConn(next: ConnectionState | undefined) {
@@ -24,10 +29,14 @@ const fake = vi.hoisted(() => {
       pending = next ?? undefined
       for (const l of listeners) l()
     },
+    setFailed(next: ConnectErrorInfo | undefined) {
+      failed = next
+      for (const l of listeners) l()
+    },
     store: {
       getConnection: () => conn,
       getConnectPending: () => pending,
-      getConnectError: () => undefined,
+      getConnectError: () => failed,
       getActiveKey: () => null,
       subscribeKey: (_key: string, cb: () => void) => {
         listeners.add(cb)
@@ -224,5 +233,27 @@ describe("useConnection in-flight connect", () => {
     // entry behind, so the key goes back to reporting nothing in flight.
     act(() => fake.setPending(null))
     expect(result.current.status).toBeNull()
+  })
+})
+
+describe("useConnection refused session", () => {
+  it("gives the banner a refusal that came before there was an entry", () => {
+    fake.reset()
+    const { result } = renderHook(() => useConnection("k"))
+    act(() =>
+      fake.setFailed({
+        agentType: "codex",
+        title: "Codex connection failed",
+        detail: "archived",
+        opensAgentSettings: false,
+        loadFailure: { message: "archived", command: "codex unarchive x" },
+      })
+    )
+    expect(result.current.loadError).toBe("archived")
+    expect(result.current.loadErrorCommand).toBe("codex unarchive x")
+
+    act(() => fake.setFailed(undefined))
+    expect(result.current.loadError).toBeNull()
+    expect(result.current.loadErrorCommand).toBeNull()
   })
 })

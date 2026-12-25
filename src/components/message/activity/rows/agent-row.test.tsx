@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -17,13 +17,19 @@ import {
   type AdaptedContentPart,
 } from "@/lib/adapters/ai-elements-adapter"
 import type { Item } from "@/lib/agent-contract"
+import { getSessionTranscript } from "@/lib/api/history-transcript"
 import { BACKGROUND_TASK_MARKER } from "@/lib/background-agent"
 import type { AgentType } from "@/lib/types"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 import { mockTruncateLayout } from "@/test-layout"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
 import { RunningBackgroundAgentsProvider } from "../../running-background-agents-context"
-import { TurnAgentProvider } from "../../turn-agent-context"
+import { TurnAgentProvider, type TurnAgent } from "../../turn-agent-context"
+
+vi.mock("@/lib/api/history-transcript", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/history-transcript")>()),
+  getSessionTranscript: vi.fn(() => new Promise(() => {})),
+}))
 
 /**
  * The sub-agent row (Claude Code's Agent/Task, codex's spawned agents, Cursor's
@@ -89,13 +95,16 @@ function launchOf(items: Item[]): ToolCallPart {
 function renderThread(
   part: ToolCallPart,
   agentType: AgentType,
-  running: ReadonlySet<string> = new Set()
+  running: ReadonlySet<string> = new Set(),
+  accountOf?: TurnAgent["accountOf"]
 ) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
         <StaticDelegationProvider value={DELEGATION}>
-          <TurnAgentProvider value={{ agentType, conversationId: null }}>
+          <TurnAgentProvider
+            value={{ agentType, conversationId: null, accountOf }}
+          >
             <RunningBackgroundAgentsProvider value={running}>
               <ContentPartsRenderer parts={[part]} role="assistant" />
             </RunningBackgroundAgentsProvider>
@@ -1017,6 +1026,18 @@ describe("sub-agent row: the child's own session", () => {
     expect(
       screen.getByRole("button", { name: /Open conversation/ })
     ).toBeInTheDocument()
+  })
+
+  it("reads it on the account the launch ran on", () => {
+    const accountOf = vi.fn(() => "grok@work")
+    renderThread(launchOf(spawn("completed")), "grok", new Set(), accountOf)
+    fireEvent.click(screen.getByRole("button", { name: /Open conversation/ }))
+    expect(accountOf).toHaveBeenCalledWith("call-agent")
+    expect(getSessionTranscript).toHaveBeenCalledWith(
+      "grok",
+      CHILD,
+      "grok@work"
+    )
   })
 
   it("can't offer it where the thread doesn't say whose it is", () => {

@@ -176,6 +176,8 @@ fn main() -> ExitCode {
     // Before anything opens the database (see `runtime_lock`): every server
     // shares the data directory, and waits while a `codeg-cli --standalone`
     // server has it — which itself takes it alone, or leaves untouched.
+    // First, whether anyone is there at all (used once the database is open).
+    let alone_since = codeg_lib::runtime_lock::alone_since(&resolved_data_dir);
     let exclusive = std::env::var(codeg_lib::runtime_lock::EXCLUSIVE_ENV).is_ok_and(|v| v == "1");
     let _runtime_lock = match codeg_lib::runtime_lock::hold_for_server(&resolved_data_dir) {
         Ok(Some(lock)) => Some(lock),
@@ -253,12 +255,13 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
         .expect("Failed to build tokio runtime")
-        .block_on(async_main(proxy_auth_config, exit))
+        .block_on(async_main(proxy_auth_config, exit, alone_since))
 }
 
 async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
     exit: ExitTrigger,
+    alone_since: Option<chrono::DateTime<chrono::Utc>>,
 ) -> ExitCode {
     // The personal agent's hooks into the ACP layer and the board.
     // Process-wide and stateless until the agent's host is built, so first,
@@ -328,6 +331,10 @@ async fn async_main(
         .await
         .expect("Failed to initialize database");
     codeg_lib::native_cutover::run(&db.conn).await;
+    // Where each account keeps its history (mirrors lib.rs setup).
+    codeg_lib::commands::conversations::install_history_source(Arc::new(
+        codeg_lib::commands::history_transcript::StoredSegments::new(data_dir.clone()),
+    ));
 
     // Logging phase 2: override the default level from the persisted
     // `logging.level` now that the DB is open. Phase 3 (wiring the emitter)
@@ -512,6 +519,13 @@ async fn async_main(
         state.emitter.clone(),
         state.db.conn.clone(),
     );
+    // What a crash left running, isn't (mirrors lib.rs setup).
+    codeg_lib::commands::conversations::repair_left_running(
+        &state.emitter,
+        &state.db.conn,
+        alone_since,
+    )
+    .await;
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());

@@ -37,10 +37,24 @@
 //! Codex 0.179.0 keeps a started process as a background terminal. So the
 //! processes of the stopped turn's commands are terminated right after it,
 //! and end `cancelled`. A command already in the background runs on
-//! ([`items`]). Codex leaves the sub-agents of an interrupted turn working
-//! too, so each one's running turn is stopped the same way, and one that
-//! starts for a stopped turn (`rootTurnId`) as it starts. A command whose
-//! start left its process out is looked up in the thread's running ones.
+//! ([`items`]), unless the user stops everything
+//! ([`AgentDriver::cancel_all`]). Codex leaves the sub-agents of an
+//! interrupted turn working too, so each one's running turn is stopped the
+//! same way, and one that starts for a stopped turn (`rootTurnId`) as it
+//! starts. A command whose start left its process out is looked up in the
+//! thread's running ones.
+//! When Codex doesn't answer the interrupt, or the start of the turn, and the
+//! process is this session's alone, the process is ended with the session
+//! ([`ServerLease::reserve`]) and the host opens the thread on a new one. On a
+//! shared process the turn stays open: either it still ends, or the process
+//! hangs and every session on it hears that ([`pool`], "Hang").
+//!
+//! **Background.** A command the root's turn leaves running shows as a
+//! background task, by which the user stops it ([`items`], "Background").
+//! Codex says nothing about it until it ends, so its running commands are
+//! listed when a turn leaves one, when a thread is reopened (the server may
+//! still run some), and every [`LOOK_UP_AGAIN`] while one runs. A sub-agent's
+//! are not shown.
 //!
 //! **Fork.** On success the root thread is the fork, opened with what the
 //! parent ran with; items, turns and requests start over, as on a resume.
@@ -51,12 +65,13 @@
 //! their turn ids.
 //!
 //! **Exit** ([`AgentDriver::exited`]). The app-server process ending by
-//! itself (pooled: every session on it) settles the root's open turns and
-//! requests, delivers that, then reports the transport's close as the
-//! session's failure. A process that ends before a thread is open is
-//! reported from a watch on the transport. Only the transport ending counts:
-//! never a `thread/closed`, which may be the late echo of the driver's own
-//! unsubscribe (Codex unloads a thread Codeg subscribed to only when asked).
+//! itself, or because it hangs (pooled: every session on it), settles the
+//! root's open turns and requests, delivers that, then reports the
+//! transport's close as the session's failure. A process that ends before a
+//! thread is open is reported from a watch on the transport. Only the
+//! transport ending counts: never a `thread/closed`, which may be the late
+//! echo of the driver's own unsubscribe (Codex unloads a thread Codeg
+//! subscribed to only when asked).
 
 pub mod auth;
 pub mod commands;
@@ -97,7 +112,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use self::goal::GoalCards;
-use self::items::{ItemCx, Items, StoppedCommands};
+use self::items::{ItemCx, Items, StoppedCommands, Terminal};
 use self::limits::LimitCx;
 use self::options::{Effective, OptionApply as NativeApply, OptionSources, Overrides, ProfileReport};
 use self::pool::{CodexPool, PoolConfig, ServerLease};
@@ -123,17 +138,24 @@ use crate::agents::catalog;
 use crate::driver::{
     AgentDriver, Compacting, Dispatch, DispatchUpdate, DriverContext, DriverError, DriverFactory,
     Fence, Forked, Forking, Goals, Initialized, OpenSession, ResumeSession, Rewinding,
-    SessionOpened, Steering, TaskControl, TrustDecision, TurnEnd,
+    SessionOpened, Steering, StopVerdict, TaskControl, TrustDecision, TurnEnd,
 };
 
 /// How long `close` waits for `thread/unsubscribe`'s answer, then for the
 /// root's `thread/closed`. Both are bounded: close must return promptly.
 const UNSUBSCRIBE_WAIT: Duration = Duration::from_secs(2);
 const THREAD_CLOSED_WAIT: Duration = Duration::from_secs(2);
+/// How long `close` waits for an app-server that is being ended: longer than
+/// its shutdown policy takes ([`transport::SHUTDOWN_POLICY`]).
+const SERVER_GONE_WAIT: Duration = Duration::from_secs(10);
 /// How long each option source (`model/list`, `config/read`, …) may take.
 const QUERY_WAIT: Duration = Duration::from_secs(10);
 /// `thread/backgroundTerminals/list` pages read at most.
 const TERMINAL_PAGES: usize = 20;
+/// How often a command in the background is looked up again: before the hour
+/// without news after which it no longer keeps its session open
+/// (`background_keepalive_max_age`).
+const LOOK_UP_AGAIN: Duration = Duration::from_secs(50 * 60);
 /// `model/list` pages read at most.
 const MODEL_PAGES: usize = 20;
 /// Stops a running command by its process, a turn's or a background one (no
@@ -281,6 +303,10 @@ struct State {
     asked: HashSet<String>,
     /// Turns being listed for their provisional message ids.
     listing: HashSet<(String, String)>,
+    /// Commands were left running: Codex has to be asked about them.
+    look_up: bool,
+    /// How often that was begun: the newest goes on asking.
+    look_ups: u64,
     /// The session ended by itself: reported once what is in `out` was
     /// delivered ([`Inner::on_event`]).
     exit: Option<Failure>,
@@ -447,6 +473,12 @@ impl State {
         let Some(thread) = self.root.clone() else {
             return;
         };
+        // `close` ended what ran in the background already.
+        if !self.closing {
+            let left = self.items.leave_running(&thread, native);
+            self.look_up |= !left.is_empty();
+            self.emit_all(left);
+        }
         let settled = self
             .items
             .settle_turn(&thread, native, turn::settle_status(stop));
@@ -550,12 +582,20 @@ impl State {
         self.emit_all(settled);
     }
 
-    /// End every open turn of the root (the process went, the thread was
-    /// unloaded).
+    /// End every open turn of the root.
     fn finish_open_turns(&mut self, stop: StopReason, failure: Option<Failure>) {
         for native in self.turns.open() {
             self.finish_turn(&native, stop, failure.clone());
         }
+    }
+
+    /// The root is gone (the process went, the thread was unloaded): its open
+    /// turns fail with `failure`, and its commands end.
+    fn root_gone(&mut self, failure: Failure) {
+        self.finish_open_turns(StopReason::Error, Some(failure));
+        let ended = self.items.end_background();
+        self.emit_all(ended);
+        self.look_up = false;
     }
 
     /// The user goes on without answering a plan review: it goes.
@@ -659,6 +699,8 @@ impl CodexDriver {
             deferred_name: None,
             asked: HashSet::new(),
             listing: HashSet::new(),
+            look_up: false,
+            look_ups: 0,
             exit: None,
             out: Vec::new(),
         };
@@ -931,11 +973,20 @@ impl Inner {
             EventKind::EventsLost(_) => self.resync(thread).await,
             EventKind::Closed(closed) => self.on_closed(thread, &closed),
         }
-        self.flush();
+        self.flush_end();
         // Settled and delivered: now the session may say it is gone.
         let exit = self.state().exit.take();
         if let Some(failure) = exit {
             self.report_exit(failure);
+        }
+    }
+
+    /// [`Self::flush`], and ask Codex about what a turn left running.
+    fn flush_end(self: &Arc<Self>) {
+        self.flush();
+        let look_up = std::mem::take(&mut self.state().look_up);
+        if look_up {
+            self.spawn_look_up(false);
         }
     }
 
@@ -977,7 +1028,7 @@ impl Inner {
         });
     }
 
-    /// Make sure the root knows the native turn `native`: bind it to the
+    /// Make sure the root knows the native turn `native`: bind it to a
     /// dispatch in flight, or, when it `starts` work nobody dispatched, ask
     /// the controller for an agent turn.
     fn own_turn(self: &Arc<Self>, native: &str, starts: bool) {
@@ -987,7 +1038,7 @@ impl Inner {
                 return;
             }
             let unknown = state.turns.get(native).is_none();
-            if unknown && !starts && state.turns.dispatching.is_none() {
+            if unknown && !starts && state.turns.dispatching.is_empty() {
                 return;
             }
             let owner = state.turns.owner(native);
@@ -999,7 +1050,7 @@ impl Inner {
             (owner, interrupt)
         };
         if let Some((native, thread)) = interrupt {
-            self.spawn_interrupt(thread, native);
+            self.spawn_interrupt(thread, native, false);
         }
         if owner == Owner::Bound {
             self.echoes.send_modify(|seq| *seq += 1);
@@ -1070,11 +1121,10 @@ impl Inner {
                 let mut state = self.state();
                 if !state.closing {
                     // Unloaded under the session: its turns are over.
-                    let failure = Failure::new(
+                    state.root_gone(Failure::new(
                         FailureClass::Transport,
                         "codex app-server closed the thread",
-                    );
-                    state.finish_open_turns(StopReason::Error, Some(failure));
+                    ));
                 }
             }
             N::ThreadNameUpdated(named) if root => {
@@ -1137,7 +1187,7 @@ impl Inner {
                     !root && state.child_turn_started(thread, &started.turn)
                 };
                 if stopped {
-                    self.spawn_interrupt(thread.to_owned(), native.clone());
+                    self.spawn_interrupt(thread.to_owned(), native.clone(), false);
                 }
             }
             N::TurnCompleted(completed) => {
@@ -1318,8 +1368,26 @@ impl Inner {
                 cx.user_source = source;
                 cx.op_id = op_id;
             }
+            let ended = match item {
+                ThreadItem::CommandExecution(command) if completed && state.is_root(thread) => {
+                    Some(command)
+                }
+                _ => None,
+            };
+            // A command from before the thread was opened here: only history
+            // has its call.
+            let earlier = ended.is_some_and(|command| {
+                state.turns.get(native).is_none()
+                    && !state.items.is_shown(thread, native, &command.id)
+            });
             let events = state.items.observe(&cx, item, completed, at);
-            state.emit_all(events);
+            if !earlier {
+                state.emit_all(events);
+            }
+            if let Some(command) = ended {
+                let ended = state.items.command_ended(thread, native, command);
+                state.emit_all(ended);
+            }
 
             if state.is_root(thread) {
                 match item {
@@ -1338,7 +1406,7 @@ impl Inner {
             // A command that began while its turn was being stopped.
             let command = matches!(item, ThreadItem::CommandExecution(_));
             let stopped = if command && !completed && state.items.is_stopped(thread, native) {
-                state.items.stop_turn(thread, native)
+                state.items.stop_turn(thread, native, false)
             } else {
                 StoppedCommands::default()
             };
@@ -1564,16 +1632,13 @@ impl Inner {
                             .unwrap_or_else(turn::system_error_failure);
                         state.finish_turn(&native, StopReason::Error, Some(failure));
                     }
-                    inner.flush();
+                    inner.flush_end();
                 });
             }
-            ThreadStatus::NotLoaded if !state.closing => {
-                let failure = Failure::new(
-                    FailureClass::Transport,
-                    "codex app-server unloaded the thread",
-                );
-                state.finish_open_turns(StopReason::Error, Some(failure));
-            }
+            ThreadStatus::NotLoaded if !state.closing => state.root_gone(Failure::new(
+                FailureClass::Transport,
+                "codex app-server unloaded the thread",
+            )),
             _ => {}
         }
     }
@@ -1641,7 +1706,7 @@ impl Inner {
             return;
         }
         let failure = exit_failure(closed);
-        state.finish_open_turns(StopReason::Error, Some(failure.clone()));
+        state.root_gone(failure.clone());
         // The process is gone; the broker withdraws what was open.
         state.requests.clear();
         state.exit = Some(failure);
@@ -1706,6 +1771,10 @@ impl Inner {
         if let Some(goal) = goal {
             state.goal_told(None, goal.as_ref());
         }
+        // So may the end of a command in the background.
+        if root {
+            state.look_up |= state.items.has_background();
+        }
         // Sub-agent turns at work for a turn the user stopped.
         let mut stopped = Vec::new();
         for listed in &turns {
@@ -1737,7 +1806,7 @@ impl Inner {
         if !stopped.is_empty() {
             drop(state);
             for native in stopped {
-                self.spawn_interrupt(thread.to_owned(), native);
+                self.spawn_interrupt(thread.to_owned(), native, false);
             }
             return;
         }
@@ -1775,10 +1844,51 @@ impl Inner {
             .map(|_| ())
     }
 
+    /// Stop everything running: every open native turn, the agent's own
+    /// included, and a prompt whose `turn/start` hasn't named its turn yet,
+    /// interrupted once it is. Codex leaves the sub-agents of an interrupted
+    /// turn working, so theirs are stopped as well, after the root's: one that
+    /// starts in between finds it stopped. With `all`, also the commands left
+    /// running in the background, by those turns or earlier ones.
+    fn stop(self: &Arc<Self>, all: bool) {
+        let (thread, natives) = {
+            let mut state = self.state();
+            let thread = state.thread.as_ref().map(|thread| thread.id.clone());
+            state.turns.cancel_unbound();
+            (thread, state.turns.open())
+        };
+        for native in natives {
+            if let Some(thread) = &thread {
+                self.spawn_interrupt(thread.clone(), native, all);
+            }
+        }
+        let children = self.state().running_children();
+        for (child, native) in children {
+            self.spawn_interrupt(child, native, all);
+        }
+        if let (true, Some(thread)) = (all, thread) {
+            // After the turns: one that ended just now left its commands here.
+            let stopped = self.state().items.stop_background();
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                if let Some(inner) = weak.upgrade() {
+                    inner.terminate(&thread, stopped).await;
+                }
+            });
+        }
+        self.transport.urge();
+    }
+
     /// [`Self::interrupt`] on a task of its own; the turn counts as stopped
-    /// at once.
-    fn spawn_interrupt(self: &Arc<Self>, thread: String, native: String) {
-        let stopped = self.state().items.stop_turn(&thread, &native);
+    /// at once, with `all` what it left running too ([`Items::stop_turn`]).
+    fn spawn_interrupt(self: &Arc<Self>, thread: String, native: String, all: bool) {
+        let stopped = {
+            let mut state = self.state();
+            if let Some(turn) = state.turns.get_mut(&native) {
+                turn.interrupting = true;
+            }
+            state.items.stop_turn(&thread, &native, all)
+        };
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             if let Some(inner) = weak.upgrade() {
@@ -1796,16 +1906,25 @@ impl Inner {
             thread_id: thread.clone(),
             turn_id: native,
         };
-        let (interrupted, ()) = tokio::join!(
-            self.guarded(self.transport.call::<TurnInterrupt>(&params)),
-            self.terminate(&thread, stopped),
-        );
-        if let Some(Err(error)) = interrupted {
-            tracing::debug!(
-                target: "codeg_lib::drivers::codex",
-                "[codex] turn/interrupt: {error}"
-            );
-        }
+        let interrupt = async {
+            let answer = self
+                .guarded(self.transport.call::<TurnInterrupt>(&params))
+                .await;
+            if let Some(Err(error)) = &answer {
+                tracing::debug!(
+                    target: "codeg_lib::drivers::codex",
+                    "[codex] turn/interrupt: {error}"
+                );
+            }
+            // A refusal is an answer too.
+            if let Some(Ok(_) | Err(RequestError::Rpc { .. })) = answer {
+                let mut state = self.state();
+                if let Some(turn) = state.turns.get_mut(&params.turn_id) {
+                    turn.interrupting = false;
+                }
+            }
+        };
+        tokio::join!(interrupt, self.terminate(&thread, stopped));
     }
 
     /// End `stopped`, commands of `thread`. One that ended by itself
@@ -1824,7 +1943,18 @@ impl Inner {
     /// The processes of `thread`'s running commands `items` (native ids), as
     /// Codex lists them.
     async fn processes_of(&self, thread: &str, items: &[String]) -> Vec<String> {
-        let mut found = Vec::new();
+        let (listed, _) = self.terminals(thread).await;
+        listed
+            .into_iter()
+            .filter(|terminal| items.contains(&terminal.item))
+            .filter_map(|terminal| terminal.process)
+            .collect()
+    }
+
+    /// `thread`'s running commands, as Codex lists them, and whether that is
+    /// all of them.
+    async fn terminals(&self, thread: &str) -> (Vec<Terminal>, bool) {
+        let mut listed = Vec::new();
         let mut cursor = Value::Null;
         for _ in 0..TERMINAL_PAGES {
             let params = json!({ "threadId": thread, "cursor": cursor });
@@ -1838,31 +1968,87 @@ impl Inner {
                         target: "codeg_lib::drivers::codex",
                         "[codex] could not list the running commands of {thread}: {error}"
                     );
-                    break;
+                    return (listed, false);
                 }
-                None => break,
+                None => return (listed, false),
             };
             for terminal in page["data"].as_array().into_iter().flatten() {
-                let item = terminal["itemId"].as_str();
-                if item.is_some_and(|item| items.iter().any(|known| known == item)) {
-                    found.extend(terminal["processId"].as_str().map(str::to_owned));
+                let text = |key: &str| terminal[key].as_str().map(str::to_owned);
+                if let (Some(item), Some(process)) = (text("itemId"), text("processId")) {
+                    listed.push(Terminal {
+                        command: text("command").unwrap_or_else(|| item.clone()),
+                        item,
+                        process: Some(process),
+                    });
                 }
             }
             cursor = page["nextCursor"].clone();
             if !cursor.is_string() {
-                break;
+                return (listed, true);
             }
         }
-        found
+        (listed, false)
+    }
+
+    /// Ask Codex about the commands in the background, now and every
+    /// [`LOOK_UP_AGAIN`] while one runs. With `adopt`, about those from before
+    /// the session was opened here too.
+    fn spawn_look_up(self: &Arc<Self>, adopt: bool) {
+        let nth = {
+            let mut state = self.state();
+            state.look_ups += 1;
+            state.look_ups
+        };
+        let weak = Arc::downgrade(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let mut adopt = adopt;
+            loop {
+                {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    inner.look_up(adopt).await;
+                    let state = inner.state();
+                    if state.look_ups != nth || !state.items.has_background() {
+                        return;
+                    }
+                }
+                adopt = false;
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(LOOK_UP_AGAIN) => {}
+                }
+            }
+        });
+    }
+
+    async fn look_up(&self, adopt: bool) {
+        let (thread, asked) = {
+            let state = self.state();
+            let Some(thread) = state.root.clone() else {
+                return;
+            };
+            (thread, state.items.background_cards())
+        };
+        let listed = tokio::time::timeout(QUERY_WAIT, self.terminals(&thread)).await;
+        let (listed, complete) = listed.unwrap_or_default();
+        {
+            let mut state = self.state();
+            if state.closing || !state.is_root(&thread) {
+                return;
+            }
+            let events = state
+                .items
+                .terminals_listed(&thread, &asked, &listed, complete, adopt);
+            state.emit_all(events);
+        }
+        self.flush();
     }
 
     async fn terminate_processes(&self, thread: &str, processes: Vec<String>) {
         let calls = processes.into_iter().map(|process| async move {
-            let params = json!({ "threadId": thread, "processId": process });
-            let stopped = self
-                .guarded(self.transport.request(TERMINATE_BACKGROUND, params))
-                .await;
-            if let Some(Err(error)) = stopped {
+            if let Some(Err(error)) = self.terminate_process(thread, &process).await {
                 tracing::debug!(
                     target: "codeg_lib::drivers::codex",
                     "[codex] could not stop process {process}: {error}"
@@ -1870,6 +2056,31 @@ impl Inner {
             }
         });
         join_all(calls).await;
+    }
+
+    /// End the command that runs as `process`, and its card in the background,
+    /// if it has one: whether there was such a command.
+    async fn terminate_process(
+        &self,
+        thread: &str,
+        process: &str,
+    ) -> Option<Result<bool, RequestError>> {
+        let params = json!({ "threadId": thread, "processId": process });
+        let answer = self
+            .guarded(self.transport.request(TERMINATE_BACKGROUND, params))
+            .await?;
+        Some(answer.map(|answer| {
+            let terminated = answer.value["terminated"].as_bool().unwrap_or(false);
+            if terminated {
+                {
+                    let mut state = self.state();
+                    let ended = state.items.background_stopped(process);
+                    state.emit_all(ended);
+                }
+                self.flush();
+            }
+            terminated
+        }))
     }
 
     /// The option sources (D3's `options::catalog` input); each one that
@@ -2089,6 +2300,7 @@ impl Inner {
             self.flush();
         }
         self.watch_commands(cwd);
+        self.spawn_look_up(true);
         Ok(opened)
     }
 
@@ -2105,17 +2317,17 @@ impl Inner {
         }
     }
 
-    /// Codex named the turn `native` it runs the dispatch in flight in.
-    fn bind_turn(self: &Arc<Self>, thread: &str, native: &str) {
+    /// Codex named the turn `native` it runs the dispatch `op_id` in.
+    fn bind_turn(self: &Arc<Self>, op_id: &str, thread: &str, native: &str) {
         let cancel = {
             let mut state = self.state();
-            state.turns.bind_response(native);
+            state.turns.bind_response(op_id, native);
             state.items.turn_started(thread, native);
             // A frame may have named it first, and interrupted it then.
             state.turns.take_cancel()
         };
         if let Some(bound) = cancel {
-            self.spawn_interrupt(thread.to_owned(), bound);
+            self.spawn_interrupt(thread.to_owned(), bound, false);
         }
         self.flush();
     }
@@ -2143,14 +2355,10 @@ impl Inner {
 
     fn end_dispatch(&self, op_id: &str) {
         let mut state = self.state();
-        if state
+        state
             .turns
             .dispatching
-            .as_ref()
-            .is_some_and(|dispatching| dispatching.op_id == op_id)
-        {
-            state.turns.dispatching = None;
-        }
+            .retain(|dispatching| dispatching.op_id != op_id);
     }
 
     /// A mode change not sent yet (D3's `Overrides::settings_update`):
@@ -2254,10 +2462,16 @@ fn turn_of(notification: &ServerNotification) -> Option<(String, bool)> {
         N::TurnCompleted(completed) => (&completed.turn.id, false),
         N::TurnPlanUpdated(plan) => (&plan.turn_id, true),
         N::ItemStarted(started) => (&started.turn_id, true),
+        // A command in the background writes and ends after its turn.
+        N::CommandExecutionOutputDelta(_) => return None,
+        N::ItemCompleted(completed)
+            if matches!(completed.item, ThreadItem::CommandExecution(_)) =>
+        {
+            return None
+        }
         N::ItemCompleted(completed) => (&completed.turn_id, true),
         N::AgentMessageDelta(delta)
         | N::PlanDelta(delta)
-        | N::CommandExecutionOutputDelta(delta)
         | N::FileChangeOutputDelta(delta) => (&delta.turn_id, true),
         N::ReasoningSummaryTextDelta(delta) => (&delta.turn_id, true),
         N::ReasoningSummaryPartAdded(part) => (&part.turn_id, true),
@@ -2471,7 +2685,7 @@ impl AgentDriver for CodexDriver {
             };
             settings.turn_start(&mut params);
             let model = settings.model.clone().or_else(|| state.model_of(None));
-            state.turns.dispatching = Some(Dispatching {
+            state.turns.dispatching.push(Dispatching {
                 op_id: dispatch.op_id.clone(),
                 turn: dispatch.turn.clone(),
                 settings,
@@ -2516,7 +2730,7 @@ impl AgentDriver for CodexDriver {
                 return DispatchOutcome::Unknown;
             }
         };
-        inner.bind_turn(&thread, &native);
+        inner.bind_turn(&dispatch.op_id, &thread, &native);
         // Wait (briefly) for the prompt's echo.
         let wait = tokio::time::sleep(turn::ECHO_WAIT);
         tokio::pin!(wait);
@@ -2559,27 +2773,39 @@ impl AgentDriver for CodexDriver {
     async fn cancel(&self, fence: Fence) -> Result<(), DriverError> {
         let inner = &self.inner;
         inner.check(fence)?;
-        // Stop stops everything running: every open native turn, the
-        // agent's own included, and a prompt whose `turn/start` hasn't named
-        // its turn yet, interrupted once it is. Codex leaves the sub-agents
-        // of an interrupted turn working, so theirs are stopped as well,
-        // after the root's: one that starts in between finds it stopped.
-        let (thread, natives) = {
-            let mut state = inner.state();
-            let thread = state.thread.as_ref().map(|thread| thread.id.clone());
-            state.turns.cancel_unbound();
-            (thread, state.turns.open())
-        };
-        if let Some(thread) = thread {
-            for native in natives {
-                inner.spawn_interrupt(thread.clone(), native);
-            }
-        }
-        let children = inner.state().running_children();
-        for (child, native) in children {
-            inner.spawn_interrupt(child, native);
-        }
+        inner.stop(false);
         Ok(())
+    }
+
+    async fn cancel_all(&self, fence: Fence) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        inner.stop(true);
+        Ok(())
+    }
+
+    fn stop_verdict(&self, fence: Fence) -> StopVerdict {
+        let inner = &self.inner;
+        if inner.check(fence).is_err() {
+            return StopVerdict::Settle;
+        }
+        // The process went: `exited` says so next.
+        if inner.transport.is_closed() {
+            return StopVerdict::Wait;
+        }
+        // A late answer to the turn's start stays with it ([`turn`]), so an
+        // answered stop leaves nothing for the next prompt to run into.
+        if !inner.state().turns.stop_unanswered() {
+            return StopVerdict::Settle;
+        }
+        let reserved = lock(&inner.lease)
+            .as_mut()
+            .is_some_and(ServerLease::reserve);
+        if reserved {
+            StopVerdict::Restart
+        } else {
+            StopVerdict::Wait
+        }
     }
 
     async fn set_option(
@@ -2676,24 +2902,36 @@ impl AgentDriver for CodexDriver {
                 return Ok(());
             }
             state.closing = true;
+            let ended = state.items.end_background();
+            state.emit_all(ended);
             let pending: Vec<OpenRequest> = state.requests.drain().map(|(_, open)| open).collect();
             (pending, state.root.clone())
         };
+        inner.flush();
         // Codex is told no; the broker withdraws them on Codeg's side.
         for open in &pending {
             inner.refuse(&open.pending);
         }
-        if let (Some(root), false) = (root, inner.transport.is_closed()) {
+        // Whether the thread may still be open there: Codex lets nobody else
+        // write one that is.
+        let mut held = false;
+        // One that is ended with the session is asked nothing more.
+        let reserved = lock(&inner.lease)
+            .as_ref()
+            .is_some_and(ServerLease::is_reserved);
+        if let (Some(root), false) = (root, reserved || inner.transport.is_closed()) {
             let mut closed = inner.root_closed.subscribe();
             let params = ThreadIdParams::new(&root);
             let unsubscribe = inner.transport.call::<ThreadUnsubscribe>(&params);
             let answer = tokio::time::timeout(UNSUBSCRIBE_WAIT, unsubscribe).await;
-            if let Ok(Ok(answer)) = answer {
-                if answer.status == ThreadUnsubscribeStatus::Unsubscribed {
+            held = match answer.map(|answer| answer.map(|answer| answer.status)) {
+                Ok(Ok(ThreadUnsubscribeStatus::NotLoaded)) => false,
+                Ok(Ok(ThreadUnsubscribeStatus::Unsubscribed)) => {
                     let closed = closed.wait_for(|closed| *closed);
-                    let _ = tokio::time::timeout(THREAD_CLOSED_WAIT, closed).await;
+                    tokio::time::timeout(THREAD_CLOSED_WAIT, closed).await.is_err()
                 }
-            }
+                _ => true,
+            };
         }
         {
             let mut state = inner.state();
@@ -2703,13 +2941,19 @@ impl AgentDriver for CodexDriver {
         // A delivery in progress finishes before close returns.
         drop(lock(&inner.delivery));
         inner.shutdown.cancel();
-        for task in lock(&inner.loops).drain(..) {
-            task.abort();
-        }
+        // The next session on this app-server can claim the thread then.
+        inner.stop_reading().await;
         let lease = lock(&inner.lease).take();
-        drop(lease);
+        let ended = match lease {
+            Some(lease) => lease.end().await,
+            None => Ok(()),
+        };
         inner.pool.close_idle();
-        Ok(())
+        // Ended with its last session, it takes the thread along.
+        if let Some(gone) = inner.transport.ending().filter(|_| held) {
+            let _ = tokio::time::timeout(SERVER_GONE_WAIT, gone).await;
+        }
+        ended.map_err(|error| DriverError::failed(limits::pool_failure(&error)))
     }
 
     async fn exited(&self, fence: Fence) -> Failure {
@@ -2822,7 +3066,7 @@ impl Forking for CodexDriver {
         let parent = inner.root_thread()?;
         let (last_turn_id, defaults) = {
             let state = inner.state();
-            if state.turns.active().is_some() || state.turns.dispatching.is_some() {
+            if state.turns.active().is_some() || !state.turns.dispatching.is_empty() {
                 return Err(requests::invalid_input(
                     "a turn is running; fork the conversation once it ends",
                 ));
@@ -2968,17 +3212,9 @@ impl TaskControl for CodexDriver {
         inner.check(fence)?;
         let thread = inner.root_thread()?;
         inner.state().items.stop_process(&thread.id, task_id);
-        let params = json!({ "threadId": thread.id, "processId": task_id });
-        let stopped = inner
-            .guarded(inner.transport.request(TERMINATE_BACKGROUND, params))
-            .await;
-        match stopped {
+        match inner.terminate_process(&thread.id, task_id).await {
             None | Some(Err(RequestError::Closed { .. })) => Err(DriverError::Closed),
-            Some(Ok(answer)) => Ok(answer
-                .value
-                .get("terminated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)),
+            Some(Ok(terminated)) => Ok(terminated),
             // Not a running task (or no such method): nothing was stopped.
             Some(Err(_)) => Ok(false),
         }
@@ -2994,7 +3230,7 @@ impl Goals for CodexDriver {
         // Goal control stops the turn working on the goal first.
         let active = inner.state().turns.active().map(|turn| turn.id.clone());
         if let Some(native) = active {
-            let stopped = inner.state().items.stop_turn(&thread.id, &native);
+            let stopped = inner.state().items.stop_turn(&thread.id, &native, false);
             inner.interrupt(thread.id.clone(), native, stopped).await;
         }
         match action {
@@ -3014,7 +3250,7 @@ impl Goals for CodexDriver {
 pub mod testing {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use serde_json::{json, Value};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -3038,6 +3274,7 @@ pub mod testing {
         out: mpsc::UnboundedSender<Line>,
         frames: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
         seen: Mutex<Vec<Value>>,
+        lingers: Mutex<Duration>,
     }
 
     /// One app-server's side of the pipes. Cheap to clone.
@@ -3104,6 +3341,11 @@ pub mod testing {
                 Some("initialized") => true,
                 _ => false,
             }
+        }
+
+        /// The process takes this long to exit once its stdin closed.
+        pub fn linger(&self, lingers: Duration) {
+            *lock(&self.shared.lingers) = lingers;
         }
 
         /// The process exits: its stdout closes.
@@ -3178,6 +3420,7 @@ pub mod testing {
                     out: out_tx,
                     frames: Mutex::new(Some(frame_rx)),
                     seen: Mutex::new(Vec::new()),
+                    lingers: Mutex::new(Duration::ZERO),
                 }),
             };
             tokio::spawn(async move {
@@ -3206,6 +3449,8 @@ pub mod testing {
                     let _ = frame_tx.send(frame);
                 }
                 // Codex exits when its stdin closes.
+                let lingers = *lock(&reader.shared.lingers);
+                tokio::time::sleep(lingers).await;
                 reader.exit();
             });
             lock(&self.spawned).push(fake.clone());

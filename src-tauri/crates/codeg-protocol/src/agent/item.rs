@@ -488,6 +488,14 @@ pub enum NoticeCode {
     /// "Repair shared folder" moved conflicting entries aside (§5A).
     /// Params: `moved` (newline-separated paths).
     SharedFolderRepaired,
+    /// The agent didn't respond to a stop, so its process was restarted under
+    /// the conversation. Params: `instance`; `count`, the background tasks
+    /// that ended with it, when there were any.
+    AgentRestarted,
+    /// A stop the agent hasn't answered, on a process other conversations
+    /// use too: the turn stays open until it ends, and what is sent meanwhile
+    /// waits for it. Params: `instance`.
+    StopWaiting,
     #[serde(other)]
     Other,
 }

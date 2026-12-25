@@ -344,8 +344,11 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const asyncTasks = connection?.asyncTasks ?? EMPTY_ASYNC_TASKS
   const error = connection?.error ?? null
   const errorCode = error === null ? null : (connection?.errorCode ?? null)
-  const loadError = connection?.loadError ?? null
-  const loadErrorCommand = connection?.loadErrorCommand ?? null
+  // A session refused before the key had an entry: the failed connect keeps it.
+  const refused = connection ? undefined : connectError?.loadFailure
+  const loadError = connection?.loadError ?? refused?.message ?? null
+  const loadErrorCommand =
+    connection?.loadErrorCommand ?? refused?.command ?? null
   const configStale = connection?.configStale ?? false
   const configStaleKind = connection?.configStaleKind ?? null
   const configStaleDismissed = connection?.configStaleDismissed ?? false

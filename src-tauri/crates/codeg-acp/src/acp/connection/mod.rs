@@ -490,6 +490,9 @@ pub struct SpawnSeed {
     /// instance of the launch's kind. The manager sets it to the instance it
     /// was asked to spawn, which its launch was resolved for.
     pub instance: Option<codeg_protocol::agent::AgentInstanceId>,
+    /// Where the connection says why it ended before its session opened. The
+    /// manager keeps the other end.
+    pub start_failure: crate::acp::session_state::StartFailure,
 }
 
 /// Spawn an ACP agent process and run the connection loop in a background task.
@@ -552,6 +555,7 @@ pub async fn spawn_agent_connection(
         &owner_window_label,
         &mut seed,
     );
+    initial_state.start_failure = std::mem::take(&mut seed.start_failure);
     // The built-in CLI this launch runs: `agent_type` itself for a built-in,
     // the product a custom agent's recipe launches for a custom one (see
     // `acp::agent_family`). The knob decisions below read it; everything that

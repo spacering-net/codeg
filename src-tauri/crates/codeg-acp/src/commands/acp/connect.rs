@@ -5,6 +5,7 @@ use super::*;
 use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
 
 use crate::acp::delegation::instances::conversation_of_session;
+use crate::acp::stderr_tail::sanitize_diagnostic;
 
 /// grok's real `--permission-mode` enum (docs.x.ai / verified against the
 /// 0.2.99 binary). codeg historically wrote a codeg-invented
@@ -341,7 +342,8 @@ async fn conversation_row_for_connect(
 /// user-facing entry point (Tauri, web, chat channel) shares.
 ///
 /// A connection that ended before it could be bound — a resume the agent
-/// refused during its handshake, or a session it lost — is reported like a
+/// refused during its handshake, or a session it lost — is an error with the
+/// reason it gave (`SessionNotOpened`), or, when it gave none, that of a
 /// closed one (`ConnectionNotFound`): the web client's attach and the chat
 /// channel's routing need a live connection, and have no other way to learn
 /// it is gone. The desktop app reads such an ending from the connection's own
@@ -380,7 +382,8 @@ pub async fn spawn_with_conversation_selection(
 }
 
 /// A spawned connection, and whether binding it to its conversation's row
-/// worked (`Err` only when the connection had already ended).
+/// worked (`Err` only when the connection had already ended, with its reason
+/// if it gave one).
 pub struct SpawnedConversationConnection {
     pub connection_id: String,
     pub bound: Result<(), AcpError>,
@@ -433,7 +436,7 @@ pub async fn spawn_and_bind_conversation_selection(
     if let Some(row_id) = selection.row_id {
         crate::acp::manager::check_launch_instance(db, row_id, &instance).await?;
     }
-    let connection_id = manager
+    let spawned = manager
         .spawn_agent_for_conversation(
             crate::acp::ext_launch::LaunchPurpose::Session,
             instance,
@@ -448,14 +451,19 @@ pub async fn spawn_and_bind_conversation_selection(
             folder_id,
         )
         .await?;
+    let connection_id = spawned.connection_id;
     // Before returning, so a setter right after connect finds the binding.
-    let bound = match selection.row_id {
-        Some(row_id) => {
+    let bound = match (spawned.failure, selection.row_id) {
+        (Some(failure), _) => Err(AcpError::SessionNotOpened {
+            message: sanitize_diagnostic(&failure.message),
+            code: failure.code,
+        }),
+        (None, Some(row_id)) => {
             manager
                 .bind_selection_conversation(&connection_id, row_id, selection.composer_mode_id)
                 .await
         }
-        None => Ok(()),
+        (None, None) => Ok(()),
     };
     Ok(SpawnedConversationConnection {
         connection_id,
@@ -1067,4 +1075,88 @@ pub async fn acp_find_connection_for_conversation(
         agent_type,
     )
     .await
+}
+
+/// An agent whose saved sessions can't be opened, for the tests of the
+/// connects above and their callers.
+#[cfg(all(unix, any(test, feature = "test-utils")))]
+pub mod testing {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::MutexGuard;
+
+    use crate::acp::custom_registry::{
+        hydrate, hydrate_test_guard, BinaryPlatformSpec, CustomAgentDef, CustomAgentSpec,
+        CustomDistributionKind,
+    };
+    use crate::models::agent::AgentType;
+
+    /// What [`RefusingAgent`] answers `session/load` with.
+    pub const REFUSAL: &str = "This session is in use by another process of this agent.";
+
+    /// Speaks as much ACP as it takes to refuse a session.
+    const SCRIPT: &str = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | grep -oE '"id":("[^"]*"|[0-9]+)' | head -n 1)
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0",%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
+    *'"method":"session/load"'*)
+      printf '{"jsonrpc":"2.0",%s,"error":{"code":-32603,"message":"%s"}}\n' "$id" "$1" ;;
+  esac
+done
+"#;
+
+    /// A custom agent, registered while this lives, whose sessions are always
+    /// in use elsewhere.
+    pub struct RefusingAgent {
+        pub agent_type: AgentType,
+        _registry: MutexGuard<'static, ()>,
+    }
+
+    impl RefusingAgent {
+        /// `dir` holds its script.
+        pub fn register(dir: &Path) -> Self {
+            let registry = hydrate_test_guard();
+            let script = dir.join("refusing-agent.sh");
+            std::fs::write(&script, SCRIPT).expect("write the agent's script");
+            let def = CustomAgentDef {
+                registry_id: "refuses-sessions".into(),
+                name: "Refuses sessions".into(),
+                description: String::new(),
+                version: "1.0.0".into(),
+                distribution_kind: CustomDistributionKind::Binary,
+                spec: CustomAgentSpec {
+                    binary: BTreeMap::from([(
+                        crate::acp::registry::current_platform().to_string(),
+                        BinaryPlatformSpec {
+                            archive: "https://example.invalid/refuses-sessions.tar.gz".into(),
+                            // Nothing is cached under this id: `sh` on PATH.
+                            cmd: "sh".into(),
+                            args: vec![script.to_string_lossy().into_owned(), REFUSAL.into()],
+                            env: BTreeMap::new(),
+                            sha256: None,
+                        },
+                    )]),
+                    ..Default::default()
+                },
+                icon_url: None,
+                skills_shared_store: false,
+                skills_dir: None,
+                source: Default::default(),
+                version_probe: None,
+                supports_mcp: true,
+            };
+            assert!(hydrate(std::slice::from_ref(&def)).is_empty());
+            Self {
+                agent_type: AgentType::custom("refuses-sessions").expect("a valid id"),
+                _registry: registry,
+            }
+        }
+    }
+
+    impl Drop for RefusingAgent {
+        fn drop(&mut self) {
+            hydrate(&[]);
+        }
+    }
 }

@@ -219,6 +219,11 @@ pub struct DbConversationDetail {
     /// bound (i.e. its persisted twin is provably inside the window).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_prefix_max_ts: Option<DateTime<Utc>>,
+    /// Part of the history could not be read (a session's file is gone, its
+    /// account's folder can't be found): `turns` and `session_stats` are what
+    /// could. A caller that stores what it reads keeps what it had.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

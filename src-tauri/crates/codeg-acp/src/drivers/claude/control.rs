@@ -602,6 +602,9 @@ pub struct InitializeRequest {
     pub prompt_suggestions: bool,
     /// Subagents' text as `stream_event`s with their `parent_tool_use_id`.
     pub forward_subagent_text: bool,
+    /// The user can stop each background task by itself (`stop_task`). A CLI
+    /// not told so ends them all with every `interrupt`.
+    pub per_task_stop: bool,
     /// Anything else, as sent.
     pub extra: Map<String, Value>,
 }
@@ -617,6 +620,9 @@ impl InitializeRequest {
         }
         if self.forward_subagent_text {
             fields.insert("forwardSubagentText".to_string(), Value::Bool(true));
+        }
+        if self.per_task_stop {
+            fields.insert("perTaskStopAffordance".to_string(), Value::Bool(true));
         }
         fields
     }
@@ -1161,6 +1167,7 @@ mod tests {
             hooks: Some(json!({ "PreToolUse": [] })),
             prompt_suggestions: true,
             forward_subagent_text: true,
+            per_task_stop: true,
             extra: Map::new(),
         };
         let response = f.channel.initialize(&request).await.unwrap();
@@ -1172,6 +1179,7 @@ mod tests {
                 "hooks": { "PreToolUse": [] },
                 "promptSuggestions": true,
                 "forwardSubagentText": true,
+                "perTaskStopAffordance": true,
             })
         );
         assert_eq!(response.claude_code_version.as_deref(), Some("2.1.352"));

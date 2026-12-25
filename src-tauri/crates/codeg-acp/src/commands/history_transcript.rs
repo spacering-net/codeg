@@ -40,11 +40,16 @@
 //! A segment with a recorded store (`SegmentStore`, written by the move
 //! engine) is read with that store's env, whatever became of its instance.
 //! One with none (the last segment of a conversation, or rows from before
-//! stores were recorded) is read where its instance's launch resolution puts
-//! its home ([`resolve_launch_for_instance`] → `SegmentStore::from_home`, the
-//! same conversion a move records), and where that fails (an instance
-//! deleted with no tombstone, a home the launch can't name), with its kind's
-//! settings env.
+//! stores were recorded) is read where its instance's launch would put its
+//! home ([`resolve_history_store`], the same conversion a move records). Where
+//! that fails (an instance deleted with no tombstone, a home the launch can't
+//! name), the default instance is read with its kind's settings env, and an
+//! added one can't be read: the default account's folder holds another
+//! account's sessions.
+//!
+//! The conversation detail (`commands::conversation_ops`: the usage report,
+//! the assistant's search, exports, extensions) reads the same segments,
+//! through [`StoredSegments`].
 //!
 //! For the current segment this keeps what the conversation detail does
 //! around the parse: the OpenClaw/Cline/Gemini fallback to the session that
@@ -56,11 +61,11 @@
 //!
 //! A segment whose store is missing or whose session isn't found contributes
 //! nothing, and the others still load (logged with the store's location
-//! variables). Any other parse error fails the call when it is the current
-//! segment's (its fallback session's included), and skips the segment
-//! otherwise. A page asked with a cursor the transcript has outgrown
-//! fails with [`STALE_CURSOR_I18N_KEY`] (the key the live transcript's pages
-//! use): the client reloads the snapshot.
+//! variables); the conversation detail says so (`incomplete`). Any other parse
+//! error fails the call when it is the current segment's (its fallback
+//! session's included), and skips the segment otherwise. A page asked with a
+//! cursor the transcript has outgrown fails with [`STALE_CURSOR_I18N_KEY`] (the
+//! key the live transcript's pages use): the client reloads the snapshot.
 //!
 //! No cache: every call parses in full and cuts the window at the end. Local
 //! parsing is fast; what hurts is transferring (`commands::turn_window`).
@@ -86,21 +91,19 @@ use codeg_protocol::agent::{
     ItemStatus, OlderCursor, OptionIntent, RequestId, ResolvedLaunch, SessionPatch, ToolApproval,
     TranscriptPage, TranscriptSnapshot, TurnId, TRANSCRIPT_PAGE_TURNS,
 };
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::DatabaseConnection;
 
 use crate::acp::delegation_shape::is_delegation_invocation;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{StaleCursor, Transcript};
 use crate::acp::types::ToolApprovalInfo;
-use crate::agents::resolver::LaunchCommand;
 use crate::app_error::AppCommandError;
-use crate::commands::acp::resolve_launch_for_instance;
+use crate::commands::acp::resolve_history_store;
 use crate::commands::conversation_ops::{
     adopt_resolved_external_id, parse_delegate_task_id, parse_error_to_app_error,
-    parse_resume_task_id, SessionFallback,
+    parse_resume_task_id, ConversationSegments, HistorySegment, HistorySegments, SessionFallback,
 };
-use crate::db::entities::conversation;
-use crate::db::entities::conversation_instance_move::{self, MoveStatus};
+use crate::db::entities::conversation_instance_move;
 use crate::db::service::{agent_setting_service, conversation_service, tool_approval_service};
 use crate::db::AppDatabase;
 use crate::driver::shell::{HistoryAt, HistorySource, LiveSession};
@@ -178,7 +181,11 @@ pub async fn conversation_history_session_transcript_core(
             agent_type.as_wire()
         )));
     }
-    let env = instance_env(db, data_dir, &instance).await;
+    let Some(env) = instance_env(db, data_dir, &instance).await else {
+        return Err(parse_error_to_app_error(ParseError::ConversationNotFound(
+            session_id,
+        )));
+    };
     let events = blocking(move || read_session(agent_type, &env, &session_id, instance)).await??;
     Ok(replay(&events).snapshot())
 }
@@ -248,12 +255,12 @@ async fn conversation_transcript(
     conversation_id: i32,
 ) -> Result<Transcript, AppCommandError> {
     let conn = &db.conn;
-    let mut summary = conversation_service::get_by_id(conn, conversation_id)
+    let (mut summary, moves) = conversation_service::get_with_moves(conn, conversation_id)
         .await
         .map_err(AppCommandError::from)?;
-    let current = CurrentSegment::of_row(conn, &summary).await?;
+    let current = CurrentSegment::of_row(&summary);
     let instance = current.instance.clone();
-    let read = conversation_events(db, data_dir, &summary, current).await?;
+    let read = conversation_events(db, data_dir, &summary, &moves, current).await?;
     if let Some(resolved) = read.resolved_external_id {
         adopt_resolved_external_id(conn, &mut summary, resolved).await;
     }
@@ -293,15 +300,14 @@ impl HistorySource for ConversationHistory {
         let Some(conversation_id) = at.conversation_id.or(self.conversation_id) else {
             return Ok(Transcript::new());
         };
-        let conn = &self.db.conn;
-        let summary = conversation_service::get_by_id(conn, conversation_id)
+        let (summary, moves) = conversation_service::get_with_moves(&self.db.conn, conversation_id)
             .await
             .map_err(AppCommandError::from)?;
         let current = match at.session {
             Some(session) => CurrentSegment::live(session),
-            None => CurrentSegment::of_row(conn, &summary).await?,
+            None => CurrentSegment::of_row(&summary),
         };
-        let read = conversation_events(&self.db, &self.data_dir, &summary, current).await?;
+        let read = conversation_events(&self.db, &self.data_dir, &summary, &moves, current).await?;
         blocking(move || replay(&read.events)).await
     }
 }
@@ -315,16 +321,17 @@ struct CurrentSegment {
 }
 
 impl CurrentSegment {
-    /// As the conversation's row has it.
-    async fn of_row(
-        conn: &DatabaseConnection,
-        summary: &DbConversationSummary,
-    ) -> Result<Self, AppCommandError> {
-        Ok(Self {
-            instance: current_instance(conn, summary).await?,
+    /// As the conversation's row has it: on its instance, or its kind's
+    /// default one.
+    fn of_row(summary: &DbConversationSummary) -> Self {
+        Self {
+            instance: summary
+                .agent_instance
+                .clone()
+                .unwrap_or_else(|| AgentInstanceId::default_for(summary.agent_type)),
             external_id: summary.external_id.clone(),
             env: None,
-        })
+        }
     }
 
     /// The one a live connection is on, whatever the row says yet.
@@ -345,17 +352,19 @@ struct ConversationEvents {
     resolved_external_id: Option<String>,
 }
 
-/// Read every segment of `summary`'s conversation, the last one being
-/// `current`.
+/// Read every segment of `summary`'s conversation, which made `moves`, the
+/// last one being `current`.
 async fn conversation_events(
     db: &AppDatabase,
     data_dir: &Path,
     summary: &DbConversationSummary,
+    moves: &[conversation_instance_move::Model],
     current: CurrentSegment,
 ) -> Result<ConversationEvents, AppCommandError> {
     let conn = &db.conn;
     let conversation_id = summary.id;
-    let (reads, fallback) = segment_reads(db, data_dir, summary, current).await?;
+    let reads = segment_reads(db, data_dir, moves, current).await;
+    let fallback = SessionFallback::for_summary(conn, summary).await;
     let read = blocking(move || read_segments(reads, &fallback)).await??;
 
     let mut events = stitch(read.segments);
@@ -380,11 +389,11 @@ async fn conversation_turns(
     data_dir: &Path,
     conversation_id: i32,
 ) -> Result<Vec<MessageTurn>, AppCommandError> {
-    let summary = conversation_service::get_by_id(&db.conn, conversation_id)
+    let (summary, moves) = conversation_service::get_with_moves(&db.conn, conversation_id)
         .await
         .map_err(AppCommandError::from)?;
-    let current = CurrentSegment::of_row(&db.conn, &summary).await?;
-    let (reads, fallback) = segment_reads(db, data_dir, &summary, current).await?;
+    let reads = segment_reads(db, data_dir, &moves, CurrentSegment::of_row(&summary)).await;
+    let fallback = SessionFallback::for_summary(&db.conn, &summary).await;
     blocking(move || {
         reads
             .iter()
@@ -396,10 +405,10 @@ async fn conversation_turns(
 
 /// One segment's parsed turns; none when it can't be read. Blocking.
 fn segment_turns(read: &SegmentRead, fallback: &SessionFallback) -> Vec<MessageTurn> {
-    let Some(external_id) = &read.segment.external_id else {
+    let (Some(external_id), Some(env)) = (&read.segment.external_id, &read.env) else {
         return Vec::new();
     };
-    let parser = build_agent_parser(read.segment.kind, &read.env);
+    let parser = build_agent_parser(read.segment.kind, env);
     let parsed = match parser.get_conversation(external_id) {
         Err(error) if read.current && is_missing(&error) => match fallback.find(&*parser) {
             Some(id) => parser.get_conversation(&id),
@@ -416,29 +425,27 @@ fn segment_turns(read: &SegmentRead, fallback: &SessionFallback) -> Vec<MessageT
     }
 }
 
-/// The segments of `summary`'s conversation, the last one being `current`,
-/// each with where it is read, and the last one's fallback.
+/// The segments of a conversation that made `moves`, the last one being
+/// `current`, each with where it is read.
 async fn segment_reads(
     db: &AppDatabase,
     data_dir: &Path,
-    summary: &DbConversationSummary,
+    moves: &[conversation_instance_move::Model],
     current: CurrentSegment,
-) -> Result<(Vec<SegmentRead>, SessionFallback), AppCommandError> {
-    let conn = &db.conn;
+) -> Vec<SegmentRead> {
     let CurrentSegment {
         instance,
         external_id,
         env: mut current_env,
     } = current;
-    let moves = committed_moves(conn, summary.id).await?;
-    let segments = segments_of(instance, external_id, &moves);
+    let segments = segments_of(instance, external_id, moves);
     let last = segments.len().saturating_sub(1);
     let mut reads = Vec::with_capacity(segments.len());
     for (index, segment) in segments.into_iter().enumerate() {
         let own_env = if index == last { current_env.take() } else { None };
         let env = match (own_env, &segment.store) {
-            (Some(env), _) => env,
-            (None, Some(store)) => store.to_agent_env(),
+            (Some(env), _) => Some(env),
+            (None, Some(store)) => Some(store.to_agent_env()),
             (None, None) => instance_env(db, data_dir, &segment.instance).await,
         };
         reads.push(SegmentRead {
@@ -447,66 +454,81 @@ async fn segment_reads(
             current: index == last,
         });
     }
-    Ok((reads, SessionFallback::for_summary(conn, summary).await))
+    reads
 }
 
-/// The instance the conversation's row is on: its `agent_instance`, the
-/// default instance of its kind when unset (or not one of its kind).
-async fn current_instance(
-    conn: &DatabaseConnection,
-    summary: &DbConversationSummary,
-) -> Result<AgentInstanceId, AppCommandError> {
-    let row = conversation::Entity::find_by_id(summary.id)
-        .one(conn)
-        .await
-        .map_err(|error| AppCommandError::database_error(error.to_string()))?;
-    Ok(row
-        .and_then(|row| row.agent_instance)
-        .and_then(|raw| raw.parse::<AgentInstanceId>().ok())
-        .filter(|instance| instance.kind() == summary.agent_type)
-        .unwrap_or_else(|| AgentInstanceId::default_for(summary.agent_type)))
+/// Where the conversation detail finds a conversation's segments
+/// (`conversation_ops::install_history_source`): the ones this view reads.
+pub struct StoredSegments {
+    data_dir: PathBuf,
 }
 
-async fn committed_moves(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-) -> Result<Vec<conversation_instance_move::Model>, AppCommandError> {
-    conversation_instance_move::Entity::find()
-        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
-        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
-        .order_by_asc(conversation_instance_move::Column::Seq)
-        .all(conn)
-        .await
-        .map_err(|error| AppCommandError::database_error(error.to_string()))
+impl StoredSegments {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl HistorySegments for StoredSegments {
+    async fn of(
+        &self,
+        conn: &DatabaseConnection,
+        conversation_id: i32,
+    ) -> Result<ConversationSegments, AppCommandError> {
+        let (summary, moves) = conversation_service::get_with_moves(conn, conversation_id)
+            .await
+            .map_err(AppCommandError::from)?;
+        let mut current = CurrentSegment::of_row(&summary);
+        if moves.is_empty() && current.instance.is_default() {
+            // Never on another account: read with the agent's saved env alone,
+            // as the detail always was. A usage report reads thousands of
+            // these, and resolving a launch reads its credential files.
+            let env = agent_setting_service::load_agent_env(conn, summary.agent_type).await;
+            current.env = Some(env);
+        }
+        let db = AppDatabase { conn: conn.clone() };
+        let segments = segment_reads(&db, &self.data_dir, &moves, current)
+            .await
+            .into_iter()
+            .map(|read| HistorySegment {
+                label: read.segment.label,
+                kind: read.segment.kind,
+                external_id: read.segment.external_id,
+                env: read.env,
+                is_current: read.current,
+            })
+            .collect();
+        Ok(ConversationSegments { summary, segments })
+    }
 }
 
 /// The history env of `instance` as it stands now: the store its launch
-/// resolution effectively uses (what a move records), or its kind's settings
-/// env when it can't be resolved or names no home the parser can read.
-async fn instance_env(db: &AppDatabase, data_dir: &Path, instance: &AgentInstanceId) -> AgentEnv {
-    let resolved = resolve_launch_for_instance(
-        db,
-        instance,
-        LaunchCommand::default(),
-        None,
-        data_dir,
-        true,
-    )
-    .await;
-    let why = match resolved {
-        Ok(launch) => match launch_env(&launch) {
-            Some(env) => return env,
-            None => "its launch names no home its history can be read from".to_owned(),
-        },
+/// resolution effectively uses (what a move records). When it can't be
+/// resolved or names no home the parser can read, the default instance's is
+/// its kind's settings env, and an added one has none (module docs).
+async fn instance_env(
+    db: &AppDatabase,
+    data_dir: &Path,
+    instance: &AgentInstanceId,
+) -> Option<AgentEnv> {
+    let why = match resolve_history_store(db, instance, data_dir).await {
+        Ok(Some(store)) => return Some(store.to_agent_env()),
+        Ok(None) => "its launch names no home its history can be read from".to_owned(),
         Err(error) => format!("it can't be resolved: {error}"),
     };
     tracing::warn!(
         target: "codeg_lib::commands::history_transcript",
         %instance,
         reason = %why,
-        "reading the instance's history with the kind's settings env"
+        "where the instance keeps its history can't be told from its launch"
     );
-    agent_setting_service::load_agent_env(&db.conn, instance.kind()).await
+    if !instance.is_default() {
+        return None;
+    }
+    Some(agent_setting_service::load_agent_env(&db.conn, instance.kind()).await)
 }
 
 /// The history env of the store `launch` runs on (what a move records);
@@ -521,10 +543,11 @@ fn launch_env(launch: &ResolvedLaunch) -> Option<AgentEnv> {
     .map(|store| store.to_agent_env())
 }
 
-/// One segment to read and the env its parser reads it with.
+/// One segment to read and the env its parser reads it with (`None`: where it
+/// is can't be told, [`instance_env`]).
 struct SegmentRead {
     segment: Segment,
-    env: AgentEnv,
+    env: Option<AgentEnv>,
     /// The conversation's current (last) segment.
     current: bool,
 }
@@ -552,7 +575,7 @@ fn read_segments(
         current,
     } in reads
     {
-        let Some(external_id) = segment.external_id.clone() else {
+        let (Some(external_id), Some(env)) = (segment.external_id.clone(), env) else {
             out.segments.push((segment, Vec::new()));
             continue;
         };

@@ -6,7 +6,7 @@ import { accountArgument } from "@/contexts/acp/connection"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useTaskContext } from "@/contexts/task-context"
 import { useConnection, type UseConnectionReturn } from "@/hooks/use-connection"
-import { extractAppCommandError } from "@/lib/app-error"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
 import {
   isConnectionBusy,
@@ -188,11 +188,6 @@ export function shouldDisconnectOnUnmount(
   return !isConnectionBusy(args)
 }
 
-function normalizeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
-}
-
 function isExpectedConnectError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
   return (error as { alerted?: unknown }).alerted === true
@@ -349,7 +344,7 @@ export function useConnectionLifecycle({
             contextKey: contextKeyRef.current,
             agentType,
             agentInstance,
-            message: normalizeErrorMessage(e),
+            message: toErrorMessage(e),
           })
         }
         if (!isExpectedConnectError(e)) {

@@ -726,6 +726,59 @@ async fn nothing_to_compact_is_a_notice_not_a_failure() {
 // Shutdown.
 // ---------------------------------------------------------------------------
 
+/// A Pi that answers nothing, and takes its time to go once its stdin closed.
+#[cfg(unix)]
+struct SlowToGo {
+    started: Arc<Notify>,
+    /// Written as it goes.
+    gone: PathBuf,
+}
+
+#[cfg(unix)]
+impl PiSpawner for SlowToGo {
+    fn spawn(
+        &self,
+        _spec: &LaunchSpec,
+    ) -> std::io::Result<(Transport, mpsc::UnboundedReceiver<Inbound>)> {
+        self.started.notify_one();
+        Transport::spawn(&LaunchSpec {
+            args: vec![
+                "-c".to_owned(),
+                "cat > /dev/null; sleep 0.2; : > \"$0\"".to_owned(),
+                self.gone.to_string_lossy().into_owned(),
+            ],
+            ..LaunchSpec::new("/bin/sh")
+        })
+    }
+}
+
+/// A disconnect drops the open it comes during.
+#[cfg(unix)]
+#[tokio::test]
+async fn close_waits_for_the_process_of_an_open_that_was_dropped() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let gone = dir.path().join("gone");
+    let started = Arc::new(Notify::new());
+    let spawner = Arc::new(SlowToGo {
+        started: Arc::clone(&started),
+        gone: gone.clone(),
+    });
+    let factory = PiFactory::with_spawner(spawner, dir.path().join("pi-extension"));
+    let launch = launch(&dir.path().join("sessions"));
+    let context = Arc::new(Host::default()).context();
+    let driver = crate::driver::create_driver(&factory, FENCE, launch, context)
+        .await
+        .expect("the driver keeps its declared capabilities");
+    tokio::select! {
+        opened = driver.new_session(FENCE, open_session(dir.path())) => {
+            panic!("nothing answered: {opened:?}")
+        }
+        () = started.notified() => {}
+    }
+    driver.close(FENCE).await.expect("close succeeds");
+    assert!(gone.exists(), "its process has gone");
+}
+
 #[tokio::test]
 async fn close_mid_stream_closes_stdin_once_and_goes_quiet() {
     let rig = Rig::new(Case::new(
@@ -2413,6 +2466,39 @@ async fn a_stop_during_a_compact_prompt_aborts_it_and_ends_its_turn_cancelled() 
     let end = rig.host.until_ended(&t1).await;
     assert_eq!(end.stop_reason, StopReason::Cancelled);
     assert!(end.failure.is_none());
+    rig.close().await;
+}
+
+/// Pi ends a stopped turn in answer to the stop: one still open is a hang.
+#[tokio::test]
+async fn a_turn_still_open_after_a_stop_has_pi_restarted() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    start_run(&rig, &turn("t1"), "work").await;
+    assert_eq!(rig.driver.stop_verdict(FENCE), StopVerdict::Restart);
+    assert_eq!(rig.driver.stop_verdict(Fence(FENCE.0 + 1)), StopVerdict::Settle);
+    rig.close().await;
+}
+
+/// The process going is no answer to a stop: the host hears why the turn
+/// ended, for a `/compact` as for a run.
+#[tokio::test]
+async fn an_exit_under_a_stopped_compact_prompt_fails_its_turn() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    let pi = rig.pi(0);
+    let t1 = turn("t1");
+    rig.driver.prompt(FENCE, dispatch("op-1", &t1, "/compact")).await;
+    command_of(&pi, "compact", 0).await;
+    rig.driver.cancel(FENCE).await.unwrap();
+    command_of(&pi, "abort", 0).await;
+    pi.exit();
+    let end = rig.host.until_ended(&t1).await;
+    assert_eq!(end.stop_reason, StopReason::Error);
+    assert_eq!(
+        end.failure.map(|failure| failure.class),
+        Some(FailureClass::Transport)
+    );
     rig.close().await;
 }
 

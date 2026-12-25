@@ -102,11 +102,6 @@ export const MAX_RECONNECT_SETTLE_WAITS = 3
  */
 export const CONNECT_SETTLE_WAIT_TIMEOUT_MS = 15_000
 
-export function normalizeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
-}
-
 type AlertedError = Error & { alerted: true }
 
 export function createAlertedError(message: string): AlertedError {

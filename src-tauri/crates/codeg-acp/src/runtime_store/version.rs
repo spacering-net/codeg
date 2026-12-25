@@ -13,6 +13,9 @@ use crate::agents::catalog::Version;
 /// How long `--version` may take. A Bun-compiled CLI's first start after an
 /// install can take a few seconds while macOS checks it.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// The same for the very first start of a copy just installed: an antivirus
+/// may read all of its 100 to 250 MB first.
+pub(super) const FIRST_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// Probes remembered; the cache starts over past this.
 const CACHE_LIMIT: usize = 256;
 /// How much of a CLI's output an error or a candidate's detail shows.
@@ -95,12 +98,12 @@ pub async fn probe_version(
             return hit;
         }
     }
-    let probe = match run_version(cli, program, env, cwd).await {
+    let probe = match run_version(cli, program, env, cwd, VERSION_TIMEOUT).await {
         Ok(output) => match parse_version_output(cli, &output) {
             Some(version) => VersionProbe::Version(version),
             None => VersionProbe::Unreadable(shown(&output)),
         },
-        Err(reason) => VersionProbe::Failed(reason),
+        Err(failure) => VersionProbe::Failed(failure.reason),
     };
     // A failure may be passing (a busy disk, a slow first start): retried
     // next time.
@@ -110,14 +113,25 @@ pub async fn probe_version(
     probe
 }
 
+/// Why `--version` printed nothing to read.
+pub(super) struct RunFailure {
+    pub reason: String,
+    /// It ran and ended by itself with an error, rather than not starting or
+    /// not ending in time.
+    pub ran: bool,
+}
+
 /// Runs `program --version` and returns what it printed (stdout, else
-/// stderr); `Err` when it can't start, exits non-zero or times out.
-pub(crate) async fn run_version(
+/// stderr); `Err` when it can't start, exits non-zero or takes longer than
+/// `limit`.
+pub(super) async fn run_version(
     cli: Cli,
     program: &Path,
     env: &[(String, String)],
     cwd: Option<&Path>,
-) -> Result<String, String> {
+    limit: Duration,
+) -> Result<String, RunFailure> {
+    let failed = |reason: String| RunFailure { reason, ran: false };
     let mut command = crate::process::tokio_command(program);
     command
         .arg("--version")
@@ -135,27 +149,31 @@ pub(crate) async fn run_version(
     }
     let child = crate::process::spawn_retrying_exec_busy(|| command.spawn())
         .await
-        .map_err(|err| format!("cannot run {}: {err}", program.display()))?;
-    let output = match tokio::time::timeout(VERSION_TIMEOUT, child.wait_with_output()).await {
+        .map_err(|err| failed(format!("cannot run {}: {err}", program.display())))?;
+    let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
         Ok(Ok(output)) => output,
-        Ok(Err(err)) => return Err(format!("{}: {err}", program.display())),
+        Ok(Err(err)) => return Err(failed(format!("{}: {err}", program.display()))),
         Err(_) => {
-            return Err(format!(
+            return Err(failed(format!(
                 "{} --version did not answer within {} s",
                 program.display(),
-                VERSION_TIMEOUT.as_secs()
-            ));
+                limit.as_secs()
+            )));
         }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        return Err(format!(
-            "{} --version exited with {}: {}",
-            program.display(),
-            output.status,
-            shown(&stderr)
-        ));
+        return Err(RunFailure {
+            reason: format!(
+                "{} --version exited with {}: {}",
+                program.display(),
+                output.status,
+                shown(&stderr)
+            ),
+            // No code: something ended it.
+            ran: output.status.code().is_some(),
+        });
     }
     Ok(if stdout.trim().is_empty() {
         stderr.into_owned()

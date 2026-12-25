@@ -74,13 +74,16 @@ import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { presentSessionNotice, splitHeadline } from "@/lib/session-notices"
 import {
   acpErrorNotifiesDesktop,
+  connectErrorCode,
   cursorUntrustedFolder,
   declinedTrustFolder,
   isFailedTurnVerdict,
+  isSessionLoadFailure,
   isTurnFailureCode,
   rejectedPromptText,
   routeAcpError,
 } from "@/lib/acp-error-presentation"
+import { toErrorMessage } from "@/lib/app-error"
 import { dismissNotification, notify, type NotifyAction } from "@/lib/notify"
 import { admittedOrThrow, promptSendArgs } from "@/lib/extensions/acp-compat"
 import type { SnapshotPatch } from "@/lib/snapshot-denormalize"
@@ -137,7 +140,6 @@ import {
   sameConnectRequest,
   MAX_RECONNECT_SETTLE_WAITS,
   CONNECT_SETTLE_WAIT_TIMEOUT_MS,
-  normalizeErrorMessage,
   createAlertedError,
   isAlertedError,
   connectErrorNotificationKey,
@@ -1186,8 +1188,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   const clearAcpLoadError = useCallback(
     (contextKey: string) => {
       dispatch({ type: "CLEAR_ACP_LOAD_ERROR", contextKey })
+      if (storeRef.current.connectErrors.get(contextKey)?.loadFailure) {
+        setConnectError(contextKey, null)
+      }
     },
-    [dispatch]
+    [dispatch, setConnectError]
   )
 
   /**
@@ -1792,6 +1797,103 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
     },
     [localizeBackendError]
+  )
+
+  /**
+   * The load-error banner of a session the agent would not open: its line,
+   * localized via the stable `code` ("resource_not_found" — JSON-RPC -32002 —
+   * plus "session_unavailable" and "session_archived", both matched on the
+   * wire message, and "session_busy", read from codex-acp's typed error reason
+   * or matched on Kimi Code's session-lock message), and the command that
+   * undoes it. An unknown code shows the raw agent message, so a future one
+   * still surfaces something intelligible rather than getting swallowed.
+   */
+  const presentLoadFailure = useCallback(
+    (
+      code: string,
+      message: string,
+      sessionId: string | undefined,
+      agentType: AgentType
+    ): { message: string; command: string | null } => {
+      const agent = getAgentLabel(agentType)
+      // The one command that undoes `codex archive`, or null when there is
+      // nothing runnable to offer. Derived once, outside the message, so
+      // the banner can hand the user the exact string to paste instead of
+      // relying on them transcribing a UUID out of prose that a one-line
+      // strip may well have ellipsed away.
+      //
+      // The id is the session the load failed for, not one read out of the
+      // raw RPC body: exact by construction, while the body only spells it
+      // out by convention and re-parsing it would drift the moment codex
+      // rewords the error.
+      //
+      // The classification is matched on the wire message, so it is not
+      // codex-exclusive by construction. Only name the codex command when
+      // codex is actually the agent — telling anyone else to run it would
+      // be worse than saying nothing. They fall back to the agent's own
+      // text, which already carries whatever recovery it wants to offer.
+      //
+      // The id is also shape-checked before it goes into the string. This
+      // is a command we are inviting the user to paste into a shell, so it
+      // must not be able to carry anything but a session id — one holding a
+      // space and a second word would become a second command. Codex rollout
+      // ids are UUIDs; anything else falls back to the raw message rather
+      // than composing a line we can't vouch for.
+      const command =
+        code === "session_archived" &&
+        agentType === "codex" &&
+        sessionId !== undefined &&
+        SESSION_UUID.test(sessionId)
+          ? `codex unarchive ${sessionId}`
+          : null
+      const text = (() => {
+        switch (code) {
+          case "resource_not_found":
+            return t("backendErrors.sessionLoadResourceNotFound", { agent })
+          case "session_unavailable":
+            return t("backendErrors.sessionLoadUnavailable", { agent })
+          // Unlike its neighbours this one is temporary and self-clearing,
+          // so the message says what holds the session rather than what
+          // went wrong, and what frees it. Two things can hold it: another
+          // Codex client with the same session open (the app, the CLI or an
+          // IDE extension), where freeing it can take quitting that client
+          // because closing its tab does not always unload the thread; or
+          // a fork codeg just made from it, which closes the parent and
+          // leaves codex to unload it about a minute later. For Kimi Code
+          // the holder is another Kimi process on the same home (its CLI,
+          // `kimi web`, another codeg), which lets go 3 s after it goes
+          // idle; the same advice holds.
+          case "session_busy":
+            return t("backendErrors.sessionLoadBusy", { agent })
+          // codex keeps a conversation on the model provider it started
+          // with. codeg's own Codex settings move the provider between the
+          // ChatGPT login and a custom endpoint, so this is what reopening
+          // an older conversation after such a switch meets. The fix is to
+          // switch back, so the message says that, and quotes codex's
+          // sentence, which names both providers.
+          case "provider_mismatch":
+            return t("backendErrors.sessionLoadProviderMismatch", {
+              agent,
+              detail: message,
+            })
+          // codex-acp 2.16 reopens a thread with the permissions codex
+          // stored for it, and refuses one that none of the modes it offers
+          // now represents (a managed requirement removed that mode). A
+          // sandbox mode set in Codex's settings is passed up front and
+          // wins over the stored permissions, so the message points there.
+          case "permissions_mismatch":
+            return t("backendErrors.sessionLoadPermissionsMismatch", { agent })
+          case "session_archived":
+            return command
+              ? t("backendErrors.sessionArchived", { agent, command })
+              : message
+          default:
+            return message
+        }
+      })()
+      return { message: text, command }
+    },
+    [t]
   )
 
   const handleMappedEvent = useCallback(
@@ -2537,105 +2639,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
         case "session_load_failed": {
           flushAgentDeltas(contextKey)
-          // Localize via the stable `code` field ("resource_not_found" —
-          // JSON-RPC -32002 — plus "session_unavailable" and
-          // "session_archived", both matched on the wire message, and
-          // "session_busy", read from codex-acp's typed error reason or
-          // matched on Kimi Code's session-lock message). Fall back
-          // to the raw agent message so an unknown future code still surfaces
-          // something intelligible rather than getting swallowed.
           const nc = storeRef.current.connections.get(contextKey)
-          const agentLabel = nc ? getAgentLabel(nc.agentType) : ""
-          // The one command that undoes `codex archive`, or null when there is
-          // nothing runnable to offer. Derived once, outside the message, so
-          // the banner can hand the user the exact string to paste instead of
-          // relying on them transcribing a UUID out of prose that a one-line
-          // strip may well have ellipsed away.
-          //
-          // The id comes off the event, not the raw RPC body: `session_id` IS
-          // the session the load just failed for, so it is exact by
-          // construction, while the body only spells it out by convention and
-          // re-parsing it would drift the moment codex rewords the error.
-          //
-          // The classification is matched on the wire message, so it is not
-          // codex-exclusive by construction. Only name the codex command when
-          // codex is actually the agent — telling anyone else to run it would
-          // be worse than saying nothing. They fall back to the agent's own
-          // text, which already carries whatever recovery it wants to offer.
-          //
-          // The id is also shape-checked before it goes into the string. This
-          // is a command we are inviting the user to paste into a shell, so it
-          // must not be able to carry anything but a session id — a `session_id`
-          // holding a space and a second word would become a second command.
-          // Codex rollout ids are UUIDs; anything else falls back to the raw
-          // message rather than composing a line we can't vouch for.
-          const recoveryCommand =
-            e.code === "session_archived" &&
-            nc?.agentType === "codex" &&
-            SESSION_UUID.test(e.session_id)
-              ? `codex unarchive ${e.session_id}`
-              : null
-          const localizedMessage = (() => {
-            switch (e.code) {
-              case "resource_not_found":
-                return t("backendErrors.sessionLoadResourceNotFound", {
-                  agent: agentLabel,
-                })
-              case "session_unavailable":
-                return t("backendErrors.sessionLoadUnavailable", {
-                  agent: agentLabel,
-                })
-              // Unlike its neighbours this one is temporary and self-clearing,
-              // so the message says what holds the session rather than what
-              // went wrong, and what frees it. Two things can hold it: another
-              // Codex client with the same session open (the app, the CLI or an
-              // IDE extension), where freeing it can take quitting that client
-              // because closing its tab does not always unload the thread; or
-              // a fork codeg just made from it, which closes the parent and
-              // leaves codex to unload it about a minute later. For Kimi Code
-              // the holder is another Kimi process on the same home (its CLI,
-              // `kimi web`, another codeg), which lets go 3 s after it goes
-              // idle; the same advice holds.
-              case "session_busy":
-                return t("backendErrors.sessionLoadBusy", {
-                  agent: agentLabel,
-                })
-              // codex keeps a conversation on the model provider it started
-              // with. codeg's own Codex settings move the provider between the
-              // ChatGPT login and a custom endpoint, so this is what reopening
-              // an older conversation after such a switch meets. The fix is to
-              // switch back, so the message says that, and quotes codex's
-              // sentence, which names both providers.
-              case "provider_mismatch":
-                return t("backendErrors.sessionLoadProviderMismatch", {
-                  agent: agentLabel,
-                  detail: e.message,
-                })
-              // codex-acp 2.16 reopens a thread with the permissions codex
-              // stored for it, and refuses one that none of the modes it offers
-              // now represents (a managed requirement removed that mode). A
-              // sandbox mode set in Codex's settings is passed up front and
-              // wins over the stored permissions, so the message points there.
-              case "permissions_mismatch":
-                return t("backendErrors.sessionLoadPermissionsMismatch", {
-                  agent: agentLabel,
-                })
-              case "session_archived":
-                return recoveryCommand
-                  ? t("backendErrors.sessionArchived", {
-                      agent: agentLabel,
-                      command: recoveryCommand,
-                    })
-                  : e.message
-              default:
-                return e.message
-            }
-          })()
+          if (!nc) break
           dispatch({
             type: "ACP_LOAD_ERROR",
             contextKey,
-            message: localizedMessage,
-            command: recoveryCommand,
+            ...presentLoadFailure(
+              e.code,
+              e.message,
+              e.session_id,
+              nc.agentType
+            ),
           })
           break
         }
@@ -2689,6 +2703,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       rememberResolvedIdentity,
       reportConfigOptionVerdict,
       presentBackendError,
+      presentLoadFailure,
       rememberDelegationChild,
       retireTurnFailures,
       sessionFailureNotifyActions,
@@ -3680,7 +3695,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (pendingRequest && !sameConnectRequest(pendingRequest, request))
           return
         setConnectError(contextKey, info)
-        notifyConnectError(contextKey, info)
+        // The banner over the conversation says it, and only the banner.
+        if (!info.loadFailure) notifyConnectError(contextKey, info)
       }
 
       // Declared outside the try so the catch below can still tell whether this
@@ -3702,7 +3718,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           configuredAgent = await acpGetAgentStatus(agentType)
         } catch (error) {
           const reason = t("unableReadAgentConfig", {
-            message: normalizeErrorMessage(error),
+            message: toErrorMessage(error),
           })
           publishConnectError({
             agentType,
@@ -4132,8 +4148,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         const superseded =
           pendingRequest != null && !sameConnectRequest(pendingRequest, request)
         if (!superseded && !isAlertedError(err)) {
-          const message = normalizeErrorMessage(err)
+          const message = toErrorMessage(err)
+          // Off the desktop the answer is all this client learns: the
+          // connection ended before it could follow its events. A reason the
+          // server knows by a code reads as that code's event does.
+          const code = connectErrorCode(err)
           const agentLabel = getAgentLabel(agentType)
+          const loadFailure = isSessionLoadFailure(code)
+            ? presentLoadFailure(code, message, sessionId, agentType)
+            : null
+          let told: string
           // Backend safety net: if the agent turned out to be not
           // installed (e.g. the binary was removed between preflight
           // and spawn), surface the same install prompt with a direct
@@ -4150,22 +4174,46 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // bare message string and does not expose the error `code` for
           // synchronous Tauri command rejections.
           if (message.includes("is not installed")) {
+            told = configuredAgent?.is_acp_adapter
+              ? t("blocked.adapterMissing", { agent: agentLabel })
+              : t("blocked.sdkMissing", { agent: agentLabel })
             publishConnectError({
               agentType,
-              title: configuredAgent?.is_acp_adapter
-                ? t("blocked.adapterMissing", { agent: agentLabel })
-                : t("blocked.sdkMissing", { agent: agentLabel }),
+              title: told,
               detail: null,
               opensAgentSettings: true,
             })
+          } else if (
+            loadFailure &&
+            storeRef.current.connections.has(contextKey)
+          ) {
+            // The banner over the conversation says it, and only the banner.
+            told = loadFailure.message
+            if (!abandonedKeysRef.current.has(contextKey)) {
+              dispatch({ type: "ACP_LOAD_ERROR", contextKey, ...loadFailure })
+            }
           } else {
+            const { route, text, reason } = presentBackendError(
+              code,
+              message,
+              null,
+              agentLabel
+            )
+            told = loadFailure?.message ?? text
             publishConnectError({
               agentType,
-              title: t("connectFailedTitle", { agent: agentLabel }),
-              detail: message,
-              opensAgentSettings: false,
+              // A line that leaves the agent's own words out has them under
+              // it, as the event's notification does.
+              title: reason
+                ? told
+                : t("connectFailedTitle", { agent: agentLabel }),
+              detail: reason ?? told,
+              opensAgentSettings: route.opensAgentSettings ?? false,
+              ...(loadFailure ? { loadFailure } : {}),
             })
           }
+          // The composer repeats what this rejects with.
+          if (code !== null) throw createAlertedError(told)
         }
         if (!superseded) {
           throw err
@@ -4223,6 +4271,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       localOwnerKeyOf,
       markConnectionGone,
       notifyConnectError,
+      presentBackendError,
+      presentLoadFailure,
       releaseConnectionRoute,
       resolveConnectBlockState,
       seedDelegationsFromSnapshot,

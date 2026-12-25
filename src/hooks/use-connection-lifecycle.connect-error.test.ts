@@ -37,11 +37,15 @@ const conn = vi.hoisted(() => ({
   agentType: null as string | null,
   error: null as string | null,
   selectorsReady: false,
+  // What the next connects reject with, or null: they resolve.
+  rejection: null as unknown,
 }))
 
 vi.mock("@/hooks/use-connection", () => {
   // A parked request: the call resolves without saying how the request did.
-  const connect = vi.fn().mockResolvedValue(undefined)
+  const connect = vi.fn(async () => {
+    if (conn.rejection !== null) throw conn.rejection
+  })
   const noop = vi.fn().mockResolvedValue(undefined)
   return {
     useConnection: () => ({
@@ -88,6 +92,22 @@ describe("useConnectionLifecycle autoConnectError", () => {
     conn.agentType = null
     conn.error = null
     conn.selectorsReady = false
+    conn.rejection = null
+  })
+
+  it("reads the reason out of the error the web client gets", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    conn.rejection = {
+      code: "task_execution_failed",
+      message: "the rollout file is unreadable",
+    }
+    const { result } = renderDraft()
+    await vi.waitFor(() => {
+      expect(result.current.autoConnectError).toBe(
+        "the rollout file is unreadable"
+      )
+    })
+    logged.mockRestore()
   })
 
   it("reports why an agent quit before its session came up", () => {

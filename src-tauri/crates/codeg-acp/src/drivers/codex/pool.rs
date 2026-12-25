@@ -21,6 +21,14 @@
 //! process, while the old one serves its leases until the last goes, then
 //! closes.
 //!
+//! **Hang.** A process that stopped responding ([`CodexTransport::hangs`]) is
+//! taken out of the pool and ended, and every session on it is told. A
+//! session whose stop it doesn't answer can do the same when nobody else uses
+//! it ([`ServerLease::reserve`], [`ServerLease::end`]). Both hold the key's
+//! start lock until the process is seen to be gone: two at once would write
+//! the same rollouts. One that can't be ended keeps the key without a server
+//! ([`PoolError::StillRunning`]).
+//!
 //! **`-c`.** Only [`CONFIG_OVERRIDE_KEYS`] pass, and within them only what
 //! Codex 0.179.0's frozen `-c` vocabulary knows, path and inline-table keys
 //! alike ([`cli_fields`]); anything else is refused with
@@ -41,8 +49,10 @@ use std::time::{Duration, SystemTime};
 
 use codeg_protocol::agent::ResolvedLaunch;
 use codeg_protocol::cli_run::CLI_CALLER_ENV;
+use futures::FutureExt;
+use tokio::sync::OwnedMutexGuard;
 
-use super::transport::{CodexTransport, Handshake, RequestError, TransportConfig};
+use super::transport::{CodexTransport, Gone, Handshake, RequestError, TransportConfig};
 use super::types::InitializeParams;
 use crate::driver::process::LaunchSpec;
 use crate::usage_limits::sources::codex::AuthFile;
@@ -75,6 +85,10 @@ pub const APP_SERVER: &str = "app-server";
 
 /// How long a new process has to answer `initialize`.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a process that is being replaced has to be gone. Longer than
+/// [`SHUTDOWN_POLICY`](super::transport::SHUTDOWN_POLICY) takes to kill it.
+const END_WAIT: Duration = Duration::from_secs(15);
 
 /// Whether `-c key=…` may be passed ([`CONFIG_OVERRIDE_KEYS`], then the
 /// path through [`cli_fields`]). The value is checked too, by
@@ -528,6 +542,8 @@ pub enum PoolError {
     Handshake(#[source] RequestError),
     #[error("codex app-server did not answer initialize within {0:?}")]
     HandshakeTimeout(Duration),
+    #[error("the codex app-server that stopped responding is still running, so no new one starts")]
+    StillRunning,
 }
 
 impl PoolError {
@@ -571,6 +587,9 @@ struct PoolState {
     /// The process new leases of a key get.
     live: HashMap<PoolKey, u64>,
     epochs: HashMap<PoolKey, u64>,
+    /// Processes that were to be replaced and weren't seen to go. No new one
+    /// starts for their key before they are.
+    lingering: HashMap<PoolKey, Gone>,
 }
 
 struct Slot {
@@ -627,6 +646,8 @@ impl CodexPool {
     pub async fn acquire_plan(&self, plan: ServerPlan) -> Result<ServerLease, PoolError> {
         let inner = &self.inner;
         if inner.config.mode == PoolMode::PerConnection {
+            // Only until a hung process is gone; they may start side by side.
+            drop(inner.start_lock(&plan.key).lock_owned().await);
             let mtime = inner.spawner.program_mtime(&plan.key.program);
             let epoch = inner.epoch(&plan.key);
             let login = login_of(&plan.key);
@@ -647,6 +668,7 @@ impl CodexPool {
                         pool: inner.clone(),
                         server,
                         connection_env: plan.connection_env,
+                        reserved: None,
                     })
                 }
                 Err(stale) => stale,
@@ -793,6 +815,7 @@ impl PoolInner {
         mtime: Option<SystemTime>,
         login: Option<String>,
     ) -> Result<Arc<Server>, PoolError> {
+        self.nothing_lingers(&plan.key)?;
         let transport = self
             .spawner
             .spawn(&plan.spec)
@@ -839,6 +862,60 @@ impl PoolInner {
         }))
     }
 
+    /// [`PoolError::StillRunning`] while a process of `key` that was to be
+    /// replaced isn't gone.
+    fn nothing_lingers(&self, key: &PoolKey) -> Result<(), PoolError> {
+        let mut state = self.lock();
+        if let Some(gone) = state.lingering.get(key) {
+            if gone.clone().now_or_never() != Some(true) {
+                return Err(PoolError::StillRunning);
+            }
+            state.lingering.remove(key);
+        }
+        Ok(())
+    }
+
+    /// Replace `server` once it hangs. One task per process, gone with it.
+    fn watch(self: &Arc<Self>, server: &Arc<Server>) {
+        let hangs = server.transport.hangs();
+        let pool = Arc::downgrade(self);
+        let server = Arc::downgrade(server);
+        tokio::spawn(async move {
+            if !hangs.await {
+                return;
+            }
+            let (Some(pool), Some(server)) = (pool.upgrade(), server.upgrade()) else {
+                return;
+            };
+            let starting = pool.start_lock(&server.key).lock_owned().await;
+            if server.transport.is_closed() {
+                return;
+            }
+            tracing::warn!(
+                target: "codeg_lib::drivers::codex::pool",
+                "[codex] app-server generation {} stopped responding, ending it",
+                server.generation.id
+            );
+            take_out(&mut pool.lock(), &server);
+            // Tells every session on it.
+            server.transport.give_up();
+            if let Err(error) = pool.end(&server, starting).await {
+                tracing::warn!(target: "codeg_lib::drivers::codex::pool", "[codex] {error}");
+            }
+        });
+    }
+
+    /// End `server`, which nobody gets a lease on any more, and wait until it
+    /// is gone. `_starting` is its key's start lock, held as long.
+    async fn end(&self, server: &Server, _starting: OwnedMutexGuard<()>) -> Result<(), PoolError> {
+        let gone = server.transport.end();
+        if let Ok(true) = tokio::time::timeout(END_WAIT, gone.clone()).await {
+            return Ok(());
+        }
+        self.lock().lingering.insert(server.key.clone(), gone);
+        Err(PoolError::StillRunning)
+    }
+
     /// Hold a new server with one lease; `live` makes it the key's process
     /// (unless a drain went by while it started).
     fn insert(
@@ -873,10 +950,12 @@ impl PoolInner {
         if let Some(replaced) = replaced {
             replaced.transport.close();
         }
+        self.watch(&server);
         ServerLease {
             pool: self.clone(),
             server,
             connection_env,
+            reserved: None,
         }
     }
 
@@ -912,6 +991,15 @@ fn retire(state: &mut PoolState, id: u64) -> Option<Arc<Server>> {
     }
 }
 
+/// From here on nobody gets a lease on `server`.
+fn take_out(state: &mut PoolState, server: &Server) {
+    let id = server.generation.id;
+    if state.live.get(&server.key) == Some(&id) {
+        state.live.remove(&server.key);
+    }
+    retire(state, id);
+}
+
 fn remove_slot(state: &mut PoolState, id: u64) -> Option<Arc<Server>> {
     let slot = state.slots.remove(&id)?;
     if state.live.get(&slot.server.key) == Some(&id) {
@@ -926,6 +1014,9 @@ pub struct ServerLease {
     pool: Arc<PoolInner>,
     server: Arc<Server>,
     connection_env: BTreeMap<String, String>,
+    /// The key's start lock, once the process is this lease's alone
+    /// ([`Self::reserve`]).
+    reserved: Option<OwnedMutexGuard<()>>,
 }
 
 impl fmt::Debug for ServerLease {
@@ -959,6 +1050,47 @@ impl ServerLease {
     pub fn connection_env(&self) -> &BTreeMap<String, String> {
         &self.connection_env
     }
+
+    /// Take the process out of the pool if this is its only lease, decided
+    /// and done in one step: nobody gets a lease on it any more, and a new
+    /// one starts only after [`Self::end`]. `false` when somebody else uses it
+    /// or is just being given a lease.
+    pub(super) fn reserve(&mut self) -> bool {
+        if self.reserved.is_some() {
+            return true;
+        }
+        let start_lock = self.pool.start_lock(&self.server.key);
+        let Ok(starting) = start_lock.try_lock_owned() else {
+            return false;
+        };
+        {
+            let mut state = self.pool.lock();
+            let slot = state.slots.get(&self.server.generation.id);
+            let alone = slot.is_some_and(|slot| slot.leases == 1);
+            if !alone {
+                return false;
+            }
+            take_out(&mut state, &self.server);
+        }
+        self.reserved = Some(starting);
+        true
+    }
+
+    pub(super) fn is_reserved(&self) -> bool {
+        self.reserved.is_some()
+    }
+
+    /// Let go of the process, and end it if it was reserved: `Ok` once it is
+    /// gone. That goes on when the caller doesn't wait for it.
+    pub(super) async fn end(mut self) -> Result<(), PoolError> {
+        let Some(starting) = self.reserved.take() else {
+            return Ok(());
+        };
+        let (pool, server) = (self.pool.clone(), self.server.clone());
+        tokio::spawn(async move { pool.end(&server, starting).await })
+            .await
+            .unwrap_or(Err(PoolError::StillRunning))
+    }
 }
 
 impl Drop for ServerLease {
@@ -970,9 +1102,13 @@ impl Drop for ServerLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drivers::codex::testing::{FakeCodex, ScriptedSpawner};
     use crate::drivers::codex::transport::testing::FakeServer;
+    use crate::drivers::codex::transport::CloseCause;
     use codeg_protocol::agent::{AgentInstanceId, CredentialBinding};
     use codeg_protocol::models::agent::AgentType;
+    use serde_json::{json, Value};
+    use tokio::task::JoinHandle;
 
     /// Answers `initialize` over a duplex; never runs a binary. Paths are
     /// fixtures and are never touched.
@@ -1365,5 +1501,176 @@ mod tests {
             Err(PoolError::ConfigKeyRefused { .. })
         ));
         assert!(spawner.spawned().is_empty());
+    }
+
+    /// A pool whose servers answer `initialize`, and the rest as `script`
+    /// does, which gets the server's number (from 0) too.
+    fn scripted(script: impl Fn(u64, &FakeCodex, &Value) + Send + Sync + 'static) -> CodexPool {
+        let script = Arc::new(script);
+        let started = AtomicU64::new(0);
+        let spawner = ScriptedSpawner::new(move |fake: FakeCodex| {
+            let server = started.fetch_add(1, Ordering::Relaxed);
+            let mut frames = fake.frames();
+            let script = script.clone();
+            tokio::spawn(async move {
+                while let Some(frame) = frames.recv().await {
+                    if !fake.handshake(&frame) {
+                        script(server, &fake, &frame);
+                    }
+                }
+            });
+        });
+        CodexPool::with_spawner(PoolConfig::default(), spawner)
+    }
+
+    async fn lease(pool: &CodexPool) -> ServerLease {
+        pool.acquire(&launch("/fixture/h1", None))
+            .await
+            .expect("a lease")
+    }
+
+    /// Have `lease`'s server owe an answer.
+    fn ask(lease: &ServerLease) -> JoinHandle<Result<(), RequestError>> {
+        let transport = lease.transport().clone();
+        tokio::spawn(async move {
+            let answer = transport.request("thread/start", json!({})).await;
+            answer.map(|_| ())
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_missed_probe_never_retires_a_shared_server() {
+        let probes = AtomicU64::new(0);
+        // It answers every second one.
+        let pool = scripted(move |_, fake, frame| {
+            if frame["method"] == "account/read" && probes.fetch_add(1, Ordering::Relaxed) % 2 == 1
+            {
+                fake.respond(frame, json!({}));
+            }
+        });
+        let (a, _b) = (lease(&pool).await, lease(&pool).await);
+        let asked = ask(&a);
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert!(!asked.is_finished());
+        assert_eq!(pool.live_generation(a.key()).as_ref(), Some(a.generation()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_thread_start_is_not_a_hang() {
+        let pool = scripted(|_, fake, frame| {
+            if frame["method"] != "thread/start" {
+                fake.respond(frame, json!({}));
+                return;
+            }
+            let (fake, frame) = (fake.clone(), frame.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(180)).await;
+                fake.respond(&frame, json!({}));
+            });
+        });
+        let lease = lease(&pool).await;
+        ask(&lease).await.expect("asked").expect("answered");
+        assert!(!lease.transport().is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_probe_never_closes_the_new_server() {
+        // Only the first server is silent.
+        let pool = scripted(|server, fake, frame| {
+            if server > 0 {
+                fake.respond(frame, json!({}));
+            }
+        });
+        let mut old = lease(&pool).await;
+        let asked = ask(&old);
+        // The second probe is on its way.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(old.reserve());
+        old.end().await.expect("gone");
+        assert!(asked.await.expect("asked").is_err());
+        let new = lease(&pool).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!new.transport().is_closed());
+        assert_eq!(pool.live_generation(new.key()).as_ref(), Some(new.generation()));
+    }
+
+    #[tokio::test]
+    async fn a_lease_taken_at_the_deadline_is_not_killed() {
+        let (pool, _spawner) = pool(PoolMode::Shared);
+        let mut stopping = lease(&pool).await;
+        let other = lease(&pool).await;
+        assert!(!stopping.reserve());
+        let third = lease(&pool).await;
+        assert_eq!(third.generation(), stopping.generation());
+        assert!(!other.transport().is_closed());
+        drop((other, third));
+        // Alone on it, nobody else gets a lease from here on.
+        assert!(stopping.reserve());
+        assert_eq!(pool.live_generation(stopping.key()), None);
+    }
+
+    /// Answers `initialize` and nothing else, and ends only once it is let go.
+    #[derive(Default)]
+    struct Stubborn {
+        spawned: AtomicU64,
+        let_go: Arc<tokio::sync::Notify>,
+    }
+
+    impl ServerSpawner for Stubborn {
+        fn spawn(&self, _spec: &LaunchSpec) -> std::io::Result<CodexTransport> {
+            self.spawned.fetch_add(1, Ordering::Relaxed);
+            let (transport, mut server) = FakeServer::pair(TransportConfig::default());
+            let let_go = self.let_go.clone();
+            tokio::spawn(async move {
+                server.handshake().await;
+                while server.recv_eof().await.is_some() {}
+                let_go.notified().await;
+                server.hang_up().await;
+            });
+            Ok(transport)
+        }
+
+        fn program_mtime(&self, _program: &Path) -> Option<SystemTime> {
+            None
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acquiring_waits_until_the_old_server_is_gone() {
+        let spawner = Arc::new(Stubborn::default());
+        let pool = CodexPool::with_spawner(PoolConfig::default(), spawner.clone());
+        let old = lease(&pool).await;
+        assert!(ask(&old).await.expect("asked").is_err(), "it hangs");
+        let told = old.transport().closed_reason().expect("told");
+        assert_eq!(told.cause, CloseCause::Hung);
+        let next = {
+            let pool = pool.clone();
+            tokio::spawn(async move { lease(&pool).await })
+        };
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!next.is_finished());
+        assert_eq!(spawner.spawned.load(Ordering::Relaxed), 1);
+        spawner.let_go.notify_one();
+        let next = next.await.expect("a new server");
+        assert_ne!(next.generation().id, old.generation().id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_starts_beside_a_server_that_does_not_end() {
+        let spawner = Arc::new(Stubborn::default());
+        let pool = CodexPool::with_spawner(PoolConfig::default(), spawner.clone());
+        let mut old = lease(&pool).await;
+        assert!(old.reserve());
+        assert!(matches!(old.end().await, Err(PoolError::StillRunning)));
+        assert!(matches!(
+            pool.acquire(&launch("/fixture/h1", None)).await,
+            Err(PoolError::StillRunning)
+        ));
+        assert_eq!(spawner.spawned.load(Ordering::Relaxed), 1);
+        // Once it is gone after all, the next one starts.
+        spawner.let_go.notify_one();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lease(&pool).await;
+        assert_eq!(spawner.spawned.load(Ordering::Relaxed), 2);
     }
 }

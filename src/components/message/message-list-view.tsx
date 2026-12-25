@@ -15,7 +15,11 @@ import {
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
-import { selectHasOlder } from "@/stores/conversation-runtime/selectors"
+import {
+  getRuntimeSession,
+  selectHasOlder,
+} from "@/stores/conversation-runtime/selectors"
+import { accountLeftWith } from "@/stores/conversation-runtime/transcript"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
@@ -1870,13 +1874,28 @@ export function MessageListView({
   const dbConversationId = useConversationRuntimeStore(
     (s) => s.byConversationId.get(conversationId)?.dbConversationId ?? null
   )
+  // Read as it is asked for: no part draws it.
+  const accountOf = useCallback(
+    (itemId: ItemId) => {
+      const shown = getRuntimeSession(conversationId)
+      const transcript = shown?.transcript
+      return (
+        (transcript ? accountLeftWith(transcript, itemId) : null) ??
+        transcript?.session.instance ??
+        shown?.detail?.summary.agent_instance ??
+        null
+      )
+    },
+    [conversationId]
+  )
   const turnAgent = useMemo(
     () => ({
       agentType,
       conversationId:
         dbConversationId ?? (conversationId > 0 ? conversationId : null),
+      accountOf,
     }),
-    [agentType, conversationId, dbConversationId]
+    [agentType, conversationId, dbConversationId, accountOf]
   )
   // Resolved once for the whole thread rather than per reply: the labels are a
   // property of the agent, not of any one turn.

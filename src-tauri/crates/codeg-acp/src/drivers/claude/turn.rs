@@ -86,7 +86,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, watch};
 
 use super::auth;
-use super::control::CONTROL_TIMEOUT;
+use super::control::{ControlError, CONTROL_TIMEOUT};
 use super::items::{self, Items};
 use super::launch::CONFIG_DIR_VAR;
 use super::limits::{self, LimitContext, RateLimitInfo, Rejection, ResultContext};
@@ -100,7 +100,8 @@ use super::transport::{
 };
 use super::{lock, ClaudeSession};
 use crate::driver::{
-    Dispatch, DispatchUpdate, DriverContext, DriverError, Fence, TurnEnd, TurnHold, TurnRef,
+    Dispatch, DispatchUpdate, DriverContext, DriverError, Fence, StopVerdict, TurnEnd, TurnHold,
+    TurnRef,
 };
 
 /// How long `prompt` waits for the echo before it reports `Admitted`.
@@ -368,6 +369,8 @@ struct Inner {
     /// may send its own.
     calls_told: HashSet<String>,
     rejection: Option<Rejection>,
+    /// The turn last interrupted, and whether the CLI answered.
+    interrupt: Option<(TurnRef, bool)>,
     /// The run the last `task_notification` named.
     last_run_id: Option<String>,
     closed: bool,
@@ -1162,6 +1165,7 @@ impl TurnState {
                 plugins_told: None,
                 calls_told: HashSet::new(),
                 rejection: None,
+                interrupt: None,
                 last_run_id: None,
                 closed: false,
                 passes: 0,
@@ -1530,9 +1534,16 @@ impl TurnState {
             if inner.closed {
                 return None;
             }
-            let at = inner.current()?;
+            let Some(at) = inner.current() else {
+                inner.interrupt = None;
+                return None;
+            };
             inner.turns[at].cancel_requested = true;
             let target = inner.turns[at].turn.clone();
+            // A second Stop of the same turn takes nothing back.
+            if !matches!(&inner.interrupt, Some((turn, _)) if *turn == target) {
+                inner.interrupt = Some((target.clone(), false));
+            }
             let mut out = Vec::new();
             if let Some(held) = inner.turns[at].held.take() {
                 let turn = inner.turns.remove(at);
@@ -1542,6 +1553,22 @@ impl TurnState {
         };
         self.deliver(batch);
         Some(target)
+    }
+
+    /// The CLI answered the interrupt of `turn`.
+    fn interrupt_answered(&self, turn: &TurnRef) {
+        if let Some((of, answered)) = &mut lock(&self.inner).interrupt {
+            *answered |= *of == *turn;
+        }
+    }
+
+    /// `AgentDriver::stop_verdict`: a CLI that answers the interrupt is sound,
+    /// whatever its turn does. One that was sent none has nothing to answer.
+    pub fn stop_verdict(&self) -> StopVerdict {
+        match lock(&self.inner).interrupt {
+            Some((_, false)) => StopVerdict::Restart,
+            _ => StopVerdict::Settle,
+        }
     }
 
     /// Stop's bounded wait is over: `turn`, if still open, ends cancelled.
@@ -1895,11 +1922,15 @@ pub async fn cancel(session: &ClaudeSession) -> Result<(), DriverError> {
     let state = Arc::clone(&session.turn);
     let control = Arc::clone(&session.control);
     session.runtime.spawn(async move {
-        if let Err(error) = control.interrupt().await {
+        let answer = control.interrupt().await;
+        if let Err(error) = &answer {
             tracing::debug!(
                 target: "codeg_lib::drivers::claude::turn",
                 "[claude] interrupt: {error}"
             );
+        }
+        if matches!(answer, Ok(()) | Err(ControlError::Refused { .. })) {
+            state.interrupt_answered(&turn);
         }
         tokio::time::sleep(STOP_GRACE).await;
         state.stopped(&turn);

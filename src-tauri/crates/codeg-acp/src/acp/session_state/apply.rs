@@ -784,10 +784,19 @@ impl SessionState {
                 // after the connection task has cleaned up its map
                 // entry. The same payload is independently emitted
                 // through the event channel for live chat-side UX.
-                self.last_error = Some(SessionLastError {
+                self.note_error(SessionLastError {
                     message: message.clone(),
                     code: code.clone(),
                     details: details.clone(),
+                });
+            }
+            AcpEvent::SessionLoadFailed { message, code, .. } => {
+                // The clients that watched it show a banner of its own; the
+                // rest read it here.
+                self.note_error(SessionLastError {
+                    message: message.clone(),
+                    code: Some(code.clone()),
+                    details: None,
                 });
             }
             AcpEvent::DelegationStarted {
@@ -1023,7 +1032,6 @@ impl SessionState {
                 }
             }
             AcpEvent::ConfigOptionRejected { .. }
-            | AcpEvent::SessionLoadFailed { .. }
             | AcpEvent::TurnRetrying { .. }
             | AcpEvent::NativeSessionTitle { .. }
             | AcpEvent::TranscriptRolledOver { .. }
@@ -1037,6 +1045,18 @@ impl SessionState {
             }
         }
         self.last_activity_at = Utc::now();
+    }
+
+    /// Keep the session's latest error, and, while a connect still waits for
+    /// the session to open, leave it for that one too.
+    fn note_error(&mut self, error: SessionLastError) {
+        if self.session_started_tx.is_some() {
+            *self
+                .start_failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
+        }
+        self.last_error = Some(error);
     }
 
     /// Lazily initialize `self.live_message` and return a mutable reference

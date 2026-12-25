@@ -154,6 +154,22 @@ pub enum TurnHold {
 // The driver.
 // ---------------------------------------------------------------------------
 
+/// What becomes of a stop whose turn hasn't ended in the grace it gets
+/// ([`AgentDriver::stop_verdict`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopVerdict {
+    /// The agent answered the stop, so its process is sound: the turn is
+    /// published `cancelled` and the process stays.
+    Settle,
+    /// The agent never answered it: in the same step the process is replaced
+    /// under the same session, and the turn is published `cancelled` once
+    /// that is open again.
+    Restart,
+    /// The process answers but can't be replaced (other sessions run on it):
+    /// the turn stays open until it ends, and the host asks again.
+    Wait,
+}
+
 /// What `initialize` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Initialized {
@@ -343,6 +359,36 @@ pub trait AgentDriver: Send + Sync {
 
     /// Cancel the running turn; nothing to do when idle.
     async fn cancel(&self, fence: Fence) -> Result<(), DriverError>;
+
+    /// [`Self::cancel`] when the user stops everything, not only the turn:
+    /// also what was left running in the background. The host stops the tasks
+    /// it knows of itself ([`TaskControl::stop_task`]); one the turn has just
+    /// left, or leaves as it ends, only the driver knows.
+    async fn cancel_all(&self, fence: Fence) -> Result<(), DriverError> {
+        self.cancel(fence).await
+    }
+
+    /// The turn a [`Self::cancel`] was for is still open once the grace ran
+    /// out: what the host does about it, in the step it asks. Asked only when
+    /// the host can restart the session, and again about every second while
+    /// the answer is [`StopVerdict::Wait`]. Must not wait or do any I/O.
+    ///
+    /// `Restart` is a commitment on both sides. The host calls
+    /// [`Self::close`] next, whatever has become of the turn by then (it may
+    /// end right after this answer), so a driver that shares its process may
+    /// let nobody else onto it from this answer on: that close is where it
+    /// lets go. And the close must end the process even though it says
+    /// nothing. Never `Restart` when the agent answered the stop: a sound
+    /// process may still hold background work the user kept.
+    fn stop_verdict(&self, _fence: Fence) -> StopVerdict {
+        StopVerdict::Settle
+    }
+
+    /// Something was said in the session [`Self::resume_session`] opens next:
+    /// a driver that would open an empty one in the place of one it finds
+    /// nothing of refuses instead
+    /// ([`SessionTarget::NOT_FOUND`](shell::SessionTarget::NOT_FOUND)).
+    fn expect_saved(&self) {}
 
     async fn set_option(
         &self,

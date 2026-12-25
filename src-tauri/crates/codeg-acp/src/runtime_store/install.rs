@@ -3,6 +3,7 @@
 //! auto-upgrade; adopting the binary an old adapter install carries.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -22,7 +23,7 @@ use super::store::{
     SignatureState, Unusable,
 };
 use super::vendor::{self, Artifact, ArtifactKind, ReleaseInfo};
-use super::version::{parse_version_output, run_version, shown};
+use super::version::{parse_version_output, run_version, shown, FIRST_START_TIMEOUT};
 use crate::acp::npm_package;
 use crate::agents::catalog::Version;
 
@@ -810,20 +811,24 @@ impl RuntimeStore {
     ) -> Result<Installed, StoreError> {
         (ctx.progress)(InstallPhase::Validating);
         let version = receipt.version.clone();
-        let invalid = |reason: String| StoreError::Validate {
+        let invalid = |reason: String, ran: bool| StoreError::Validate {
             cli,
             version: version.clone(),
             reason,
+            ran,
         };
         let program = contained_file(tree, &receipt.entry, true)
-            .map_err(|reason| invalid(reason.to_string()))?;
-        let output = run_version(cli, &program, &[], None)
+            .map_err(|reason| invalid(reason.to_string(), false))?;
+        let output = run_version(cli, &program, &[], None, FIRST_START_TIMEOUT)
             .await
-            .map_err(invalid)?;
+            .map_err(|failure| invalid(failure.reason, failure.ran))?;
         match parse_version_output(cli, &output) {
             Some(said) if said == version => {}
-            Some(said) => return Err(invalid(format!("--version says {said}"))),
-            None => return Err(invalid(format!("--version says {:?}", shown(&output)))),
+            Some(said) => return Err(invalid(format!("--version says {said}"), true)),
+            None => {
+                let said = format!("--version says {:?}", shown(&output));
+                return Err(invalid(said, true));
+            }
         }
         receipt.entry_sha256 = file_sha256(program).await?.0;
         (ctx.progress)(InstallPhase::Activating);
@@ -851,20 +856,19 @@ impl RuntimeStore {
     }
 }
 
-/// Whether a failed auto-upgrade install says something about the release
-/// itself (its data, checksum, signature, package or `--version`), so it
-/// isn't offered again. The network, the disk, a copy that vanished or is
-/// in use, or a superseded upgrade don't.
-fn blames_the_release(err: &StoreError) -> bool {
+/// Whether a failed auto-upgrade install proves the release itself bad, so
+/// it isn't offered again: a complete download with another sha256, a bad
+/// signature, a damaged package, a build that ran and didn't say its version.
+/// Anything this computer or its network can cause doesn't count: release
+/// data or a length that isn't the vendor's (a sign-in page answers for it),
+/// a slow first start, a full disk.
+pub(super) fn blames_the_release(err: &StoreError) -> bool {
     matches!(
         err,
-        StoreError::Vendor { .. }
-            | StoreError::Checksum { .. }
-            | StoreError::Size { .. }
+        StoreError::Checksum { .. }
             | StoreError::Signature(_)
             | StoreError::Unpack(_)
-            | StoreError::Validate { .. }
-            | StoreError::UnsupportedPlatform { .. }
+            | StoreError::Validate { ran: true, .. }
     )
 }
 
@@ -1346,13 +1350,35 @@ async fn copy_file(from: PathBuf, to: PathBuf) -> Result<(), StoreError> {
 async fn unpack(kind: ArtifactKind, archive: PathBuf, dest: PathBuf) -> Result<(), StoreError> {
     tokio::task::spawn_blocking(move || unpack_blocking(kind, &archive, &dest))
         .await
-        .map_err(|err| StoreError::Unpack(err.to_string()))?
+        .map_err(|err| StoreError::Other(format!("unpacking stopped: {err}")))?
+}
+
+/// A package being read, which remembers that reading failed. The archive
+/// matched its sha256, so that is damage in the package, while any other
+/// error of the same call is about writing it out.
+struct PackageReader<'a, R> {
+    inner: R,
+    damaged: &'a Cell<bool>,
+}
+
+impl<R: Read> Read for PackageReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|err| {
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                self.damaged.set(true);
+            }
+        })
+    }
 }
 
 /// Unpacks into `dest`, refusing anything that could reach outside it: an
 /// absolute or `..` path, a link whose target leaves `dest`, a device or
 /// fifo. Every link is checked again once unpacked ([`check_links`]).
-fn unpack_blocking(kind: ArtifactKind, archive: &Path, dest: &Path) -> Result<(), StoreError> {
+pub(super) fn unpack_blocking(
+    kind: ArtifactKind,
+    archive: &Path,
+    dest: &Path,
+) -> Result<(), StoreError> {
     std::fs::create_dir_all(dest).map_err(|err| io(dest, err))?;
     let file = std::fs::File::open(archive).map_err(|err| io(archive, err))?;
     match kind {
@@ -1365,7 +1391,11 @@ fn unpack_blocking(kind: ArtifactKind, archive: &Path, dest: &Path) -> Result<()
 
 fn unpack_tar(archive: &Path, file: std::fs::File, dest: &Path) -> Result<(), StoreError> {
     let failed = |reason: String| StoreError::Unpack(format!("{}: {reason}", archive.display()));
-    let mut reader = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let damaged = Cell::new(false);
+    let mut reader = tar::Archive::new(PackageReader {
+        inner: flate2::read::GzDecoder::new(file),
+        damaged: &damaged,
+    });
     let entries = reader.entries().map_err(|err| failed(err.to_string()))?;
     for entry in entries {
         let mut entry = entry.map_err(|err| failed(err.to_string()))?;
@@ -1414,9 +1444,13 @@ fn unpack_tar(archive: &Path, file: std::fs::File, dest: &Path) -> Result<(), St
                 path.display()
             )));
         }
-        let unpacked = entry
-            .unpack_in(dest)
-            .map_err(|err| failed(err.to_string()))?;
+        let unpacked = entry.unpack_in(dest).map_err(|err| {
+            if damaged.get() {
+                failed(err.to_string())
+            } else {
+                io(&dest.join(&relative), err)
+            }
+        })?;
         if !unpacked {
             return Err(failed(format!("{} leaves the archive", path.display())));
         }
@@ -1431,6 +1465,7 @@ fn is_plain_entry(kind: tar::EntryType) -> bool {
 /// Files and folders only (Pi's Windows build has no links).
 fn unpack_zip(archive: &Path, file: std::fs::File, dest: &Path) -> Result<(), StoreError> {
     let failed = |reason: String| StoreError::Unpack(format!("{}: {reason}", archive.display()));
+    let damaged = Cell::new(false);
     let mut reader = zip::ZipArchive::new(file).map_err(|err| failed(err.to_string()))?;
     for index in 0..reader.len() {
         let mut member = reader
@@ -1451,7 +1486,17 @@ fn unpack_zip(archive: &Path, file: std::fs::File, dest: &Path) -> Result<(), St
             std::fs::create_dir_all(parent).map_err(|err| io(parent, err))?;
         }
         let mut written = std::fs::File::create(&out).map_err(|err| io(&out, err))?;
-        std::io::copy(&mut member, &mut written).map_err(|err| io(&out, err))?;
+        let mut member = PackageReader {
+            inner: &mut member,
+            damaged: &damaged,
+        };
+        std::io::copy(&mut member, &mut written).map_err(|err| {
+            if damaged.get() {
+                failed(format!("{}: {err}", relative.display()))
+            } else {
+                io(&out, err)
+            }
+        })?;
     }
     Ok(())
 }

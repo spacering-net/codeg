@@ -3,19 +3,21 @@
 //! token-usage report share. Split out of `commands::conversations` (which
 //! re-exports all of it) for the crate layering.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use codeg_protocol::agent::AgentInstanceId;
 
 use crate::acp::types::ToolApprovalInfo;
 use crate::app_error::AppCommandError;
+use crate::commands::token_usage::facts_from_turns;
 use crate::db::entities::conversation;
 use crate::db::error::DbError;
 use crate::db::service::{
     agent_setting_service, conversation_service, folder_service, tool_approval_service,
 };
 use crate::models::*;
-use crate::parsers::{path_eq_for_matching, AgentParser, ParseError};
+use crate::parsers::{build_agent_parser, path_eq_for_matching, AgentEnv, AgentParser, ParseError};
 use crate::web::event_bridge::{
     emit_event, ConversationChange, EventEmitter, CONVERSATION_CHANGED_EVENT,
 };
@@ -482,79 +484,147 @@ pub async fn adopt_resolved_external_id(
     }
 }
 
+/// One native session a conversation is read from: it has one per account move
+/// that started a fresh session, and one before them (`codeg_history::segments`).
+#[derive(Debug, Clone)]
+pub struct HistorySegment {
+    /// `codeg_history::segments::segment_label`.
+    pub label: String,
+    pub kind: AgentType,
+    /// `None`: no session was started in it.
+    pub external_id: Option<String>,
+    /// The environment its store is found with; `None` when its account's
+    /// folder can't be resolved.
+    pub env: Option<AgentEnv>,
+    /// The session the conversation is on now, always the last.
+    pub is_current: bool,
+}
+
+/// A conversation's row and the segments of its history.
+pub struct ConversationSegments {
+    pub summary: DbConversationSummary,
+    pub segments: Vec<HistorySegment>,
+}
+
+impl ConversationSegments {
+    /// Only what the agent's current session holds, for a caller that looks a
+    /// turn up in that session or measures its context.
+    pub fn current_only(mut self) -> Self {
+        self.segments.retain(|segment| segment.is_current);
+        self
+    }
+}
+
+/// Where the segments of a conversation are kept. Resolving an account's
+/// folder is the agent runtime's (`codeg_acp::commands::history_transcript`),
+/// installed at startup by the desktop app and the server.
+#[async_trait::async_trait]
+pub trait HistorySegments: Send + Sync {
+    /// The conversation's row and the moves its segments come from, read in
+    /// one transaction ([`conversation_service::get_with_moves`]).
+    async fn of(
+        &self,
+        conn: &sea_orm::DatabaseConnection,
+        conversation_id: i32,
+    ) -> Result<ConversationSegments, AppCommandError>;
+}
+
+static HISTORY_SOURCE: OnceLock<Arc<dyn HistorySegments>> = OnceLock::new();
+
+/// Install the [`HistorySegments`]. Only the first install takes.
+pub fn install_history_source(source: Arc<dyn HistorySegments>) {
+    let _ = HISTORY_SOURCE.set(source);
+}
+
+/// The segments of `conversation_id`. Without an installed source, its current
+/// session alone, in its agent's own folder.
+#[codeg_macros::boxed_async]
+pub async fn conversation_segments(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<ConversationSegments, AppCommandError> {
+    if let Some(source) = HISTORY_SOURCE.get() {
+        return source.of(conn, conversation_id).await;
+    }
+    let summary = conversation_service::get_by_id(conn, conversation_id)
+        .await
+        .map_err(AppCommandError::from)?;
+    // The session file is wherever the agent's launch environment put it:
+    // a `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/… in its settings moves it out of
+    // the default directory codeg's own environment names.
+    let env = agent_setting_service::load_agent_env(conn, summary.agent_type).await;
+    let segments = vec![HistorySegment {
+        label: codeg_history::segments::segment_label(None),
+        kind: summary.agent_type,
+        external_id: summary.external_id.clone(),
+        env: Some(env),
+        is_current: true,
+    }];
+    Ok(ConversationSegments { summary, segments })
+}
+
 /// Core logic for loading a folder conversation with full OpenClaw fallback.
 /// Shared by both the Tauri command and the web handler.
 ///
-/// Returns the detail plus the title parsed from the session file this call
-/// just read (`None` when no file matched). The live wrapper uses that title to
-/// backfill the DB row's title when the user hasn't locked it — reusing this
-/// already-happening per-turn parse rather than reading the file again.
+/// The whole conversation, every segment in order; see [`conversation_detail`]
+/// for how they are joined. Returns the detail plus the title parsed from the
+/// current session's file (`None` when no file matched). The live wrapper uses
+/// that title to backfill the DB row's title when the user hasn't locked it —
+/// reusing this already-happening per-turn parse rather than reading the file
+/// again.
 #[codeg_macros::boxed_async]
 pub async fn get_folder_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
 ) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
-    let summary = conversation_service::get_by_id(conn, conversation_id)
-        .await
-        .map_err(AppCommandError::from)?;
+    let read = conversation_segments(conn, conversation_id).await?;
+    conversation_detail(conn, read).await
+}
 
-    let (mut turns, session_stats, resolved_ext_id, parsed_title, parsed_model, transcript_watermark) =
-        if let Some(ref ext_id) = summary.external_id {
-        let at = summary.agent_type;
-        let eid = ext_id.clone();
-        let fallback = SessionFallback::for_summary(conn, &summary).await;
-        // The session file is wherever the agent's launch environment put it:
-        // a `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/… in its settings moves it out of
-        // the default directory codeg's own environment names.
-        let agent_env = agent_setting_service::load_agent_env(conn, at).await;
-        tokio::task::spawn_blocking(move || -> Result<_, AppCommandError> {
-            let parser = crate::parsers::build_agent_parser(at, &agent_env);
-            match parser.get_conversation(&eid) {
-                Ok(d) => {
-                    // Claude `/clear` (and similar on-disk id changes) make
-                    // the parser resolve a different uuid than we asked for.
-                    // Persist that so reopen/reconnect follow the live file.
-                    let resolved = (d.summary.id != eid).then(|| d.summary.id.clone());
-                    Ok((
-                        d.turns,
-                        d.session_stats,
-                        resolved,
-                        d.summary.title,
-                        d.summary.model,
-                        d.transcript_watermark,
-                    ))
-                }
-                Err(crate::parsers::ParseError::ConversationNotFound(_)) => {
-                    if let Some(new_ext_id) = fallback.find(&*parser) {
-                        if let Ok(d) = parser.get_conversation(&new_ext_id) {
-                            return Ok((
-                                d.turns,
-                                d.session_stats,
-                                Some(new_ext_id),
-                                d.summary.title,
-                                d.summary.model,
-                                d.transcript_watermark,
-                            ));
-                        }
-                    }
-                    Ok((vec![], None, None, None, None, None))
-                }
-                Err(e) => Err(parse_error_to_app_error(e)),
-            }
-        })
+/// [`get_folder_conversation_core`] over the agent's current session only.
+#[codeg_macros::boxed_async]
+pub async fn get_current_session_conversation_core(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
+    let read = conversation_segments(conn, conversation_id).await?;
+    conversation_detail(conn, read.current_only()).await
+}
+
+/// `read`'s segments as one conversation: their turns in order and their usage
+/// added up; the title, the model, the context window and the watermark are the
+/// current one's. A segment whose session can't be read leaves the detail
+/// `incomplete`; a current session that is there and doesn't parse fails the
+/// load.
+#[codeg_macros::boxed_async]
+pub async fn conversation_detail(
+    conn: &sea_orm::DatabaseConnection,
+    read: ConversationSegments,
+) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
+    let ConversationSegments {
+        mut summary,
+        segments,
+    } = read;
+    let conversation_id = summary.id;
+    let fallback = SessionFallback::for_summary(conn, &summary).await;
+    let SegmentsRead {
+        mut turns,
+        session_stats,
+        resolved_external_id,
+        title: parsed_title,
+        model: parsed_model,
+        transcript_watermark,
+        incomplete,
+    } = tokio::task::spawn_blocking(move || read_segments(segments, &fallback))
         .await
         .map_err(|e| {
             AppCommandError::task_execution_failed(
                 "Failed to read conversation turns from session file",
             )
             .with_detail(e.to_string())
-        })??
-    } else {
-        (vec![], None, None, None, None, None)
-    };
+        })??;
 
-    let mut summary = summary;
-    if let Some(new_ext_id) = resolved_ext_id {
+    if let Some(new_ext_id) = resolved_external_id {
         adopt_resolved_external_id(conn, &mut summary, new_ext_id).await;
     }
     summary.message_count = crate::parsers::message_turn_count(&turns);
@@ -604,9 +674,176 @@ pub async fn get_folder_conversation_core(
             user_turns_before_offset: None,
             prefix_hash: None,
             uncovered_prefix_max_ts: None,
+            incomplete,
         },
         parsed_title,
     ))
+}
+
+/// What the segments of a conversation gave, joined ([`conversation_detail`]).
+#[derive(Default)]
+struct SegmentsRead {
+    turns: Vec<MessageTurn>,
+    session_stats: Option<SessionStats>,
+    /// The id the current session was found under, when it isn't the row's.
+    resolved_external_id: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    transcript_watermark: Option<u64>,
+    /// A segment could not be read.
+    incomplete: bool,
+}
+
+/// Blocking: it parses every segment's session.
+fn read_segments(
+    segments: Vec<HistorySegment>,
+    fallback: &SessionFallback,
+) -> Result<SegmentsRead, AppCommandError> {
+    let mut out = SegmentsRead::default();
+    let joined = segments.len() > 1;
+    let mut used_turns: HashSet<String> = HashSet::new();
+    for segment in &segments {
+        let Some(external_id) = segment.external_id.as_deref() else {
+            continue;
+        };
+        let Some((mut detail, resolved)) = read_segment(segment, external_id, fallback)? else {
+            out.incomplete = true;
+            continue;
+        };
+        if joined {
+            // An agent that numbers its turns starts over in a new session.
+            for turn in &mut detail.turns {
+                if used_turns.contains(&turn.id) {
+                    turn.id = format!("{}:{}", segment.label, turn.id);
+                }
+            }
+            used_turns.extend(
+                detail
+                    .turns
+                    .iter()
+                    .map(|turn| turn.id.clone())
+                    .filter(|id| !id.is_empty()),
+            );
+            place_usage(&mut detail.turns, detail.session_stats.as_ref());
+            name_model(&mut detail.turns, detail.summary.model.as_deref());
+        }
+        if segment.is_current {
+            out.resolved_external_id = resolved;
+            out.title = detail.summary.title;
+            out.model = detail.summary.model;
+            out.transcript_watermark = detail.transcript_watermark;
+        } else if let Some(stats) = &mut detail.session_stats {
+            // The context window is the current session's.
+            stats.context_window_used_tokens = None;
+            stats.context_window_max_tokens = None;
+            stats.context_window_usage_percent = None;
+        }
+        out.session_stats = add_stats(out.session_stats.take(), detail.session_stats);
+        out.turns.extend(detail.turns);
+    }
+    Ok(out)
+}
+
+/// `segment`'s session, and the id it was found under when that isn't
+/// `external_id`; `None` when it can't be read.
+fn read_segment(
+    segment: &HistorySegment,
+    external_id: &str,
+    fallback: &SessionFallback,
+) -> Result<Option<(ConversationDetail, Option<String>)>, AppCommandError> {
+    let Some(env) = &segment.env else {
+        return Ok(None);
+    };
+    let parser = build_agent_parser(segment.kind, env);
+    let error = match parser.get_conversation(external_id) {
+        Ok(detail) => {
+            // Claude `/clear` (and similar on-disk id changes) make the parser
+            // resolve a different uuid than we asked for. Persist that so
+            // reopen/reconnect follow the live file.
+            let resolved = (detail.summary.id != external_id).then(|| detail.summary.id.clone());
+            return Ok(Some((detail, resolved)));
+        }
+        Err(error) => error,
+    };
+    if segment.is_current {
+        if !matches!(error, ParseError::ConversationNotFound(_)) {
+            return Err(parse_error_to_app_error(error));
+        }
+        if let Some(new_ext_id) = fallback.find(&*parser) {
+            if let Ok(detail) = parser.get_conversation(&new_ext_id) {
+                return Ok(Some((detail, Some(new_ext_id))));
+            }
+        }
+    } else {
+        tracing::warn!(
+            target: "codeg_lib::commands::conversations",
+            segment = %segment.label,
+            session = %external_id,
+            %error,
+            "an earlier session of the conversation can't be read; its history is incomplete"
+        );
+    }
+    Ok(None)
+}
+
+/// A session that knows its usage only as a whole (its one turn cut off before
+/// the reply) counts it on its last turn: joined, the turns of the others hide
+/// a total (`token_usage::facts_from_detail`).
+fn place_usage(turns: &mut [MessageTurn], stats: Option<&SessionStats>) {
+    if !facts_from_turns(turns, None).is_empty() {
+        return;
+    }
+    let total = stats.and_then(|stats| stats.total_usage.clone());
+    if let (Some(total), Some(last)) = (total, turns.last_mut()) {
+        last.usage = Some(total);
+    }
+}
+
+/// Give the counted turns that name no model their own session's: joined, the
+/// conversation's model is the last session's.
+fn name_model(turns: &mut [MessageTurn], model: Option<&str>) {
+    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+        return;
+    };
+    for turn in turns {
+        let named = turn.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+        if turn.usage.is_some() && !named {
+            turn.model = Some(model.to_string());
+        }
+    }
+}
+
+/// The usage of two segments, the context window being the later one's.
+fn add_stats(earlier: Option<SessionStats>, later: Option<SessionStats>) -> Option<SessionStats> {
+    let (earlier, later) = match (earlier, later) {
+        (Some(earlier), Some(later)) => (earlier, later),
+        (one, other) => return one.or(other),
+    };
+    let total_usage = match (earlier.total_usage, later.total_usage) {
+        (Some(a), Some(b)) => Some(TurnUsage {
+            input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+            output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+            cache_creation_input_tokens: a
+                .cache_creation_input_tokens
+                .saturating_add(b.cache_creation_input_tokens),
+            cache_read_input_tokens: a
+                .cache_read_input_tokens
+                .saturating_add(b.cache_read_input_tokens),
+        }),
+        (a, b) => a.or(b),
+    };
+    let total_tokens = match (earlier.total_tokens, later.total_tokens) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    };
+    Some(SessionStats {
+        total_usage,
+        total_tokens,
+        total_duration_ms: earlier
+            .total_duration_ms
+            .saturating_add(later.total_duration_ms),
+        ..later
+    })
 }
 
 /// Emit a `conversation://changed` Upsert for `conversation_id` so every
@@ -678,6 +915,39 @@ pub fn install_turn_end_broadcast(emitter: EventEmitter, conn: sea_orm::Database
             emit_conversation_upsert(&emitter, &conn, conversation_id).await;
         });
     }));
+}
+
+/// At startup: settle the conversations a runtime that is gone left running
+/// ([`conversation_service::cancel_left_running`]) and tell clients of each.
+/// `alone_since` is what `runtime_lock::alone_since` answered; `None`: another
+/// runtime may be running them, and nothing is touched.
+#[codeg_macros::boxed_async]
+pub async fn repair_left_running(
+    emitter: &EventEmitter,
+    conn: &sea_orm::DatabaseConnection,
+    alone_since: Option<chrono::DateTime<chrono::Utc>>,
+) {
+    let Some(started) = alone_since else {
+        return;
+    };
+    match conversation_service::cancel_left_running(conn, started).await {
+        Ok(ids) => {
+            if !ids.is_empty() {
+                tracing::info!(
+                    target: "codeg_lib::commands::conversations",
+                    "[conversations] settled {} left running by a runtime that is gone",
+                    ids.len()
+                );
+            }
+            for id in ids {
+                emit_conversation_upsert(emitter, conn, id).await;
+            }
+        }
+        Err(e) => tracing::warn!(
+            target: "codeg_lib::commands::conversations",
+            "[conversations] what an earlier runtime left running was not settled: {e}"
+        ),
+    }
 }
 
 /// Broadcast the row [`conversation_service::bind_external_id`] created to
@@ -1328,6 +1598,50 @@ mod tests {
             completed_at: None,
         agent_message_id: None,
         }
+    }
+
+    /// Its one turn was cut off after it had spent something, before a reply.
+    #[test]
+    fn a_session_that_only_has_a_total_counts_it_on_its_last_turn() {
+        let usage = |output_tokens| TurnUsage {
+            input_tokens: 7,
+            output_tokens,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+        };
+        let stats = SessionStats {
+            total_usage: Some(usage(3)),
+            total_tokens: Some(10),
+            total_duration_ms: 0,
+            context_window_used_tokens: None,
+            context_window_max_tokens: None,
+            context_window_usage_percent: None,
+        };
+        let output = |turns: &[MessageTurn]| -> Vec<Option<u64>> {
+            let of = |turn: &MessageTurn| turn.usage.as_ref().map(|usage| usage.output_tokens);
+            turns.iter().map(of).collect()
+        };
+        let mut turns = vec![tool_use_turn(None, "a"), tool_use_turn(None, "b")];
+        place_usage(&mut turns, Some(&stats));
+        assert_eq!(output(&turns), [None, Some(3)]);
+
+        // One whose turns say what they used is counted by them.
+        let mut turns = vec![tool_use_turn(None, "a"), tool_use_turn(None, "b")];
+        turns[0].usage = Some(usage(2));
+        place_usage(&mut turns, Some(&stats));
+        assert_eq!(output(&turns), [Some(2), None]);
+    }
+
+    /// Codex names the model per session, not per turn.
+    #[test]
+    fn turns_keep_the_model_of_the_session_they_were_in() {
+        let mut turns = vec![tool_use_turn(None, "read"); 3];
+        turns[0].usage = Some(TurnUsage::default());
+        turns[1].usage = Some(TurnUsage::default());
+        turns[1].model = Some("named".into());
+        name_model(&mut turns, Some("of-the-session"));
+        let models: Vec<Option<&str>> = turns.iter().map(|turn| turn.model.as_deref()).collect();
+        assert_eq!(models, [Some("of-the-session"), Some("named"), None]);
     }
 
     fn first_block_meta(turn: &MessageTurn) -> Option<&serde_json::Value> {
@@ -2317,6 +2631,66 @@ mod tests {
             p["summary"]["child_count"], 0,
             "leaf child carries child_count 0"
         );
+    }
+
+    /// A conversation a killed runtime left running an hour ago.
+    async fn left_running(db: &crate::db::AppDatabase) -> i32 {
+        use sea_orm::{ActiveModelTrait, Set};
+        let folder_id = seed_folder(db, "/tmp/codeg-boot-repair").await;
+        let id = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
+            .await
+            .expect("create");
+        conversation::ActiveModel {
+            id: Set(id),
+            updated_at: Set(chrono::Utc::now() - chrono::Duration::hours(1)),
+            ..Default::default()
+        }
+        .update(&db.conn)
+        .await
+        .expect("an hour ago");
+        id
+    }
+
+    #[tokio::test]
+    async fn boot_repairs_rows_left_running() {
+        let db = fresh_in_memory_db().await;
+        let id = left_running(&db).await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+
+        let alone = crate::runtime_lock::alone_since(data_dir.path());
+        repair_left_running(&emitter, &db.conn, alone).await;
+
+        let row = conversation_service::get_by_id(&db.conn, id)
+            .await
+            .expect("row");
+        assert_eq!(row.status, "cancelled");
+        let told = rx.try_recv().expect("clients are told");
+        assert_eq!(told.channel, CONVERSATION_CHANGED_EVENT);
+        assert_eq!(told.payload["summary"]["id"], id);
+        assert_eq!(told.payload["summary"]["status"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_live_runtime_prevents_the_repair() {
+        let db = fresh_in_memory_db().await;
+        let id = left_running(&db).await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let _alive = crate::runtime_lock::try_shared(data_dir.path())
+            .expect("lock")
+            .expect("another runtime");
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+
+        let alone = crate::runtime_lock::alone_since(data_dir.path());
+        repair_left_running(&emitter, &db.conn, alone).await;
+
+        let row = conversation_service::get_by_id(&db.conn, id)
+            .await
+            .expect("row");
+        assert_eq!(row.status, "in_progress");
+        assert!(rx.try_recv().is_err(), "nothing to tell");
     }
 
     /// Every upsert also reports extensions' `conversation.changed` (stream
