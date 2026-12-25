@@ -1,9 +1,9 @@
 "use client"
 
 import ReactMarkdown, { type Components } from "react-markdown"
-import remarkGfm from "remark-gfm"
 
 import { BrowserLink } from "@/components/ui/browser-link"
+import { markdownGfm } from "@/lib/markdown-gfm"
 import { cn } from "@/lib/utils"
 
 /**
@@ -50,7 +50,7 @@ export function SkillMarkdownBody({ markdown }: { markdown: string }) {
         "[&_blockquote]:border-s-2 [&_blockquote]:ps-3 [&_blockquote]:text-muted-foreground"
       )}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+      <ReactMarkdown remarkPlugins={[markdownGfm]} components={COMPONENTS}>
         {markdown}
       </ReactMarkdown>
     </div>

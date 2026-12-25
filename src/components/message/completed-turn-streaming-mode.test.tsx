@@ -25,7 +25,7 @@ vi.mock("streamdown", () => ({
   defaultRehypePlugins: {},
 }))
 
-vi.mock("@streamdown/cjk", () => ({ cjk: {} }))
+vi.mock("@streamdown/cjk", () => ({ createCjkPlugin: () => ({}) }))
 vi.mock("@streamdown/math", () => ({ createMathPlugin: () => ({}) }))
 vi.mock("@streamdown/mermaid", () => ({ mermaid: {} }))
 vi.mock("@/lib/code-highlighter", async (importOriginal) => ({

@@ -3,8 +3,8 @@
 import { useMemo } from "react"
 import { useLocale } from "next-intl"
 import ReactMarkdown, { type Components } from "react-markdown"
-import remarkGfm from "remark-gfm"
 import { BrowserLink } from "@/components/ui/browser-link"
+import { markdownGfm } from "@/lib/markdown-gfm"
 import { localizeReleaseNotes } from "@/lib/release-notes"
 import { cn } from "@/lib/utils"
 
@@ -76,7 +76,7 @@ export function ReleaseNotes({
   return (
     <div className={cn(NOTES_PROSE, className)}>
       {localized ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+        <ReactMarkdown remarkPlugins={[markdownGfm]} components={COMPONENTS}>
           {localized}
         </ReactMarkdown>
       ) : (

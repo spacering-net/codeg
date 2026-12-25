@@ -5,7 +5,12 @@ import type { Nodes } from "mdast"
 import remarkGfm from "remark-gfm"
 import remarkParse from "remark-parse"
 import { unified } from "unified"
-import { Streamdown, defaultRehypePlugins, type Components } from "streamdown"
+import {
+  Streamdown,
+  defaultRehypePlugins,
+  defaultRemarkPlugins,
+  type Components,
+} from "streamdown"
 import { readFileBase64 } from "@/lib/api"
 import { normalizeMathDelimiters } from "@/components/ai-elements/message"
 import { scrollportComponents } from "@/components/ai-elements/markdown-scrollport"
@@ -23,6 +28,7 @@ import {
   useOpenUrlTarget,
 } from "@/hooks/use-open-url-target"
 import { isUncPath, normalizeAbsPath } from "@/lib/file-open-target"
+import { markdownGfm } from "@/lib/markdown-gfm"
 import { cn } from "@/lib/utils"
 
 /**
@@ -403,6 +409,11 @@ function PreviewImage({
   )
 }
 
+const previewRemarkPlugins = Object.values({
+  ...defaultRemarkPlugins,
+  gfm: markdownGfm,
+})
+
 // Streamdown's own pipeline, then the mark that leaves a linked image's
 // click to its link.
 const previewRehypePlugins = [
@@ -586,6 +597,7 @@ export function MarkdownDocumentPreview({
         parseIncompleteMarkdown={false}
         // Tables grow to their full height: no inner vertical scroll.
         tableMaxHeight={0}
+        remarkPlugins={previewRemarkPlugins}
         rehypePlugins={previewRehypePlugins}
         components={components}
       >

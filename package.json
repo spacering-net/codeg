@@ -44,7 +44,7 @@
     "@monaco-editor/react": "^4.7.0",
     "@plantuml/core": "1.2026.8",
     "@radix-ui/react-use-controllable-state": "^1.2.2",
-    "@streamdown/cjk": "^1.0.5",
+    "@streamdown/cjk": "^1.0.7",
     "@streamdown/math": "^1.0.4",
     "@streamdown/mermaid": "^1.0.4",
     "@tauri-apps/api": "^2.12.4",
