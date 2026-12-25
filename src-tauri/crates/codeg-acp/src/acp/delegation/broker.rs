@@ -65,6 +65,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use codeg_protocol::agent::AgentInstanceId;
 use tokio::sync::{Mutex, Notify};
 
 use crate::acp::delegation::event_emitter::{DelegationEventEmitter, NoopEventEmitter};
@@ -76,9 +77,9 @@ use crate::acp::delegation::spawner::{ConnectionSpawner, DelegationLink};
 use crate::acp::agent_mentions::render_assistant_brief;
 use crate::acp::delegation::assistants::{AssistantLookup, AssistantRosterEntry, NoAssistants};
 use crate::acp::delegation::types::{
-    AgentDelegationDefaults, AssistantRef, BlockedKind, BlockedOn, DelegationAssistant,
-    DelegationError, DelegationOutcome, DelegationProgress, DelegationRequest,
-    DelegationTaskReport, ResumeDelegationRequest, TaskStatus,
+    AgentDelegationDefaults, AssistantRef, BlockedKind, BlockedOn, DelegationAgentDefaults,
+    DelegationAssistant, DelegationError, DelegationOutcome, DelegationProgress,
+    DelegationRequest, DelegationTaskReport, ResumeDelegationRequest, TaskStatus,
 };
 use crate::acp::types::DelegationResultSummary;
 use crate::models::AgentType;
@@ -149,6 +150,10 @@ pub struct ChildResumeContext {
     pub child_conversation_id: i32,
     pub status: TaskStatus,
     pub agent_type: AgentType,
+    /// The added instance of `agent_type` the child ran on (its row's
+    /// `agent_instance`); `None` for the kind's default instance. The resume
+    /// runs on it again: a conversation stays bound to its instance.
+    pub agent_instance: Option<AgentInstanceId>,
     /// Parent conversation scope — same ownership rule as
     /// [`ChildStatusRecord::parent_id`].
     pub parent_id: Option<i32>,
@@ -175,6 +180,18 @@ pub struct ChildResumeContext {
     /// may since have moved to another agent, while the session being resumed
     /// is still the original agent's.
     pub assistant: ResumeAssistant,
+}
+
+impl ChildResumeContext {
+    /// The instance the child resumes on: its recorded added instance when
+    /// that is one of `agent_type`, else `agent_type`'s default.
+    pub fn instance(&self) -> AgentInstanceId {
+        self.agent_instance
+            .as_ref()
+            .filter(|id| id.kind() == self.agent_type)
+            .cloned()
+            .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type))
+    }
 }
 
 /// What a resume knows of the assistant a child ran as.
@@ -225,6 +242,25 @@ pub trait ChildStatusLookup: Send + Sync {
     async fn find_resume_context_by_call_id(&self, _call_id: &str) -> Option<ChildResumeContext> {
         None
     }
+
+    // The agent instance a child runs on (DESIGN §5). On this trait because
+    // it is the broker's database access for its children (the child row
+    // itself is written on its instance through its `DelegationLink`); the
+    // defaults — nothing refused, no added instance offered — keep test
+    // doubles that don't exercise instances unchanged.
+
+    /// Why `instance` cannot run a child right now (an added instance that is
+    /// disabled, deleted or unknown); `None` when it can. A default instance
+    /// is its kind, refused at spawn when the agent is disabled.
+    async fn instance_refusal(&self, _instance: &AgentInstanceId) -> Option<String> {
+        None
+    }
+
+    /// The added instances (`kind@slug`) `delegate_to_agent` may name now,
+    /// given the agents disabled in settings (wire slugs).
+    async fn delegate_instance_targets(&self, _disabled_wire_slugs: &[String]) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Default lookup — always "unknown". Used by `DelegationBroker::new` /
@@ -250,8 +286,9 @@ pub struct DelegationConfig {
     /// Per-agent overrides applied when spawning a delegation child. Keyed by
     /// the target `agent_type`; missing entries mean "no override." Forwarded
     /// to `ConnectionSpawner::spawn` as `preferred_mode_id` /
-    /// `preferred_config_values`.
-    pub agent_defaults: BTreeMap<AgentType, AgentDelegationDefaults>,
+    /// `preferred_config_values`; an entry may also name the account a call
+    /// for that agent alone runs on.
+    pub agent_defaults: BTreeMap<AgentType, DelegationAgentDefaults>,
     /// Per-parent byte budget for cached completed-task result text. `0`
     /// disables eviction (unlimited). Surfaced from the settings page in MB and
     /// converted to bytes in `into_broker_config`. Pushed into the pending-calls
@@ -954,6 +991,21 @@ fn launch_preferences(
         None => defaults
             .map(|d| (d.mode_id.clone(), d.config_values.clone()))
             .unwrap_or((None, BTreeMap::new())),
+    }
+}
+
+/// The account a delegation child runs on: the one the call named, else the
+/// one the agent's delegation defaults pick, else the agent's default one. An
+/// assistant runs on its work's own account, never on the defaults'.
+fn child_instance(
+    req: &DelegationRequest,
+    defaults: Option<&DelegationAgentDefaults>,
+) -> AgentInstanceId {
+    match defaults {
+        Some(defaults) if req.assistant.is_none() && req.agent_instance.is_none() => {
+            defaults.instance_of(req.agent_type)
+        }
+        _ => req.instance(),
     }
 }
 
@@ -1743,25 +1795,34 @@ impl DelegationBroker {
         self
     }
 
+    /// The added instances (`kind@slug`) a session's `delegate_to_agent` may
+    /// name, read at its launch: enabled, not deleted, of a kind that is not
+    /// in `disabled_wire_slugs` (see `instances::delegate_instance_targets`).
+    pub async fn delegate_instance_targets(&self, disabled_wire_slugs: &[String]) -> Vec<String> {
+        self.status_lookup
+            .delegate_instance_targets(disabled_wire_slugs)
+            .await
+    }
+
     /// The assistant a `delegate_to_agent` call may run as — with the agent
-    /// its work runs on — read now, never frozen at session launch: by its
-    /// uid (`bot`), or by the collaboration settings' assistant an old link
-    /// names (`assistant_id`).
-    pub async fn resolve_bot(&self, uid: &str) -> Option<(AgentType, DelegationAssistant)> {
+    /// instance its work runs on — read now, never frozen at session launch:
+    /// by its uid (`bot`), or by the collaboration settings' assistant an old
+    /// link names (`assistant_id`).
+    pub async fn resolve_bot(&self, uid: &str) -> Option<(AgentInstanceId, DelegationAssistant)> {
         self.assistants
             .by_uid(uid)
             .await
-            .map(|a| (a.agent_type, a.into()))
+            .map(|a| (a.instance(), a.into()))
     }
 
     pub async fn resolve_legacy_assistant(
         &self,
         legacy_id: i32,
-    ) -> Option<(AgentType, DelegationAssistant)> {
+    ) -> Option<(AgentInstanceId, DelegationAssistant)> {
         self.assistants
             .by_legacy_id(legacy_id)
             .await
-            .map(|a| (a.agent_type, a.into()))
+            .map(|a| (a.instance(), a.into()))
     }
 
     /// Every assistant a delegation may run as right now, for the companion's
@@ -2726,10 +2787,11 @@ impl DelegationBroker {
                     crate::acp::delegation::types::DelegationTarget::Assistant(id) => {
                         raw_input.insert("assistant_id".into(), serde_json::Value::from(id));
                     }
-                    crate::acp::delegation::types::DelegationTarget::Agent(_) => {
-                        if let Ok(at) = serde_json::to_value(req.agent_type) {
-                            raw_input.insert("agent_type".into(), at);
-                        }
+                    crate::acp::delegation::types::DelegationTarget::Agent(id) => {
+                        raw_input.insert(
+                            "agent_type".into(),
+                            serde_json::Value::String(id.to_string()),
+                        );
                     }
                 }
                 if let Some(dir) = req.requested_working_dir.as_deref() {
@@ -2801,6 +2863,18 @@ impl DelegationBroker {
             );
         }
 
+        // --- Instance gate -----------------------------------------------------
+        // An added instance (`kind@slug`) that was disabled or deleted is
+        // refused here, as a disabled agent is at spawn — one the delegation
+        // defaults pick included: never quietly another account. The default
+        // instance is its kind and passes straight through.
+        let agent_defaults = cfg.agent_defaults.get(&req.agent_type);
+        let instance = child_instance(&req, agent_defaults);
+        if let Some(reason) = self.status_lookup.instance_refusal(&instance).await {
+            self.drop_inflight(inflight_id).await;
+            return report_err(req.agent_type, DelegationError::SpawnFailed(reason), None);
+        }
+
         // --- Spawn child connection --------------------------------------------
         // An assistant runs on ITS OWN selection, whole: the per-agent
         // `agent_defaults` are not consulted at all, not even for an option the
@@ -2808,10 +2882,8 @@ impl DelegationBroker {
         // agent's own value). Otherwise pull the per-agent overrides from the
         // broker config (defaults to empty). Cloning is cheap — at most one
         // Option<String> and a small BTreeMap, consumed by value.
-        let (preferred_mode_id, preferred_config_values) = launch_preferences(
-            req.assistant.as_ref(),
-            cfg.agent_defaults.get(&req.agent_type),
-        );
+        let (preferred_mode_id, preferred_config_values) =
+            launch_preferences(req.assistant.as_ref(), agent_defaults.map(|d| &d.options));
         // Checkpoint #1 (opportunistic): if a parent cancel already landed
         // during the claim/depth phase, bail before spawning a child the parent
         // has abandoned. No child exists yet, so there's nothing to tear down.
@@ -2826,9 +2898,9 @@ impl DelegationBroker {
         }
         let child_connection_id = match self
             .spawner
-            .spawn(
+            .spawn_instance(
                 &req.parent_connection_id,
-                req.agent_type,
+                &instance,
                 req.working_dir.clone(),
                 preferred_mode_id,
                 preferred_config_values,
@@ -2887,6 +2959,9 @@ impl DelegationBroker {
                     bot_uid: a.bot_uid.clone(),
                     snapshot: a.run_snapshot(),
                 }),
+            // Written onto the child row with the link, before its first
+            // prompt runs: a resume finds the account it ran on there.
+            agent_instance: (!instance.is_default()).then(|| instance.clone()),
         };
         // The assistant's standing instructions ride the child's first prompt
         // as a trailing internal frame (see `render_assistant_brief`).
@@ -4639,8 +4714,25 @@ impl DelegationBroker {
         // from its row's snapshot, never from the assistant's current row nor
         // the per-agent defaults; no depth re-check — the child row already
         // exists at its chain position, resume adds no node.
-        let (preferred_mode_id, preferred_config_values) =
-            launch_preferences(assistant, cfg.agent_defaults.get(&ctx.agent_type));
+        let (preferred_mode_id, preferred_config_values) = launch_preferences(
+            assistant,
+            cfg.agent_defaults.get(&ctx.agent_type).map(|d| &d.options),
+        );
+        // The child resumes on the instance it ran on — its session lives in
+        // that account's home — and only while that instance may still run.
+        let instance = ctx.instance();
+        if let Some(reason) = self.status_lookup.instance_refusal(&instance).await {
+            self.drop_inflight(inflight_id).await;
+            return report_from_outcome(
+                Some(req.task_id.clone()),
+                Some(ctx.agent_type),
+                &DelegationOutcome::from_err(
+                    DelegationError::SpawnFailed(format!("resume: {reason}")),
+                    Some(ctx.child_conversation_id),
+                ),
+                None,
+            );
+        }
         // Checkpoint #1: a parent cancel during the gates — nothing spawned yet.
         if self.take_inflight_cancel(inflight_id).await {
             return report_from_outcome(
@@ -4652,9 +4744,9 @@ impl DelegationBroker {
         }
         let spawned = match self
             .spawner
-            .spawn_for_resume(
+            .spawn_for_resume_instance(
                 &req.parent_connection_id,
-                ctx.agent_type,
+                &instance,
                 Some(working_dir),
                 &external_id,
                 preferred_mode_id,
@@ -5300,10 +5392,25 @@ impl ChildStatusLookup for DbChildStatusLookup {
                 }
             },
         };
+        // The instance it ran on, off its row: NULL (every row from before
+        // instances) is the kind's default. A failed read refuses the resume
+        // rather than guess another account's home.
+        use crate::acp::delegation::instances;
+        let agent_instance = match instances::conversation_column(&self.db.conn, summary.id).await {
+            Ok(column) => instances::conversation_instance(summary.agent_type, column.as_deref()),
+            Err(e) => {
+                tracing::warn!(target: "codeg_lib::acp::delegation::broker",
+                    "[delegation] agent instance read for child {} failed: {e}",
+                    summary.id
+                );
+                return None;
+            }
+        };
         Some(ChildResumeContext {
             child_conversation_id: summary.id,
             status: task_status_from_row(&summary.status),
             agent_type: summary.agent_type,
+            agent_instance: (!agent_instance.is_default()).then_some(agent_instance),
             parent_id: summary.parent_id,
             parent_tool_use_id: summary.parent_tool_use_id,
             external_id: summary.external_id,
@@ -5312,6 +5419,18 @@ impl ChildStatusLookup for DbChildStatusLookup {
             title: summary.title,
             assistant,
         })
+    }
+
+    async fn instance_refusal(&self, instance: &AgentInstanceId) -> Option<String> {
+        crate::acp::delegation::instances::instance_refusal(&self.db.conn, instance).await
+    }
+
+    async fn delegate_instance_targets(&self, disabled_wire_slugs: &[String]) -> Vec<String> {
+        crate::acp::delegation::instances::delegate_instance_targets(
+            &self.db.conn,
+            disabled_wire_slugs,
+        )
+        .await
     }
 }
 
@@ -5345,6 +5464,7 @@ mod tests {
             parent_conversation_id: parent_conv,
             parent_tool_use_id: tool_use.into(),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             task: "do x".into(),
             working_dir: None,
             requested_working_dir: None,
@@ -6112,7 +6232,8 @@ mod tests {
             AgentDelegationDefaults {
                 mode_id: Some("auto".into()),
                 config_values: claude_cfg.clone(),
-            },
+            }
+            .into(),
         );
         broker
             .set_config(DelegationConfig {
@@ -6150,7 +6271,8 @@ mod tests {
             AgentDelegationDefaults {
                 mode_id: Some("auto".into()),
                 config_values: BTreeMap::new(),
-            },
+            }
+            .into(),
         );
         broker
             .set_config(DelegationConfig {
@@ -6637,7 +6759,9 @@ mod tests {
 
     fn key_for(agent_type: AgentType, task: &str) -> DelegationMatchKey {
         DelegationMatchKey {
-            target: crate::acp::delegation::types::DelegationTarget::Agent(agent_type),
+            target: crate::acp::delegation::types::DelegationTarget::Agent(
+                AgentInstanceId::default_for(agent_type),
+            ),
             task: task.to_string(),
             working_dir: None,
         }
@@ -6645,7 +6769,9 @@ mod tests {
 
     fn key_with_dir(task: &str, working_dir: &str) -> DelegationMatchKey {
         DelegationMatchKey {
-            target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
+            target: crate::acp::delegation::types::DelegationTarget::Agent(
+                AgentInstanceId::default_for(AgentType::Codex),
+            ),
             task: task.to_string(),
             working_dir: Some(working_dir.to_string()),
         }
@@ -7971,7 +8097,9 @@ mod tests {
                 "parent-conn",
                 "tc-keyed".into(),
                 Some(DelegationMatchKey {
-                    target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::ClaudeCode),
+                    target: crate::acp::delegation::types::DelegationTarget::Agent(
+                        AgentInstanceId::default_for(AgentType::ClaudeCode),
+                    ),
                     task: "do x".into(),
                     working_dir: None,
                 }),
@@ -10142,7 +10270,9 @@ mod tests {
         );
         enable_delegation(&broker).await;
         let key = DelegationMatchKey {
-            target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::ClaudeCode),
+            target: crate::acp::delegation::types::DelegationTarget::Agent(
+                AgentInstanceId::default_for(AgentType::ClaudeCode),
+            ),
             task: "do x".into(),
             working_dir: None,
         };
@@ -10384,6 +10514,7 @@ mod tests {
             child_conversation_id: 42,
             status,
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             parent_id: Some(1),
             parent_tool_use_id: Some("pt-orig".into()),
             external_id: Some("ext-session-1".into()),
@@ -10922,7 +11053,7 @@ mod tests {
 
     /// The per-agent defaults the user configured for direct delegations — the
     /// assistant must not inherit ANY of them, not even a key it lacks.
-    fn codex_defaults() -> BTreeMap<AgentType, AgentDelegationDefaults> {
+    fn codex_defaults() -> BTreeMap<AgentType, DelegationAgentDefaults> {
         BTreeMap::from([(
             AgentType::Codex,
             AgentDelegationDefaults {
@@ -10931,7 +11062,8 @@ mod tests {
                     ("model".into(), "gpt-5.4".into()),
                     ("sandbox".into(), "read-only".into()),
                 ]),
-            },
+            }
+            .into(),
         )])
     }
 
@@ -11203,6 +11335,7 @@ mod tests {
             parent_tool_use_id: format!("pt-{call}"),
             delegation_call_id: call.to_string(),
             assistant,
+            agent_instance: None,
         };
         conversation_service::create_with_delegation(
             &db.conn,
@@ -11272,5 +11405,371 @@ mod tests {
         let ack = broker.resume_delegation(resume_request("task-1")).await;
         assert_eq!(ack.assistant_id, None);
         assert!(mock.resume_send_args.lock().await[0].brief.is_none());
+    }
+
+    // -- agent instances -----------------------------------------------------
+
+    fn instance(raw: &str) -> AgentInstanceId {
+        raw.parse().expect("a valid instance id")
+    }
+
+    /// Test-only `ChildStatusLookup` for agent instances: refuses the seeded
+    /// ids with their reasons, offers a fixed list.
+    #[derive(Default)]
+    struct MockInstanceLookup {
+        ctx: Mutex<Option<ChildResumeContext>>,
+        refused: Vec<(AgentInstanceId, String)>,
+        offered: Vec<String>,
+        asked_disabled: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ChildStatusLookup for MockInstanceLookup {
+        async fn find_by_call_id(&self, _call_id: &str) -> Option<ChildStatusRecord> {
+            self.ctx.lock().await.as_ref().map(|c| ChildStatusRecord {
+                child_conversation_id: c.child_conversation_id,
+                status: c.status,
+                agent_type: c.agent_type,
+                parent_id: c.parent_id,
+                assistant: c.assistant.identity(),
+            })
+        }
+        async fn find_resume_context_by_call_id(
+            &self,
+            _call_id: &str,
+        ) -> Option<ChildResumeContext> {
+            self.ctx.lock().await.clone()
+        }
+        async fn instance_refusal(&self, instance: &AgentInstanceId) -> Option<String> {
+            self.refused
+                .iter()
+                .find(|(id, _)| id == instance)
+                .map(|(_, reason)| reason.clone())
+        }
+        async fn delegate_instance_targets(&self, disabled_wire_slugs: &[String]) -> Vec<String> {
+            *self.asked_disabled.lock().await = disabled_wire_slugs.to_vec();
+            self.offered.clone()
+        }
+    }
+
+    async fn instance_harness(
+        lookup: MockInstanceLookup,
+    ) -> (Arc<MockSpawner>, Arc<MockInstanceLookup>, DelegationBroker) {
+        let mock = Arc::new(MockSpawner::new());
+        let lookup = Arc::new(lookup);
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup())
+                .with_status_lookup(lookup.clone() as Arc<dyn ChildStatusLookup>);
+        enable_delegation(&broker).await;
+        (mock, lookup, broker)
+    }
+
+    fn on_instance(raw: &str, tool_use: &str) -> DelegationRequest {
+        let id = instance(raw);
+        DelegationRequest {
+            agent_type: id.kind(),
+            agent_instance: Some(id),
+            ..request(1, tool_use)
+        }
+    }
+
+    /// The child row is created on its instance by the link its first prompt
+    /// carries — one write with the rest of the delegation, before that prompt
+    /// runs — so no child is left resumable on the wrong account.
+    #[tokio::test]
+    async fn an_added_instance_runs_the_child_and_its_link_carries_it() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup::default()).await;
+        mock.queue_spawn(Ok("child-i1".into())).await;
+        mock.queue_send(Ok(42)).await;
+
+        let ack = broker.start_delegation(on_instance("codex@work", "pt-i1")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        assert_eq!(ack.agent_type, Some(AgentType::Codex));
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.agent_type, AgentType::Codex);
+        assert_eq!(spawn.agent_instance, instance("codex@work"));
+        let sent = mock.send_args.lock().await[0].clone();
+        assert_eq!(sent.conn_id, "child-i1");
+        assert_eq!(sent.link.agent_instance, Some(instance("codex@work")));
+    }
+
+    #[tokio::test]
+    async fn a_default_instance_spawns_the_kind_and_links_no_instance() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup::default()).await;
+        mock.queue_spawn(Ok("child-i2".into())).await;
+        mock.queue_send(Ok(43)).await;
+
+        let ack = broker.start_delegation(request(1, "pt-i2")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.agent_instance, instance("claude_code"));
+        let sent = mock.send_args.lock().await[0].clone();
+        assert_eq!(sent.link.agent_instance, None, "NULL is the default");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_or_deleted_instance_is_refused_before_anything_spawns() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup {
+            refused: vec![
+                (
+                    instance("codex@off"),
+                    "the account codex@off is disabled in settings".to_string(),
+                ),
+                (
+                    instance("codex@gone"),
+                    "the account codex@gone was deleted".to_string(),
+                ),
+            ],
+            ..Default::default()
+        })
+        .await;
+
+        for (raw, why) in [("codex@off", "disabled"), ("codex@gone", "deleted")] {
+            let report = broker.start_delegation(on_instance(raw, "pt-i3")).await;
+            assert_eq!(report.status, TaskStatus::Failed, "{raw}");
+            assert_eq!(report.error_code.as_deref(), Some("spawn_failed"), "{raw}");
+            let message = report.message.unwrap();
+            assert!(message.contains(raw) && message.contains(why), "{message}");
+        }
+        assert!(mock.spawn_args.lock().await.is_empty(), "nothing spawned");
+        assert!(mock.send_args.lock().await.is_empty(), "no child row");
+        assert_eq!(broker.inflight_count().await, 0);
+    }
+
+    /// Codex's delegation defaults pick the account `raw`.
+    async fn default_codex_account(broker: &DelegationBroker, raw: &str) {
+        let mut agent_defaults = codex_defaults();
+        agent_defaults
+            .get_mut(&AgentType::Codex)
+            .expect("codex has defaults")
+            .agent_instance = Some(instance(raw));
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                agent_defaults,
+                ..DelegationConfig::default()
+            })
+            .await;
+    }
+
+    /// The account named in the call, else the one the agent's defaults pick,
+    /// else the agent's default one.
+    #[tokio::test]
+    async fn a_call_for_the_agent_alone_runs_on_its_defaults_account() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup::default()).await;
+        default_codex_account(&broker, "codex@work").await;
+        for (child, conversation) in [("child-d1", 51), ("child-d2", 52), ("child-d3", 53)] {
+            mock.queue_spawn(Ok(child.into())).await;
+            mock.queue_send(Ok(conversation)).await;
+        }
+
+        let codex_alone = DelegationRequest {
+            agent_type: AgentType::Codex,
+            ..request(1, "pt-d1")
+        };
+        for req in [
+            codex_alone,
+            on_instance("codex@team", "pt-d2"),
+            // Another agent: nothing picked for it.
+            request(1, "pt-d3"),
+        ] {
+            let ack = broker.start_delegation(req).await;
+            assert_eq!(ack.status, TaskStatus::Running);
+        }
+
+        let spawns = mock.spawn_args.lock().await;
+        let ran: Vec<String> = spawns.iter().map(|s| s.agent_instance.to_string()).collect();
+        assert_eq!(ran, ["codex@work", "codex@team", "claude_code"]);
+        // The options stay the agent's, on whichever account.
+        assert_eq!(spawns[0].preferred_mode_id.as_deref(), Some("auto"));
+        assert_eq!(spawns[1].preferred_mode_id.as_deref(), Some("auto"));
+        let sends = mock.send_args.lock().await;
+        let linked: Vec<Option<AgentInstanceId>> = sends
+            .iter()
+            .map(|s| s.link.agent_instance.clone())
+            .collect();
+        assert_eq!(
+            linked,
+            [Some(instance("codex@work")), Some(instance("codex@team")), None],
+            "each child row is written on the account it ran on"
+        );
+    }
+
+    /// An assistant whose work runs on the agent's default account stays
+    /// there, whatever direct delegations to that agent run on.
+    #[tokio::test]
+    async fn an_assistant_never_runs_on_the_defaults_account() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup::default()).await;
+        default_codex_account(&broker, "codex@work").await;
+        mock.queue_spawn(Ok("child-d4".into())).await;
+        mock.queue_send(Ok(54)).await;
+        let ack = broker.start_delegation(assistant_request(1, "pt-d4")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.agent_instance, instance("codex"));
+    }
+
+    /// An account that is gone refuses the call: it never falls back to
+    /// another one.
+    #[tokio::test]
+    async fn a_defaults_account_that_is_gone_refuses_the_call() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup {
+            refused: vec![(
+                instance("codex@gone"),
+                "there is no account codex@gone".to_string(),
+            )],
+            ..Default::default()
+        })
+        .await;
+        default_codex_account(&broker, "codex@gone").await;
+        let report = broker
+            .start_delegation(DelegationRequest {
+                agent_type: AgentType::Codex,
+                ..request(1, "pt-d5")
+            })
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.error_code.as_deref(), Some("spawn_failed"));
+        assert!(report.message.unwrap().contains("codex@gone"));
+        assert!(mock.spawn_args.lock().await.is_empty(), "nothing spawned");
+        assert_eq!(broker.inflight_count().await, 0);
+    }
+
+    #[test]
+    fn a_defaults_account_of_another_agent_is_not_used() {
+        let defaults = DelegationAgentDefaults {
+            agent_instance: Some(instance("claude_code@work")),
+            ..Default::default()
+        };
+        let req = DelegationRequest {
+            agent_type: AgentType::Codex,
+            ..request(1, "pt-d6")
+        };
+        assert_eq!(child_instance(&req, Some(&defaults)), instance("codex"));
+        assert_eq!(child_instance(&req, None), instance("codex"));
+    }
+
+    #[tokio::test]
+    async fn a_resume_runs_on_the_instance_the_child_ran_on() {
+        let lookup = MockInstanceLookup::default();
+        *lookup.ctx.lock().await = Some(ChildResumeContext {
+            agent_instance: Some(instance("claude_code@team")),
+            ..resume_ctx(TaskStatus::Canceled)
+        });
+        let (mock, _lookup, broker) = instance_harness(lookup).await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-i4")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+
+        let ack = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let spawn = mock.resume_spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.agent_instance, instance("claude_code@team"));
+        assert_eq!(spawn.external_session_id, "ext-session-1");
+    }
+
+    #[tokio::test]
+    async fn a_resume_on_an_instance_switched_off_since_is_refused() {
+        let lookup = MockInstanceLookup {
+            refused: vec![(
+                instance("claude_code@team"),
+                "the account claude_code@team is disabled in settings".to_string(),
+            )],
+            ..Default::default()
+        };
+        *lookup.ctx.lock().await = Some(ChildResumeContext {
+            agent_instance: Some(instance("claude_code@team")),
+            ..resume_ctx(TaskStatus::Canceled)
+        });
+        let (mock, _lookup, broker) = instance_harness(lookup).await;
+
+        let report = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.error_code.as_deref(), Some("spawn_failed"));
+        assert!(report.message.unwrap().contains("claude_code@team"));
+        assert!(mock.resume_spawn_args.lock().await.is_empty());
+        assert_eq!(broker.inflight_count().await, 0);
+    }
+
+    #[test]
+    fn a_resume_context_of_another_kind_resumes_on_the_default() {
+        let ctx = ChildResumeContext {
+            agent_instance: Some(instance("codex@work")),
+            ..resume_ctx(TaskStatus::Canceled)
+        };
+        assert_eq!(ctx.instance(), instance("claude_code"));
+        assert_eq!(resume_ctx(TaskStatus::Canceled).instance(), instance("claude_code"));
+    }
+
+    #[tokio::test]
+    async fn the_offered_instances_come_from_the_lookup() {
+        let (_mock, lookup, broker) = instance_harness(MockInstanceLookup {
+            offered: vec!["codex@work".to_string()],
+            ..Default::default()
+        })
+        .await;
+        let offered = broker
+            .delegate_instance_targets(&["gemini".to_string()])
+            .await;
+        assert_eq!(offered, vec!["codex@work".to_string()]);
+        assert_eq!(*lookup.asked_disabled.lock().await, vec!["gemini".to_string()]);
+    }
+
+    /// The DB lookup reads a child's instance back off its row for a resume:
+    /// NULL (every row from before instances) is the kind's default.
+    #[tokio::test]
+    async fn the_db_resume_context_carries_the_childs_instance() {
+        use crate::acp::delegation::spawner::DelegationLink;
+        use crate::db::service::conversation_service;
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/b3-resume-instance").await;
+        let parent = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let link = |call: &str, agent_instance: Option<AgentInstanceId>| DelegationLink {
+            parent_conversation_id: parent,
+            parent_tool_use_id: format!("pt-{call}"),
+            delegation_call_id: call.to_string(),
+            assistant: None,
+            agent_instance,
+        };
+        conversation_service::create_with_delegation(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            Some(link("call-bound", Some(instance("codex@work")))),
+        )
+        .await
+        .unwrap();
+        conversation_service::create_with_delegation(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            Some(link("call-old", None)),
+        )
+        .await
+        .unwrap();
+        let lookup = DbChildStatusLookup {
+            db: Arc::new(crate::db::AppDatabase {
+                conn: db.conn.clone(),
+            }),
+        };
+
+        let ctx = lookup
+            .find_resume_context_by_call_id("call-bound")
+            .await
+            .unwrap();
+        assert_eq!(ctx.agent_instance, Some(instance("codex@work")));
+        assert_eq!(ctx.instance(), instance("codex@work"));
+        let ctx = lookup
+            .find_resume_context_by_call_id("call-old")
+            .await
+            .unwrap();
+        assert_eq!(ctx.agent_instance, None);
+        assert_eq!(ctx.instance(), instance("codex"));
     }
 }

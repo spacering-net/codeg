@@ -1,0 +1,39 @@
+{
+  "kind": "grok",
+  "protocol": "acp",
+  "command": "grok",
+  "install": [
+    { "type": "npm", "package": "@xai-official/grok", "min_node": "20.0.0" }
+  ],
+  "tested_version": "1.0.116",
+  "home_vars": [["GROK_HOME"]],
+  "account_modes": ["separate_folder", "preset"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["login"] },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": true,
+    "out_of_turn_activity": true
+  },
+  "settings_sections": [
+    "overview",
+    "accounts",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

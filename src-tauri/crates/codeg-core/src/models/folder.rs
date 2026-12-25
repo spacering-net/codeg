@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
 use crate::db::entities::folder::FolderKind;
+use codeg_protocol::agent::AgentInstanceId;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FolderHistoryEntry {
@@ -19,6 +20,10 @@ pub struct FolderDetail {
     pub path: String,
     pub git_branch: Option<String>,
     pub default_agent_type: Option<AgentType>,
+    /// The instance of `default_agent_type` new sessions here start on:
+    /// that kind's default instance unless an added one was picked; `None`
+    /// with no default agent.
+    pub default_agent_instance: Option<AgentInstanceId>,
     pub last_opened_at: DateTime<Utc>,
     pub sort_order: i32,
     pub color: String,

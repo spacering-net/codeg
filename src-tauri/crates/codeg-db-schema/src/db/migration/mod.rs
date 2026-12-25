@@ -75,6 +75,8 @@ mod m20261217_000001_direct_device;
 mod m20261218_000001_conversation_read_state;
 mod m20261220_000001_device_group;
 mod m20261221_000001_native_push;
+mod m20261222_000001_agent_instances;
+mod m20261222_000002_native_cutover;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -166,6 +168,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261218_000001_conversation_read_state::Migration),
             Box::new(m20261220_000001_device_group::Migration),
             Box::new(m20261221_000001_native_push::Migration),
+            Box::new(m20261222_000001_agent_instances::Migration),
+            Box::new(m20261222_000002_native_cutover::Migration),
         ]
     }
 }
@@ -282,6 +286,8 @@ mod tests {
             "m20261218_000001_conversation_read_state",
             "m20261220_000001_device_group",
             "m20261221_000001_native_push",
+            "m20261222_000001_agent_instances",
+            "m20261222_000002_native_cutover",
         ];
         assert_eq!(names, released);
     }

@@ -86,7 +86,6 @@ vi.mock("@/hooks/use-connection", () => ({
     setMode: vi.fn().mockResolvedValue(undefined),
     setConfigOption: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn().mockResolvedValue(undefined),
-    respondPermission: vi.fn().mockResolvedValue(undefined),
     modes: null,
     configOptions: null,
     isViewer: false,

@@ -62,6 +62,12 @@ pub const FORBIDDEN_PREFERENCE_KEYS: &[&str] = &[
     // Relay access: whether this computer accepts devices through a relay is
     // decided on the computer itself, never by a snapshot from another one.
     crate::db::service::relay_service::RELAY_SRN_ENABLED_KEY,
+    // Agents on this computer: how far its onboarding got, which program each
+    // agent runs (paths on this disk), and whether it switches between its
+    // accounts, none of which a snapshot carries.
+    crate::db::service::onboarding_service::ONBOARDING_STATE_KEY,
+    crate::readiness::BINARY_SETTINGS_KEY,
+    crate::db::service::agent_instance_service::AUTO_SWITCH_ON_LIMIT_KEY,
     "github_accounts",
     "chat_event_webhooks",
     "git_settings",

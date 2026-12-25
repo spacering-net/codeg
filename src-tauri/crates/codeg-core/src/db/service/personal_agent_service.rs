@@ -35,7 +35,9 @@ use crate::db::entities::personal_agent_segment::{self as segment, SegmentReason
 use crate::db::entities::personal_agent_timeline::{self as timeline, OwnerStatus, TimelineKind};
 use crate::db::entities::personal_agent::{self as agent, BotKind};
 use crate::db::error::DbError;
+use crate::models::agent::AgentType;
 use crate::models::personal_agent::{TimelineCursor, TimelineRow, TurnAt};
+use codeg_protocol::agent::AgentInstanceId;
 
 /// Rows a range read (`since_id`) returns at most.
 pub const RANGE_ROWS_MAX: u64 = 500;
@@ -88,6 +90,9 @@ pub async fn list_bots(conn: &DatabaseConnection) -> Result<Vec<agent::Model>, D
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentColumns {
     pub agent_type: String,
+    /// The instance of `agent_type` it runs on (`<agent_type>@<slug>`);
+    /// `None` for the default instance.
+    pub agent_instance: Option<String>,
     pub agent_options_json: String,
     pub label_snapshot_json: String,
 }
@@ -96,12 +101,42 @@ impl AgentColumns {
     pub fn of(config: &crate::models::AssistantAgentConfig) -> Self {
         Self {
             agent_type: config.agent_type.as_wire().into_owned(),
+            agent_instance: config.instance_column(),
             agent_options_json: serde_json::to_string(&config.agent_options)
                 .unwrap_or_else(|_| "{}".into()),
             label_snapshot_json: serde_json::to_string(&config.label_snapshot)
                 .unwrap_or_else(|_| "{}".into()),
         }
     }
+}
+
+/// The instance a row's agent runs on: `column` when it names an instance of
+/// `agent_type`, else `agent_type`'s default (NULL, and every row from before
+/// instances). `None` when `agent_type` is no agent codeg knows.
+pub fn stored_instance(agent_type: &str, column: Option<&str>) -> Option<AgentInstanceId> {
+    let kind = AgentType::from_wire(agent_type)?;
+    Some(
+        column
+            .and_then(|raw| raw.parse::<AgentInstanceId>().ok())
+            .filter(|id| id.kind() == kind)
+            .unwrap_or_else(|| AgentInstanceId::default_for(kind)),
+    )
+}
+
+/// The instance an assistant's brain runs on; `None` with no brain yet.
+pub fn brain_instance(row: &agent::Model) -> Option<AgentInstanceId> {
+    stored_instance(row.agent_type.as_deref()?, row.agent_instance.as_deref())
+}
+
+/// The instance an assistant's work runs on; `None` when its agent is none
+/// codeg knows.
+pub fn work_instance(row: &agent::Model) -> Option<AgentInstanceId> {
+    stored_instance(&row.work_agent_type, row.work_agent_instance.as_deref())
+}
+
+/// The instance a session segment ran on.
+pub fn segment_instance(seg: &segment::Model) -> Option<AgentInstanceId> {
+    stored_instance(&seg.agent_type, seg.agent_instance.as_deref())
 }
 
 /// A worker to make: its identity, its brain and the agent its work runs
@@ -184,6 +219,7 @@ pub async fn create_worker(
         name: Set(new.name),
         avatar: Set(new.avatar_json),
         agent_type: Set(new.brain.as_ref().map(|b| b.agent_type.clone())),
+        agent_instance: Set(new.brain.as_ref().and_then(|b| b.agent_instance.clone())),
         agent_options: Set(new.brain.as_ref().map(|b| b.agent_options_json.clone())),
         label_snapshot: Set(new.brain.as_ref().map(|b| b.label_snapshot_json.clone())),
         settings: Set(new.settings_json),
@@ -203,6 +239,7 @@ pub async fn create_worker(
         notify: Set(new.notify),
         deleted_at: Set(None),
         work_agent_type: Set(new.work.agent_type),
+        work_agent_instance: Set(new.work.agent_instance),
         work_agent_options: Set(new.work.agent_options_json),
         work_label_snapshot: Set(new.work.label_snapshot_json),
         work_instructions: Set(new.work_instructions.filter(|i| !i.trim().is_empty())),
@@ -398,6 +435,10 @@ pub async fn fill_missing_brains(
         let res = agent::Entity::update_many()
             .col_expr(agent::Column::AgentType, Expr::value(brain.agent_type.clone()))
             .col_expr(
+                agent::Column::AgentInstance,
+                Expr::value(brain.agent_instance.clone()),
+            )
+            .col_expr(
                 agent::Column::AgentOptions,
                 Expr::value(brain.agent_options_json.clone()),
             )
@@ -542,6 +583,7 @@ pub async fn import_workers(
         .and_then(|p| {
             Some(AgentColumns {
                 agent_type: p.agent_type.clone()?,
+                agent_instance: p.agent_instance.clone(),
                 agent_options_json: p.agent_options.clone().unwrap_or_else(|| "{}".into()),
                 label_snapshot_json: p.label_snapshot.clone().unwrap_or_else(|| "{}".into()),
             })
@@ -559,9 +601,21 @@ pub async fn import_workers(
         let instructions = Some(row.instructions).filter(|i| !i.trim().is_empty());
         match matched.get(&i) {
             Some(existing) => {
+                // A package carries no account (they are this machine's): one
+                // still on the agent it names keeps the account it has here,
+                // one moved to another agent is on that one's default.
+                let work_instance = row.work.agent_instance.clone().or_else(|| {
+                    (existing.work_agent_type == row.work.agent_type)
+                        .then(|| existing.work_agent_instance.clone())
+                        .flatten()
+                });
                 let mut update = agent::Entity::update_many()
                     .col_expr(agent::Column::Name, Expr::value(name))
                     .col_expr(agent::Column::WorkAgentType, Expr::value(row.work.agent_type))
+                    .col_expr(
+                        agent::Column::WorkAgentInstance,
+                        Expr::value(work_instance),
+                    )
                     .col_expr(
                         agent::Column::WorkAgentOptions,
                         Expr::value(row.work.agent_options_json),
@@ -816,6 +870,7 @@ async fn insert_primary(
             .avatar_json
             .unwrap_or_else(|| r#"{"kind":"emoji","emoji":"🧭","color":"violet"}"#.into())),
         agent_type: Set(Some(brain.agent_type)),
+        agent_instance: Set(brain.agent_instance),
         agent_options: Set(Some(brain.agent_options_json)),
         label_snapshot: Set(Some(brain.label_snapshot_json)),
         settings: Set(write.settings_json.unwrap_or_else(|| "{}".into())),
@@ -835,6 +890,7 @@ async fn insert_primary(
         notify: Set(true),
         deleted_at: Set(None),
         work_agent_type: Set(work.agent_type),
+        work_agent_instance: Set(work.agent_instance),
         work_agent_options: Set(work.agent_options_json),
         work_label_snapshot: Set(work.label_snapshot_json),
         work_instructions: Set(write.work_instructions.flatten()),
@@ -871,12 +927,14 @@ pub async fn save_bot(
     if let Some(b) = write.brain {
         update = update
             .col_expr(agent::Column::AgentType, Expr::value(Some(b.agent_type)))
+            .col_expr(agent::Column::AgentInstance, Expr::value(b.agent_instance))
             .col_expr(agent::Column::AgentOptions, Expr::value(Some(b.agent_options_json)))
             .col_expr(agent::Column::LabelSnapshot, Expr::value(Some(b.label_snapshot_json)));
     }
     if let Some(w) = write.work {
         update = update
             .col_expr(agent::Column::WorkAgentType, Expr::value(w.agent_type))
+            .col_expr(agent::Column::WorkAgentInstance, Expr::value(w.agent_instance))
             .col_expr(agent::Column::WorkAgentOptions, Expr::value(w.agent_options_json))
             .col_expr(agent::Column::WorkLabelSnapshot, Expr::value(w.label_snapshot_json));
     }
@@ -955,15 +1013,26 @@ pub async fn list_segments(
         .await?)
 }
 
-/// Start a new segment. The caller has ended the previous one.
+/// Start a new segment. The caller has ended the previous one. `agent` is
+/// the agent it runs on as an instance id — `kind` (its default instance,
+/// every agent slug as stored before instances) or `kind@slug` — stored as
+/// `agent_type` = the kind and `agent_instance` = the id, NULL for a default
+/// one. A value that is no instance id is stored as given.
 pub async fn create_segment(
     conn: &DatabaseConnection,
     bot: i32,
-    agent_type: &str,
+    agent: &str,
     agent_options_json: String,
     reason: SegmentReason,
 ) -> Result<segment::Model, DbError> {
     require_bot(bot)?;
+    let (agent_type, agent_instance) = match agent.parse::<AgentInstanceId>() {
+        Ok(id) => (
+            id.kind().as_wire().into_owned(),
+            (!id.is_default()).then(|| id.to_string()),
+        ),
+        Err(_) => (agent.to_string(), None),
+    };
     let seq = segment::Entity::find()
         .filter(segment::Column::BotId.eq(bot))
         .order_by_desc(segment::Column::Seq)
@@ -975,7 +1044,7 @@ pub async fn create_segment(
     let row = segment::ActiveModel {
         id: NotSet,
         seq: Set(seq),
-        agent_type: Set(agent_type.to_string()),
+        agent_type: Set(agent_type),
         agent_options: Set(agent_options_json),
         conversation_id: Set(None),
         agent_session_id: Set(None),
@@ -994,6 +1063,7 @@ pub async fn create_segment(
         team_digest: Set(None),
         state: Set("{}".to_string()),
         bot_id: Set(Some(bot)),
+        agent_instance: Set(agent_instance),
     };
     Ok(row.insert(conn).await?)
 }
@@ -6392,4 +6462,178 @@ pub async fn set_notice_payload(
         .exec(conn)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::fresh_in_memory_db;
+    use crate::models::{AssistantAgentConfig, AssistantLabelSnapshot};
+
+    fn config(agent_type: AgentType, instance: Option<&str>) -> AssistantAgentConfig {
+        AssistantAgentConfig {
+            agent_type,
+            agent_instance: instance.map(|raw| raw.parse().expect("a valid instance id")),
+            agent_options: Default::default(),
+            label_snapshot: AssistantLabelSnapshot {
+                agent: agent_type.as_wire().into_owned(),
+                mode: None,
+                options: Vec::new(),
+            },
+        }
+    }
+
+    fn id(raw: &str) -> AgentInstanceId {
+        raw.parse().expect("a valid instance id")
+    }
+
+    async fn worker(
+        conn: &DatabaseConnection,
+        brain: AssistantAgentConfig,
+        work: AssistantAgentConfig,
+    ) -> agent::Model {
+        create_worker(
+            conn,
+            NewWorker::made(
+                "Ada".to_string(),
+                "{}".to_string(),
+                AgentColumns::of(&brain),
+                AgentColumns::of(&work),
+                "{}".to_string(),
+            ),
+        )
+        .await
+        .expect("worker made")
+    }
+
+    #[tokio::test]
+    async fn an_old_row_reads_as_the_default_instances() {
+        let db = fresh_in_memory_db().await;
+        let row = worker(
+            &db.conn,
+            config(AgentType::ClaudeCode, None),
+            config(AgentType::Codex, None),
+        )
+        .await;
+        assert_eq!(row.agent_instance, None);
+        assert_eq!(row.work_agent_instance, None);
+        assert_eq!(brain_instance(&row), Some(id("claude_code")));
+        assert_eq!(work_instance(&row), Some(id("codex")));
+        // No brain yet: no instance either.
+        let brainless = agent::Model {
+            agent_type: None,
+            ..row.clone()
+        };
+        assert_eq!(brain_instance(&brainless), None);
+        // A column naming another agent's account is not run on.
+        let crossed = agent::Model {
+            work_agent_instance: Some("claude_code@work".to_string()),
+            ..row
+        };
+        assert_eq!(work_instance(&crossed), Some(id("codex")));
+    }
+
+    #[tokio::test]
+    async fn added_instances_are_written_and_read_back() {
+        let db = fresh_in_memory_db().await;
+        let row = worker(
+            &db.conn,
+            config(AgentType::ClaudeCode, Some("claude_code@team")),
+            config(AgentType::Codex, Some("codex@work")),
+        )
+        .await;
+        assert_eq!(row.agent_type.as_deref(), Some("claude_code"));
+        assert_eq!(row.agent_instance.as_deref(), Some("claude_code@team"));
+        assert_eq!(row.work_agent_type, "codex");
+        assert_eq!(row.work_agent_instance.as_deref(), Some("codex@work"));
+        assert_eq!(brain_instance(&row), Some(id("claude_code@team")));
+        assert_eq!(work_instance(&row), Some(id("codex@work")));
+
+        // A save moves both; a brain copied to one without one brings its
+        // instance along.
+        let saved = save_bot(
+            &db.conn,
+            row.id,
+            AgentWrite {
+                brain: Some(AgentColumns::of(&config(
+                    AgentType::Codex,
+                    Some("codex@personal"),
+                ))),
+                work: Some(AgentColumns::of(&config(
+                    AgentType::ClaudeCode,
+                    Some("claude_code@team"),
+                ))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(brain_instance(&saved), Some(id("codex@personal")));
+        assert_eq!(work_instance(&saved), Some(id("claude_code@team")));
+    }
+
+    #[tokio::test]
+    async fn a_default_instance_is_written_as_null() {
+        let db = fresh_in_memory_db().await;
+        let row = worker(
+            &db.conn,
+            config(AgentType::ClaudeCode, Some("claude_code@team")),
+            config(AgentType::Codex, Some("codex@work")),
+        )
+        .await;
+        let saved = save_bot(
+            &db.conn,
+            row.id,
+            AgentWrite {
+                // The default id named outright is the NULL column too.
+                brain: Some(AgentColumns::of(&config(
+                    AgentType::ClaudeCode,
+                    Some("claude_code"),
+                ))),
+                work: Some(AgentColumns::of(&config(AgentType::Codex, None))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.agent_instance, None);
+        assert_eq!(saved.work_agent_instance, None);
+        assert_eq!(brain_instance(&saved), Some(id("claude_code")));
+    }
+
+    #[tokio::test]
+    async fn a_segment_keeps_the_instance_it_ran_on() {
+        let db = fresh_in_memory_db().await;
+        let row = worker(
+            &db.conn,
+            config(AgentType::Codex, None),
+            config(AgentType::Codex, None),
+        )
+        .await;
+        let added = create_segment(
+            &db.conn,
+            row.id,
+            "codex@work",
+            "{}".to_string(),
+            SegmentReason::First,
+        )
+        .await
+        .unwrap();
+        assert_eq!(added.agent_type, "codex");
+        assert_eq!(added.agent_instance.as_deref(), Some("codex@work"));
+        assert_eq!(segment_instance(&added), Some(id("codex@work")));
+
+        let plain = create_segment(
+            &db.conn,
+            row.id,
+            "codex",
+            "{}".to_string(),
+            SegmentReason::First,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plain.agent_type, "codex");
+        assert_eq!(plain.agent_instance, None);
+        assert_eq!(segment_instance(&plain), Some(id("codex")));
+    }
 }

@@ -1,13 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use codeg_protocol::agent::AgentInstanceId;
+
+use crate::agents::history_group::{
+    self, HistoryGroup, InstanceStore, StoreIdentity, StoreKey, StoreLocation,
+};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
     QueryFilter, Set,
 };
 
-use crate::db::entities::conversation;
+use crate::db::entities::{agent_instance, agent_setting, conversation, conversation_instance_move};
 use crate::db::error::DbError;
+use crate::db::service::personal_agent_service::stored_instance;
 use crate::db::service::{agent_setting_service, conversation_service};
 use crate::models::{AgentType, ConversationSummary, ImportResult};
 use crate::parsers::{build_agent_parser, path_eq_for_matching, AgentEnv, AgentEnvs, AgentParser};
@@ -152,7 +158,7 @@ pub enum DeletedPolicy {
     Restore,
 }
 
-/// Reconcile a batch of parsed summaries into `folder_id` via [`import_one`].
+/// Reconcile a batch of parsed summaries into `folder_id` via [`import_one_with`].
 /// Returns the tally plus the ids of already-imported conversations whose title
 /// was refreshed, so the caller can broadcast a sidebar upsert without
 /// re-querying. Strict: the first row error aborts and propagates — this is the
@@ -167,6 +173,7 @@ pub async fn import_summaries(
     deleted: DeletedPolicy,
     counted_elsewhere: &HashSet<String>,
 ) -> Result<(ImportResult, Vec<i32>), DbError> {
+    let rules = ImportRules::load(conn).await?;
     let mut imported = 0u32;
     let mut updated = 0u32;
     let mut skipped = 0u32;
@@ -174,13 +181,14 @@ pub async fn import_summaries(
     let mut updated_ids: Vec<i32> = Vec::new();
 
     for (agent_type, summary) in items {
-        match import_one(
+        match import_one_with(
             conn,
             folder_id,
             agent_type,
             summary,
             deleted,
             counted_elsewhere,
+            &rules,
         )
         .await?
         {
@@ -212,6 +220,7 @@ pub async fn import_summaries_resilient(
     deleted: DeletedPolicy,
     counted_elsewhere: &HashSet<String>,
 ) -> (ImportResult, Vec<i32>, u32) {
+    let rules = ImportRules::load_or_default(conn).await;
     let mut imported = 0u32;
     let mut updated = 0u32;
     let mut skipped = 0u32;
@@ -220,13 +229,14 @@ pub async fn import_summaries_resilient(
     let mut updated_ids: Vec<i32> = Vec::new();
 
     for (agent_type, summary) in items {
-        match import_one(
+        match import_one_with(
             conn,
             folder_id,
             agent_type,
             summary,
             deleted,
             counted_elsewhere,
+            &rules,
         )
         .await
         {
@@ -328,11 +338,9 @@ fn agent_type_db_str(agent_type: &AgentType) -> String {
 /// [`crate::acp::reported_usage`]) — told from the agent's current
 /// registration, the definition its next launch records under.
 fn claude_adapter_agent(agent_type: &str) -> Option<AgentType> {
-    use crate::acp::reported_usage::PromptUsageMode;
     let agent = AgentType::from_wire(agent_type)?;
     let meta = crate::acp::custom_registry::get(agent.custom_id()?)?;
-    (PromptUsageMode::for_distribution(agent, &meta.distribution)
-        == PromptUsageMode::PerPromptCacheExclusive)
+    crate::acp::reported_usage::is_official_claude_adapter(agent, &meta.distribution)
         .then_some(agent)
 }
 
@@ -466,7 +474,7 @@ async fn refresh_existing(
 /// [`refresh_existing`]. Returns the ids actually written so the caller can
 /// broadcast sidebar upserts.
 ///
-/// Unlike [`import_one`] this NEVER inserts: a session the user has not
+/// Unlike [`import_one_with`] this NEVER inserts: a session the user has not
 /// imported yet stays untouched (and unimported) until they pick it. It rides
 /// along with the import-picker scan, which already has to load `rows` — every
 /// conversation carrying an `external_id` — to mark which sessions exist, so
@@ -474,13 +482,10 @@ async fn refresh_existing(
 /// drifted, with no per-session SELECT.
 ///
 /// `rows` is matched, not `items`, so every row carrying an `external_id` is
-/// visited directly rather than looked up per session. (An earlier version of
-/// this comment claimed the pair had no unique index and that duplicate rows
-/// therefore had to converge — both are wrong: the init migration creates
-/// `idx_conversation_external_agent` UNIQUE over `(external_id, agent_type)`,
-/// so duplicates cannot exist. The iteration shape is unchanged; only the
-/// stated reason was.) A row error is logged and skipped: a best-effort refresh
-/// must never fail the scan it rides along with.
+/// visited directly rather than looked up per session: accounts sharing the
+/// scanned store may each have a conversation of the same session. A row error
+/// is logged and skipped: a best-effort refresh must never fail the scan it
+/// rides along with.
 #[codeg_macros::boxed_async]
 pub async fn sync_imported_sessions(
     conn: &DatabaseConnection,
@@ -492,9 +497,15 @@ pub async fn sync_imported_sessions(
         .map(|(at, s)| ((agent_type_db_str(at), s.id.as_str()), s))
         .collect();
 
+    let rules = ImportRules::load_or_default(conn).await;
     let mut refreshed = Vec::new();
     for row in rows {
         if row.parent_id.is_some() || row.deleted_at.is_some() {
+            continue;
+        }
+        // I1: a moved conversation's summary is in its own store, not the
+        // scanned one.
+        if !rules.may_refresh(row) {
             continue;
         }
         let Some(external_id) = row.external_id.as_deref() else {
@@ -517,12 +528,8 @@ pub async fn sync_imported_sessions(
     refreshed
 }
 
-/// Insert a brand-new conversation, or — when it already exists — refresh it in
-/// place from the freshly parsed session file (see [`refresh_existing`]). A
-/// soft-deleted row is restored first when `deleted` says so (see
-/// [`DeletedPolicy`]), and only then refreshed like any other existing row.
-/// `counted_elsewhere` holds the Claude Code sessions other conversations
-/// already count ([`claude_sessions_counted_elsewhere`]).
+/// [`import_one_with`] under the rules the database holds now.
+#[cfg(test)]
 async fn import_one(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -531,13 +538,47 @@ async fn import_one(
     deleted: DeletedPolicy,
     counted_elsewhere: &HashSet<String>,
 ) -> Result<ImportOutcome, DbError> {
+    let rules = ImportRules::load(conn).await?;
+    import_one_with(
+        conn,
+        folder_id,
+        agent_type,
+        summary,
+        deleted,
+        counted_elsewhere,
+        &rules,
+    )
+    .await
+}
+
+/// Insert a brand-new conversation, or — when it already exists — refresh it in
+/// place from the freshly parsed session file (see [`refresh_existing`]). A
+/// soft-deleted row is restored first when `deleted` says so (see
+/// [`DeletedPolicy`]), and only then refreshed like any other existing row.
+/// `counted_elsewhere` holds the Claude Code sessions other conversations
+/// already count ([`claude_sessions_counted_elsewhere`]); `rules` are the
+/// batch's move rules ([`ImportRules`]).
+async fn import_one_with(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    agent_type: &AgentType,
+    summary: &ConversationSummary,
+    deleted: DeletedPolicy,
+    counted_elsewhere: &HashSet<String>,
+    rules: &ImportRules,
+) -> Result<ImportOutcome, DbError> {
     let at_str = agent_type_db_str(agent_type);
 
     let exists = conversation::Entity::find()
         .filter(conversation::Column::ExternalId.eq(&summary.id))
         .filter(conversation::Column::AgentType.eq(&at_str))
-        .one(conn)
-        .await?;
+        .all(conn)
+        .await?
+        .into_iter()
+        // Each account may hold the session: the scanned store's own
+        // conversation comes before a copy in another one, a live one before a
+        // deleted one.
+        .min_by_key(|row| (!rules.may_refresh(row), row.deleted_at.is_some(), row.id));
 
     // A session another agent's live conversation already counts is not added
     // under this agent — neither as a new row nor by bringing back a deleted
@@ -554,6 +595,13 @@ async fn import_one(
         // A delegation child is never a sidebar row, so it is left completely
         // alone whatever the policy — including no token-usage invalidation.
         if existing.parent_id.is_some() {
+            return Ok(ImportOutcome::Skipped);
+        }
+
+        // I1: a conversation moved to an instance with another store reads
+        // its summary there; this one is a stale copy. (I2: nothing here
+        // writes an existing row's instance.)
+        if !rules.may_refresh(&existing) {
             return Ok(ImportOutcome::Skipped);
         }
 
@@ -622,8 +670,19 @@ async fn import_one(
         });
     }
 
+    // I3: a session a move names belongs to that conversation's history (a
+    // fresh session's predecessor, an uncommitted move's session).
+    if rules.skips_new(&at_str, &summary.id) {
+        return Ok(ImportOutcome::Skipped);
+    }
+
     let created_at = summary.started_at;
     let updated_at = summary.ended_at.unwrap_or(created_at);
+    // I4: the scanned store's owner; with none (every instance reading it
+    // is off) the session is skipped.
+    let Some(agent_instance) = rules.owner_column(&at_str) else {
+        return Ok(ImportOutcome::Skipped);
+    };
     let conv = conversation::ActiveModel {
         id: NotSet,
         folder_id: Set(folder_id),
@@ -656,9 +715,220 @@ async fn import_one(
         selector_state: Set(None),
         turn_ended_at: Set(None),
         read_through_at: Set(None),
+        agent_instance: Set(agent_instance),
+        instance_pinned: Set(false),
     };
     conv.insert(conn).await?;
     Ok(ImportOutcome::Imported)
+}
+
+// ---------------------------------------------------------------------------
+// Moved conversations (DESIGN §5B "Import scanner")
+// ---------------------------------------------------------------------------
+
+/// What the scanner obeys for conversations that moved between instances
+/// (DESIGN §5B, I1–I4). The scan reads each kind's default store (the
+/// `agent_setting` env), which is the store of the default's history group
+/// (`agents::history_group`): the default, the presets on it and the
+/// accounts sharing its history, followed through each other
+/// ([`history_group::presets_on`], [`history_group::sharers_of`]). So:
+///
+/// - I1: an existing row is refreshed only when its instance is in that
+///   group. A row moved elsewhere has its summary in its own store; the copy
+///   here is stale.
+/// - I2: an existing row's instance never changes here: nothing writes it.
+/// - I3: a session the move table names, held by no row, is never imported
+///   (a fresh session's predecessor, the session of a move that didn't
+///   commit).
+/// - I4: a new row binds to the store's owner
+///   ([`history_group::owner_for_store`]: the group's first enabled member in
+///   the Accounts order, the default first among equals). With none enabled
+///   the session is skipped.
+#[derive(Debug, Clone, Default)]
+pub struct ImportRules {
+    /// Per kind (the `conversation.agent_type` form): its live instances'
+    /// history groups as the scan sees them, the scanned store's group keyed
+    /// [`StoreIdentity::KindOwn`], every other instance a group of its own.
+    groups: HashMap<String, Vec<HistoryGroup>>,
+    /// `(agent_type, session id)` every move row names, on either side.
+    moved: HashSet<(String, String)>,
+}
+
+/// The key of the store the scan reads for `kind`.
+fn scanned_store(kind: AgentType) -> StoreKey {
+    StoreKey {
+        kind,
+        identity: StoreIdentity::KindOwn,
+    }
+}
+
+impl ImportRules {
+    /// The rules as the database says now: the instances (deleted ones
+    /// included, for following presets and shares), the default accounts'
+    /// settings and every move row.
+    pub async fn load(conn: &DatabaseConnection) -> Result<Self, DbError> {
+        let instances = agent_instance::Entity::find().all(conn).await?;
+        let settings = agent_setting::Entity::find().all(conn).await?;
+        let moves = conversation_instance_move::Entity::find().all(conn).await?;
+        Ok(Self::from_rows(&instances, &settings, &moves))
+    }
+
+    /// [`Self::load`] for a best-effort pass: unreadable rules are the
+    /// default's (only default rows refresh, new rows go to the default).
+    pub async fn load_or_default(conn: &DatabaseConnection) -> Self {
+        match Self::load(conn).await {
+            Ok(rules) => rules,
+            Err(e) => {
+                tracing::warn!(target: "codeg_lib::db::service::import_service",
+                    error = %e,
+                    "import: the move rules couldn't be read"
+                );
+                Self::default()
+            }
+        }
+    }
+
+    fn from_rows(
+        instances: &[agent_instance::Model],
+        settings: &[agent_setting::Model],
+        moves: &[conversation_instance_move::Model],
+    ) -> Self {
+        let mut rules = Self::default();
+        for row in moves {
+            for (instance, session) in [
+                (&row.from_instance, &row.from_external_id),
+                (&row.to_instance, &row.to_external_id),
+            ] {
+                let (Ok(id), Some(session)) = (instance.parse::<AgentInstanceId>(), session)
+                else {
+                    continue;
+                };
+                rules
+                    .moved
+                    .insert((agent_type_db_str(&id.kind()), session.clone()));
+            }
+        }
+
+        let setting_of = |kind: AgentType| {
+            settings
+                .iter()
+                .find(|s| AgentType::from_wire(s.agent_type.trim_matches('"')) == Some(kind))
+        };
+        let mut by_kind: HashMap<AgentType, Vec<agent_instance::Model>> = HashMap::new();
+        for setting in settings {
+            if let Some(kind) = AgentType::from_wire(setting.agent_type.trim_matches('"')) {
+                by_kind.entry(kind).or_default();
+            }
+        }
+        for row in instances {
+            if let Some(kind) = AgentType::from_wire(&row.agent_type) {
+                by_kind.entry(kind).or_default().push(row.clone());
+            }
+        }
+        for (kind, rows) in by_kind {
+            let default = AgentInstanceId::default_for(kind);
+            // Who reads the default's store.
+            let mut members = vec![default.clone()];
+            let mut at = 0;
+            while at < members.len() {
+                let found: Vec<AgentInstanceId> = history_group::presets_on(&rows, &members[at])
+                    .into_iter()
+                    .chain(history_group::sharers_of(&rows, &members[at]))
+                    .collect();
+                for id in found {
+                    if !members.contains(&id) {
+                        members.push(id);
+                    }
+                }
+                at += 1;
+            }
+
+            // The Accounts order: by place, the default first among equals,
+            // then the added ones as `agent_instance_service::list_rows`.
+            let setting = setting_of(kind);
+            let mut live: Vec<&agent_instance::Model> = rows
+                .iter()
+                .filter(|row| row.removed_at.is_none())
+                .collect();
+            live.sort_by(|a, b| {
+                (a.backup_order, a.created_at, &a.id).cmp(&(b.backup_order, b.created_at, &b.id))
+            });
+            let mut entries: Vec<(i32, InstanceStore)> = vec![(
+                setting.map_or(0, |s| s.backup_order),
+                InstanceStore {
+                    instance: default.clone(),
+                    enabled: setting.is_none_or(|s| s.enabled),
+                    store: StoreLocation::KindOwn,
+                },
+            )];
+            for row in live {
+                let Ok(id) = row.id.parse::<AgentInstanceId>() else {
+                    continue;
+                };
+                if id.kind() != kind || id.is_default() {
+                    continue;
+                }
+                let store = if members.contains(&id) {
+                    StoreLocation::KindOwn
+                } else {
+                    StoreLocation::Unshared
+                };
+                entries.push((
+                    row.backup_order,
+                    InstanceStore {
+                        instance: id,
+                        enabled: row.enabled,
+                        store,
+                    },
+                ));
+            }
+            // Stable: the default stays first among equal places.
+            entries.sort_by_key(|entry| entry.0);
+            let stores: Vec<InstanceStore> = entries.into_iter().map(|(_, store)| store).collect();
+            rules
+                .groups
+                .insert(agent_type_db_str(&kind), history_group::groups(&stores));
+        }
+        rules
+    }
+
+    /// The scanned store's group of `kind`, when the rules know the kind.
+    fn scanned_group(&self, agent_type: &str) -> Option<&HistoryGroup> {
+        self.groups
+            .get(agent_type)?
+            .iter()
+            .find(|group| group.key.identity == StoreIdentity::KindOwn)
+    }
+
+    /// I1: whether `row`'s instance reads the scanned (default) store.
+    pub(super) fn may_refresh(&self, row: &conversation::Model) -> bool {
+        match stored_instance(&row.agent_type, row.agent_instance.as_deref()) {
+            Some(id) if id.is_default() => true,
+            Some(id) => self
+                .scanned_group(&row.agent_type)
+                .is_some_and(|group| group.contains(&id)),
+            // A kind this build doesn't know: as before.
+            None => true,
+        }
+    }
+
+    /// I3.
+    fn skips_new(&self, agent_type: &str, session_id: &str) -> bool {
+        self.moved
+            .contains(&(agent_type.to_owned(), session_id.to_owned()))
+    }
+
+    /// I4: the new row's `agent_instance` (`Some(None)`: the default);
+    /// `None` when the scanned store has no owner. A kind the rules don't
+    /// know: the default.
+    fn owner_column(&self, agent_type: &str) -> Option<Option<String>> {
+        let Some(groups) = self.groups.get(agent_type) else {
+            return Some(None);
+        };
+        let kind = self.scanned_group(agent_type)?.key.kind;
+        let owner = history_group::owner_for_store(groups, &scanned_store(kind))?;
+        Some((!owner.is_default()).then(|| owner.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -1140,6 +1410,8 @@ mod tests {
             selector_state: Set(None),
             turn_ended_at: Set(None),
             read_through_at: Set(None),
+            agent_instance: Set(None),
+            instance_pinned: Set(false),
         }
         .insert(&db.conn)
         .await
@@ -1441,6 +1713,8 @@ mod tests {
             selector_state: Set(None),
             turn_ended_at: Set(None),
             read_through_at: Set(None),
+            agent_instance: Set(None),
+            instance_pinned: Set(false),
         }
         .insert(&db.conn)
         .await
@@ -1656,6 +1930,431 @@ mod tests {
         assert_eq!(
             import("counted", DeletedPolicy::Skip).await,
             ImportOutcome::Imported
+        );
+    }
+}
+
+#[cfg(test)]
+mod move_rule_tests {
+    use chrono::Utc;
+    use sea_orm::IntoActiveModel;
+
+    use super::*;
+    use crate::db::entities::conversation_instance_move::MoveStatus;
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+    const FOLDER: &str = "/tmp/codeg-import-moves";
+
+    fn summary(id: &str, title: &str) -> ConversationSummary {
+        ConversationSummary {
+            id: id.to_string(),
+            agent_type: AgentType::ClaudeCode,
+            folder_path: Some(FOLDER.to_string()),
+            folder_name: None,
+            title: Some(title.to_string()),
+            started_at: Utc::now(),
+            ended_at: None,
+            message_count: 1,
+            model: None,
+            git_branch: None,
+            parent_id: None,
+            parent_tool_use_id: None,
+            delegation_call_id: None,
+        }
+    }
+
+    fn instance(
+        id: &str,
+        mode: &str,
+        share_with: Option<&str>,
+        enabled: bool,
+        backup_order: i32,
+    ) -> agent_instance::Model {
+        let parsed: AgentInstanceId = id.parse().unwrap();
+        agent_instance::Model {
+            id: id.to_owned(),
+            agent_type: parsed.kind().as_wire().into_owned(),
+            slug: parsed.slug().unwrap_or_default().to_owned(),
+            name: id.to_owned(),
+            color: None,
+            account_mode: mode.to_owned(),
+            home_dir: None,
+            share_with: share_with.map(str::to_owned),
+            env_json: None,
+            secret_refs_json: None,
+            model_provider_id: None,
+            model_provider_protocol: None,
+            model_provider_model: None,
+            enabled,
+            use_as_backup: true,
+            backup_order,
+            defaults_json: None,
+            favorite_models_json: None,
+            instance_pinned_default: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            removed_at: None,
+        }
+    }
+
+    fn setting(kind: AgentType, enabled: bool, backup_order: i32) -> agent_setting::Model {
+        agent_setting::Model {
+            id: 1,
+            agent_type: serde_json::to_string(&kind).unwrap(),
+            registry_id: String::new(),
+            enabled,
+            sort_order: 0,
+            installed_version: None,
+            env_json: None,
+            model_provider_id: None,
+            model_provider_protocol: None,
+            model_provider_model: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            use_as_backup: true,
+            backup_order,
+        }
+    }
+
+    async fn insert_instance(conn: &DatabaseConnection, row: agent_instance::Model) {
+        agent_instance::ActiveModel {
+            id: Set(row.id),
+            agent_type: Set(row.agent_type),
+            slug: Set(row.slug),
+            name: Set(row.name),
+            color: Set(row.color),
+            account_mode: Set(row.account_mode),
+            home_dir: Set(row.home_dir),
+            share_with: Set(row.share_with),
+            env_json: Set(row.env_json),
+            secret_refs_json: Set(row.secret_refs_json),
+            model_provider_id: Set(row.model_provider_id),
+            model_provider_protocol: Set(row.model_provider_protocol),
+            model_provider_model: Set(row.model_provider_model),
+            enabled: Set(row.enabled),
+            use_as_backup: Set(row.use_as_backup),
+            backup_order: Set(row.backup_order),
+            defaults_json: Set(row.defaults_json),
+            favorite_models_json: Set(row.favorite_models_json),
+            instance_pinned_default: Set(row.instance_pinned_default),
+            created_at: Set(row.created_at),
+            updated_at: Set(row.updated_at),
+            removed_at: Set(row.removed_at),
+        }
+        .insert(conn)
+        .await
+        .unwrap();
+    }
+
+    async fn row_of(conn: &DatabaseConnection, external_id: &str) -> Option<conversation::Model> {
+        conversation::Entity::find()
+            .filter(conversation::Column::ExternalId.eq(external_id))
+            .one(conn)
+            .await
+            .unwrap()
+    }
+
+    async fn import(
+        conn: &DatabaseConnection,
+        folder: i32,
+        summary: &ConversationSummary,
+    ) -> ImportOutcome {
+        import_one(
+            conn,
+            folder,
+            &AgentType::ClaudeCode,
+            summary,
+            DeletedPolicy::Skip,
+            &HashSet::new(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_conversation_moved_to_another_store_is_not_refreshed_from_this_one() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        assert_eq!(
+            import(conn, folder, &summary("s1", "old")).await,
+            ImportOutcome::Imported
+        );
+        insert_instance(
+            conn,
+            instance("claude_code@work", "separate_folder", None, true, 1),
+        )
+        .await;
+        let mut row = row_of(conn, "s1").await.unwrap().into_active_model();
+        row.agent_instance = Set(Some("claude_code@work".to_owned()));
+        row.update(conn).await.unwrap();
+
+        // I1: the summary here is a stale copy of a moved conversation.
+        assert_eq!(
+            import(conn, folder, &summary("s1", "new")).await,
+            ImportOutcome::Skipped
+        );
+        let rows = vec![row_of(conn, "s1").await.unwrap()];
+        assert!(sync_imported_sessions(
+            conn,
+            &rows,
+            &[(AgentType::ClaudeCode, summary("s1", "new"))]
+        )
+        .await
+        .is_empty());
+        let row = row_of(conn, "s1").await.unwrap();
+        assert_eq!(row.title.as_deref(), Some("old"));
+        // I2: the instance stays.
+        assert_eq!(row.agent_instance.as_deref(), Some("claude_code@work"));
+    }
+
+    /// The titles are the default home's: a session's conversation on an
+    /// account with a home of its own keeps the title it has there.
+    #[tokio::test]
+    async fn codex_titles_are_of_the_scanned_stores_conversations() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        insert_instance(conn, instance("codex@work", "separate_folder", None, true, 1)).await;
+        let mut ids = Vec::new();
+        for account in [None, Some("codex@work")] {
+            let id = seed_conversation(&db, folder, AgentType::Codex).await;
+            let mut row = conversation::Entity::find_by_id(id)
+                .one(conn)
+                .await
+                .unwrap()
+                .unwrap()
+                .into_active_model();
+            row.external_id = Set(Some("s1".to_owned()));
+            row.title = Set(Some("old".to_owned()));
+            row.agent_instance = Set(account.map(str::to_owned));
+            row.update(conn).await.unwrap();
+            ids.push(id);
+        }
+
+        let titles = HashMap::from([("s1".to_owned(), "new".to_owned())]);
+        assert_eq!(
+            conversation_service::refresh_codex_auto_titles(conn, &titles).await,
+            [ids[0]]
+        );
+        let copy = conversation::Entity::find_by_id(ids[1])
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(copy.title.as_deref(), Some("old"));
+    }
+
+    /// The session is also on an account with a store of its own: the import
+    /// is of the scanned store's conversation, whichever row is older.
+    #[tokio::test]
+    async fn the_scanned_stores_conversation_is_the_one_refreshed() {
+        for copy_first in [false, true] {
+            let db = fresh_in_memory_db().await;
+            let conn = &db.conn;
+            let folder = seed_folder(&db, FOLDER).await;
+            insert_instance(
+                conn,
+                instance("claude_code@work", "separate_folder", None, true, 1),
+            )
+            .await;
+            let mut on = Vec::new();
+            for copy in [copy_first, !copy_first] {
+                let id = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+                let mut row = conversation::Entity::find_by_id(id)
+                    .one(conn)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_active_model();
+                row.external_id = Set(Some("s1".to_owned()));
+                row.title = Set(Some("old".to_owned()));
+                row.agent_instance = Set(copy.then(|| "claude_code@work".to_owned()));
+                row.update(conn).await.unwrap();
+                on.push((copy, id));
+            }
+
+            let (_, own) = *on.iter().find(|(copy, _)| !copy).unwrap();
+            assert_eq!(
+                import(conn, folder, &summary("s1", "new")).await,
+                ImportOutcome::Updated(own)
+            );
+            for (copy, id) in on {
+                let row = conversation::Entity::find_by_id(id)
+                    .one(conn)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.title.as_deref(), Some(if copy { "old" } else { "new" }));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conversation_on_a_preset_of_the_default_is_refreshed_and_keeps_its_instance() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        import(conn, folder, &summary("s1", "old")).await;
+        insert_instance(conn, instance("claude_code@alt", "preset", None, true, 1)).await;
+        let mut row = row_of(conn, "s1").await.unwrap().into_active_model();
+        row.agent_instance = Set(Some("claude_code@alt".to_owned()));
+        row.update(conn).await.unwrap();
+
+        assert!(matches!(
+            import(conn, folder, &summary("s1", "new")).await,
+            ImportOutcome::Updated(_)
+        ));
+        let row = row_of(conn, "s1").await.unwrap();
+        assert_eq!(row.title.as_deref(), Some("new"));
+        assert_eq!(row.agent_instance.as_deref(), Some("claude_code@alt"));
+    }
+
+    #[tokio::test]
+    async fn a_session_a_move_names_is_never_imported_on_its_own() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        let conv = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        conversation_instance_move::ActiveModel {
+            conversation_id: Set(conv),
+            seq: Set(1),
+            from_instance: Set("claude_code".to_owned()),
+            to_instance: Set("claude_code@work".to_owned()),
+            from_external_id: Set(Some("before-the-move".to_owned())),
+            to_external_id: Set(Some("after-the-move".to_owned())),
+            from_store: Set(None),
+            to_store: Set(None),
+            method: Set("fresh_with_handoff".to_owned()),
+            reason: Set("manual".to_owned()),
+            actor: Set("interactive".to_owned()),
+            status: Set(MoveStatus::Committed),
+            planned_files: Set("[]".to_owned()),
+            anchor_item: Set(None),
+            failure_code: Set(None),
+            window_id: Set(None),
+            resets_at: Set(None),
+            created_at: Set(Utc::now()),
+            committed_at: Set(Some(Utc::now())),
+            rolled_back_at: Set(None),
+            ..Default::default()
+        }
+        .insert(conn)
+        .await
+        .unwrap();
+
+        for id in ["before-the-move", "after-the-move"] {
+            assert_eq!(
+                import(conn, folder, &summary(id, "x")).await,
+                ImportOutcome::Skipped
+            );
+            assert!(row_of(conn, id).await.is_none());
+        }
+        assert_eq!(
+            import(conn, folder, &summary("unrelated", "x")).await,
+            ImportOutcome::Imported
+        );
+    }
+
+    #[test]
+    fn new_sessions_bind_to_the_first_enabled_instance_of_the_default_store() {
+        let kind = AgentType::ClaudeCode;
+        let key = agent_type_db_str(&kind);
+        let rows = [
+            instance("claude_code@own", "separate_folder", None, true, 0),
+            instance("claude_code@alt", "preset", None, true, 2),
+            instance("claude_code@chained", "preset", Some("claude_code@alt"), true, 1),
+            instance("claude_code@off", "preset", None, false, 0),
+        ];
+
+        // The default is enabled and first in the list.
+        let rules = ImportRules::from_rows(&rows, &[setting(kind, true, 0)], &[]);
+        assert_eq!(rules.owner_column(&key), Some(None));
+
+        // Disabled: the first enabled member, whatever shares through whom;
+        // a separate folder and a disabled preset never.
+        let rules = ImportRules::from_rows(&rows, &[setting(kind, false, 0)], &[]);
+        assert_eq!(
+            rules.owner_column(&key),
+            Some(Some("claude_code@chained".to_owned()))
+        );
+        let group = rules.scanned_group(&key).unwrap();
+        assert!(group.contains(&"claude_code@alt".parse().unwrap()));
+        assert!(group.contains(&"claude_code@chained".parse().unwrap()));
+        assert!(group.contains(&"claude_code@off".parse().unwrap()));
+        assert!(!group.contains(&"claude_code@own".parse().unwrap()));
+
+        // Nobody enabled: the store has no owner, and the session is skipped.
+        let rules = ImportRules::from_rows(&rows[..1], &[setting(kind, false, 0)], &[]);
+        assert_eq!(rules.owner_column(&key), None);
+        // Rules that know nothing of the kind: the default.
+        assert_eq!(ImportRules::default().owner_column(&key), Some(None));
+    }
+
+    #[test]
+    fn accounts_sharing_the_defaults_history_are_in_its_group() {
+        let kind = AgentType::Codex;
+        let key = agent_type_db_str(&kind);
+        let mut gone = instance("codex@gone", "preset", None, true, 0);
+        gone.removed_at = Some(Utc::now());
+        let rows = [
+            // A shadow home of the default, and a preset on the shadow.
+            instance("codex@shadow", "share_history", None, true, 1),
+            instance("codex@on-shadow", "preset", Some("codex@shadow"), true, 2),
+            instance("codex@sep", "separate_folder", None, true, 0),
+            gone,
+        ];
+        let rules = ImportRules::from_rows(&rows, &[setting(kind, false, 0)], &[]);
+        let group = rules.scanned_group(&key).unwrap();
+        for member in ["codex", "codex@shadow", "codex@on-shadow"] {
+            assert!(group.contains(&member.parse().unwrap()), "{member}");
+        }
+        for other in ["codex@sep", "codex@gone"] {
+            assert!(!group.contains(&other.parse().unwrap()), "{other}");
+        }
+        // The default is off; the separate folder comes first but reads
+        // another store.
+        assert_eq!(
+            rules.owner_column(&key),
+            Some(Some("codex@shadow".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_store_has_no_enabled_owner_is_skipped() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        let kind = AgentType::ClaudeCode;
+        let rules = ImportRules::from_rows(&[], &[setting(kind, false, 0)], &[]);
+        let outcome = import_one_with(
+            conn,
+            folder,
+            &kind,
+            &summary("s-off", "x"),
+            DeletedPolicy::Skip,
+            &HashSet::new(),
+            &rules,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, ImportOutcome::Skipped);
+        assert!(row_of(conn, "s-off").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_session_is_imported_onto_the_owner() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        insert_instance(conn, instance("claude_code@alt", "preset", None, true, -1)).await;
+        assert_eq!(
+            import(conn, folder, &summary("s1", "x")).await,
+            ImportOutcome::Imported
+        );
+        assert_eq!(
+            row_of(conn, "s1").await.unwrap().agent_instance.as_deref(),
+            Some("claude_code@alt")
         );
     }
 }

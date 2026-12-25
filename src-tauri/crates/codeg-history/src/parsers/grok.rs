@@ -1,17 +1,23 @@
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeZone, Utc};
+use codeg_protocol::agent::{Failure, FailureClass, StopReason};
 use serde_json::Value;
 
 use crate::models::{
     AgentExecutionStats, AgentToolCall, AgentType, ContentBlock, ConversationDetail,
-    ConversationSummary, MessageTurn, TurnRole, TurnUsage,
+    ConversationSummary, MessageRole, MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
 };
 use crate::acp::connection::grok_failed_compaction_meta;
 use crate::acp::types::PromptInputBlock;
+use crate::history_events::{
+    events_from_messages, AgentEvent, BlockCtx, ConvertHooks, ItemId, ItemIdScheme, NativeIds,
+    TurnCtx, TurnId,
+};
 use crate::parsers::claude::BACKGROUND_TASK_MARKER;
 use crate::parsers::{
     add_unplaced_usage_to_total, add_usage_to_turn_current_at, backfill_turn_durations,
@@ -310,8 +316,15 @@ impl GrokParser {
         }
     }
 
-    fn build_detail(&self, session_dir: &Path, session_id: &str) -> ConversationDetail {
+    /// The conversation, plus how each prompt ended and where Grok started a
+    /// turn itself ([`GrokPrompts`]), which only `read_events` reads.
+    fn build_detail(
+        &self,
+        session_dir: &Path,
+        session_id: &str,
+    ) -> (ConversationDetail, GrokPrompts) {
         let mut parsed = parse_updates(&session_dir.join("updates.jsonl"));
+        let prompts = std::mem::take(&mut parsed.prompts);
         let meta = read_summary_json(session_dir);
 
         // Defensive normalization shared with the other parsers: hoist any tool
@@ -393,12 +406,13 @@ impl GrokParser {
         );
         let summary = self.summary_from(session_id, &meta, &parsed);
 
-        ConversationDetail {
+        let detail = ConversationDetail {
             summary,
             turns: parsed.turns,
             session_stats,
             transcript_watermark: None,
-        }
+        };
+        (detail, prompts)
     }
 
     /// Locate the `<session-uuid>` directory matching `conversation_id` across
@@ -580,8 +594,219 @@ impl AgentParser for GrokParser {
         let session_dir = self
             .find_session_dir(conversation_id)
             .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
-        Ok(self.build_detail(&session_dir, conversation_id))
+        Ok(self.build_detail(&session_dir, conversation_id).0)
     }
+
+    /// The turns `get_conversation` builds, as messages (Grok's store is an
+    /// update stream with no message records of its own), with an empty
+    /// opener where Grok started a turn itself ([`grok_messages`]), named and
+    /// closed by [`GrokHistory`].
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let session_dir = self
+            .find_session_dir(conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        let (detail, prompts) = self.build_detail(&session_dir, conversation_id);
+        let messages = grok_messages(detail.turns, &prompts.agent_turns);
+        let history = GrokHistory {
+            native: NativeIds {
+                kind: AgentType::Grok,
+            },
+            ends: &prompts.ends,
+        };
+        Ok(events_from_messages(
+            AgentType::Grok,
+            segment,
+            conversation_id,
+            &messages,
+            &history,
+            &history,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// read_events: item ids and turn ends
+// ---------------------------------------------------------------------------
+
+/// The id of the `n`-th turn Grok started on its own: this prefix and `n`.
+const GROK_AGENT_TURN_PREFIX: &str = "grok-agent-turn-";
+
+/// What `read_events` needs beyond the detail.
+#[derive(Debug, Default)]
+struct GrokPrompts {
+    /// How each prompt ended, keyed by the id of what opened it: its user turn
+    /// (`grok-turn-<n>`), or the agent turn (`grok-agent-turn-<n>`).
+    ends: HashMap<String, GrokPromptEnd>,
+    /// The turns Grok started on its own, in order.
+    agent_turns: Vec<GrokAgentTurn>,
+}
+
+/// How one prompt ended: what its `turn_completed` said.
+#[derive(Debug)]
+struct GrokPromptEnd {
+    /// `turn_completed.prompt_id`, Grok's own id for the prompt (absent on
+    /// older builds).
+    prompt_id: Option<String>,
+    /// Its `stop_reason`, `max_tokens` when the output token limit ended it.
+    stop_reason: Option<String>,
+}
+
+/// A turn Grok started on its own: after a prompt had ended, a hidden
+/// reminder (a background task finishing, …) or, unannounced, more content
+/// and another `turn_completed`. The detail shows no prompt for it, so its
+/// reply follows the previous one there.
+#[derive(Debug)]
+struct GrokAgentTurn {
+    /// `grok-agent-turn-<n>`.
+    id: String,
+    /// How many turns `parse_updates` had built when it started: it goes
+    /// before the turn of that index.
+    before: usize,
+    at: DateTime<Utc>,
+}
+
+/// What opened the prompt `parse_updates` is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GrokOpener {
+    /// The user turn at this index.
+    User(usize),
+    /// The agent turn at this index.
+    Agent(usize),
+}
+
+/// How `read_events` names and closes Grok's items and turns.
+///
+/// Items are [`NativeIds`] over the turns as messages: a tool call goes by its
+/// ACP `toolCallId` (a compaction card by the `eventId` the parser gives it),
+/// everything else, and a call written without a `toolCallId`, by its
+/// position, `m:grok-turn-<n>:<block>`. `updates.jsonl` is append-only and
+/// gives a text or thought chunk no id of its own, so the position is the
+/// stable reference it has. A turn goes by its `prompt_id` when Grok wrote
+/// one, and ends the way its `stop_reason` says ([`grok_turn_end`]); one Grok
+/// started itself opens with an empty message ([`GROK_AGENT_TURN_PREFIX`]).
+struct GrokHistory<'a> {
+    native: NativeIds,
+    ends: &'a HashMap<String, GrokPromptEnd>,
+}
+
+impl GrokHistory<'_> {
+    fn end_of(&self, cx: &TurnCtx<'_>) -> Option<&GrokPromptEnd> {
+        self.ends.get(&cx.opener?.id)
+    }
+}
+
+impl ItemIdScheme for GrokHistory<'_> {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        self.native.block_id(cx)
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match self.end_of(cx).and_then(|end| end.prompt_id.as_deref()) {
+            Some(prompt_id) => TurnId::new(prompt_id),
+            None => self.native.turn_id(cx),
+        }
+    }
+}
+
+impl ConvertHooks for GrokHistory<'_> {
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        _messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        grok_turn_end(self.end_of(cx)?.stop_reason.as_deref()?)
+    }
+
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        message.content.is_empty() && message.id.starts_with(GROK_AGENT_TURN_PREFIX)
+    }
+}
+
+/// How a prompt ended, from its `turn_completed.stop_reason`; `None` for
+/// `end_turn`, the default. The ACP values carry over as they are. Grok also
+/// writes `rate_limit` (seen in a real session, after a partial reply): the
+/// provider throttled the prompt, a failure; and `error`, which has no ACP
+/// counterpart (the live path reads it as `unknown`): a failure of no known
+/// class. Any other value is `Other`, not a clean end.
+fn grok_turn_end(stop_reason: &str) -> Option<(StopReason, Option<Failure>)> {
+    let (class, retryable) = match stop_reason {
+        "end_turn" => return None,
+        "cancelled" => return Some((StopReason::Cancelled, None)),
+        "max_tokens" => return Some((StopReason::MaxTokens, None)),
+        "max_turn_requests" => return Some((StopReason::MaxTurnRequests, None)),
+        "refusal" => return Some((StopReason::Refusal, None)),
+        "rate_limit" => (FailureClass::RateLimited, true),
+        "error" => (FailureClass::Other, false),
+        _ => return Some((StopReason::Other, None)),
+    };
+    let failure = Failure {
+        native_code: Some(stop_reason.to_string()),
+        retryable,
+        ..Failure::new(class, stop_reason)
+    };
+    Some((StopReason::Error, Some(failure)))
+}
+
+/// The turns `get_conversation` returns as messages ([`messages_from_turns`]),
+/// with an empty user message opening each turn Grok started on its own,
+/// before the first turn it came before. A turn is placed by the index in
+/// its id (`grok-turn-<n>`), which still holds when the detail's
+/// normalization dropped a turn.
+fn grok_messages(turns: Vec<MessageTurn>, agent_turns: &[GrokAgentTurn]) -> Vec<UnifiedMessage> {
+    let opener = |turn: &GrokAgentTurn| UnifiedMessage {
+        id: turn.id.clone(),
+        role: MessageRole::User,
+        content: Vec::new(),
+        timestamp: turn.at,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: None,
+        agent_message_id: None,
+    };
+    let mut messages = Vec::with_capacity(turns.len() + agent_turns.len());
+    let mut agent_turns = agent_turns.iter().peekable();
+    for message in messages_from_turns(turns) {
+        if let Some(index) = message
+            .id
+            .strip_prefix("grok-turn-")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            while let Some(turn) = agent_turns.next_if(|turn| turn.before <= index) {
+                messages.push(opener(turn));
+            }
+        }
+        messages.push(message);
+    }
+    messages.extend(agent_turns.map(opener));
+    messages
+}
+
+/// The turns `get_conversation` returns, one message each, in order. A turn
+/// keeps its id (`grok-turn-<n>`), which is what positions its blocks.
+fn messages_from_turns(turns: Vec<MessageTurn>) -> Vec<UnifiedMessage> {
+    turns
+        .into_iter()
+        .map(|turn| UnifiedMessage {
+            id: turn.id,
+            role: match turn.role {
+                TurnRole::User => MessageRole::User,
+                TurnRole::Assistant => MessageRole::Assistant,
+                TurnRole::System => MessageRole::System,
+            },
+            content: turn.blocks,
+            timestamp: turn.timestamp,
+            usage: turn.usage,
+            duration_ms: turn.duration_ms,
+            model: turn.model,
+            completed_at: turn.completed_at,
+            agent_message_id: turn.agent_message_id,
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -686,6 +911,9 @@ struct ParsedUpdates {
     /// A prompt's spend that closed with no reply open to carry it: `(when,
     /// usage)`.
     unplaced_spend: Vec<(DateTime<Utc>, TurnUsage)>,
+    /// How each prompt ended and the turns Grok started itself, for
+    /// `read_events`.
+    prompts: GrokPrompts,
 }
 
 /// One subagent's lifecycle, folded from the parent-stream extension
@@ -724,6 +952,15 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
     // this lets consecutive same-prompt chunks merge into a single user turn
     // instead of each opening a new (often empty) one.
     let mut open_user_prompt_index: Option<i64> = None;
+    // For `read_events`: what opened the prompt in progress, whether its
+    // `turn_completed` came, what each prompt's said, and where each turn
+    // Grok started itself goes (`(before, at)`, see `GrokAgentTurn`).
+    let mut opener: Option<GrokOpener> = None;
+    let mut opener_closed = false;
+    let mut prompt_ends: HashMap<GrokOpener, GrokPromptEnd> = HashMap::new();
+    let mut agent_turns: Vec<(usize, DateTime<Utc>)> = Vec::new();
+    // The two above as they were before the newest reminder opened a turn.
+    let mut before_reminder: (Option<GrokOpener>, bool) = (None, false);
 
     for line in BufReader::new(file).lines() {
         let Ok(line) = line else { continue };
@@ -767,7 +1004,30 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                 .and_then(Value::as_bool)
                 == Some(true)
         {
+            // After the prompt before it ended, the reminder starts a turn
+            // Grok runs on its own; mid-turn it is part of that turn.
+            if opener.is_none() || opener_closed {
+                before_reminder = (opener, opener_closed);
+                opener = Some(GrokOpener::Agent(agent_turns.len()));
+                opener_closed = false;
+                agent_turns.push((out.turns.len(), now));
+            }
             continue;
+        }
+
+        // A reminder Grok sent with the user's prompt, not before a turn of
+        // its own: nothing came between them.
+        if kind == "user_message_chunk" {
+            if let Some(GrokOpener::Agent(index)) = opener {
+                if !opener_closed
+                    && assistant.is_none()
+                    && index + 1 == agent_turns.len()
+                    && agent_turns[index].0 == out.turns.len()
+                {
+                    agent_turns.pop();
+                    (opener, opener_closed) = before_reminder;
+                }
+            }
         }
 
         // Grok's per-turn stats live in the OUTER `params._meta` (token total +
@@ -829,6 +1089,8 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                     open_user_prompt_index = update
                         .pointer("/_meta/promptIndex")
                         .and_then(Value::as_i64);
+                    opener = Some(GrokOpener::User(out.turns.len()));
+                    opener_closed = false;
                     out.turns.push(MessageTurn {
                         send_id: None,
                         extension_appended: Vec::new(),
@@ -928,6 +1190,44 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                 apply_tool_result(assistant.as_mut(), &tool_result_idx, &id, output, failed);
             }
             "turn_completed" => {
+                let field = |key: &str| {
+                    update
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
+                // A run the output token limit ended stops on `error`, and says
+                // why only in its `error_kind`.
+                let cut_off = field("error_kind").as_deref() == Some("max_tokens_truncation")
+                    || field("stop_reason").as_deref() == Some("max_tokens");
+                let end = GrokPromptEnd {
+                    prompt_id: field("prompt_id"),
+                    stop_reason: if cut_off {
+                        Some("max_tokens".to_string())
+                    } else {
+                        field("stop_reason")
+                    },
+                };
+                // Content after the prompt in progress had ended, closed by
+                // another prompt's `turn_completed`: a turn Grok ran on its
+                // own that no reminder announced. Otherwise it closes the
+                // prompt in progress (a repeated word replaces the first).
+                let same_prompt = opener
+                    .and_then(|opener| prompt_ends.get(&opener))
+                    .is_some_and(|ended| {
+                        ended.prompt_id.is_some() && ended.prompt_id == end.prompt_id
+                    });
+                if opener_closed && !same_prompt {
+                    if let Some(turn) = &assistant {
+                        opener = Some(GrokOpener::Agent(agent_turns.len()));
+                        agent_turns.push((out.turns.len(), turn.timestamp));
+                    }
+                }
+                if let Some(opener) = opener {
+                    prompt_ends.insert(opener, end);
+                }
+                opener_closed = true;
                 if let Some(mut turn) = assistant.take() {
                     // The one place Grok states real token spend, scoped to the
                     // prompt this update closes (see `prompt_usage`).
@@ -940,11 +1240,9 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                     // already closed, was billed all the same.
                     out.unplaced_spend.push((now, usage));
                 }
-                // A run the output token limit ended says so only here; the live
-                // view gets it as the prompt's rejection.
-                let is =
-                    |key: &str, value: &str| update.get(key).and_then(Value::as_str) == Some(value);
-                if is("error_kind", "max_tokens_truncation") || is("stop_reason", "max_tokens") {
+                // Nothing else records the cut-off; the live view gets it as the
+                // prompt's rejection.
+                if cut_off {
                     if let Some(line) = super::truncated_reply_message(String::new(), None, now) {
                         out.turns.push(super::turn_error_turn(String::new(), line));
                     }
@@ -1123,6 +1421,26 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
     for (i, turn) in out.turns.iter_mut().enumerate() {
         turn.id = format!("grok-turn-{i}");
     }
+    let agent_turns: Vec<GrokAgentTurn> = agent_turns
+        .into_iter()
+        .enumerate()
+        .map(|(n, (before, at))| GrokAgentTurn {
+            id: format!("{GROK_AGENT_TURN_PREFIX}{n}"),
+            before,
+            at,
+        })
+        .collect();
+    let ends = prompt_ends
+        .into_iter()
+        .filter_map(|(opener, end)| {
+            let id = match opener {
+                GrokOpener::User(index) => out.turns.get(index)?.id.clone(),
+                GrokOpener::Agent(index) => agent_turns.get(index)?.id.clone(),
+            };
+            Some((id, end))
+        })
+        .collect();
+    out.prompts = GrokPrompts { ends, agent_turns };
     out
 }
 
@@ -1983,6 +2301,7 @@ fn read_subdirs(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeg_protocol::agent::TurnOrigin;
     use std::io::Write;
 
     fn write(dir: &Path, name: &str, contents: &str) {
@@ -3503,6 +3822,333 @@ mod tests {
         );
     }
 
+    // ── read_events ─────────────────────────────────────────────────────────
+
+    const SESSION: &str = "019f45e3-e1ef-7690-a29f-fe2554382b49";
+
+    fn events_of(updates: &str) -> Vec<AgentEvent> {
+        let (_tmp, sessions) = fixture(SUMMARY, updates);
+        GrokParser::with_base_dir(sessions)
+            .read_events(SESSION, "seg")
+            .unwrap()
+    }
+
+    /// The turn ids in stream order, checking that every `turn.started` is
+    /// closed by one `turn.completed` of the same turn before the next opens.
+    fn turn_ids(events: &[AgentEvent]) -> Vec<String> {
+        let mut open: Option<String> = None;
+        let mut ids = Vec::new();
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside {open:?}");
+                    open = Some(turn_id.to_string());
+                    ids.push(turn_id.to_string());
+                }
+                AgentEvent::TurnCompleted { turn_id, .. } => {
+                    assert_eq!(open.take().as_deref(), Some(turn_id.as_str()));
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_none(), "turn {open:?} never completed");
+        ids
+    }
+
+    fn turn_ends(events: &[AgentEvent]) -> Vec<(StopReason, Option<Failure>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn upserted(events: &[AgentEvent]) -> Vec<&codeg_protocol::agent::Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `(item id, output)` of every tool call item.
+    fn tool_calls(events: &[AgentEvent]) -> Vec<(String, Option<String>)> {
+        upserted(events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                codeg_protocol::agent::ItemBody::ToolCall(call) => {
+                    Some((item.id.to_string(), call.output.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn read_events_opens_and_closes_one_turn_per_prompt() {
+        let events = events_of(UPDATES);
+        // Each turn goes by the `prompt_id` its `turn_completed` names.
+        assert_eq!(turn_ids(&events), vec!["p0", "p1"]);
+        assert_eq!(
+            turn_ends(&events),
+            vec![(StopReason::EndTurn, None), (StopReason::EndTurn, None)]
+        );
+    }
+
+    #[test]
+    fn read_events_ids_are_the_same_on_every_read() {
+        let (_tmp, sessions) = fixture(SUMMARY, UPDATES);
+        let parser = GrokParser::with_base_dir(sessions);
+        let first = parser.read_events(SESSION, "seg").unwrap();
+        let second = parser.read_events(SESSION, "seg").unwrap();
+        assert_eq!(first, second);
+
+        let ids: Vec<String> = upserted(&first)
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "every item once: {ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with("seg:")), "{ids:?}");
+    }
+
+    #[test]
+    fn read_events_folds_each_tool_result_into_its_call() {
+        let events = events_of(UPDATES);
+        // Two prompts, a thought, two replies and two calls. The results and
+        // the `task_backgrounded` / `task_completed` updates are no items.
+        assert_eq!(upserted(&events).len(), 7, "{events:#?}");
+
+        let calls = tool_calls(&events);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.ends_with(":tool:call-1"), "{calls:?}");
+        assert_eq!(calls[0].1.as_deref(), Some("Background task term_x started"));
+        assert!(calls[1].0.ends_with(":tool:call-2"), "{calls:?}");
+        assert!(calls[1].1.is_some(), "the poll keeps its output");
+    }
+
+    #[test]
+    fn read_events_nests_a_subagents_calls_under_its_launch() {
+        use codeg_protocol::agent::{ItemBody, ItemStatus, ToolCanonical};
+
+        let (_tmp, sessions) = fixture(SUMMARY, &background_spawn_updates());
+        write_child_session(&sessions);
+        let events = GrokParser::with_base_dir(sessions)
+            .read_events(PARENT_ID, "seg")
+            .unwrap();
+        let items = upserted(&events);
+        let at = items
+            .iter()
+            .position(|item| item.id.as_str().ends_with(":tool:call-s1"))
+            .expect("the launch");
+        let launch = items[at];
+        let card = items[at + 1];
+        assert_eq!(card.id.as_str(), format!("{}:subagent", launch.id));
+        assert!(
+            matches!(
+                &card.body,
+                ItemBody::Subagent { child_session_id, .. }
+                    if child_session_id.as_deref() == Some(CHILD_ID)
+            ),
+            "{card:?}"
+        );
+
+        let children: Vec<_> = items
+            .iter()
+            .filter(|item| item.parent_id.as_ref() == Some(&launch.id))
+            .collect();
+        assert_eq!(children.len(), 2, "{children:?}");
+        let expected = [
+            ("list_dir", ToolCanonical::Glob, ItemStatus::Completed, "package.json"),
+            ("read_file", ToolCanonical::Read, ItemStatus::Failed, "boom"),
+        ];
+        for (index, (name, canonical, status, output)) in expected.into_iter().enumerate() {
+            let child = children[index];
+            // Right behind the card, in the launch's turn.
+            assert_eq!(child.id, items[at + 2 + index].id);
+            assert_eq!(child.id.as_str(), format!("{}:child:tool:{index}", launch.id));
+            assert_eq!(child.turn_id, launch.turn_id);
+            assert_eq!(child.status, status);
+            let ItemBody::ToolCall(call) = &child.body else {
+                panic!("not a call: {child:?}");
+            };
+            assert_eq!(call.name, name);
+            assert_eq!(call.canonical, canonical);
+            assert!(call.input.is_some(), "{call:?}");
+            assert!(
+                call.output.as_deref().is_some_and(|text| text.contains(output)),
+                "{call:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_events_ends_a_turn_the_way_its_stop_reason_says() {
+        let events = events_of(USAGE_UPDATES);
+        assert_eq!(turn_ids(&events), vec!["e526ba42", "56468252"]);
+        let ends = turn_ends(&events);
+        assert_eq!(ends.len(), 2);
+        // `rate_limit`: the provider throttled the first prompt.
+        assert_eq!(ends[0].0, StopReason::Error);
+        let failure = ends[0].1.as_ref().expect("a rate limit is a failure");
+        assert_eq!(failure.class, FailureClass::RateLimited);
+        assert_eq!(failure.native_code.as_deref(), Some("rate_limit"));
+        assert_eq!(ends[1], (StopReason::EndTurn, None));
+
+        assert_eq!(grok_turn_end("cancelled"), Some((StopReason::Cancelled, None)));
+        assert_eq!(grok_turn_end("refusal"), Some((StopReason::Refusal, None)));
+        assert_eq!(grok_turn_end("max_tokens"), Some((StopReason::MaxTokens, None)));
+        assert_eq!(grok_turn_end("end_turn"), None);
+        assert_eq!(grok_turn_end("something_new"), Some((StopReason::Other, None)));
+        let (stop, failure) = grok_turn_end("error").expect("an error is no clean end");
+        assert_eq!(stop, StopReason::Error);
+        let failure = failure.expect("an error is a failure");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(failure.native_code.as_deref(), Some("error"));
+    }
+
+    /// `(turn id, origin)` of every `turn.started`.
+    fn turn_starts(events: &[AgentEvent]) -> Vec<(String, TurnOrigin)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted {
+                    turn_id, origin, ..
+                } => Some((turn_id.to_string(), *origin)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `p0` ends, then a hidden reminder (a background task finishing) starts
+    /// a turn Grok runs on its own until `p1` ends. Each keeps its own id,
+    /// origin and outcome, and the reminder itself makes no item.
+    #[test]
+    fn read_events_opens_the_turn_a_reminder_starts() {
+        let updates = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"启动服务"},"_meta":{"modelId":"grok-4.5","promptIndex":0}}},"timestamp":1783584019}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"已启动"}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p0","stop_reason":"max_tokens"}},"timestamp":1783584021}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"<system-reminder>\nBackground task \"term_x\" completed (exit code: 1).\n</system-reminder>"},"_meta":{"modelId":"grok-4.5","promptIndex":1,"hideFromScrollback":true}}},"timestamp":1783584022}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"那次失败可以忽略"}}},"timestamp":1783584023}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p1","stop_reason":"end_turn"}},"timestamp":1783584024}"#, "\n",
+        );
+        let events = events_of(updates);
+        assert_eq!(turn_ids(&events), vec!["p0", "p1"]);
+        assert_eq!(
+            turn_starts(&events),
+            vec![
+                ("p0".to_string(), TurnOrigin::Prompt),
+                ("p1".to_string(), TurnOrigin::Agent),
+            ]
+        );
+        assert_eq!(
+            turn_ends(&events),
+            vec![(StopReason::MaxTokens, None), (StopReason::EndTurn, None)]
+        );
+
+        // The prompt, its reply and why that stops there, then the reply in the
+        // agent's turn.
+        let items = upserted(&events);
+        assert_eq!(items.len(), 4, "{items:#?}");
+        let reply = items
+            .iter()
+            .find(|item| {
+                matches!(&item.body, codeg_protocol::agent::ItemBody::AssistantText { text }
+                    if text == "那次失败可以忽略")
+            })
+            .expect("the agent turn's reply");
+        assert_eq!(reply.turn_id.as_ref().map(|id| id.as_str()), Some("p1"));
+        assert_eq!(events_of(updates), events, "the same on every read");
+    }
+
+    /// No reminder announces it, but content after `p0` ended closes with
+    /// another prompt's `turn_completed`: a turn Grok ran on its own. Its
+    /// `error` stop is a failure with Grok's code.
+    #[test]
+    fn read_events_opens_an_unannounced_turn_and_reads_its_error() {
+        let updates = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"跑个工作流"},"_meta":{"promptIndex":0}}},"timestamp":1783584019}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"已启动"}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p0","stop_reason":"end_turn"}},"timestamp":1783584021}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Partial report"}}},"timestamp":1783584022}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"workflow-completed-9","stop_reason":"error"}},"timestamp":1783584023}"#, "\n",
+        );
+        let events = events_of(updates);
+        assert_eq!(
+            turn_starts(&events),
+            vec![
+                ("p0".to_string(), TurnOrigin::Prompt),
+                ("workflow-completed-9".to_string(), TurnOrigin::Agent),
+            ]
+        );
+        let ends = turn_ends(&events);
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        assert_eq!(ends[0], (StopReason::EndTurn, None));
+        assert_eq!(ends[1].0, StopReason::Error);
+        let failure = ends[1].1.as_ref().expect("an error is a failure");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(failure.native_code.as_deref(), Some("error"));
+        assert!(!failure.retryable);
+    }
+
+    /// A hidden reminder Grok sends right before the user's next prompt opens
+    /// no turn of its own: the prompt does.
+    #[test]
+    fn read_events_opens_no_turn_for_a_reminder_sent_with_a_prompt() {
+        let updates = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"one"},"_meta":{"promptIndex":0}}},"timestamp":1783584019}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p0","stop_reason":"end_turn"}},"timestamp":1783584021}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"<system-reminder>\nToday is Tuesday.\n</system-reminder>"},"_meta":{"promptIndex":1,"hideFromScrollback":true}}},"timestamp":1783584022}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"two"},"_meta":{"promptIndex":1}}},"timestamp":1783584022}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"second"}}},"timestamp":1783584023}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p1","stop_reason":"end_turn"}},"timestamp":1783584024}"#, "\n",
+        );
+        let events = events_of(updates);
+        assert_eq!(
+            turn_starts(&events),
+            vec![
+                ("p0".to_string(), TurnOrigin::Prompt),
+                ("p1".to_string(), TurnOrigin::Prompt),
+            ]
+        );
+    }
+
+    /// A `tool_call` without a `toolCallId` must not take the id every other
+    /// such call would share; it goes by its position instead.
+    #[test]
+    fn read_events_keys_a_call_without_an_id_by_its_position() {
+        let updates = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"read it"},"_meta":{"promptIndex":0}}},"timestamp":1783584019}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","title":"read_file","rawInput":{"target_file":"a.rs"}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"}},"timestamp":1783584021}"#, "\n",
+        );
+        let events = events_of(updates);
+        // No `prompt_id`: the turn takes the default id.
+        assert_eq!(turn_ids(&events).len(), 1);
+        let calls = tool_calls(&events);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].0.ends_with(":m:grok-turn-1:0"), "{calls:?}");
+    }
+
+    #[test]
+    fn read_events_of_a_missing_conversation_errors() {
+        let (_tmp, sessions) = fixture(SUMMARY, UPDATES);
+        let err = GrokParser::with_base_dir(sessions)
+            .read_events("does-not-exist", "seg")
+            .unwrap_err();
+        assert!(matches!(err, ParseError::ConversationNotFound(_)));
+    }
+
     /// The `turn_completed` grok 1.0.116 writes for a run the output token limit
     /// ended: the reply so far, then why it stops there, then the next prompt.
     #[test]
@@ -3536,5 +4182,18 @@ mod tests {
         );
         assert_eq!(detail.turns.len(), 5);
         assert_eq!(detail.summary.message_count, 4);
+
+        let events = events_of(updates);
+        assert_eq!(
+            crate::parsers::error_items(&events),
+            vec![(
+                "Response was truncated: the model reached its output token limit.".to_string(),
+                StopReason::MaxTokens
+            )]
+        );
+        assert_eq!(
+            turn_ends(&events),
+            vec![(StopReason::MaxTokens, None), (StopReason::EndTurn, None)]
+        );
     }
 }

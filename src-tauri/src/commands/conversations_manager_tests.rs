@@ -194,6 +194,7 @@ async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
         AgentType::ClaudeCode,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -242,8 +243,8 @@ async fn fork_session_adopts_a_sibling_the_lifecycle_subscriber_already_made() {
     // on a row of its own.
     //
     // Inserting a second S1 row then is not a cosmetic duplicate:
-    // `(external_id, agent_type)` is UNIQUE, so the INSERT fails and rolls
-    // back the entire fork — the user's fork just breaks. Adopt the
+    // an account holds a session once (a unique index), so the INSERT fails and
+    // rolls back the entire fork — the user's fork just breaks. Adopt the
     // existing row instead, and return ITS id, because the caller puts that
     // id straight into the fork result and the sidebar upsert.
     use crate::db::test_helpers;

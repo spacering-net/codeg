@@ -2,9 +2,12 @@ import { render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ getConversation: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getSessionTranscript: vi.fn() }))
 
-vi.mock("@/lib/api", () => ({ getConversation: mocks.getConversation }))
+vi.mock("@/lib/api/history-transcript", () => ({
+  getConversationTranscript: vi.fn(),
+  getSessionTranscript: mocks.getSessionTranscript,
+}))
 
 import enMessages from "@/i18n/messages/en.json"
 import { SubagentSessionDialog } from "./subagent-session-dialog"
@@ -12,7 +15,7 @@ import { SubagentSessionDialog } from "./subagent-session-dialog"
 describe("SubagentSessionDialog", () => {
   it("shows a failed read's message, not [object Object]", async () => {
     // The transport rejects with the backend's error object, not an `Error`.
-    mocks.getConversation.mockRejectedValue({
+    mocks.getSessionTranscript.mockRejectedValue({
       code: "not_found",
       message: "Not found",
       detail: "conversation 019a1cf0 not found",

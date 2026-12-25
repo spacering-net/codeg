@@ -814,8 +814,53 @@
     "selectLeftMcp": "Select an MCP on the left."
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK Management",
-    "description": "Manage each agent's SDK connection, status, env vars, config and version checks.",
+    "title": "Agents",
+    "description": "Set up each agent: its status, accounts, model provider, defaults and config.",
+    "setUpAgents": "Set up agents",
+    "sections": {
+      "overview": "Overview",
+      "accounts": "Accounts",
+      "provider": "Model provider",
+      "defaults": "Defaults for new sessions",
+      "instructions": "Instructions",
+      "tools": "MCP & tools",
+      "trust": "Trust records",
+      "advanced": "Advanced"
+    },
+    "providerSection": {
+      "cannotBind": "{name} can't use the model providers set up in Codeg."
+    },
+    "defaultsSection": {
+      "hint": "What a new session starts with. Sessions already running keep theirs."
+    },
+    "saveBar": {
+      "save": "Save changes",
+      "discard": "Discard changes",
+      "unsaved": "Unsaved changes",
+      "unsavedAgent": "{name} has unsaved changes",
+      "leaveTitle": "Save your changes to {name}?",
+      "leaveDescription": "They aren't saved yet. Save them, discard them, or stay on this agent.",
+      "leaveCancel": "Stay",
+      "leaveDiscard": "Discard",
+      "leaveSave": "Save and continue"
+    },
+    "readiness": {
+      "status": {
+        "ready": "Ready",
+        "checking": "Checking",
+        "installing": "Installing",
+        "installFailed": "Install failed",
+        "needsSignIn": "Needs sign-in",
+        "tooOld": "Too old",
+        "needsRuntime": "Needs Node.js",
+        "notInstalled": "Not installed",
+        "disabled": "Off",
+        "broken": "Broken",
+        "unknown": "Can't start",
+        "unchecked": "Unchecked"
+      },
+      "fixAria": "{fix}: {name}"
+    },
     "loadingAgents": "Loading agent list...",
     "agentList": "Agent List",
     "emptyNoAgent": "No available agent.",
@@ -826,19 +871,16 @@
       "hint": "Global instructions for this agent, saved to its global instructions file.",
       "placeholder": "Enter global system instructions (Markdown format, e.g., role definitions, guidelines, coding standards)...",
       "filePath": "File path",
-      "unsaved": "Unsaved changes",
-      "discard": "Discard changes",
       "copyPath": "Copy file path",
       "pathCopied": "File path copied"
     },
     "hostTools": {
       "label": "Let the agent handle files and commands",
-      "description": "File and terminal operations use the agent's own permissions. codeg adds no sandbox and disables delegation. Enable only with an agent sandbox configured."
+      "description": "File and terminal operations use the agent's own permissions. codeg adds no sandbox and disables delegation. Enable only with an agent sandbox configured.",
+      "nativeDescription": "{agent} always handles its own files and commands. When this is on, Codeg also gives it no delegation or extension tools, which would run outside its sandbox."
     },
     "nativeJsonConfig": "Native JSON Config",
     "modelHintDefault": "Leave empty to use system default model.",
-    "generalConfigDescriptionClaude": "Set API URL, API Key and Claude models; synced with the native JSON config.",
-    "generalConfigDescriptionDefault": "Set API URL, API Key and Model, and manage the native JSON config.",
     "multiAgent": {
       "title": "Multi-Agent Collaboration",
       "description": "Allow active agents to delegate sub-tasks to other agents.",
@@ -969,16 +1011,7 @@
       "uninstall": "Uninstall",
       "installGuide": "Install guide",
       "uninstalling": "Uninstalling...",
-      "saveEnvVars": "Save environment variables",
-      "saveSystemInstructions": "Save System Instructions",
       "saving": "Saving...",
-      "saveGrokConfig": "Save Grok Config",
-      "saveCodexConfig": "Save Codex Config",
-      "saveGeminiConfig": "Save Gemini Config",
-      "saveOpenCodeConfig": "Save OpenCode Config",
-      "saveOpenClawConfig": "Save OpenClaw Config",
-      "saveConfigManagement": "Save Config Management",
-      "saveCurrentProvider": "Save Current Provider",
       "showApiKey": "Show API Key",
       "hideApiKey": "Hide API Key",
       "showKey": "Show Key",
@@ -990,8 +1023,6 @@
       "deleting": "Deleting...",
       "confirmDelete": "Confirm Delete",
       "confirmUninstall": "Confirm Uninstall",
-      "saveClineConfig": "Save Cline Config",
-      "saveHermesConfig": "Save Hermes Config",
       "saveCodeBuddyConfig": "Save CodeBuddy Config",
       "saveKimiCodeConfig": "Save Kimi Code Config",
       "customInstall": "Custom install",
@@ -1003,7 +1034,6 @@
     "status": {
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "unchecked": "Unchecked",
       "agentEnabledAria": "{name} enabled",
       "agentEnabledSwitch": "{name} enable switch"
     },
@@ -1012,7 +1042,6 @@
       "notRun": "Checks have not run yet."
     },
     "grok": {
-      "configDescription": "Merged into ~/.grok/config.toml, keeping your other keys and comments. Sign in via XAI_API_KEY or `grok login`.",
       "permissionModeLabel": "Permission mode",
       "permissionDefault": "Ask every time",
       "permissionAcceptEdits": "Auto-approve edits",
@@ -1258,7 +1287,6 @@
       "sourceLabel": "Connection"
     },
     "codex": {
-      "configDescription": "Quick setup for API URL, API key and model, synced with `auth.json` / `config.toml`.",
       "authMode": "Auth Mode",
       "chatgptSubscription": "Official Subscription",
       "chatgptSubscriptionHint": "Log in with ChatGPT official subscription, no API Key required",
@@ -1275,7 +1303,7 @@
       "suppressUnstableFeaturesWarningAria": "Suppress the Codex under-development features warning",
       "suppressUnstableFeaturesWarningHint": "Hides codex's \"Under-development features enabled\" notice.",
       "sandboxGroupTitle": "Sandbox & approvals",
-      "sandboxGroupHint": "Thread defaults in the global ~/.codex/config.toml, shared with codex CLI and IDE. Ordinary prompts, and /goal turns from codex-acp 2.17.0, use the composer's preset, and from 2.16.1 its Workspace access and Auto review keep the extra writable folders and network access set here. Restart a session to apply.",
+      "sandboxGroupHint": "Thread defaults in the global ~/.codex/config.toml, shared with codex CLI and IDE. The composer's mode wins over them; its Default and Auto-review keep the extra writable folders and network access set here. Restart a session to apply.",
       "sandboxShadowedWarning": "config.toml sets default_permissions, so codex uses that permissions profile and ignores sandbox_mode. Remove default_permissions to use the controls below.",
       "sandboxPermissionsTableWarning": "config.toml has [permissions] profiles but no default_permissions, so codex won't start. Set default_permissions in the raw editor below.",
       "approvalPolicyLabel": "Approval policy",
@@ -1296,9 +1324,8 @@
       "sandboxMode_read-only": "Read-only",
       "sandboxMode_workspace-write": "Workspace write",
       "sandboxMode_danger-full-access": "Full access (no sandbox)",
-      "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 have no read-only sandbox: codeg sessions run workspace-writable, with every escalation still coming to you. Update to codex-acp 2.0+. codex CLI and IDE always honor read-only.",
       "sandboxModeHint": "On Windows, workspace write is downgraded to read-only unless codex's experimental Windows sandbox is enabled.",
-      "sandboxModeSeedsPresetHint": "Also picks the session's starting approval preset, so it affects ordinary prompts too: read-only → \"Read-only\". With approval policy never: danger-full-access → \"Full access\", workspace-write → \"Auto review\" (a model forwards only escalations it judges unsafe). Otherwise both → \"Workspace access\" (every escalation comes to you; \"Auto review\" before codex-acp 2.0). sandbox_mode unset → \"Auto review\"; from codex-acp 2.16.1, what codex resolves for the workspace (a project's .codex/config.toml can set it), else \"Auto review\". The composer's preset always wins.",
+      "sandboxModeSeedsPresetHint": "Also picks the mode a session starts in, so it affects ordinary prompts too: read-only → \"Read Only\", workspace-write → \"Default\" (\"Auto-review\" when approvals_reviewer is auto_review), danger-full-access → \"Full Access\". Not set → what codex resolves for the workspace. The composer's mode always wins.",
       "writableRootsLabel": "Extra writable folders",
       "writableRootsHint": "One absolute path per line, in addition to the working directory.",
       "sandboxRootsRelativeError": "Must be an absolute path — codex resolves relative entries against ~/.codex: {path}",
@@ -1346,8 +1373,6 @@
       }
     },
     "openCode": {
-      "configManagement": "OpenCode Config Management",
-      "configDescription": "Manages OpenCode 2's config and credential store, synced with the native JSON below.",
       "providerManagement": "Provider Management",
       "providerCount": "{count} providers",
       "emptyProvider": "No custom providers yet. Click Add custom provider to create one.",
@@ -1513,8 +1538,6 @@
       "sessionKeyHint": "Optional. Specify gateway session key; leave empty to auto-assign isolated session."
     },
     "hermes": {
-      "configManagement": "Hermes Configuration",
-      "configDescription": "Pick a provider, then set API key and model; codeg writes ~/.hermes/.env and config.yaml.",
       "providerLabel": "Provider",
       "providerHint": "Picks Hermes's API key variable and model.provider. For OAuth providers, use terminal setup below.",
       "groupApiKey": "API key providers",
@@ -1533,8 +1556,7 @@
       "copyCommand": "Copy command",
       "commandCopied": "Command copied to clipboard",
       "advancedTitle": "Advanced: edit config.yaml",
-      "rawConfigHint": "Edit ~/.hermes/config.yaml directly. Saving here overwrites the file verbatim.",
-      "saveRawConfig": "Save config.yaml"
+      "rawConfigHint": "Edit ~/.hermes/config.yaml directly. Saving here overwrites the file verbatim."
     },
     "codebuddy": {
       "configManagement": "CodeBuddy Configuration",
@@ -1664,7 +1686,7 @@
       "gatewayDiscoveryAria": "Let Claude Code list the gateway's Claude models",
       "gatewayDiscoveryHint": "Claude queries the API URL and keeps model IDs containing “claude” or “anthropic”.",
       "thinkingSummaries": "Show Claude's thinking summaries",
-      "thinkingSummariesHint": "Costs no extra tokens. Requires claude-agent-acp 0.99.0 or later."
+      "thinkingSummariesHint": "Costs no extra tokens."
     },
     "dialogs": {
       "confirmDeleteProvider": "Delete Provider {providerId}?",
@@ -1719,8 +1741,6 @@
       "saveGeminiFailed": "Failed to save Gemini config",
       "providerDeleted": "Provider {providerId} deleted",
       "providerDeleteFailed": "Failed to delete Provider {providerId}",
-      "providerSaved": "Provider {providerId} saved",
-      "saveProviderFailed": "Failed to save Provider {providerId}",
       "openCodeConfigSynced": "OpenCode config and auth JSON have been synced.",
       "openCodeSaved": "OpenCode config saved",
       "saveOpenCodeFailed": "Failed to save OpenCode config",
@@ -1751,11 +1771,6 @@
       "savePiFailed": "Failed to save Pi config",
       "piRuntimeSaved": "Pi runtime saved",
       "savePiRuntimeFailed": "Failed to save Pi runtime",
-      "piBinaryInstalled": "pi installed",
-      "piBinaryInstallFailed": "Failed to install pi",
-      "piBinaryUninstalled": "pi uninstalled",
-      "piBinaryUninstallFailed": "Failed to uninstall pi",
-      "savePiTrustFailed": "Failed to save workspace trust",
       "qoderSaved": "Qoder config saved",
       "saveQoderConfigFailed": "Failed to save Qoder config",
       "antigravitySaved": "Antigravity config saved",
@@ -1768,9 +1783,6 @@
       "saveCommandCodeFailed": "Failed to save Command Code config",
       "systemAgentAlreadyLatest": "{name} is already up to date ({version})"
     },
-    "distribution": {
-      "system": "official installer"
-    },
     "version": {
       "statusLabel": "Version Status",
       "notInstalled": "Not installed",
@@ -1780,6 +1792,7 @@
       "localInstalled": "{versionText}. Installed.",
       "systemInstalled": "{versionText}. Managed by its own installer; Codeg launches it as-is.",
       "systemInstalledUpdatable": "{versionText}. Official install; Upgrade runs its own updater.",
+      "ownInstall": "{versionText}. Your own install at {path}; Codeg starts it as it is.",
       "systemMissing": "Not found on this machine. Install it with the official installer, then refresh.",
       "platformUnsupported": "{versionText}. Current platform does not support this agent.",
       "uvxNotReady": "{versionText}. uv isn't installed; install it via the uv check below.",
@@ -1792,14 +1805,8 @@
       "unreviewedAvailable": "{versionText}. A newer, unreviewed release is available."
     },
     "adapter": {
-      "label": "ACP adapter",
-      "badge": "ACP adapter",
-      "badgeHint": "Codeg installs an ACP adapter, not the vendor CLI. They're independent and share config.",
-      "learnMore": "Learn more",
-      "missingWithNative": "Found {nativeLabel} at {nativePath}, but it doesn't speak ACP, so Codeg needs the adapter {adapterPackage}. It leaves {nativeCmd} untouched and shares {configDir} sign-in and settings. Install it below.",
-      "missing": "The {nativeLabel} doesn't speak ACP, so Codeg needs the adapter {adapterPackage}. It ships its own runtime, so {nativeCmd} isn't required; if present, both use the same sign-in and settings in {configDir}. Install it below.",
-      "readyWithNative": "Adapter {adapterCmd} installed; Codeg launches it, not your {nativeCmd} at {nativePath}. Both use the same sign-in and settings in {configDir}.",
-      "ready": "Adapter {adapterCmd} installed; Codeg launches it. The {nativeLabel} isn't required; if installed, both share {configDir}."
+      "label": "Adapter",
+      "learnMore": "Learn more"
     },
     "cline": {
       "configDescription": "Cline API provider and credentials, saved to ~/.cline/data/.",
@@ -1835,7 +1842,7 @@
     },
     "pi": {
       "configManagement": "Pi Configuration",
-      "configDescription": "Pi signs in with your model provider's API key, stored in ~/.pi/agent/auth.json.",
+      "configDescription": "Sign in with pi auth login in a terminal, or save your model provider's API key here. Both are kept in ~/.pi/agent/auth.json.",
       "providerLabel": "Provider",
       "modelLabel": "Model",
       "thinkingLabel": "Thinking",
@@ -1854,22 +1861,10 @@
       "saveConfig": "Save Pi Config",
       "providerModelRequired": "Provider and model are required",
       "runtimeTitle": "Runtime",
-      "runtimeDescription": "Choose which pi binary runs. Use the default, or point at your own pi build.",
-      "modeDefault": "Default pi",
-      "modeDefaultHint": "Bundled pi-acp with pi from your PATH. Install: npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "Custom pi",
-      "modeCustomHint": "Run your own pi build, install, or wrapper.",
-      "commandLabel": "pi command or path",
-      "commandHint": "Use an absolute path or a command name on PATH.",
-      "relativeCommandPath": "Use an absolute Pi command path or a command name on PATH.",
+      "runtimeDescription": "Where pi keeps its config and sessions. Leave blank for pi's own folders.",
       "relativeAgentDir": "Use an absolute Pi agent directory or ~/...; relative directories differ between workspaces.",
-      "commandNotFound": "Command not found",
-      "validate": "Validate",
-      "advanced": "Advanced",
       "configDirLabel": "Config directory (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "Sessions directory (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "pi-acp drops custom pi flags (--approve, -e, …) — point the command at a wrapper script.",
-      "customIncomplete": "Enter a pi command to save",
       "saveRuntime": "Save Runtime",
       "providerPlaceholder": "Select a provider",
       "customProvider": "Custom provider…",
@@ -1878,23 +1873,8 @@
       "baseUrlLabel": "API endpoint (Base URL)",
       "customProviderHint": "Adds your endpoint as a provider in models.json. Most self-hosted or proxy servers use openai-completions.",
       "baseUrlRequired": "API endpoint (Base URL) is required",
-      "binaryTitle": "pi binary (pi-coding-agent)",
-      "binaryDescription": "The pi binary pi-acp runs. Install it here, or use your own build below.",
-      "binaryInstalled": "Installed",
-      "binaryMissing": "Not installed",
-      "binaryChecking": "Checking…",
-      "installBinary": "Install pi",
-      "installing": "Installing…",
-      "recheck": "Recheck",
       "configDirSkillsNote": "Harness Engineering Skills, Experts, and Office tools don't apply with a custom config directory — manage skills there.",
       "dirHistoryNote": "Only pi uses these directories; sessions saved to a custom one won't appear in codeg's history.",
-      "projectTrustTitle": "Project trust",
-      "projectTrustDescription": "Folders pi may load project files from. Trusting one lets its .pi/extensions run code when pi starts — subfolders and terminal runs included.",
-      "projectTrustLoading": "Loading…",
-      "projectTrustEmpty": "No folders decided yet.",
-      "projectTrustTrusted": "Trusted",
-      "projectTrustDenied": "Not trusted",
-      "projectTrustRevoke": "Revoke",
       "reasoningTitle": "Reasoning",
       "reasoningEnableLabel": "Enable",
       "reasoningDescription": "pi only sends reasoning effort for models that declare it; otherwise every level is clamped to Off.",
@@ -1909,8 +1889,7 @@
       "levelClamped": "{model} doesn't offer {level}, so Pi runs it at {effective}. Models that offer {level} still get it.",
       "modelNotListed": "Pi doesn't list this model for this provider. Check the model ID — Pi only lists providers it has an API key or login for.",
       "catalogUnavailable": "Couldn't ask Pi which thinking levels this model offers.",
-      "configLoadFailed": "Couldn't read Pi's settings: {message}",
-      "runtimeTooOld": "This Pi is too old: Codeg needs Pi {min} or newer. Update it first."
+      "configLoadFailed": "Couldn't read Pi's settings: {message}"
     },
     "addCustomAgent": "Add custom agent",
     "addCustomAgentHint": "Register any ACP-compatible agent from the public ACP registry, or paste its registry entry.",
@@ -1927,17 +1906,17 @@
     "customAgentIdLabel": "Registry ID",
     "customAgentNameLabel": "Display name",
     "customAgentVersionLabel": "Version",
-    "customAgentSpecLabel": "Distribution (JSON)",
-    "customAgentSpecHint": "Registry distribution format (npx, uvx, binary), or paste a whole registry entry. For npx/uvx, set cmd if the executable differs from the package-derived default; binary is keyed by platform ({platform}), with cmd as the path in the archive and optional sha256.",
+    "customAgentSpecLabel": "Launch settings (JSON)",
+    "customAgentSpecHint": "How Codeg launches the agent: npx, uvx or binary, in the ACP registry's format — or paste a whole registry entry. For npx/uvx, set cmd if the executable differs from the package-derived default; binary is keyed by platform ({platform}), with cmd as the path in the archive and optional sha256.",
     "customAgentTemplateLabel": "Templates",
     "customAgentKindLabel": "Launch via",
     "customAgentInvalidJson": "Not valid JSON",
-    "customAgentNoDistribution": "No npx, uvx, or binary distribution found",
+    "customAgentNoDistribution": "No npx, uvx or binary launch method found",
     "customAgentCancel": "Cancel",
     "customAgentSave": "Add agent",
     "customAgentSaveChanges": "Save changes",
     "customAgentEdit": "Edit agent",
-    "customAgentEditHint": "Edit name, icon, distribution and skills. The agent ID can't be changed.",
+    "customAgentEditHint": "Edit name, icon, launch settings and skills. The agent ID can't be changed.",
     "customAgentEditNotFound": "Custom agent {id} was not found",
     "customAgentSaved": "Saved {name}",
     "customAgentVersionProbeLabel": "Version probe command (optional)",
@@ -2704,7 +2683,8 @@
         "title": "Quick actions",
         "openProject": "Open project",
         "browserTab": "Open browser tab",
-        "showPet": "Show pet"
+        "showPet": "Show pet",
+        "welcome": "Welcome and setup"
       },
       "mcp": {
         "title": "codeg-mcp service",
@@ -3642,7 +3622,7 @@
           "missingConfig": "Unable to read current Agent configuration.",
           "disabled": "{agent} is disabled in Agents settings. Enable it before connecting.",
           "unavailable": "{agent} is unavailable on the current platform.",
-          "sdkMissing": "{agent} SDK is not installed",
+          "sdkMissing": "{agent} is not installed",
           "adapterMissing": "{agent}'s ACP adapter is not installed"
         },
         "backendErrors": {
@@ -3665,6 +3645,7 @@
           "turnFailedAuthRequired": "{agent} needs you to sign in again before it can run this turn. Sign in from Settings, then send the message again.",
           "agentAuthRequired": "{agent} could not start a session: it has no usable credential. Sign in again from Settings → Agents → {agent}, then reopen this conversation.",
           "agentRuntimeOutdated": "{agent} is too old for this version of Codeg. Update it, then reopen this conversation.",
+          "workspaceTrustDeclined": "{agent} didn't start: you chose not to trust this folder ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} won't open this folder until you trust it: {path}",
           "cursorWorkspaceTrustRequiredDetail": "Trusting the folder lets {agent} load the folder's own .cursor configuration (rules, MCP servers, CLI settings), so only trust folders whose contents you trust. In Run Everything mode {agent} skips this check.",
           "grokModelSwitchIncompatibleAgent": "{agent} can't switch to that model in an existing conversation. Start a new session to use it.",
@@ -3675,8 +3656,7 @@
           "sessionLoadFallback": "{agent} couldn't restore the previous session and started a new one — it no longer has the earlier context.",
           "turnFailedEmpty": "{agent} ended the turn without producing any response.",
           "turnFailedEmptyProtocol": "{agent} produced output that codeg could not parse — the agent version may not match the protocol.",
-          "turnFailedEmptyMetadata": "{agent} sent only status updates this turn (plan / mode / usage) and no reply.",
-          "turnFailedEmptyHook": "A hook stopped {agent} before it replied."
+          "turnFailedEmptyMetadata": "{agent} sent only status updates this turn (plan / mode / usage) and no reply."
         },
         "cursorTrust": {
           "trusted": "{agent} now trusts {path}",
@@ -3686,7 +3666,6 @@
         },
         "unableReadAgentConfig": "Unable to read Agent config: {message}",
         "connectFailedTitle": "{agent} connection failed",
-        "toolFallbackTitle": "Tool",
         "notificationTurnComplete": "{agent} has finished responding",
         "notificationError": "{agent} error: {message}",
         "notificationQuestion": "{agent} is waiting for your answer",
@@ -3705,8 +3684,7 @@
           "httpStatus": " (HTTP {status})"
         },
         "configOptionAdjusted": "{agent} set {option} to {actual} instead of {requested}",
-        "noticeTitle": "{agent}: {title}",
-        "pluginLoadFailedTitle": "{agent} couldn't load {count, plural, one {# plugin} other {# plugins}}"
+        "noticeTitle": "{agent}: {title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3815,6 +3793,26 @@
         "mentionManageAssistants": "Manage assistants…",
         "promptSuggestionHint": "Space to use",
         "writeWhileOffline": "Write now, send once connected"
+      },
+      "composerNotices": {
+        "agentStatus": "{agent}: {status}",
+        "setUp": "Set up",
+        "trustAskAgain": "Ask again",
+        "signInForModels": "Sign in to see the models",
+        "accountOff": "This account is turned off. Turn it on or pick another one to send.",
+        "accountRemoved": "The account picked was removed. Pick another one to send.",
+        "lock": {
+          "afterTurn": "Can be changed once this turn ends",
+          "modelsLoading": "Loading models…",
+          "sessionStart": "Set when the conversation starts",
+          "other": "Can't be changed right now"
+        },
+        "notSentList": "Messages not sent",
+        "notSent": "Not sent",
+        "maybeNotArrived": "This message may not have arrived. Check the conversation before you send it again.",
+        "sendAgain": "Send again",
+        "sendAgainLater": "Available once the agent is ready",
+        "dismiss": "Dismiss"
       },
       "messageQueue": {
         "addToQueue": "Queue message",
@@ -3930,26 +3928,13 @@
       },
       "permissionDialog": {
         "subtitle": "Agent requests permission to continue this turn.",
-        "networkRequest": "Network request outside the sandbox",
-        "networkQuestion": "Allow this connection?",
-        "networkHost": "Host",
         "queuedCount": "+{count} waiting",
         "kindFallbackTool": "tool",
-        "kindNetwork": "network",
         "command": "Command",
         "cwd": "CWD: {cwd}",
         "filesSummary": "Files: {count}",
         "moreFiles": "+{count} more files",
         "plan": "Plan",
-        "allowedActions": "Allowed actions",
-        "targetMode": "Target mode: {mode}",
-        "optionGrants": "What each option grants",
-        "changeScopeSession": "This session",
-        "changeScopeProcess": "This run",
-        "changeScopeUser": "Saved to user settings",
-        "changeScopeProject": "Saved to project settings",
-        "changeScopeProjectLocal": "Saved to local project settings",
-        "changeScopePersistent": "Saved permanently",
         "respondFailed": "The answer didn't go through. Try again."
       },
       "questionDialog": {
@@ -4007,7 +3992,6 @@
       },
       "messageList": {
         "loading": "Loading...",
-        "loadBackgroundActivity": "Load background activity",
         "loadEarlier": "Load earlier messages",
         "loadingEarlier": "Loading earlier messages…",
         "errorTitle": "Session load failed",
@@ -4206,10 +4190,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "Waiting for {server} authorization",
-          "reconnecting": "Reconnecting {server}…",
-          "open": "Open authorization in system browser",
-          "verify": "After reconnecting, verify access with a real MCP tool call. Opening the browser does not confirm authorization.",
           "openFailed": "Could not open the browser. Use the authorization link to try again."
         },
         "header": {
@@ -4467,35 +4447,6 @@
         "reconnectDisabledDuringTurn": "Available once the current turn finishes",
         "dismiss": "Dismiss",
         "applied": "New configuration applied"
-      },
-      "piProjectTrust": {
-        "title": "This project ships pi resources",
-        "description": "pi is not loading the repository's own .pi files. Review them to decide.",
-        "descriptionExecutable": "The repository ships pi extensions, which run code at startup. pi is not loading them. Review before you decide.",
-        "review": "Review…",
-        "dismiss": "Dismiss",
-        "dialogTitle": "Trust this project's pi resources?",
-        "dialogDescription": "pi only loads a repository's own .pi files once you trust the folder. Trust it only if you trust this repository's contents.",
-        "executionWarning": "Extensions are code. Trusting this folder lets the repository run them at pi startup with your permissions, before you send any message.",
-        "scopeNote": "The decision is saved in pi's trust.json for this folder, applies to every folder inside it, and is also used when you run pi yourself in a terminal. You can change it later in Settings → Agents → Pi.",
-        "trust": "Trust project",
-        "decline": "Keep unloaded",
-        "disabledDuringTurn": "Available once the current turn finishes",
-        "trustedToast": "Project trusted — reconnected so pi loads its resources",
-        "declinedToast": "Project resources stay unloaded",
-        "saveFailed": "Failed to save the project trust decision",
-        "grantTitle": "This project is already trusted",
-        "grantDescription": "pi loads this repository's own .pi files. Review what that allows.",
-        "grantInheritedDescription": "A parent folder is trusted, so pi loads this repository's own .pi files. Review what that allows.",
-        "grantDialogTitle": "This project's pi resources are trusted",
-        "grantDialogDescription": "pi is allowed to load this repository's own .pi files. Earlier codeg versions granted this automatically when you opened a folder, so you may not have been asked.",
-        "grantExecutionWarning": "Extensions are code. The repository runs them at pi startup with your permissions, before you send any message.",
-        "inheritedFrom": "Trusted via",
-        "revoke": "Revoke trust",
-        "keepTrusted": "Keep trusted",
-        "revokedToast": "Trust revoked — reconnected so pi stops loading the project's resources",
-        "trustedNoReconnect": "Project trusted — it applies the next time pi starts",
-        "revokedNoReconnect": "Trust revoked — it applies the next time pi starts"
       },
       "collabAgent": {
         "title": "Sub-agent",
@@ -5951,7 +5902,7 @@
     "export": {
       "description": "Packs this machine's codeg data — the database and uploaded files — into one archive.",
       "includeExternal": "Include conversation content",
-      "includeExternalHint": "Also archive agent CLI transcripts (Claude, Codex, Gemini, …). Increases size.",
+      "includeExternalHint": "Also archive agent CLI transcripts (Claude, Codex, Gemini, …). Accounts with a separate folder aren't included. Increases size.",
       "passphrase": "Passphrase (optional)",
       "passphrasePlaceholder": "Leave empty for an unencrypted archive",
       "passphraseConfirm": "Confirm passphrase",
@@ -7542,7 +7493,7 @@
       "degradedReason": {
         "no_provider_list": "the provider has not answered yet"
       },
-      "conflict": "~/.codex is shared by Codex versions that disagree ({versions}). Upgrade codex-acp to one version everywhere; automatic refresh is paused.",
+      "conflict": "~/.codex is shared by Codex versions that disagree ({versions}). Use the same Codex version everywhere; automatic refresh is paused.",
       "refreshFailed": "Refresh failed: {reason}",
       "refreshFailedAt": "Automatic refresh failed ({time}): {reason}",
       "stillUsing": "Still using the list checked {time}.",
@@ -7566,7 +7517,7 @@
         "duplicate_slugs": "The provider's catalog repeats {slugs}.",
         "no_usable_models": "No usable models: every entry is hidden or only for ChatGPT sign-in. Keep at least one.",
         "codex_rejected": "Codex rejected this list: {reason}",
-        "codex_not_installed": "Codex is not installed, so the list cannot be checked. Install codex-acp first.",
+        "codex_not_installed": "Codex is not installed, so the list cannot be checked. Install Codex first.",
         "lock_busy": "Another codeg is writing the Codex configuration; try again.",
         "lock_held": "The Codex configuration is locked ({path}). If no other codeg is running, delete that file.",
         "repair_needed": "The Codex configuration needs repair: a save that was cut short could not be finished or undone at {path}. {fix, select, copy_back {Its version from before that save is kept at {backup}; copy it back over that file, then try again.} remove {That save was creating it: remove the file, then try again.} other {codeg cannot finish or undo that save by itself: check the Codex files, delete {journal}, then save the Codex settings again.}}",
@@ -14350,9 +14301,6 @@
         },
         "saveFailed": "Could not save the setting"
       },
-      "permission": {
-        "answerRefused": "The answer was not accepted"
-      },
       "panel": {
         "unavailable": "This panel is not available right now.",
         "needsNewerCodeg": "This panel needs a newer version of Codeg."
@@ -15274,6 +15222,607 @@
     "editOrder": "Edit order",
     "done": "Done",
     "chooseAgent": "Choose an agent to see its details."
+  },
+  "Onboarding": {
+    "pageTitle": "Welcome",
+    "loading": "Loading…",
+    "loadFailed": "Couldn't read your setup progress: {message}",
+    "saveFailed": "Couldn't save your progress: {message}",
+    "footerHint": "You can change all of this later in Settings.",
+    "startWithoutAgent": "Start without an agent",
+    "welcome": {
+      "title": "Welcome to Codeg",
+      "tagline": "One workspace for all your coding agents.",
+      "languageLabel": "Language",
+      "languageSaveFailed": "Couldn't change the language: {message}",
+      "getStarted": "Get started"
+    },
+    "agents": {
+      "headingNoneReady": "Set up your agents",
+      "headingReady": "{count, plural, one {# agent ready} other {# agents ready}}",
+      "description": "Each agent shows what it still needs before you can use it.",
+      "locked": "Finish the step above to continue.",
+      "setUpAll": "Set up all",
+      "stop": "Stop",
+      "settingUp": "Setting up your agents…",
+      "redetect": "Re-detect",
+      "loading": "Looking for agents…",
+      "loadFailed": "Couldn't check your agents: {message}",
+      "featuredLabel": "Featured agents",
+      "detectedLabel": "Other agents found",
+      "moreLabel": "More agents",
+      "moreAgents": "More agents ({count})",
+      "addAgent": "Add an agent…",
+      "continueHint": "Continue once an agent is ready.",
+      "continue": "Continue"
+    },
+    "history": {
+      "heading": "Bring in your history (optional)",
+      "description": "Codeg can read the history of {sources} and bring in the folders and conversations you've worked in.",
+      "descriptionNoSources": "Codeg can read your agents' history and bring in the folders and conversations you've worked in.",
+      "locked": "Finish the step above to continue.",
+      "lockedNoAgent": "Available once an agent is ready.",
+      "findProjects": "Find my projects",
+      "skip": "Skip"
+    },
+    "done": {
+      "heading": "You're all set",
+      "locked": "Finish the step above to continue.",
+      "defaultAgent": "New conversations start with {agent}.",
+      "changeDefault": "Change in Settings",
+      "noAgent": "No agent is ready yet. You can set one up any time in Settings → Agents.",
+      "folderLabel": "Project folder (optional)",
+      "folderPlaceholder": "Path to a project folder",
+      "browseFolder": "Choose a folder",
+      "recentLabel": "Recent folders",
+      "folderHint": "Start opens a new conversation in this folder. Leave it empty to go to the workspace.",
+      "openFailed": "Couldn't open {path}: {message}",
+      "start": "Start"
+    }
+  },
+  "AgentAccounts": {
+    "title": "Accounts",
+    "description": "Use {agent} with more than one account. Each account signs in on its own, and a conversation stays on the account it started on.",
+    "addAccount": "Add account",
+    "listLabel": "Accounts",
+    "loading": "Loading accounts…",
+    "loadFailed": "Couldn't load the accounts: {error}",
+    "modesFailed": "Couldn't load the ways to add an account: {error}",
+    "badge": {
+      "default": "Default",
+      "off": "Off"
+    },
+    "mode": {
+      "default": "The agent's own folder",
+      "separateFolder": "Separate folder",
+      "shareHistory": "Shares history",
+      "preset": "Preset"
+    },
+    "status": {
+      "checking": "Checking…",
+      "signedIn": "Signed in",
+      "signedOut": "Not signed in",
+      "signInUnknown": "Sign-in status unknown",
+      "disabled": "Turned off",
+      "needsRepair": "Its shared folder needs a repair",
+      "broken": "Can't start",
+      "unavailable": "{agent} isn't ready yet",
+      "unknown": "Status unknown"
+    },
+    "color": {
+      "none": "No color"
+    },
+    "fields": {
+      "name": "Name",
+      "slug": "ID",
+      "color": "Color",
+      "enabled": "On",
+      "enabledHint": "A turned-off account isn't offered for new conversations or used as a backup.",
+      "backup": "Use as backup",
+      "backupHint": "When another account reaches its usage limit, the conversation can continue on this one.",
+      "env": "Environment variables",
+      "envHint": "One KEY=VALUE per line, added to the agent's own. Saving replaces this account's variables.",
+      "envBadLines": "These lines aren't KEY=VALUE: {lines}",
+      "envLoading": "Reading variables…",
+      "envLoadFailed": "Couldn't read this account's variables: {error}"
+    },
+    "detail": {
+      "defaultNote": "This is {agent}'s own account. Its folder, variables and whether it's on are the agent's settings on this page; here you choose whether it's a backup."
+    },
+    "actions": {
+      "save": "Save",
+      "saveEnv": "Save variables",
+      "signIn": "Sign in",
+      "signInAgain": "Sign in again",
+      "repair": "Repair shared folder",
+      "delete": "Delete account",
+      "cancel": "Cancel"
+    },
+    "add": {
+      "title": "Add a {agent} account",
+      "description": "Give it a name, choose how it keeps its sign-in and history, then sign in.",
+      "namePlaceholder": "Work",
+      "slugHint": "Its ID will be {id}. It can't be changed later.",
+      "slugEmpty": "Enter an ID: lowercase letters, digits and -.",
+      "slugInvalid": "Use only lowercase letters, digits and - (not first), up to 40 characters.",
+      "slugTaken": "This ID is already used. IDs are never reused, even after an account is deleted.",
+      "mode": "Sign-in and history",
+      "modeHint": {
+        "separateFolder": "Its own sign-in, settings and history, in a folder of its own.",
+        "shareHistory": "Its own sign-in. History and settings are shared with another {agent} account, so conversations can move between them.",
+        "preset": "The same folder and sign-in as another account, with different variables (for example another model provider)."
+      },
+      "shareWith": "Share with",
+      "presetOf": "Same folder as",
+      "folder": "Folder (optional)",
+      "folderPlaceholder": "Leave empty for a new folder",
+      "folderHint": "An absolute path on the computer running Codeg, used as typed. An existing folder keeps what's in it.",
+      "envHint": "Optional. One KEY=VALUE per line, added to {agent}'s own.",
+      "saveAndSignIn": "Save and sign in",
+      "save": "Save"
+    },
+    "autoSwitch": {
+      "title": "Switch accounts automatically on usage limits",
+      "description": "For every agent: when an account reaches its usage limit, the conversation continues on the next backup account of the same agent."
+    },
+    "backups": {
+      "title": "Backup order",
+      "description": "Backups are tried in this order. Drag to change it.",
+      "drag": "Drag to reorder",
+      "dragAccount": "Drag {name} to reorder"
+    },
+    "delete": {
+      "title": "Delete {name}?",
+      "body": "Its conversations move to the default account; any that can't move can still be opened. A folder Codeg made for it loses its sign-in, and goes to Codeg's trash if no conversation used it. A folder you chose yourself is left as it is.",
+      "confirm": "Delete"
+    },
+    "toasts": {
+      "added": "Added {name}",
+      "deleted": "Account deleted",
+      "saveFailed": "Couldn't save the change",
+      "repairFailed": "Couldn't repair the shared folder",
+      "repaired": "Shared folder repaired. Anything that was in the way was kept, renamed with .codeg-conflict.",
+      "orderFailed": "Couldn't save the backup order"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "Ready",
+      "checking": "Checking…",
+      "installing": "Installing…",
+      "installingProgress": "Installing… {progress}%",
+      "installFailed": "Install failed",
+      "needsSignIn": "Needs sign-in",
+      "tooOldNeeds": "Version {version} is too old (needs {min} or later)",
+      "tooOld": "Version {version} is too old",
+      "tooOldNoVersion": "This version is too old",
+      "needsRuntime": "Needs Node.js",
+      "notInstalled": "Not installed",
+      "disabled": "Turned off",
+      "broken": "This version is known not to work",
+      "unknown": "Can't start"
+    },
+    "auth": {
+      "signedIn": "Signed in",
+      "signedOut": "Not signed in",
+      "unknown": "Sign-in status unknown"
+    },
+    "source": {
+      "mine": "Mine",
+      "codeg": "Codeg's"
+    },
+    "fix": {
+      "enable": "Turn on",
+      "install": "Install",
+      "installRuntime": "Install Node.js",
+      "useManaged": "Use Codeg's copy",
+      "updateMine": "Update mine",
+      "signIn": "Sign in",
+      "repairSharedFolder": "Repair shared folder",
+      "chooseBinary": "Choose an installed binary…",
+      "useAutomatic": "Detect automatically"
+    },
+    "advisory": {
+      "updateAvailable": "Update available: {version}",
+      "heldBack": "Update to {version} held back",
+      "rolledBack": "Rolled back from {from} to {to}",
+      "credentialExpiring": "Sign-in expires {at}"
+    },
+    "retry": "Retry",
+    "copyLog": "Copy log",
+    "copyCommand": "Copy command",
+    "copied": "Copied",
+    "guide": {
+      "title": "Set up an agent to start",
+      "description": "No agent is ready yet. Pick one below to set it up.",
+      "loading": "Looking for agents…",
+      "loadFailed": "Couldn't check your agents: {message}",
+      "listLabel": "Agents",
+      "redetect": "Re-detect",
+      "addAgent": "Add an agent…"
+    },
+    "attention": {
+      "text": "Some agents need attention",
+      "view": "View",
+      "dismiss": "Dismiss"
+    }
+  },
+  "AgentAuth": {
+    "title": "Sign in to {agent}",
+    "description": "Sign in so Codeg can run {agent} with your account.",
+    "starting": "Starting sign-in…",
+    "waiting": "Waiting for the sign-in…",
+    "verifying": "Checking your sign-in…",
+    "browser": {
+      "title": "Continue in your browser",
+      "body": "Codeg opened your browser. Finish signing in there; this window updates by itself.",
+      "fallback": "Browser didn't open? Use this link:"
+    },
+    "deviceCode": {
+      "title": "Enter this code",
+      "body": "Open the page below on any device, sign in, and enter this code when it asks.",
+      "copy": "Copy code",
+      "copied": "Code copied"
+    },
+    "pasteCode": {
+      "title": "Paste the code",
+      "body": "Open the page below on any device and sign in, then paste the code it shows here.",
+      "label": "Sign-in code",
+      "placeholder": "Paste the code",
+      "submit": "Continue"
+    },
+    "terminal": {
+      "title": "Sign in in the terminal",
+      "body": "Follow the steps in the terminal below. Codeg checks your sign-in when they finish.",
+      "done": "I'm done",
+      "checking": "Checking your sign-in…",
+      "notYet": "Codeg doesn't see a sign-in yet. Finish the steps in the terminal, then try again.",
+      "cantTell": "Codeg can't check this agent's sign-in. If you finished the steps, you can close this window.",
+      "checkFailed": "Couldn't check the sign-in: {error}"
+    },
+    "unknown": {
+      "title": "This sign-in can't be shown here",
+      "body": "This version of Codeg doesn't know this sign-in method. You can close this window and sign in with the agent's own tools."
+    },
+    "useTerminal": "Use a terminal instead",
+    "succeeded": {
+      "title": "Signed in",
+      "body": "{agent} is signed in. You can close this window."
+    },
+    "failed": {
+      "title": "Sign-in didn't finish",
+      "noDetail": "The agent didn't say why. Try again."
+    },
+    "cancelled": {
+      "title": "Sign-in cancelled",
+      "body": "The sign-in stopped before it finished."
+    },
+    "done": "Done",
+    "close": "Close",
+    "cancel": "Cancel",
+    "tryAgain": "Try again"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "If the agent remembers your answer, it is kept in {agent}'s own settings, which it also uses in a terminal.",
+      "keptUnnamed": "If the agent remembers your answer, it is kept in its own settings, which it also uses in a terminal.",
+      "title": {
+        "workspace_trust": "Trust this folder?",
+        "hooks": "Trust these hooks?",
+        "mcp_servers": "Trust these MCP servers?",
+        "external_imports": "Allow these files from outside the folder?"
+      },
+      "entries": {
+        "workspace_trust": "What this folder would run or change:",
+        "hooks": "Hooks that would run:",
+        "mcp_servers": "MCP servers that would start:",
+        "external_imports": "Files that would be read:"
+      }
+    },
+    "records": {
+      "loading": "Reading saved trust…",
+      "loadFailed": "Couldn't read the accounts: {message}",
+      "accountLoadFailed": "Couldn't read this account's trust records: {message}",
+      "retry": "Try again",
+      "empty": "No saved trust yet. {agent} asks the first time it opens a folder that needs trusting, and keeps your answer in its own settings.",
+      "noNativeStore": "{agent} doesn't keep trust records of its own.",
+      "accountEmpty": "No saved trust.",
+      "subjects": {
+        "workspace_trust": "Folder",
+        "hooks": "Hooks",
+        "mcp_servers": "MCP servers",
+        "external_imports": "External imports",
+        "tool": "Tool",
+        "plan": "Plan",
+        "unknown": "Other"
+      },
+      "revoke": "Revoke",
+      "revokeLabel": "Revoke {path} ({subject})",
+      "confirm": {
+        "title": "Revoke this trust?",
+        "description": "{agent} forgets your answer for {path} and asks again the next time it needs one.",
+        "cancel": "Cancel",
+        "confirm": "Revoke",
+        "failed": "Couldn't revoke: {message}"
+      }
+    }
+  },
+  "ConversationMove": {
+    "menuLabel": "Move to account…",
+    "title": "Move to another account",
+    "intro": "Pick the account “{title}” goes on with.",
+    "untitled": "Untitled conversation",
+    "current": "Now on {account}.",
+    "accounts": "Accounts",
+    "noAccounts": "No other account is turned on.",
+    "checkAgain": "Check again",
+    "cancel": "Cancel",
+    "move": "Move",
+    "stopAndMove": "Stop background work and move",
+    "withdraws": "{count, plural, one {Moving withdraws # request that is still open.} other {Moving withdraws # requests that are still open.}}",
+    "pickAgain": "{account} can't take this conversation any more. Pick another account.",
+    "background": {
+      "stops": "Work still running in the background is stopped: {tasks}"
+    },
+    "plan": {
+      "gone": "This account is no longer available.",
+      "checking": "Checking…",
+      "resume_in_group": "The whole history goes along.",
+      "transplant": "The whole history goes along, as a copy.",
+      "unknown": "It couldn't be checked how much of the history goes along."
+    },
+    "handoff": {
+      "provider_mismatch": "Starts a new session with a summary of this conversation: this account uses another provider.",
+      "destination_differs": "Starts a new session with a summary of this conversation: this account already has a different copy of the history.",
+      "history_unreadable": "Starts a new session with a summary of this conversation: this account can't read the history.",
+      "other": "Starts a new session with a summary of this conversation."
+    },
+    "refusal": {
+      "target_not_ready": "This account isn't ready yet. Check it in the agent's settings.",
+      "different_kind": "This account belongs to another agent.",
+      "codeg_transcript": "This agent's conversations can't move between accounts.",
+      "same_instance": "The conversation is on this account already.",
+      "other": "The conversation can't move to this account."
+    },
+    "ineligible": {
+      "turn_running": "The agent is still working. Stop it or let it finish first.",
+      "pending_requests": "The agent is waiting for your answer. Answer it first.",
+      "background_work": "Work is still running in the background: {tasks}",
+      "delegated_child": "Another conversation started this one, so it stays on its account.",
+      "pinned": "This conversation is set to stay on its account.",
+      "archived": "This conversation was deleted.",
+      "other": "This conversation can't move right now."
+    },
+    "stay": {
+      "hint": "When {account} reaches its usage limit, this conversation isn't switched to another account. Moving it yourself turns this off.",
+      "failed": "Couldn't read or change this setting: {message}"
+    },
+    "error": {
+      "stale": "The conversation has gone on in the meantime. Try again.",
+      "failed": "The move failed: {message}"
+    },
+    "toast": {
+      "moved": "The conversation is on {account} now",
+      "pending": "Your next message continues on {account}",
+      "stopped": "Stopped: {tasks}",
+      "withdrawn": "{count, plural, one {# request withdrawn} other {# requests withdrawn}}"
+    }
+  },
+  "UsageLimitRelay": {
+    "cardLabel": "Usage limit",
+    "hit": {
+      "five_hour": "{account} reached its 5-hour limit",
+      "weekly": "{account} reached its weekly limit",
+      "monthly": "{account} reached its monthly limit",
+      "other": "{account} reached its usage limit",
+      "credits": "{account} is out of credits",
+      "not_entitled": "{account}'s plan doesn't cover this"
+    },
+    "hitModel": {
+      "five_hour": "{account} reached its 5-hour limit for {model}",
+      "weekly": "{account} reached its weekly limit for {model}",
+      "monthly": "{account} reached its monthly limit for {model}",
+      "other": "{account} reached its usage limit for {model}",
+      "credits": "{account} is out of credits for {model}",
+      "not_entitled": "{account}'s plan doesn't cover {model}"
+    },
+    "hitResets": "{hit} (resets {time})",
+    "switchAndContinue": "Switch to {account} and continue",
+    "continuing": "Switching accounts…",
+    "otherAccounts": "Other accounts…",
+    "stay": "Stay on this account",
+    "noneReady": "None of the other accounts can take this conversation right now.",
+    "gone": "The conversation has gone on since, so this turn can't be continued from here any more.",
+    "pending": "Your next message continues on {account}, with a summary of this conversation.",
+    "switched": "{hit}. This conversation continues on {to}.",
+    "switchedModel": "{hit}. This conversation continues on {to} with {model}.",
+    "notSwitched": {
+      "allExhaustedReset": "Didn't switch accounts: every account has reached its usage limit. The earliest resets {time}.",
+      "noModelNamed": "Didn't switch accounts: no other account offers {model}.",
+      "maxTriesCount": "Didn't switch accounts again: stopped after {tries} tries.",
+      "moveFailedError": "Didn't switch accounts because the move failed: {error}",
+      "reason": {
+        "no_backup": "Didn't switch accounts: no other account is set up as a backup.",
+        "all_exhausted": "Didn't switch accounts: every account has reached its usage limit.",
+        "sign_in_needed": "Didn't switch accounts: the other account needs signing in.",
+        "no_model": "Didn't switch accounts: no other account offers this model.",
+        "max_tries": "Didn't switch accounts again: it took too many tries.",
+        "move_failed": "Didn't switch accounts: the move to the other account failed.",
+        "pinned": "Didn't switch accounts: this conversation is set to stay on its account.",
+        "archived": "Didn't switch accounts: this conversation was deleted.",
+        "unconfirmed": "Didn't switch accounts: it isn't certain that the agent got your last message, and it is never sent twice.",
+        "other": "Didn't switch accounts: something went wrong."
+      }
+    },
+    "moving": "Moving this conversation to {to}…",
+    "parked": "{hit}. Waiting for it to reset.",
+    "parkedUntil": "{hit}. Waiting for the reset: {time}.",
+    "historyUnreadable": {
+      "text": "{account} can't read this conversation's history. Start a new session there with a summary of it, or move the conversation to another account.",
+      "freshReady": "{account} can't read this conversation's history. A new session is set up there: send your message again to start it with a summary of this conversation.",
+      "startFresh": "Start a new session here",
+      "starting": "Starting a new session…",
+      "ready": "A new session is set up here. It starts with your next message and a summary of this conversation.",
+      "gone": "The conversation has gone on since, so a new session can't be started from here any more."
+    }
+  },
+  "AgentRequests": {
+    "decline": "Decline",
+    "submitFailed": "The answer didn't go through. Try again.",
+    "unknown": {
+      "title": "The agent is asking for something Codeg can't show",
+      "description": "This version of Codeg doesn't know this kind of request. You can decline it so the agent can go on."
+    },
+    "form": {
+      "title": "The agent needs some details",
+      "titleServer": "{server} needs some details",
+      "submit": "Submit",
+      "errors": {
+        "required": "Required",
+        "number": "Enter a number",
+        "integer": "Enter a whole number",
+        "tooSmall": "At least {min}",
+        "tooLarge": "At most {max}",
+        "tooShort": "At least {min} characters",
+        "tooLong": "At most {max} characters",
+        "tooFew": "Choose at least {min}",
+        "tooMany": "Choose at most {max}"
+      }
+    },
+    "fileOp": {
+      "add": "Create",
+      "update": "Change",
+      "delete": "Delete",
+      "move": "Move",
+      "moveFrom": "Move from {from}"
+    },
+    "url": {
+      "title": "The agent asks you to open a link",
+      "titleServer": "{server} asks you to open a link",
+      "open": "Open link",
+      "done": "Done",
+      "cancel": "Cancel",
+      "unsafe": "This link can't be opened from here."
+    }
+  },
+  "AgentInstall": {
+    "copied": "Copied",
+    "copyCommand": "Copy command",
+    "copyLog": "Copy log",
+    "install": {
+      "title": "Install {agent}",
+      "description": "Codeg installs its own copy of {agent}. A copy you installed yourself is never changed.",
+      "loading": "Working out what to install…",
+      "loadFailed": "Couldn't work out what to install: {message}",
+      "reload": "Try again",
+      "detailsLabel": "What gets installed",
+      "route": "Method",
+      "routes": {
+        "managed_download": "Download from the vendor",
+        "npm": "npm package",
+        "binary_release": "Prebuilt binary",
+        "unknown": "Other"
+      },
+      "version": "Version",
+      "source": "From",
+      "directory": "Installs into",
+      "size": "Size",
+      "prerequisites": "Needed first",
+      "prerequisiteMet": "{name}: found",
+      "prerequisiteMissing": "{name}: missing",
+      "installYourself": "Install {name}, then check again.",
+      "blocked": "Install can start once nothing is missing.",
+      "checkAgain": "Check again",
+      "fixFailed": "Couldn't fix it: {message}",
+      "command": "Or run it yourself:",
+      "cancel": "Cancel",
+      "start": "Install",
+      "installing": "Installing…",
+      "installingProgress": "Installing… {progress}%",
+      "continuesInBackground": "You can close this window: the install keeps going, and the agent's row shows its progress.",
+      "close": "Close",
+      "succeeded": "{agent} is installed.",
+      "done": "Done",
+      "failed": "The install didn't finish",
+      "requestFailed": "Couldn't start the install: {message}",
+      "chooseBinary": "Choose an installed binary…",
+      "retry": "Retry"
+    },
+    "choose": {
+      "title": "Choose an installed binary",
+      "description": "Point Codeg at a copy of {agent} that's already installed. Codeg uses it instead of installing its own.",
+      "label": "Path to the {agent} binary",
+      "placeholder": "Full path to the program",
+      "browse": "Choose a file",
+      "use": "Use this binary",
+      "cancel": "Cancel",
+      "done": "Done",
+      "used": "Codeg will use this binary.",
+      "usedVersion": "Codeg will use {agent} {version} from this path.",
+      "tooOldNeeds": "This is version {version}, which is too old: Codeg needs {min} or later.",
+      "tooOld": "This version is too old for Codeg.",
+      "broken": "This version is known not to work with Codeg. Choose another one.",
+      "notFound": "Codeg couldn't run {agent} from this path.",
+      "refused": "Codeg didn't accept this path."
+    },
+    "diagnostics": {
+      "title": "{agent} binaries found",
+      "description": "In the order Codeg looks, with why each one was used or skipped.",
+      "loading": "Looking for binaries…",
+      "loadFailed": "Couldn't list the binaries: {message}",
+      "empty": "Codeg didn't find {agent} anywhere it looks.",
+      "listLabel": "Binaries found",
+      "noVersion": "Version unknown",
+      "origin": {
+        "explicit": "Path you set",
+        "path": "PATH",
+        "login_shell": "Login shell's PATH",
+        "vendor_dir": "Vendor's install folder",
+        "version_manager": "Version manager",
+        "managed": "Codeg's copy",
+        "unknown": "Other place"
+      },
+      "verdict": {
+        "used": "In use",
+        "superseded": "Skipped: an earlier one is used",
+        "duplicate": "Skipped: same binary as one above",
+        "too_old": "Skipped: too old",
+        "broken": "Skipped: this version is known not to work",
+        "unreadable_version": "Skipped: couldn't read its version",
+        "not_executable": "Skipped: can't be run",
+        "excluded_by_source": "Skipped: the source setting rules it out",
+        "unknown": "Skipped"
+      },
+      "updateMine": {
+        "title": "Update mine",
+        "description": "Codeg never changes a copy you installed yourself. This command updates it the way it was installed:",
+        "run": "Run in terminal",
+        "rechecking": "The update finished. Checking {agent} again…",
+        "startFailed": "Couldn't open a terminal: {message}"
+      },
+      "lastInstallLog": "Last install log"
+    }
+  },
+  "AgentInstancePicker": {
+    "label": "Account",
+    "hint": "Which of the agent's accounts to use.",
+    "removed": "Removed account"
+  },
+  "ChatTranscript": {
+    "instance": "{agent} ({slug})",
+    "segmentBoundary": {
+      "manual": "Moved from {from} to {to}",
+      "usageLimit": "{from} reached its usage limit. Continued on {to}",
+      "instanceRemoved": "{from} was removed. Continued on {to}",
+      "fresh": "New session on {to}, with a summary of the conversation so far"
+    },
+    "continuation": "Continuing where it stopped",
+    "notice": {
+      "requests_withdrawn": "{count, plural, one {# request was withdrawn} other {# requests were withdrawn}}",
+      "background_work_stopped": "Stopped background work: {tasks}",
+      "folder_config_skipped": "Skipped the folder's configuration at {path}",
+      "shared_folder_repaired": "Repaired the shared folder: {moved}"
+    }
   },
   "Voice": {
     "button": {

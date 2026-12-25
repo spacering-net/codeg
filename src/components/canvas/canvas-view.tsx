@@ -91,6 +91,7 @@ import {
   hasContentWriteInFlight,
   useCanvasStore,
 } from "@/stores/canvas-store"
+import { dropDraftAccount } from "@/stores/draft-accounts-store"
 import { NOTE_H, NOTE_W } from "./add-node-menu"
 import { CanvasConversationDrawer } from "./canvas-conversation-drawer"
 import { useBoardNodes, useCanvasData } from "./canvas-data"
@@ -1011,6 +1012,7 @@ function CanvasFlow({
       // and only one of them was ever going to be remembered.
       if (sendingDraftsRef.current.has(draftId)) return
       setDraftsPersisted((prev) => prev.filter((d) => d.id !== draftId))
+      dropDraftAccount(draftSurfaceKey(draftId))
     },
     [setDraftsPersisted]
   )

@@ -476,7 +476,7 @@ function publishedFor(binding: string): CodexCatalogStatus {
     foreignProvider: null,
     missingSelected: [],
     newIds: [],
-    runtime: { version: "0.160.1", confirmed: true, adapterVersion: null },
+    runtime: { version: "0.160.1", confirmed: true },
     fetchError: null,
   }
 }

@@ -31,7 +31,6 @@ vi.mock("@/components/message/sub-agent-session-dialog", () => ({
     childConversationId: number
     childConnectionId: string | null
     identity: { assistantName: string | null }
-    kickoffTask?: string | null
     headerActions?: ReactNode
   }) =>
     props.open ? (
@@ -40,7 +39,6 @@ vi.mock("@/components/message/sub-agent-session-dialog", () => ({
         data-conversation={props.childConversationId}
         data-connection={props.childConnectionId ?? ""}
         data-who={props.identity.assistantName ?? ""}
-        data-kickoff={props.kickoffTask ?? ""}
       >
         {props.headerActions}
       </div>
@@ -185,7 +183,6 @@ describe("PersonalAgentWorkDrawer — a conversation", () => {
     expect(viewer.dataset.conversation).toBe("41")
     expect(viewer.dataset.connection).toBe("c-1")
     expect(viewer.dataset.who).toBe("Scout")
-    expect(viewer.dataset.kickoff).toBe("Look into it")
     expect(h.attach).toHaveBeenCalledWith(
       expect.objectContaining({
         connectionId: "c-1",

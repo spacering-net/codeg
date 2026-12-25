@@ -1090,14 +1090,42 @@ pub async fn update_folder_alias_core(
 /// would keep drawing the previous agent's mark until an unrelated task event
 /// happened by. `Settings` is the same signal the folder's task settings send
 /// for the layer directly above this one.
+///
+/// `default_agent_instance` picks an instance (`kind@slug`, or the bare kind for
+/// its default one) of the agent; given alone it names the agent too. Absent,
+/// the folder keeps the instance its default is on while the agent stays the
+/// same (a picker that knows nothing of accounts never moves it off one), and
+/// another agent runs on its default instance.
 pub async fn update_folder_default_agent_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
     folder_id: i32,
     default_agent_type: Option<crate::models::agent::AgentType>,
+    default_agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<FolderDetail, AppCommandError> {
+    let default_agent = match (default_agent_instance, default_agent_type) {
+        (Some(id), Some(kind)) if id.kind() != kind => {
+            return Err(AppCommandError::invalid_input(format!(
+                "the account {id} is not one of {}",
+                kind.as_wire()
+            )));
+        }
+        (Some(id), _) => Some(id),
+        (None, Some(kind)) => {
+            let current = folder_service::get_folder_by_id(&db.conn, folder_id)
+                .await
+                .map_err(AppCommandError::from)?;
+            Some(
+                current
+                    .and_then(|folder| folder.default_agent_instance)
+                    .filter(|id| id.kind() == kind)
+                    .unwrap_or_else(|| codeg_protocol::agent::AgentInstanceId::default_for(kind)),
+            )
+        }
+        (None, None) => None,
+    };
     let detail =
-        folder_service::update_folder_default_agent(&db.conn, folder_id, default_agent_type)
+        folder_service::update_folder_default_agent_instance(&db.conn, folder_id, default_agent)
             .await
             .map_err(AppCommandError::from)?
             .ok_or_else(|| AppCommandError::not_found("Folder not found"))?;
@@ -1302,12 +1330,14 @@ pub async fn update_folder_default_agent(
     db: tauri::State<'_, AppDatabase>,
     folder_id: i32,
     default_agent_type: Option<crate::models::agent::AgentType>,
+    default_agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<FolderDetail, AppCommandError> {
     update_folder_default_agent_core(
         &EventEmitter::from_app(&app),
         &db,
         folder_id,
         default_agent_type,
+        default_agent_instance,
     )
     .await
 }
@@ -7174,6 +7204,7 @@ mod tests {
                 path: "/home/me/repo-automation-3-run-9".to_string(),
                 git_branch: Some("automation/3/run-9".to_string()),
                 default_agent_type: None,
+                default_agent_instance: None,
                 last_opened_at: chrono::Utc::now(),
                 sort_order: 0,
                 color: "inherit".to_string(),
@@ -9009,10 +9040,15 @@ branch refs/heads/main";
         let mut rx = broadcaster.subscribe();
         let emitter = EventEmitter::test_web_only(broadcaster.clone());
 
-        let set =
-            update_folder_default_agent_core(&emitter, &db, entry.id, Some(AgentType::ClaudeCode))
-                .await
-                .expect("set agent");
+        let set = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::ClaudeCode),
+            None,
+        )
+        .await
+        .expect("set agent");
         assert_eq!(set.default_agent_type, Some(AgentType::ClaudeCode));
         // The default is the last layer a work task inherits, and the boards
         // resolve it live — so the change has to reach them (web clients
@@ -9022,7 +9058,7 @@ branch refs/heads/main";
         assert_eq!(evt.payload["kind"], "settings");
         assert_eq!(evt.payload["folder_id"], entry.id);
 
-        let cleared = update_folder_default_agent_core(&emitter, &db, entry.id, None)
+        let cleared = update_folder_default_agent_core(&emitter, &db, entry.id, None, None)
             .await
             .expect("clear agent");
         assert_eq!(cleared.default_agent_type, None);
@@ -9033,6 +9069,117 @@ branch refs/heads/main";
                 .payload["kind"],
             "settings"
         );
+    }
+
+    #[tokio::test]
+    async fn the_folder_default_agent_keeps_its_instance() {
+        use codeg_protocol::agent::AgentInstanceId;
+        use sea_orm::EntityTrait;
+
+        let db = fresh_in_memory_db().await;
+        let entry = add_folder_to_history_core(&db, "/work/b3-folder-instance".into())
+            .await
+            .expect("add");
+        let emitter = EventEmitter::test_web_only(std::sync::Arc::new(
+            crate::web::event_bridge::WebEventBroadcaster::new(),
+        ));
+        let id = |raw: &str| raw.parse::<AgentInstanceId>().expect("a valid instance id");
+        let column = |folder_id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                crate::db::entities::folder::Entity::find_by_id(folder_id)
+                    .one(&conn)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .default_agent_instance
+            }
+        };
+
+        // A kind alone (every row from before instances): its default, NULL.
+        let set = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::Codex),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(set.default_agent_instance, Some(id("codex")));
+        assert_eq!(column(entry.id).await, None);
+
+        // An added instance, named alone: it names the agent too.
+        let added =
+            update_folder_default_agent_core(&emitter, &db, entry.id, None, Some(id("codex@work")))
+                .await
+                .unwrap();
+        assert_eq!(added.default_agent_type, Some(AgentType::Codex));
+        assert_eq!(added.default_agent_instance, Some(id("codex@work")));
+        assert_eq!(column(entry.id).await.as_deref(), Some("codex@work"));
+        let read_back = get_folder_core(&db, entry.id).await.unwrap();
+        assert_eq!(read_back.default_agent_instance, Some(id("codex@work")));
+
+        // The default id, named outright, is written as NULL.
+        let back = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::Codex),
+            Some(id("codex")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(back.default_agent_instance, Some(id("codex")));
+        assert_eq!(column(entry.id).await, None);
+
+        // The agent alone over an added instance of it keeps the account (a
+        // picker that knows nothing of accounts); another agent alone is on
+        // its default.
+        update_folder_default_agent_core(&emitter, &db, entry.id, None, Some(id("codex@work")))
+            .await
+            .unwrap();
+        let kept = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::Codex),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(kept.default_agent_instance, Some(id("codex@work")));
+        assert_eq!(column(entry.id).await.as_deref(), Some("codex@work"));
+        let other = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::ClaudeCode),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(other.default_agent_instance, Some(id("claude_code")));
+        assert_eq!(column(entry.id).await, None);
+
+        // An account of another agent is refused; clearing clears both.
+        assert!(update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::Codex),
+            Some(id("claude_code@team")),
+        )
+        .await
+        .is_err());
+        update_folder_default_agent_core(&emitter, &db, entry.id, None, Some(id("codex@work")))
+            .await
+            .unwrap();
+        let cleared = update_folder_default_agent_core(&emitter, &db, entry.id, None, None)
+            .await
+            .unwrap();
+        assert_eq!(cleared.default_agent_instance, None);
+        assert_eq!(column(entry.id).await, None);
     }
 
     #[tokio::test]

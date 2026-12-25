@@ -13,6 +13,7 @@
 //! turned off, are not delegated to.
 
 use async_trait::async_trait;
+use codeg_protocol::agent::AgentInstanceId;
 
 use crate::acp::delegation::types::{AgentDelegationDefaults, DelegationAssistant};
 use crate::models::personal_agent_bots::BotAvatar;
@@ -31,6 +32,10 @@ pub struct DelegatableAssistant {
     pub persona: String,
     /// The agent its work runs on, with every option picked.
     pub agent_type: AgentType,
+    /// The added instance of `agent_type` its work runs on; `None` for the
+    /// default one. A delegation that runs as this assistant runs on that
+    /// account, and is refused while it is switched off or deleted.
+    pub agent_instance: Option<AgentInstanceId>,
     pub agent_options: AgentDelegationDefaults,
     /// Its work's standing instructions.
     pub instructions: String,
@@ -39,6 +44,18 @@ pub struct DelegatableAssistant {
     /// companion from before uids, or an old `codeg://assistant/<id>` link,
     /// names it by.
     pub legacy_id: Option<i32>,
+}
+
+impl DelegatableAssistant {
+    /// The instance its work runs on: its added instance when that is one of
+    /// `agent_type`, else `agent_type`'s default.
+    pub fn instance(&self) -> AgentInstanceId {
+        self.agent_instance
+            .as_ref()
+            .filter(|id| id.kind() == self.agent_type)
+            .cloned()
+            .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type))
+    }
 }
 
 /// The broker's view of the owner's assistants. A trait so the broker and
@@ -130,6 +147,7 @@ mod tests {
             name: format!("A{id}"),
             persona: String::new(),
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: Default::default(),
             instructions: String::new(),
             avatar: BotAvatar::default_for("x"),
@@ -147,4 +165,23 @@ mod tests {
         assert_eq!(roster_for_companion(roster, true).len(), 2);
     }
 
+    #[test]
+    fn an_assistant_runs_on_its_works_instance_of_its_own_agent_only() {
+        let on = |agent_instance: Option<&str>| DelegatableAssistant {
+            id: 1,
+            uid: "u1".to_string(),
+            name: "A1".to_string(),
+            persona: String::new(),
+            agent_type: AgentType::Codex,
+            agent_instance: agent_instance.map(|raw| raw.parse().expect("a valid id")),
+            agent_options: Default::default(),
+            instructions: String::new(),
+            avatar: BotAvatar::default_for("x"),
+            legacy_id: None,
+        };
+        let default = AgentInstanceId::default_for(AgentType::Codex);
+        assert_eq!(on(None).instance(), default);
+        assert_eq!(on(Some("codex@work")).instance().to_string(), "codex@work");
+        assert_eq!(on(Some("claude_code@work")).instance(), default);
+    }
 }

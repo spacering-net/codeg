@@ -1,0 +1,15 @@
+{
+  "id": "seg0:notice:1",
+  "status": "completed",
+  "type": "notice",
+  "severity": "info",
+  "text": "Work reached its five-hour limit. This conversation continues on Backup.",
+  "code": "account_switched",
+  "params": {
+    "from": "claude_code@work",
+    "to": "claude_code@backup",
+    "window": "five_hour",
+    "resets_at": "2026-12-21T15:00:00Z",
+    "model": "claude-opus-5-5"
+  }
+}

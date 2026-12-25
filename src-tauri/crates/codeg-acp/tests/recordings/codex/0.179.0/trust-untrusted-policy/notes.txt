@@ -1,0 +1,4 @@
+sent never workspace-write -> approvalPolicy "never" sandbox workspaceWrite
+sent on-request workspace-write -> approvalPolicy "on-request" sandbox workspaceWrite
+sent never danger-full-access -> approvalPolicy "never" sandbox dangerFullAccess
+sent None danger-full-access -> approvalPolicy "untrusted" sandbox dangerFullAccess

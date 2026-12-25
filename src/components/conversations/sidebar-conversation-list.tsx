@@ -81,6 +81,12 @@ import type {
   FolderGroupDetail,
 } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
+import type { InstanceSummary } from "@/lib/agent-contract"
+import {
+  AgentInstanceLabel,
+  instanceChoices,
+  useAgentInstances,
+} from "@/components/agents/instance-picker"
 import {
   loadFolderExpanded,
   saveFolderExpanded,
@@ -284,8 +290,10 @@ const FolderHeader = memo(function FolderHeader({
   themeColor,
   appThemeColor,
   currentDefaultAgent,
+  currentDefaultInstance,
   availableAgents,
   availableAgentsFresh,
+  agentInstances,
   onToggle,
   onRemoveFromWorkspace,
   onNewConversation,
@@ -336,6 +344,9 @@ const FolderHeader = memo(function FolderHeader({
   themeColor: FolderThemeColor
   appThemeColor: ThemeColor
   currentDefaultAgent: AgentType | null
+  /** The account of `currentDefaultAgent` new sessions start on; `null`
+   *  for its default one. */
+  currentDefaultInstance: string | null
   availableAgents: AgentType[]
   /**
    * False while `useSortedAvailableAgents` is still serving the
@@ -346,6 +357,10 @@ const FolderHeader = memo(function FolderHeader({
    * usable since clearing a default doesn't depend on the live list.
    */
   availableAgentsFresh: boolean
+  /** Every agent's accounts, `null` until read: an agent with two or more
+   *  offers them in a submenu of its own. Must be referentially stable to
+   *  preserve the memo. */
+  agentInstances: readonly InstanceSummary[] | null
   onToggle: (folderId: number) => void
   onRemoveFromWorkspace: (folderId: number) => void
   onNewConversation: (folderId: number) => void
@@ -357,7 +372,14 @@ const FolderHeader = memo(function FolderHeader({
   onManageTags: (folderId: number) => void
   onChangeColor: (folderId: number, color: FolderThemeColor) => void
   onSetAlias: (folderId: number, alias: string | null) => void
-  onSetDefaultAgent: (folderId: number, agentType: AgentType | null) => void
+  /** `instance` names the account (`kind@slug`, or the bare kind for the
+   *  default one); absent, the folder keeps the one it has while the agent
+   *  stays the same. */
+  onSetDefaultAgent: (
+    folderId: number,
+    agentType: AgentType | null,
+    instance?: string
+  ) => void
   onOpenInSystemExplorer: (folderId: number) => void
   onOpenInTerminal: (folderId: number) => void
   onOpenInCode: (folderId: number) => void
@@ -822,10 +844,63 @@ const FolderHeader = memo(function FolderHeader({
                 <>
                   {availableAgents.map((agent) => {
                     const active = currentDefaultAgent === agent
+                    const accounts = instanceChoices(
+                      agent,
+                      agentInstances,
+                      active ? currentDefaultInstance : null
+                    )
+                    if (accounts.shown) {
+                      // Two accounts or more: the agent's own submenu, each
+                      // account by its colour and name.
+                      return (
+                        <ContextMenuSub key={agent}>
+                          <ContextMenuSubTrigger
+                            className="gap-2"
+                            data-folder-default-agent={agent}
+                          >
+                            <span className="min-w-0 flex-1 truncate">
+                              {getAgentLabel(agent)}
+                            </span>
+                            {active ? (
+                              <Check className="h-3.5 w-3.5 shrink-0" />
+                            ) : null}
+                          </ContextMenuSubTrigger>
+                          <ContextMenuSubContent className="min-w-[12rem]">
+                            {accounts.options.map((choice) => (
+                              <ContextMenuItem
+                                key={choice.id}
+                                disabled={choice.removed || choice.off}
+                                onSelect={() =>
+                                  onSetDefaultAgent(folderId, agent, choice.id)
+                                }
+                                className="gap-2"
+                                data-folder-default-instance={choice.id}
+                              >
+                                <AgentInstanceLabel
+                                  choice={choice}
+                                  className="flex-1"
+                                />
+                                {active && accounts.selected === choice.id ? (
+                                  <Check className="h-3.5 w-3.5 shrink-0" />
+                                ) : null}
+                              </ContextMenuItem>
+                            ))}
+                          </ContextMenuSubContent>
+                        </ContextMenuSub>
+                      )
+                    }
+                    // Another agent starts on its default account; the
+                    // same one keeps the account it has.
                     return (
                       <ContextMenuItem
                         key={agent}
-                        onSelect={() => onSetDefaultAgent(folderId, agent)}
+                        onSelect={() =>
+                          onSetDefaultAgent(
+                            folderId,
+                            agent,
+                            active ? undefined : agent
+                          )
+                        }
                         className="gap-2"
                       >
                         <span className="min-w-0 flex-1 truncate">
@@ -1147,6 +1222,7 @@ export function SidebarConversationList({
         path: string
         color: string
         defaultAgentType: AgentType | null
+        defaultAgentInstance: string | null
         gitBranch: string | null
       }
     >()
@@ -1157,6 +1233,7 @@ export function SidebarConversationList({
         path: f.path,
         color: f.color,
         defaultAgentType: f.default_agent_type,
+        defaultAgentInstance: f.default_agent_instance ?? null,
         gitBranch: f.git_branch,
       })
     return map
@@ -1198,6 +1275,7 @@ export function SidebarConversationList({
 
   const { sortedTypes: availableAgents, fresh: availableAgentsFresh } =
     useSortedAvailableAgents()
+  const { instances: agentInstances } = useAgentInstances()
   const [folderExpanded, setFolderExpanded] = useState<Record<number, boolean>>(
     {}
   )
@@ -1487,9 +1565,13 @@ export function SidebarConversationList({
   )
 
   const handleChangeFolderDefaultAgent = useCallback(
-    async (folderId: number, agentType: AgentType | null) => {
+    async (
+      folderId: number,
+      agentType: AgentType | null,
+      instance?: string
+    ) => {
       try {
-        await updateFolderDefaultAgent(folderId, agentType)
+        await updateFolderDefaultAgent(folderId, agentType, instance)
         await refreshFolder(folderId)
       } catch (err) {
         const msg = toErrorMessage(err)
@@ -3241,8 +3323,10 @@ export function SidebarConversationList({
         themeColor={folderThemeColor(folderId)}
         appThemeColor={appThemeColor}
         currentDefaultAgent={folderEntry?.defaultAgentType ?? null}
+        currentDefaultInstance={folderEntry?.defaultAgentInstance ?? null}
         availableAgents={availableAgents}
         availableAgentsFresh={availableAgentsFresh}
+        agentInstances={agentInstances}
         onToggle={
           opts.onToggle ?? (isRootGroup ? toggleRootGroup : toggleFolder)
         }

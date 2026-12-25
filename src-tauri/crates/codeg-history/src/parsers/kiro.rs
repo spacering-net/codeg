@@ -31,8 +31,13 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use chrono::{DateTime, TimeZone, Utc};
+use codeg_protocol::agent::{Failure, StopReason};
 use serde_json::Value;
 
+use crate::history_events::{
+    events_from_messages, AgentEvent, BlockCtx, ConvertHooks, ItemId, ItemIdScheme, NativeIds,
+    TurnCtx, TurnId,
+};
 use crate::models::{
     AgentType, ContentBlock, ConversationDetail, ConversationSummary, ImageData, MessageRole,
     UnifiedMessage,
@@ -125,7 +130,14 @@ struct SessionMeta {
     /// that asked for a tool) did not finish when the turn did, and stamping it
     /// with the turn's end would hand it the whole turn's duration.
     turn_ends: HashMap<String, DateTime<Utc>>,
+    /// The prompt (the FIRST message) of each user turn whose `end_reason` is
+    /// [`CANCELLED_END_REASON`]: how `read_events` knows the turn was cancelled.
+    cancelled_prompts: HashSet<String>,
 }
+
+/// The `end_reason` Kiro records on a user turn the user cancelled (the other
+/// one seen is `UserTurnEnd`).
+const CANCELLED_END_REASON: &str = "Cancelled";
 
 fn parse_rfc3339(value: Option<&Value>) -> Option<DateTime<Utc>> {
     value
@@ -153,6 +165,7 @@ fn parse_meta(bytes: Option<&[u8]>) -> SessionMeta {
     let last_usage = conversation.and_then(|c| c.get("last_context_usage"));
 
     let mut turn_ends = HashMap::new();
+    let mut cancelled_prompts = HashSet::new();
     let mut last_turn_model = None;
     if let Some(turns) = conversation
         .and_then(|c| c.get("user_turn_metadatas"))
@@ -162,6 +175,15 @@ fn parse_meta(bytes: Option<&[u8]>) -> SessionMeta {
             if let Some(model) = non_empty_str(turn.get("model")) {
                 last_turn_model = Some(model);
             }
+            let message_ids = turn.get("message_ids").and_then(Value::as_array);
+            if turn.get("end_reason").and_then(Value::as_str) == Some(CANCELLED_END_REASON) {
+                if let Some(prompt) = message_ids
+                    .and_then(|ids| ids.first())
+                    .and_then(Value::as_str)
+                {
+                    cancelled_prompts.insert(prompt.to_string());
+                }
+            }
             let Some(end) = parse_rfc3339(turn.get("end_timestamp")) else {
                 continue;
             };
@@ -169,9 +191,7 @@ fn parse_meta(bytes: Option<&[u8]>) -> SessionMeta {
             // was waiting for never got an id. The end then belongs to no
             // message on disk — stamping it on the PROMPT would date the user
             // turn to when the cancel landed — so it is dropped.
-            let last_id = turn
-                .get("message_ids")
-                .and_then(Value::as_array)
+            let last_id = message_ids
                 .and_then(|ids| ids.last())
                 .and_then(Value::as_str);
             if let Some(id) = last_id {
@@ -203,6 +223,7 @@ fn parse_meta(bytes: Option<&[u8]>) -> SessionMeta {
             })
             .filter(|p| p.is_finite() && *p >= 0.0),
         turn_ends,
+        cancelled_prompts,
     }
 }
 
@@ -946,17 +967,7 @@ impl AgentParser for KiroParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        if !is_safe_subagent_id(conversation_id) {
-            return Err(ParseError::ConversationNotFound(
-                conversation_id.to_string(),
-            ));
-        }
-        let log_path = self.sessions_dir.join(format!("{conversation_id}.jsonl"));
-        if !log_path.is_file() {
-            return Err(ParseError::ConversationNotFound(
-                conversation_id.to_string(),
-            ));
-        }
+        let log_path = self.log_path(conversation_id)?;
         // The watermark is EXACTLY the byte length this parse consumed — see
         // the same contract in `parsers::claude`.
         let (session, transcript_watermark) = Session::read(&log_path)?;
@@ -1007,12 +1018,99 @@ impl AgentParser for KiroParser {
             transcript_watermark: Some(transcript_watermark),
         })
     }
+
+    /// The messages `get_conversation` groups into turns, as items: Kiro's
+    /// session id is the file stem, which is the conversation id.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let (session, _) = Session::read(&self.log_path(conversation_id)?)?;
+        Ok(events_from_messages(
+            AgentType::Kiro,
+            segment,
+            conversation_id,
+            &session.transcript.messages,
+            &KiroIds(NativeIds {
+                kind: AgentType::Kiro,
+            }),
+            &KiroHooks {
+                meta: &session.meta,
+            },
+        ))
+    }
+}
+
+impl KiroParser {
+    /// `<id>.jsonl` of a conversation, or `ConversationNotFound` for an id that
+    /// names no session (or would leave the sessions directory).
+    fn log_path(&self, conversation_id: &str) -> Result<PathBuf, ParseError> {
+        if !is_safe_subagent_id(conversation_id) {
+            return Err(ParseError::ConversationNotFound(
+                conversation_id.to_string(),
+            ));
+        }
+        let log_path = self.sessions_dir.join(format!("{conversation_id}.jsonl"));
+        if !log_path.is_file() {
+            return Err(ParseError::ConversationNotFound(
+                conversation_id.to_string(),
+            ));
+        }
+        Ok(log_path)
+    }
+}
+
+/// Item and turn ids for Kiro's `read_events`.
+///
+/// Kiro gives every record its own `message_id` and every tool call a
+/// `toolUseId` (`tooluse_…`, unique per call), and the parser already keys each
+/// message by that `message_id`; so the items are [`NativeIds`]' (`tool:<id>`
+/// for a call, `m:<message_id>:<block>` for the rest). A record written without
+/// one (`Clear`, `Compaction`) keeps the parser's positional `kiro-<n>`. A turn
+/// is named by its prompt's `message_id`: Kiro's own name for the user turn
+/// (`user_turn_metadatas[].message_ids[0]`).
+struct KiroIds(NativeIds);
+
+impl ItemIdScheme for KiroIds {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        self.0.block_id(cx)
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener {
+            Some(prompt) => TurnId::new(prompt.id.clone()),
+            None => self.0.turn_id(cx),
+        }
+    }
+}
+
+/// What Kiro's metadata says about how a turn ended.
+struct KiroHooks<'a> {
+    meta: &'a SessionMeta,
+}
+
+impl ConvertHooks for KiroHooks<'_> {
+    /// A turn whose metadata records `end_reason: "Cancelled"` was cancelled;
+    /// every other one ended normally (Kiro records no failed turn apart).
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        _messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        let prompt = cx.opener?;
+        self.meta
+            .cancelled_prompts
+            .contains(&prompt.id)
+            .then_some((StopReason::Cancelled, None))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::TurnRole;
+    use codeg_protocol::agent::{Item, ItemBody, ItemStatus, ToolCall, TurnOrigin};
 
     const SID: &str = "7787f985-7083-420e-b99d-a74ccce5c00f";
 
@@ -1551,6 +1649,218 @@ mod tests {
         for id in ["../escape", "a/b", ""] {
             assert!(matches!(
                 parser.get_conversation(id),
+                Err(ParseError::ConversationNotFound(_))
+            ));
+        }
+    }
+
+    // ── read_events ─────────────────────────────────────────────────────
+
+    /// One turn of a `read_events` stream.
+    struct EventTurn<'a> {
+        id: String,
+        origin: TurnOrigin,
+        items: Vec<&'a Item>,
+        stop: StopReason,
+    }
+
+    /// The turns `events` describe, checking the stream's shape on the way:
+    /// every `turn.started` is closed by its own `turn.completed` before the
+    /// next one opens, every item lies inside a turn and names it, and history
+    /// emits nothing else.
+    fn event_turns(events: &[AgentEvent]) -> Vec<EventTurn<'_>> {
+        let mut turns = Vec::new();
+        let mut open: Option<EventTurn<'_>> = None;
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted {
+                    turn_id,
+                    origin,
+                    ..
+                } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside another");
+                    open = Some(EventTurn {
+                        id: turn_id.to_string(),
+                        origin: *origin,
+                        items: Vec::new(),
+                        stop: StopReason::Other,
+                    });
+                }
+                AgentEvent::ItemUpsert { item } => {
+                    let turn = open.as_mut().expect("an item outside any turn");
+                    assert_eq!(
+                        item.turn_id.as_ref().map(|id| id.as_str()),
+                        Some(turn.id.as_str())
+                    );
+                    turn.items.push(item);
+                }
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    ..
+                } => {
+                    let mut turn = open.take().expect("a turn completed that never started");
+                    assert_eq!(turn_id.as_str(), turn.id);
+                    turn.stop = *stop_reason;
+                    turns.push(turn);
+                }
+                other => panic!("history emits turns and items only, got {other:?}"),
+            }
+        }
+        assert!(open.is_none(), "a turn never completed");
+        turns
+    }
+
+    /// What an item is, in a word.
+    fn kind(item: &Item) -> &'static str {
+        match &item.body {
+            ItemBody::UserMessage { .. } => "user",
+            ItemBody::AssistantText { .. } => "text",
+            ItemBody::Reasoning { .. } => "reasoning",
+            ItemBody::ToolCall(_) => "tool",
+            _ => "other",
+        }
+    }
+
+    fn kinds(turn: &EventTurn<'_>) -> Vec<&'static str> {
+        turn.items.iter().copied().map(kind).collect()
+    }
+
+    fn tool_call(item: &Item) -> &ToolCall {
+        match &item.body {
+            ItemBody::ToolCall(call) => call,
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+    }
+
+    fn assert_unique_item_ids(events: &[AgentEvent]) {
+        let ids: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let distinct: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+    }
+
+    #[test]
+    fn read_events_makes_a_turn_per_prompt_and_one_item_per_tool_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_session(
+            tmp.path(),
+            SID,
+            &[PROMPT_1, ASK_TOOL, DENIED, DONE, PROMPT_2, OK2],
+            Some(&meta_json(None)),
+        );
+        let events = KiroParser::with_base_dir(tmp.path().to_path_buf())
+            .read_events(SID, "seg-1")
+            .unwrap();
+
+        let turns = event_turns(&events);
+        // Each turn is named by its prompt's own `message_id`.
+        let ids: Vec<&str> = turns.iter().map(|turn| turn.id.as_str()).collect();
+        assert_eq!(ids, ["p1", "p2"]);
+        for turn in &turns {
+            assert_eq!(turn.origin, TurnOrigin::Prompt);
+            assert_eq!(turn.stop, StopReason::EndTurn);
+        }
+        // The `ToolResults` record makes no item: it settles the call it
+        // answers. The empty text and redacted thinking make none either.
+        assert_eq!(kinds(&turns[0]), ["user", "tool", "text"]);
+        assert_eq!(kinds(&turns[1]), ["user", "reasoning", "text"]);
+
+        let call = turns[0].items[1];
+        assert_eq!(call.status, ItemStatus::Failed);
+        assert_eq!(
+            tool_call(call).output.as_deref(),
+            Some("User denied tool execution")
+        );
+        // Kiro's own references: the call by its `toolUseId`, a block by its
+        // record's `message_id` and its index there.
+        let id = call.id.as_str();
+        assert!(id.starts_with("seg-1:") && id.contains(SID), "{id}");
+        assert!(id.ends_with(":tool:tooluse_1"), "{id}");
+        let answer = turns[1].items[2].id.as_str();
+        assert!(answer.ends_with(":m:a3:1"), "{answer}");
+        assert_unique_item_ids(&events);
+    }
+
+    #[test]
+    fn read_events_gives_the_same_items_on_every_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_session(
+            tmp.path(),
+            SID,
+            &[PROMPT_1, ASK_TOOL, DENIED, DONE, CLEAR, PROMPT_2, OK2],
+            Some(&meta_json(None)),
+        );
+        let parser = KiroParser::with_base_dir(tmp.path().to_path_buf());
+        let first = parser.read_events(SID, "seg-1").unwrap();
+        assert!(!first.is_empty());
+        assert_eq!(first, parser.read_events(SID, "seg-1").unwrap());
+    }
+
+    #[test]
+    fn a_cancelled_turn_completes_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let interrupted = r#"{"version":"v1","kind":"AssistantMessage","data":{"message_id":"ax","content":[{"kind":"text","data":"Response was interrupted by the user"}]}}"#;
+        let meta = serde_json::json!({
+            "cwd": "/w",
+            "created_at": "2026-09-27T11:52:00Z",
+            "session_state": {"conversation_metadata": {"user_turn_metadatas": [
+                {"message_ids": ["p1", null], "end_reason": "Cancelled", "end_timestamp": "2026-09-27T11:52:30Z"},
+                {"message_ids": ["p2", "a3"], "end_reason": "UserTurnEnd", "end_timestamp": "2026-09-27T11:54:34Z"}
+            ]}}
+        })
+        .to_string();
+        write_session(
+            tmp.path(),
+            SID,
+            &[PROMPT_1, interrupted, PROMPT_2, OK2],
+            Some(&meta),
+        );
+        let events = KiroParser::with_base_dir(tmp.path().to_path_buf())
+            .read_events(SID, "seg-1")
+            .unwrap();
+        let turns = event_turns(&events);
+        let ends: Vec<(&str, StopReason)> = turns
+            .iter()
+            .map(|turn| (turn.id.as_str(), turn.stop))
+            .collect();
+        assert_eq!(
+            ends,
+            [("p1", StopReason::Cancelled), ("p2", StopReason::EndTurn)]
+        );
+    }
+
+    /// A record kind the parser does not render (`ResetTo`) and a half-written
+    /// tail make no item and no turn.
+    #[test]
+    fn bookkeeping_records_make_no_item() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reset = r#"{"version":"v1","kind":"ResetTo","data":{"target_index":1}}"#;
+        std::fs::write(
+            tmp.path().join(format!("{SID}.jsonl")),
+            format!("{PROMPT_2}\n{reset}\n{OK2}\n{{\"version\":\"v1\",\"kind\":\"Assis"),
+        )
+        .unwrap();
+        let events = KiroParser::with_base_dir(tmp.path().to_path_buf())
+            .read_events(SID, "seg-1")
+            .unwrap();
+        let turns = event_turns(&events);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(kinds(&turns[0]), ["user", "reasoning", "text"]);
+    }
+
+    #[test]
+    fn read_events_finds_no_unsafe_or_missing_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parser = KiroParser::with_base_dir(tmp.path().to_path_buf());
+        for id in ["../escape", "a/b", "", "missing"] {
+            assert!(matches!(
+                parser.read_events(id, "seg-1"),
                 Err(ParseError::ConversationNotFound(_))
             ));
         }

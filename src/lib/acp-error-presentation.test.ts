@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   acpErrorNotifiesDesktop,
   cursorUntrustedFolder,
+  declinedTrustFolder,
   isFailedTurnVerdict,
   isTurnFailureCode,
   rejectedPromptText,
@@ -71,18 +72,6 @@ describe("routeAcpError", () => {
       opensAgentSettings: true,
     })
     expect(routeAcpError("process_exited").opensAgentSettings).toBeFalsy()
-  })
-
-  it("carries the agent's account of an empty turn as the second line", () => {
-    // The localized line only says the turn stopped; what the agent said (a
-    // hook that blocked the prompt, …) would otherwise be lost.
-    const route = routeAcpError("turn_failed_empty_hook")
-    expect(route).toEqual({
-      kind: "session",
-      level: "error",
-      rawAsDetail: true,
-    })
-    expect(acpErrorNotifiesDesktop(route)).toBe(true)
   })
 
   it("keeps a session restored as new as an amber session state", () => {
@@ -158,7 +147,6 @@ describe("isFailedTurnVerdict", () => {
       "turn_failed_empty",
       "turn_failed_empty_protocol",
       "turn_failed_empty_metadata",
-      "turn_failed_empty_hook",
       "turn_failed_max_tokens",
       "turn_failed_context_full",
       "turn_failed_unknown",
@@ -214,5 +202,32 @@ describe("cursorUntrustedFolder", () => {
         "Invalid request: Workspace Trust Required: /p is not trusted."
       )
     ).toBe(null)
+  })
+})
+
+describe("declinedTrustFolder", () => {
+  it("reads the folder out of the backend's message", () => {
+    for (const path of [
+      "/repo",
+      "C:\\Users\\me\\my repo",
+      "/a is not trusted",
+    ]) {
+      expect(declinedTrustFolder(`the folder ${path} is not trusted`)).toBe(
+        path
+      )
+    }
+  })
+
+  it("is null for any other message", () => {
+    expect(declinedTrustFolder("the folder is not trusted")).toBeNull()
+    expect(declinedTrustFolder("process exited")).toBeNull()
+  })
+
+  it("belongs to a session warning, which calls nobody back", () => {
+    expect(routeAcpError("workspace_trust_declined")).toEqual({
+      kind: "session",
+      level: "warning",
+      rawAsDetail: false,
+    })
   })
 })

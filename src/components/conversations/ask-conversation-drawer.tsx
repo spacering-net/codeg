@@ -17,6 +17,7 @@ import {
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useTabStore } from "@/contexts/tab-context"
 import { useLinkedConversations } from "@/hooks/use-ask-conversations"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { createAskConversation } from "@/lib/api"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { subscribe } from "@/lib/platform"
@@ -213,12 +214,17 @@ function AskDrawerBody({ target }: { target: AskConversationDrawerTarget }) {
     // conversation than the one passed (asked from an ask, it goes under
     // that ask's main conversation): the drawer follows it there, so its
     // header finds the row in the right ask list.
-    async (agent: AgentType, seed: string | undefined) => {
+    async (
+      agent: AgentType,
+      seed: string | undefined,
+      agentInstance?: AgentInstanceId
+    ) => {
       const created = await createAskConversation(
         parentConversationId,
         runFolderId,
         agent,
-        seed
+        seed,
+        agentInstance
       )
       setCreated(
         contextKey,

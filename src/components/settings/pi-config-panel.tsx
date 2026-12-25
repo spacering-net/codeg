@@ -1,22 +1,8 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import {
-  CheckCircle2,
-  Cpu,
-  Download,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  RotateCw,
-  Save,
-  ShieldCheck,
-  TerminalSquare,
-  Trash2,
-  XCircle,
-} from "lucide-react"
+import { Eye, EyeOff, FolderCog, KeyRound, Loader2, Save } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -26,7 +12,6 @@ import {
 } from "@/components/settings/agent-panel-layout"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import {
   Select,
   SelectContent,
@@ -37,30 +22,19 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import {
-  acpInstallPiBinary,
-  acpPiListTrustEntries,
-  acpPiSetProjectTrust,
-  acpUninstallPiBinary,
   acpUpdatePiConfig,
-  acpValidatePiCommand,
   loadPiConfig,
   listPiModelCapabilities,
   type PiModelCatalog,
-  type PiTrustEntry,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
-import { useAgentInstallStream } from "@/hooks/use-agent-install-stream"
 import { useProviderModels } from "@/hooks/use-provider-models"
 import {
   ModelIdInputWithFetch,
   ModelIdListField,
 } from "@/components/settings/provider-models"
 import type { ProviderModelsProtocol } from "@/lib/types"
-import {
-  PI_CONFIG_DIR_ENV,
-  PI_MIN_RUNTIME_VERSION,
-  piRuntimeIsTooOld,
-} from "@/lib/pi-config"
+import { PI_CONFIG_DIR_ENV } from "@/lib/pi-config"
 import { PI_BUILTIN_PROVIDERS } from "@/lib/pi-providers"
 import {
   PI_THINKING_LEVELS,
@@ -75,37 +49,30 @@ import {
   type PiThinkingLevel,
 } from "@/lib/pi-thinking"
 import type { AcpAgentInfo } from "@/lib/types"
-import { cn, randomUUID } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 
-const PI_COMMAND_ENV = "PI_ACP_PI_COMMAND"
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR"
 /**
  * LEGACY per-agent `env_json` flag that used to gate launch-time workspace-trust
  * seeding. codeg no longer seeds pi's `trust.json` — auto-trusting the opened
  * folder let a repo's own `.pi/extensions` execute at pi startup — so nothing
- * reads this key any more; project trust is an explicit per-workspace decision
- * (see `PiProjectTrustBanner` and the Project trust list below). It stays
- * reserved so a `"0"` persisted by an older build keeps out of the raw env
- * editor instead of resurfacing there as a user-defined variable.
+ * reads this key any more. It stays reserved so a `"0"` persisted by an older
+ * build keeps out of the raw env editor instead of resurfacing there as a
+ * user-defined variable.
  */
 const PI_TRUST_WORKSPACE_ENV = "PI_ACP_TRUST_WORKSPACE"
 
 /**
- * Reserved env keys the structured pi UI owns. pi-acp reads `PI_ACP_PI_COMMAND`
- * to pick which `pi` binary to spawn, and forwards `PI_CODING_AGENT_DIR` /
- * `PI_CODING_AGENT_SESSION_DIR` to it; `PI_ACP_TRUST_WORKSPACE` is the inert
- * legacy key above. These persist through the same per-agent `env_json` path
- * every other env var uses, so the structured UI needs no bespoke storage — the
- * launch pipeline already injects env_json.
+ * Reserved env keys the structured pi UI owns: `PI_CODING_AGENT_DIR` and
+ * `PI_CODING_AGENT_SESSION_DIR`, which pi reads itself, and the inert legacy
+ * key above. They persist through the same per-agent `env_json` path every
+ * other env var uses, so the structured UI needs no bespoke storage.
  */
 export const PI_RESERVED_ENV_KEYS = [
-  PI_COMMAND_ENV,
   PI_CONFIG_DIR_ENV,
   PI_SESSION_DIR_ENV,
   PI_TRUST_WORKSPACE_ENV,
 ] as const
-
-type PiRuntimeMode = "default" | "custom"
 
 /** A custom provider as `loadPiConfig` projects it out of `models.json`. */
 type PiCustomProvider = Awaited<
@@ -145,15 +112,6 @@ function isAbsolutePiPath(path: string): boolean {
   )
 }
 
-function hasRelativePiCommandPath(command: string): boolean {
-  const value = command.trim()
-  return (
-    value !== "" &&
-    (value.includes("/") || value.includes("\\") || /^[A-Za-z]:/.test(value)) &&
-    !isAbsolutePiPath(value)
-  )
-}
-
 function hasRelativePiAgentDir(dir: string): boolean {
   const value = dir.trim()
   return (
@@ -165,40 +123,24 @@ function hasRelativePiAgentDir(dir: string): boolean {
   )
 }
 
-type PiValidation = {
-  found: boolean
-  resolvedPath: string | null
-  version: string | null
-} | null
-
 /**
- * Build the env map to persist for pi's runtime. `custom` mode writes
- * `PI_ACP_PI_COMMAND` (+ the optional dir overrides); `default` mode clears all
- * three so pi-acp falls back to the `pi` on PATH. Unrelated env keys are
- * preserved untouched, so this never clobbers other per-agent env.
+ * Build the env map to persist for pi's directories: each override is written
+ * when set and removed when empty, which puts pi back on its own default.
+ * Unrelated env keys are preserved untouched, so this never clobbers other
+ * per-agent env.
  */
 export function buildPiRuntimeEnv(
   prevEnv: Record<string, string>,
-  mode: PiRuntimeMode,
-  command: string,
   configDir: string,
   sessionDir: string
 ): Record<string, string> {
   const env: Record<string, string> = { ...prevEnv }
-  const cmd = command.trim()
-  if (mode === "custom" && cmd) {
-    env[PI_COMMAND_ENV] = cmd
-    const cfg = configDir.trim()
-    if (cfg) env[PI_CONFIG_DIR_ENV] = cfg
-    else delete env[PI_CONFIG_DIR_ENV]
-    const ses = sessionDir.trim()
-    if (ses) env[PI_SESSION_DIR_ENV] = ses
-    else delete env[PI_SESSION_DIR_ENV]
-  } else {
-    delete env[PI_COMMAND_ENV]
-    delete env[PI_CONFIG_DIR_ENV]
-    delete env[PI_SESSION_DIR_ENV]
-  }
+  const cfg = configDir.trim()
+  if (cfg) env[PI_CONFIG_DIR_ENV] = cfg
+  else delete env[PI_CONFIG_DIR_ENV]
+  const ses = sessionDir.trim()
+  if (ses) env[PI_SESSION_DIR_ENV] = ses
+  else delete env[PI_SESSION_DIR_ENV]
   return env
 }
 
@@ -222,7 +164,7 @@ function PiModelLevelsHint({
 }) {
   const t = useTranslations("AcpAgentSettings")
   const label = (level: PiThinkingLevel) => t(`pi.thinking.${level}`)
-  // Still asking — or a relative runtime path, whose own error is shown above.
+  // Still asking — or a relative agent dir, whose own error is shown above.
   if (!catalog || catalog.status === "relative_path") return null
   if (catalog.status !== "ok") {
     return (
@@ -265,9 +207,9 @@ function PiModelLevelsHint({
  *  - Credentials/model — written to pi's native `~/.pi/agent/settings.json`
  *    (`defaultProvider`/`defaultModel`/`defaultThinkingLevel`) and `auth.json`
  *    (the API key) via the `acp_update_pi_config` backend.
- *  - Runtime (bring-your-own-pi) — a visual default↔custom toggle that writes
- *    `PI_ACP_PI_COMMAND` (+ optional config/session dir overrides) into the
- *    per-agent `env_json`, letting users run their own pi build/install.
+ *  - Directories — optional config/session dir overrides, saved to the
+ *    per-agent `env_json`. Which pi runs is not set here: installing it and
+ *    choosing your own copy are the agent page's.
  */
 export function PiConfigPanel({
   agent,
@@ -311,17 +253,15 @@ export function PiConfigPanel({
     source: string
     value: PiModelCatalog
   } | null>(null)
-  // Bumped whenever the runtime's answer may have changed although the saved
-  // runtime did not: a new API key (pi lists only providers it can
-  // authenticate), a (re)installed or rechecked binary, a re-saved runtime.
+  // Bumped whenever pi's answer may have changed although neither its version
+  // nor its agent dir did: a new API key (pi lists only providers it can
+  // authenticate), re-saved directories.
   const [catalogRevision, setCatalogRevision] = useState(0)
   const savedAgentDir = agent.env?.[PI_CONFIG_DIR_ENV] ?? ""
-  const savedCommand = agent.env?.[PI_COMMAND_ENV] ?? ""
   const invalidSavedAgentDir = hasRelativePiAgentDir(savedAgentDir)
-  const invalidSavedCommand = hasRelativePiCommandPath(savedCommand)
   // Which runtime a catalog describes. A catalog from another runtime is not
   // shown at all; one from this runtime stays up while a newer answer loads.
-  const catalogSource = `${savedCommand}\n${savedAgentDir}`
+  const catalogSource = `${agent.installed_version ?? ""}\n${savedAgentDir}`
 
   const isCustom = selectedProvider === PI_CUSTOM_SENTINEL
   const effectiveProvider = (isCustom ? customId : selectedProvider).trim()
@@ -375,9 +315,9 @@ export function PiConfigPanel({
   }
 
   // The form mirrors pi's native files in the agent dir, so it reloads when —
-  // and only when — that dir changes. Anything else (the command, the sessions
-  // dir, a save) leaves the files where they are, and reloading then would
-  // throw away edits the user has not saved yet.
+  // and only when — that dir changes. Anything else (pi's version, the
+  // sessions dir, a save) leaves the files where they are, and reloading then
+  // would throw away edits the user has not saved yet.
   useEffect(() => {
     let cancelled = false
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reload of pi's config files when the agent dir changes
@@ -434,7 +374,7 @@ export function PiConfigPanel({
 
   useEffect(() => {
     let cancelled = false
-    if (invalidSavedAgentDir || invalidSavedCommand) {
+    if (invalidSavedAgentDir) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- the no-fetch branch of the catalog load below
       setCatalog({
         source: catalogSource,
@@ -458,12 +398,7 @@ export function PiConfigPanel({
     return () => {
       cancelled = true
     }
-  }, [
-    catalogSource,
-    catalogRevision,
-    invalidSavedAgentDir,
-    invalidSavedCommand,
-  ])
+  }, [catalogSource, catalogRevision, invalidSavedAgentDir])
 
   const currentCatalog =
     catalog?.source === catalogSource ? catalog.value : null
@@ -655,199 +590,23 @@ export function PiConfigPanel({
     [customId, customProviders]
   )
 
-  // --- pi binary (pi-coding-agent) — the prerequisite pi-acp spawns ---
-  // Status reflects the default `pi` on PATH (the global npm package); Install/
-  // Uninstall manage that package and stream to the shared install-log block.
-  // Surfaced inside the Runtime card's "Default pi" mode (where the global pi is
-  // what runs); the bring-your-own-pi override is the "Custom pi" mode.
-  const installStream = useAgentInstallStream()
-  const {
-    status: piInstallStatus,
-    logs: piInstallLogs,
-    start: startPiInstall,
-    reset: resetPiInstall,
-  } = installStream
-  const installLogEndRef = useRef<HTMLDivElement | null>(null)
-  const [piStatus, setPiStatus] = useState<PiValidation>(null)
-  const [checkingPi, setCheckingPi] = useState(true)
-  const [piOp, setPiOp] = useState<"install" | "uninstall" | null>(null)
-
-  const detectPiBinary = useCallback(async () => {
-    setCheckingPi(true)
-    try {
-      setPiStatus(await acpValidatePiCommand("pi"))
-    } catch (error) {
-      console.error("[Pi] detect binary failed", error)
-      setPiStatus({ found: false, resolvedPath: null, version: null })
-    } finally {
-      setCheckingPi(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- binary detection on mount; the loader flips its loading flag first
-    void detectPiBinary()
-  }, [detectPiBinary])
-
-  // Keep the streaming log pinned to its latest line.
-  useEffect(() => {
-    const container = installLogEndRef.current?.parentElement
-    if (container) container.scrollTop = container.scrollHeight
-  }, [piInstallLogs])
-
-  // Tear the subscription down on unmount (reset is stable across renders).
-  useEffect(() => () => resetPiInstall(), [resetPiInstall])
-
-  const handleInstallPi = useCallback(async () => {
-    const taskId = randomUUID()
-    setPiOp("install")
-    await startPiInstall(taskId)
-    try {
-      await acpInstallPiBinary(taskId)
-      toast.success(t("toasts.piBinaryInstalled"))
-      await detectPiBinary()
-      setCatalogRevision((previous) => previous + 1)
-    } catch (error) {
-      console.error("[Pi] install binary failed", error)
-      toast.error(t("toasts.piBinaryInstallFailed"))
-    } finally {
-      setPiOp(null)
-    }
-  }, [startPiInstall, detectPiBinary, t])
-
-  const handleUninstallPi = useCallback(async () => {
-    const taskId = randomUUID()
-    setPiOp("uninstall")
-    await startPiInstall(taskId)
-    try {
-      await acpUninstallPiBinary(taskId)
-      toast.success(t("toasts.piBinaryUninstalled"))
-      await detectPiBinary()
-      setCatalogRevision((previous) => previous + 1)
-    } catch (error) {
-      console.error("[Pi] uninstall binary failed", error)
-      toast.error(t("toasts.piBinaryUninstallFailed"))
-    } finally {
-      setPiOp(null)
-    }
-  }, [startPiInstall, detectPiBinary, t])
-
-  // --- Runtime (bring-your-own-pi, persisted to env_json reserved keys) ---
-  const [mode, setMode] = useState<PiRuntimeMode>(() =>
-    (agent.env[PI_COMMAND_ENV] ?? "").trim() ? "custom" : "default"
-  )
-  const [command, setCommand] = useState(() => agent.env[PI_COMMAND_ENV] ?? "")
+  // --- Directories (persisted to env_json reserved keys) ---
   const [configDir, setConfigDir] = useState(
     () => agent.env[PI_CONFIG_DIR_ENV] ?? ""
   )
   const [sessionDir, setSessionDir] = useState(
     () => agent.env[PI_SESSION_DIR_ENV] ?? ""
   )
-  const [validating, setValidating] = useState(false)
-  const [validation, setValidation] = useState<PiValidation>(null)
-
-  const savedPiCommand = savedCommand.trim()
-  useEffect(() => {
-    if (
-      !savedPiCommand ||
-      invalidSavedCommand ||
-      mode !== "custom" ||
-      command.trim() !== savedPiCommand
-    ) {
-      return
-    }
-    let cancelled = false
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset paired with the command validation fetch below
-    setValidation(null)
-    acpValidatePiCommand(savedPiCommand)
-      .then((result) => {
-        if (!cancelled) setValidation(result)
-      })
-      .catch(() => {
-        if (!cancelled)
-          setValidation({ found: false, resolvedPath: null, version: null })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [savedPiCommand, invalidSavedCommand, mode, command])
-
-  // Project-trust decisions recorded in pi's `trust.json`, listed for review.
-  const [trustEntries, setTrustEntries] = useState<PiTrustEntry[] | null>(null)
-  const [revoking, setRevoking] = useState<string | null>(null)
-
-  const loadTrustEntries = useCallback(async () => {
-    if (invalidSavedAgentDir) {
-      setTrustEntries([])
-      return
-    }
-    try {
-      setTrustEntries(await acpPiListTrustEntries())
-    } catch (error) {
-      console.error("[Pi] list project trust failed", error)
-      setTrustEntries([])
-    }
-  }, [invalidSavedAgentDir])
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- trust list fetch from pi's trust.json
-    void loadTrustEntries()
-  }, [loadTrustEntries])
-
-  const handleRevokeTrust = useCallback(
-    async (path: string) => {
-      setRevoking(path)
-      try {
-        await acpPiSetProjectTrust(path, null)
-        await loadTrustEntries()
-      } catch (error) {
-        console.error("[Pi] revoke project trust failed", error)
-        toast.error(t("toasts.savePiTrustFailed"))
-      } finally {
-        setRevoking(null)
-      }
-    },
-    [loadTrustEntries, t]
-  )
-
-  const handleValidate = useCallback(async () => {
-    const cmd = command.trim()
-    if (!cmd) return
-    setValidating(true)
-    setValidation(null)
-    try {
-      setValidation(await acpValidatePiCommand(cmd))
-    } catch (error) {
-      console.error("[Pi] validate command failed", error)
-      setValidation({ found: false, resolvedPath: null, version: null })
-    } finally {
-      setValidating(false)
-    }
-  }, [command])
-
-  const customIncomplete = mode === "custom" && !command.trim()
-  const invalidEnteredCommand =
-    mode === "custom" && hasRelativePiCommandPath(command)
-  const invalidEnteredAgentDir =
-    mode === "custom" && hasRelativePiAgentDir(configDir)
+  const invalidEnteredAgentDir = hasRelativePiAgentDir(configDir)
 
   const handleSaveRuntime = useCallback(async () => {
-    if (invalidEnteredCommand || invalidEnteredAgentDir) return
-    const env = buildPiRuntimeEnv(
-      agent.env,
-      mode,
-      command,
-      configDir,
-      sessionDir
-    )
+    if (invalidEnteredAgentDir) return
+    const env = buildPiRuntimeEnv(agent.env, configDir, sessionDir)
     try {
       await onSaveEnv(env, agent.enabled)
-      // A changed runtime re-asks pi by itself (the catalog follows the saved
-      // env); an unchanged one may still point at a replaced binary.
-      if (
-        env[PI_COMMAND_ENV] === agent.env[PI_COMMAND_ENV] &&
-        env[PI_CONFIG_DIR_ENV] === agent.env[PI_CONFIG_DIR_ENV]
-      ) {
+      // A changed agent dir re-asks pi by itself (the catalog follows the saved
+      // env); an unchanged one may still hold files edited since.
+      if (env[PI_CONFIG_DIR_ENV] === agent.env[PI_CONFIG_DIR_ENV]) {
         setCatalogRevision((previous) => previous + 1)
       }
       toast.success(t("toasts.piRuntimeSaved"))
@@ -858,10 +617,7 @@ export function PiConfigPanel({
   }, [
     agent.env,
     agent.enabled,
-    invalidEnteredCommand,
     invalidEnteredAgentDir,
-    mode,
-    command,
     configDir,
     sessionDir,
     onSaveEnv,
@@ -870,13 +626,11 @@ export function PiConfigPanel({
 
   return (
     <div className="space-y-4">
-      {/* Runtime — which pi binary pi-acp spawns. "Default pi" manages the
-          global pi on PATH (install XOR uninstall, never both); "Custom pi"
-          points at your own build. */}
+      {/* Directories — where pi keeps its config and its sessions. */}
       <AgentPanelGroup
         title={
           <>
-            <Cpu
+            <FolderCog
               className="size-3.5 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
@@ -886,325 +640,59 @@ export function PiConfigPanel({
         description={t("pi.runtimeDescription")}
       >
         <AgentPanelCard>
-          <RadioGroup
-            value={mode}
-            onValueChange={(value) => setMode(value as PiRuntimeMode)}
-            className="grid-cols-2"
-          >
-            <label
-              htmlFor="pi-mode-default"
-              className={cn(
-                "flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-2xs",
-                mode === "default"
-                  ? "border-primary bg-primary/5"
-                  : "border-input"
-              )}
-            >
-              <RadioGroupItem
-                value="default"
-                id="pi-mode-default"
-                className="mt-0.5"
-              />
-              <span>
-                <span className="block font-medium text-foreground">
-                  {t("pi.modeDefault")}
-                </span>
-                <span className="mt-0.5 block text-muted-foreground">
-                  {t("pi.modeDefaultHint")}
-                </span>
-              </span>
+          <div className="space-y-1.5">
+            <label className="text-2xs text-muted-foreground">
+              {t("pi.configDirLabel")}
             </label>
-            <label
-              htmlFor="pi-mode-custom"
-              className={cn(
-                "flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-2xs",
-                mode === "custom"
-                  ? "border-primary bg-primary/5"
-                  : "border-input"
-              )}
-            >
-              <RadioGroupItem
-                value="custom"
-                id="pi-mode-custom"
-                className="mt-0.5"
-              />
-              <span>
-                <span className="block font-medium text-foreground">
-                  {t("pi.modeCustom")}
-                </span>
-                <span className="mt-0.5 block text-muted-foreground">
-                  {t("pi.modeCustomHint")}
-                </span>
-              </span>
+            <Input
+              value={configDir}
+              onChange={(event) => setConfigDir(event.target.value)}
+              placeholder="~/.pi/agent"
+              spellCheck={false}
+            />
+            {invalidEnteredAgentDir && (
+              <p className="text-2xs text-destructive">
+                {t("pi.relativeAgentDir")}
+              </p>
+            )}
+            {configDir.trim() !== "" && (
+              <p className="text-2xs text-amber-600 dark:text-amber-400">
+                {t("pi.configDirSkillsNote")}
+              </p>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-2xs text-muted-foreground">
+              {t("pi.sessionDirLabel")}
             </label>
-          </RadioGroup>
-
-          {/* Default pi → status of the global `pi`, with a single contextual
-            action: Install when missing, Uninstall when present (never both). */}
-          {mode === "default" && (
-            <div className="space-y-2 border-t pt-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1 text-2xs">
-                  {checkingPi ? (
-                    <span className="flex items-center gap-1.5 text-muted-foreground">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      {t("pi.binaryChecking")}
-                    </span>
-                  ) : piStatus?.found ? (
-                    <span className="flex items-start gap-1.5 text-emerald-600">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span className="min-w-0">
-                        <span className="font-medium">
-                          {t("pi.binaryInstalled")}
-                        </span>
-                        {piStatus.version ? ` · ${piStatus.version}` : ""}
-                        {piStatus.resolvedPath ? (
-                          <span className="mt-0.5 block break-all text-muted-foreground">
-                            {piStatus.resolvedPath}
-                          </span>
-                        ) : null}
-                      </span>
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-muted-foreground">
-                      <XCircle className="h-3.5 w-3.5 shrink-0" />
-                      {t("pi.binaryMissing")}
-                    </span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      void detectPiBinary()
-                      setCatalogRevision((previous) => previous + 1)
-                    }}
-                    disabled={checkingPi || piOp !== null}
-                    title={t("pi.recheck")}
-                    className="h-7 px-2"
-                  >
-                    <RotateCw
-                      className={cn(
-                        "h-3.5 w-3.5",
-                        checkingPi && "animate-spin"
-                      )}
-                    />
-                  </Button>
-                  {!checkingPi &&
-                    (piStatus?.found ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={handleUninstallPi}
-                        disabled={piOp !== null}
-                        className="gap-1.5"
-                      >
-                        {piOp === "uninstall" ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            {t("actions.uninstalling")}
-                          </>
-                        ) : (
-                          <>
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {t("actions.uninstall")}
-                          </>
-                        )}
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={handleInstallPi}
-                        disabled={piOp !== null}
-                        className="gap-1.5"
-                      >
-                        {piOp === "install" ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            {t("pi.installing")}
-                          </>
-                        ) : (
-                          <>
-                            <Download className="h-3.5 w-3.5" />
-                            {t("pi.installBinary")}
-                          </>
-                        )}
-                      </Button>
-                    ))}
-                </div>
-              </div>
-
-              {piRuntimeIsTooOld(piStatus?.version) && (
-                <p className="text-2xs text-amber-600 dark:text-amber-400">
-                  {t("pi.runtimeTooOld", { min: PI_MIN_RUNTIME_VERSION })}
-                </p>
-              )}
-              {piInstallStatus !== "idle" && (
-                <div className="max-h-[12.5rem] overflow-y-auto rounded-md border bg-muted/50 p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
-                  {piInstallLogs.map((line, i) => (
-                    <div
-                      key={i}
-                      className={
-                        line.startsWith("ERROR:") ? "text-destructive" : ""
-                      }
-                    >
-                      {line}
-                    </div>
-                  ))}
-                  <div ref={installLogEndRef} />
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Custom pi → bring your own build / wrapper. */}
-          {mode === "custom" && (
-            <>
-              <div className="space-y-1.5 border-t pt-3">
-                <label className="text-2xs text-muted-foreground">
-                  {t("pi.commandLabel")}
-                </label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={command}
-                    onChange={(event) => {
-                      setCommand(event.target.value)
-                      setValidation(null)
-                    }}
-                    placeholder="/path/to/pi · pi"
-                    spellCheck={false}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleValidate}
-                    disabled={validating || !command.trim()}
-                    className="gap-1.5 whitespace-nowrap"
-                  >
-                    {validating ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <TerminalSquare className="h-3.5 w-3.5" />
-                    )}
-                    {t("pi.validate")}
-                  </Button>
-                </div>
-                {validation && (
-                  <p
-                    className={cn(
-                      "flex items-start gap-1.5 text-2xs",
-                      validation.found ? "text-emerald-600" : "text-destructive"
-                    )}
-                  >
-                    {validation.found ? (
-                      <>
-                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span className="break-all">
-                          {validation.resolvedPath}
-                          {validation.version ? ` (${validation.version})` : ""}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        {t("pi.commandNotFound")}
-                      </>
-                    )}
-                  </p>
-                )}
-                {invalidEnteredCommand && (
-                  <p className="text-2xs text-destructive">
-                    {t("pi.relativeCommandPath")}
-                  </p>
-                )}
-                {piRuntimeIsTooOld(validation?.version) && (
-                  <p className="text-2xs text-amber-600 dark:text-amber-400">
-                    {t("pi.runtimeTooOld", { min: PI_MIN_RUNTIME_VERSION })}
-                  </p>
-                )}
-                <p className="text-2xs text-muted-foreground">
-                  {t("pi.commandHint")}
-                </p>
-              </div>
-
-              <details className="border-t pt-3">
-                <summary className="cursor-pointer list-none text-xs font-medium">
-                  {t("pi.advanced")}
-                </summary>
-                <div className="mt-2 space-y-2.5">
-                  <div className="space-y-1.5">
-                    <label className="text-2xs text-muted-foreground">
-                      {t("pi.configDirLabel")}
-                    </label>
-                    <Input
-                      value={configDir}
-                      onChange={(event) => setConfigDir(event.target.value)}
-                      placeholder="~/.pi/agent"
-                      spellCheck={false}
-                    />
-                    {invalidEnteredAgentDir && (
-                      <p className="text-2xs text-destructive">
-                        {t("pi.relativeAgentDir")}
-                      </p>
-                    )}
-                    {configDir.trim() !== "" && (
-                      <p className="text-2xs text-amber-600 dark:text-amber-400">
-                        {t("pi.configDirSkillsNote")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-2xs text-muted-foreground">
-                      {t("pi.sessionDirLabel")}
-                    </label>
-                    <Input
-                      value={sessionDir}
-                      onChange={(event) => setSessionDir(event.target.value)}
-                      placeholder="~/.pi/agent/sessions"
-                      spellCheck={false}
-                    />
-                  </div>
-                  {/*
-                  Both dirs persist to the per-agent `env_json`, which is injected
-                  into the spawned pi child and nowhere else — while the history
-                  parser resolves pi's sessions directory from codeg's OWN process
-                  environment. So a custom dir here splits the two: pi writes and
-                  resumes fine, and the sessions never show up in the list. Saying
-                  so beats letting the user discover it as missing history.
-                */}
-                  {(configDir.trim() !== "" || sessionDir.trim() !== "") && (
-                    <p className="text-2xs text-amber-600 dark:text-amber-400">
-                      {t("pi.dirHistoryNote")}
-                    </p>
-                  )}
-                  <p className="text-2xs text-muted-foreground">
-                    {t("pi.flagsHint")}
-                  </p>
-                </div>
-              </details>
-            </>
+            <Input
+              value={sessionDir}
+              onChange={(event) => setSessionDir(event.target.value)}
+              placeholder="~/.pi/agent/sessions"
+              spellCheck={false}
+            />
+          </div>
+          {/*
+          Both dirs persist to the per-agent `env_json`, which is injected
+          into the spawned pi child and nowhere else — while the history
+          parser resolves pi's sessions directory from codeg's OWN process
+          environment. So a custom dir here splits the two: pi writes and
+          resumes fine, and the sessions never show up in the list. Saying
+          so beats letting the user discover it as missing history.
+        */}
+          {(configDir.trim() !== "" || sessionDir.trim() !== "") && (
+            <p className="text-2xs text-amber-600 dark:text-amber-400">
+              {t("pi.dirHistoryNote")}
+            </p>
           )}
         </AgentPanelCard>
 
-        <AgentPanelSaveBar className="flex items-center justify-between gap-2">
-          <span className="text-2xs text-muted-foreground">
-            {customIncomplete ? t("pi.customIncomplete") : ""}
-          </span>
+        <AgentPanelSaveBar>
           <Button
             type="button"
             size="sm"
             onClick={handleSaveRuntime}
-            disabled={
-              saving ||
-              customIncomplete ||
-              invalidEnteredCommand ||
-              invalidEnteredAgentDir
-            }
+            disabled={saving || invalidEnteredAgentDir}
             className="gap-1.5"
           >
             {saving ? (
@@ -1584,70 +1072,6 @@ export function PiConfigPanel({
           </Button>
         </AgentPanelSaveBar>
       </AgentPanelGroup>
-
-      {/* Project trust — review/revoke the decisions in pi's trust.json.
-          A trusted folder lets that repo's `.pi/extensions` run at pi startup,
-          and the decision is inherited by every folder beneath it and honored by
-          the standalone `pi` CLI too, so it is worth being able to audit. Older
-          codeg builds auto-trusted every opened workspace; those entries are
-          indistinguishable from ones made inside pi, so they are listed for
-          review rather than pruned automatically. */}
-      <AgentPanelCard
-        icon={ShieldCheck}
-        title={t("pi.projectTrustTitle")}
-        description={t("pi.projectTrustDescription")}
-      >
-        {trustEntries === null ? (
-          <p className="text-2xs text-muted-foreground">
-            {t("pi.projectTrustLoading")}
-          </p>
-        ) : trustEntries.length === 0 ? (
-          <p className="text-2xs text-muted-foreground">
-            {t("pi.projectTrustEmpty")}
-          </p>
-        ) : (
-          <ul className="space-y-1">
-            {trustEntries.map((entry) => (
-              <li
-                key={entry.path}
-                className="flex items-center gap-2 rounded border bg-background/60 px-2 py-1.5"
-              >
-                <span
-                  className={cn(
-                    "shrink-0 rounded px-1.5 py-0.5 text-3xs font-medium",
-                    entry.trusted
-                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                      : "bg-muted text-muted-foreground"
-                  )}
-                >
-                  {entry.trusted
-                    ? t("pi.projectTrustTrusted")
-                    : t("pi.projectTrustDenied")}
-                </span>
-                <span
-                  className="min-w-0 flex-1 truncate font-mono text-2xs"
-                  title={entry.path}
-                >
-                  {entry.path}
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-6 shrink-0 px-2 text-2xs"
-                  disabled={revoking === entry.path}
-                  onClick={() => void handleRevokeTrust(entry.path)}
-                >
-                  {revoking === entry.path ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    t("pi.projectTrustRevoke")
-                  )}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </AgentPanelCard>
     </div>
   )
 }

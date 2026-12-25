@@ -1,11 +1,16 @@
 import { create } from "zustand"
 import type { LinkedConversationKind } from "@/hooks/use-ask-conversations"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType, PromptDraft } from "@/lib/types"
 import {
   clearConnectSelection,
   setConnectSelection,
 } from "@/lib/selector-prefs-storage"
 import { randomUUID } from "@/lib/utils"
+import {
+  dropDraftAccount,
+  setDraftAccount,
+} from "@/stores/draft-accounts-store"
 
 /** What the ask drawer shows. */
 export interface AskConversationDrawerTarget {
@@ -57,10 +62,13 @@ interface AskConversationDrawerState {
   /** Open a new ask that sends `initialSend` once connected. `false` when
    *  refused. `configValues` are the config options the ask's composer
    *  showed: its connection starts from them (`setConnectSelection`) rather
-   *  than from the agent's saved new-conversation default alone. */
+   *  than from the agent's saved new-conversation default alone.
+   *  `agentInstance`: the account it runs on, changeable in the drawer until
+   *  it is sent. */
   openNew: (args: {
     parentConversationId: number
     agentType: AgentType
+    agentInstance?: AgentInstanceId
     folderId: number
     workingDir: string | null
     initialSend: { draft: PromptDraft; modeId: string | null }
@@ -106,11 +114,13 @@ export const useAskConversationDrawerStore =
       return false
     }
     /** The target on show is going away: its surface unmounts with it, so the
-     *  one-off selection its connection started from has nobody left to read
-     *  it. */
+     *  one-off selection its connection started from, and its account pick,
+     *  have nobody left to read them. */
     const release = () => {
       const current = get().target
-      if (current) clearConnectSelection(current.contextKey)
+      if (!current) return
+      clearConnectSelection(current.contextKey)
+      dropDraftAccount(current.contextKey)
     }
     return {
       target: null,
@@ -134,10 +144,11 @@ export const useAskConversationDrawerStore =
         })
         return true
       },
-      openNew: ({ configValues, ...args }) => {
+      openNew: ({ configValues, agentInstance, ...args }) => {
         if (!mayLeave()) return false
         release()
         const contextKey = `ask-drawer-new-${randomUUID()}`
+        if (agentInstance) setDraftAccount(contextKey, agentInstance)
         // Registered before the target is published, so it is in place
         // before the drawer's surface can connect.
         if (configValues) {

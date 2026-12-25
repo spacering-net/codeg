@@ -1,5 +1,5 @@
 /**
- * The Codex configuration card, driven through the real panel:
+ * Codex's settings, driven through the real page:
  * - the Fast and Skills switches are gone (the composer owns Fast per
  *   session; codex dropped the `skills` flag in 0.80.0);
  * - the WebSocket switch exists only in the provider modes, and writes the
@@ -7,7 +7,13 @@
  * - config.toml is shown and saved as it is on disk — no forced
  *   `disable_response_storage = true`.
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { parse as parseTomlDocument } from "smol-toml"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
@@ -40,6 +46,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 const SUBSCRIPTION_AUTH = JSON.stringify({
   auth_mode: "chatgpt",
@@ -70,8 +90,8 @@ function codexAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
     name: "Codex CLI",
     description: "",
     available: true,
-    distribution_type: "npx",
-    is_acp_adapter: true,
+    distribution_type: "native",
+    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: 0,
@@ -102,6 +122,10 @@ async function openPanel(agent: AcpAgentInfo) {
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <AcpAgentSettings />
     </NextIntlClientProvider>
+  )
+  // config.toml lives in Advanced, folded until opened.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Advanced", expanded: false })
   )
   await screen.findByText("config.toml (native)", { selector: "label" })
 }
@@ -141,7 +165,11 @@ describe("AcpAgentSettings — the Codex configuration card", () => {
     await openPanel(codexAgent())
     expect(configTomlEditor().value).toBe(API_KEY_CONFIG)
 
-    await user.click(screen.getByRole("button", { name: "Save Codex Config" }))
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.AcpAgentSettings.saveBar.save,
+      })
+    )
     await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(1))
     const [, saved] = vi.mocked(acpUpdateAgentConfig).mock.calls[0]
     expect(saved.codex_config_toml).toBe(API_KEY_CONFIG)

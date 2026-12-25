@@ -495,7 +495,7 @@ async fn start_helper(
     data_dir: &Path,
 ) -> Result<Helper, AcpError> {
     let bin = resolve_binary().await?;
-    let env = crate::acp::connection::opencode_helper_env(runtime_env);
+    let env = crate::acp::dialect::opencode::opencode_helper_env(runtime_env);
     let cwd = helper_directory(data_dir)?;
     Helper::start(&bin, &env, &cwd).await
 }

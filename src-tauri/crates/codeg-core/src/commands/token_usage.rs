@@ -1475,6 +1475,7 @@ mod tests {
                 source: None,
                 assistant_name: None,
                 bot_uid: None,
+                agent_instance: None,
                 tag_ids: Vec::new(),
             },
             turns,

@@ -1,5 +1,5 @@
 /**
- * The Codex card's saves now leave the keys codeg manages to the backend:
+ * Codex's saves (the page's Save) leave the keys codeg manages to the backend:
  * - an edit of the model list does not patch `model_catalog_json` or root
  *   `model` into config.toml, and the save carries the text the draft was
  *   loaded from, so a hand edit of either can be told apart;
@@ -7,7 +7,13 @@
  *   and leaves the provider table for the backend to prune;
  * - a save refused for a catalog reason says so in the user's language.
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -40,6 +46,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
     success: vi.fn(),
@@ -79,8 +99,8 @@ function codexAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
     name: "Codex CLI",
     description: "",
     available: true,
-    distribution_type: "npx",
-    is_acp_adapter: true,
+    distribution_type: "native",
+    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: 0,
@@ -112,11 +132,17 @@ async function openPanel(agent: AcpAgentInfo) {
       <AcpAgentSettings />
     </NextIntlClientProvider>
   )
+  // config.toml lives in Advanced, folded until opened.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Advanced", expanded: false })
+  )
   await screen.findByText("config.toml (native)", { selector: "label" })
 }
 
+const SAVE = { name: enMessages.AcpAgentSettings.saveBar.save }
+
 async function save(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: "Save Codex Config" }))
+  await user.click(screen.getByRole("button", SAVE))
   await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(1))
   return vi.mocked(acpUpdateAgentConfig).mock.calls[0][1]
 }
@@ -191,7 +217,7 @@ describe("AcpAgentSettings — Codex saves and the keys codeg manages", () => {
       })
     )
     await openPanel(codexAgent())
-    await user.click(screen.getByRole("button", { name: "Save Codex Config" }))
+    await user.click(screen.getByRole("button", SAVE))
     await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(1))
 
     const label = screen.getByText("config.toml (native)", {
@@ -239,7 +265,7 @@ describe("AcpAgentSettings — Codex saves and the keys codeg manages", () => {
       )
     )
     await openPanel(codexAgent())
-    await user.click(screen.getByRole("button", { name: "Save Codex Config" }))
+    await user.click(screen.getByRole("button", SAVE))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         "Failed to save Codex native config",

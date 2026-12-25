@@ -6,6 +6,7 @@ mod claude_rewind;
 pub mod cline;
 pub mod codebuddy;
 pub mod codex;
+pub mod codex_agent_message_text;
 pub mod codex_code_mode;
 mod codex_desktop_attachments;
 mod codex_async_questions;
@@ -423,6 +424,27 @@ pub trait AgentParser {
     fn own_record_contains(&self, _conversation_id: &str, _needle: &str) -> Option<bool> {
         None
     }
+
+    /// The conversation as normalized events. Default: `get_conversation`,
+    /// then every turn's blocks through `NativeIds` + `NoHooks` (positional
+    /// within the detail). Parsers override it to use their `UnifiedMessage`
+    /// list and scheme.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        let detail = self.get_conversation(conversation_id)?;
+        let kind = detail.summary.agent_type;
+        Ok(crate::history_events::events_from_turns(
+            kind,
+            segment,
+            conversation_id,
+            &detail.turns,
+            &crate::history_events::NativeIds { kind },
+            &crate::history_events::NoHooks,
+        ))
+    }
 }
 
 /// Whether the file at `path` holds `needle` on one of its lines, read line by
@@ -458,17 +480,9 @@ pub fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
 /// so a parser handed [`AgentEnv::inherited`] instead reads the default
 /// directory while the agent writes elsewhere (#948).
 pub fn build_agent_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn AgentParser> {
-    build_agent_parser_with_text(agent_type, env, codex::CodexText::Display)
-}
-
-pub fn build_agent_parser_with_text(
-    agent_type: AgentType,
-    env: &AgentEnv,
-    text: codex::CodexText,
-) -> Box<dyn AgentParser> {
     let inner: Box<dyn AgentParser> = match agent_type {
         AgentType::ClaudeCode => Box::new(claude::ClaudeParser::for_env(env)),
-        AgentType::Codex => Box::new(codex::CodexParser::for_env(env).with_text(text)),
+        AgentType::Codex => Box::new(codex::CodexParser::for_env(env)),
         AgentType::OpenCode => Box::new(opencode::OpenCodeParser::for_env(env)),
         AgentType::Gemini => Box::new(gemini::GeminiParser::for_env(env)),
         // This parser reads a fixed `~/.openclaw/agents` and follows no
@@ -607,6 +621,168 @@ impl AgentParser for RouteSanitized {
         detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
         sanitize_summary(&mut detail.summary);
         Ok(detail)
+    }
+
+    /// The same strip as [`Self::get_conversation`], on the text of every
+    /// `user_message` item: a part that held only a frame goes, and a message
+    /// that held only frames goes too. A turn such a message opened is then
+    /// what the dropped user turn leaves in the detail: with nothing else in
+    /// it, it is gone (no empty `turn.started` / `turn.completed`, and the
+    /// turn before keeps its own completion); with items, and right after the
+    /// previous turn ended, it is part of that turn, its completion closing
+    /// both.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        use crate::history_events::AgentEvent;
+        use codeg_protocol::agent::{ItemBody, UserBlock};
+
+        /// Strips the frames from a user message's text parts; `true` when
+        /// it held frames and nothing else.
+        fn frames_only(body: &mut ItemBody) -> bool {
+            let ItemBody::UserMessage { content, .. } = body else {
+                return false;
+            };
+            let mut held_frames = false;
+            content.retain_mut(|block| {
+                let UserBlock::Text { text } = block else {
+                    return true;
+                };
+                let stripped = sanitize_text(text);
+                let degraded = take_degraded_frames(text, &mut None);
+                let held = stripped || degraded;
+                held_frames |= held;
+                !(held && text.trim().is_empty())
+            });
+            held_frames
+                && content.iter().all(|block| match block {
+                    UserBlock::Text { text } => text.trim().is_empty(),
+                    UserBlock::Image { .. } => false,
+                })
+        }
+
+        /// A turn's events, `turn.started` first; whether the message that
+        /// opened it held only frames.
+        struct Turn {
+            events: Vec<AgentEvent>,
+            framed_opener: bool,
+        }
+        enum Piece {
+            Event(Box<AgentEvent>),
+            Turn(Turn),
+        }
+
+        // Strip, and cut the stream into turns.
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut open: Option<Turn> = None;
+        for mut event in self.0.read_events(conversation_id, segment)? {
+            if matches!(event, AgentEvent::TurnStarted { .. }) {
+                if let Some(turn) = open.take() {
+                    pieces.push(Piece::Turn(turn));
+                }
+                open = Some(Turn {
+                    events: vec![event],
+                    framed_opener: false,
+                });
+                continue;
+            }
+            if let AgentEvent::ItemUpsert { item } = &mut event {
+                if frames_only(&mut item.body) {
+                    if let Some(turn) = open.as_mut() {
+                        // Nothing but `turn.started` before it: it opened the turn.
+                        if turn.events.len() == 1 {
+                            turn.framed_opener = true;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let closes = matches!(event, AgentEvent::TurnCompleted { .. });
+            match open.as_mut() {
+                Some(turn) => turn.events.push(event),
+                None => pieces.push(Piece::Event(Box::new(event))),
+            }
+            if closes {
+                if let Some(turn) = open.take() {
+                    pieces.push(Piece::Turn(turn));
+                }
+            }
+        }
+        if let Some(turn) = open.take() {
+            pieces.push(Piece::Turn(turn));
+        }
+
+        let mut kept: Vec<AgentEvent> = Vec::new();
+        for piece in pieces {
+            let turn = match piece {
+                Piece::Event(event) => {
+                    kept.push(*event);
+                    continue;
+                }
+                Piece::Turn(turn) if !turn.framed_opener => {
+                    kept.extend(turn.events);
+                    continue;
+                }
+                Piece::Turn(turn) => turn,
+            };
+            let is_bracket = |event: &AgentEvent| {
+                matches!(
+                    event,
+                    AgentEvent::TurnStarted { .. } | AgentEvent::TurnCompleted { .. }
+                )
+            };
+            // Nothing left in it: the turn goes, and the one before keeps its
+            // completion.
+            if !turn
+                .events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ItemUpsert { .. }))
+            {
+                kept.extend(turn.events.into_iter().filter(|event| !is_bracket(event)));
+                continue;
+            }
+            let from = match turn.events.first() {
+                Some(AgentEvent::TurnStarted { turn_id, .. }) => turn_id.clone(),
+                _ => {
+                    kept.extend(turn.events);
+                    continue;
+                }
+            };
+            let completes = matches!(
+                turn.events.last(),
+                Some(AgentEvent::TurnCompleted { .. })
+            );
+            let into = match kept.last() {
+                Some(AgentEvent::TurnCompleted {
+                    turn_id, origin, ..
+                }) if completes => Some((turn_id.clone(), *origin)),
+                _ => None,
+            };
+            let Some((into, into_origin)) = into else {
+                kept.extend(turn.events);
+                continue;
+            };
+            // Part of the turn before: its completion now closes both.
+            kept.pop();
+            for mut event in turn.events.into_iter().skip(1) {
+                match &mut event {
+                    AgentEvent::ItemUpsert { item } if item.turn_id.as_ref() == Some(&from) => {
+                        item.turn_id = Some(into.clone());
+                    }
+                    AgentEvent::TurnCompleted {
+                        turn_id, origin, ..
+                    } => {
+                        *turn_id = into.clone();
+                        *origin = into_origin;
+                    }
+                    _ => {}
+                }
+                kept.push(event);
+            }
+        }
+        Ok(kept)
     }
 }
 
@@ -1214,15 +1390,17 @@ pub fn truncated_reply_message(
     output_tokens: Option<u64>,
     timestamp: DateTime<Utc>,
 ) -> Option<crate::models::UnifiedMessage> {
+    turn_error_message(id, &truncated_reply_text(output_tokens), timestamp)
+}
+
+/// What that line says. A live driver says it too, so a cut-off reads the same
+/// before and after the conversation is reopened.
+pub fn truncated_reply_text(output_tokens: Option<u64>) -> String {
     let output = output_tokens
         .filter(|output| *output > 0)
         .map(|output| format!(" ({output} output tokens)"))
         .unwrap_or_default();
-    turn_error_message(
-        id,
-        &format!("Response was truncated: the model reached its output token limit{output}."),
-        timestamp,
-    )
+    format!("Response was truncated: the model reached its output token limit{output}.")
 }
 
 /// A failure line ([`turn_error_message`]) as a turn, for a parser that builds
@@ -1257,6 +1435,33 @@ pub(crate) fn turn_error_lines(turns: &[MessageTurn]) -> Vec<(usize, String)> {
             _ => None,
         })
         .collect()
+}
+
+/// The failure items of a `read_events` stream, in order: what each says, and how
+/// the turn holding it ended.
+#[cfg(test)]
+pub(crate) fn error_items(
+    events: &[codeg_protocol::agent::AgentEvent],
+) -> Vec<(String, codeg_protocol::agent::StopReason)> {
+    use codeg_protocol::agent::{AgentEvent, ItemBody};
+
+    let mut open = Vec::new();
+    let mut lines = Vec::new();
+    for event in events {
+        match event {
+            AgentEvent::ItemUpsert { item } => {
+                if let ItemBody::Error { failure } = &item.body {
+                    open.push(failure.message.clone());
+                }
+            }
+            AgentEvent::TurnCompleted { stop_reason, .. } => {
+                lines.extend(open.drain(..).map(|message| (message, *stop_reason)));
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty(), "a failure outside any turn: {open:?}");
+    lines
 }
 
 /// How many of `turns` are somebody's message: all but a failed turn's line

@@ -1,7 +1,7 @@
 "use client"
 
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
-import { memo } from "react"
+import { memo, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import type {
   AgentType,
@@ -46,6 +46,9 @@ interface ChatInputProps {
   agentType?: AgentType | null
   /** Pass-through: see `MessageInput.agentPicker`. */
   agentPicker?: ComposerAgentPicker | null
+  /** What stands over the box: why its agent can't run, the messages that
+   *  didn't go through. Keep it stable between renders. */
+  notices?: ReactNode
   availableCommands?: AvailableCommandInfo[] | null
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
@@ -133,6 +136,7 @@ export const ChatInput = memo(function ChatInput({
   onConfigOptionChange,
   agentType,
   agentPicker,
+  notices,
   availableCommands,
   promptSuggestion,
   attachmentTabId,
@@ -204,6 +208,7 @@ export const ChatInput = memo(function ChatInput({
         if (event.pointerType !== "mouse") event.stopPropagation()
       }}
     >
+      {notices}
       {queue &&
         queue.length > 0 &&
         onQueueReorder &&

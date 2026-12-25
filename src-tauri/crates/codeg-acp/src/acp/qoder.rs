@@ -846,7 +846,7 @@ pub mod tests {
                 .args([
                     "--acp",
                     "--settings",
-                    crate::acp::connection::QODER_LAUNCH_SETTINGS,
+                    crate::acp::dialect::qoder::QODER_LAUNCH_SETTINGS,
                 ])
                 .current_dir(&workspace)
                 .kill_on_drop(true);
@@ -872,7 +872,7 @@ pub mod tests {
                 [
                     "--acp".to_string(),
                     "--settings".to_string(),
-                    crate::acp::connection::QODER_LAUNCH_SETTINGS.to_string(),
+                    crate::acp::dialect::qoder::QODER_LAUNCH_SETTINGS.to_string(),
                 ]
             );
         }

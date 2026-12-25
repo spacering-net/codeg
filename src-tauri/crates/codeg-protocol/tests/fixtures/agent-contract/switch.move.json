@@ -1,0 +1,5 @@
+{
+  "conversation_id": 812,
+  "instance_id": "claude_code@backup",
+  "action": { "type": "move", "stop_background_work": true }
+}

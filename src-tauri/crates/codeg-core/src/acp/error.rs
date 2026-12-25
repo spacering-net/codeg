@@ -51,14 +51,6 @@ pub enum AcpError {
     /// which only an admission while extensions are on hands out.
     #[error("prompt handle rejected: {0}")]
     PromptHandleRejected(String),
-    /// pi was asked to start in a folder that pi's own trust store already marks
-    /// trusted, without anyone in codeg having confirmed that grant. Trusting a
-    /// folder lets the repository execute its `.pi/extensions` at pi startup, and
-    /// older codeg builds wrote those grants automatically for every folder they
-    /// opened — so the launch fails closed until the user answers for it. Carries
-    /// the explanation shown to the user; the project-trust notice resolves it.
-    #[error("{0}")]
-    PiProjectTrustRequired(String),
     #[error("binary download failed: {0}")]
     DownloadFailed(String),
     #[error("platform not supported: {0}")]
@@ -93,14 +85,11 @@ pub enum AcpError {
     /// and points at the agent's own settings panel, which knows the path.
     #[error("{0}")]
     AgentAuthRequired(String),
-    /// The agent launched, but its own runtime is too old for the ACP adapter
-    /// codeg pins, so no session can open. pi is the case today: pi-acp asks pi
-    /// for the current model's thinking levels while opening every session, and
-    /// a pi that predates that RPC answers `Unknown command`. Recognised from that
-    /// answer rather than predicted from a version string (see
-    /// `acp::connection::pi_runtime_is_outdated`). Carries codeg's upgrade
-    /// instructions — which version is needed and how to get it — shown as the
-    /// notification's detail under the localized headline.
+    /// The agent's own runtime is too old for codeg, so no session can open: a
+    /// native CLI below the oldest version its driver supports, or an OpenCode
+    /// 1.x. Carries codeg's upgrade instructions — which version is needed and
+    /// how to get it — shown as the notification's detail under the localized
+    /// headline.
     #[error("{0}")]
     AgentRuntimeOutdated(String),
     /// cursor-agent (from 2026.12.14-b001b4d) refused to open a session in a
@@ -174,7 +163,6 @@ impl AcpError {
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::SdkNotInstalled(_) => Some("sdk_not_installed"),
-            Self::PiProjectTrustRequired(_) => Some("pi_project_trust_required"),
             Self::PlatformNotSupported(_) => Some("platform_not_supported"),
             Self::InitializeTimeout => Some("initialize_timeout"),
             Self::ProbeTimedOut => Some("probe_timed_out"),

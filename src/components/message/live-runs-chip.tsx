@@ -12,14 +12,7 @@
  * the chip alone on it.
  */
 
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react"
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { Activity, Bot } from "lucide-react"
 
@@ -38,7 +31,8 @@ import { StatusBadge } from "@/components/message/delegation-status-badge"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useAgentCallModel } from "@/components/message/use-agent-call-model"
 import { useCollabAgentCall } from "@/components/message/use-collab-agent-call"
-import { useOptionalConnectionStore } from "@/contexts/acp-connections-context"
+import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 import type { DelegationBinding } from "@/contexts/delegation-context"
 import {
   useDelegationCardModel,
@@ -46,7 +40,6 @@ import {
 } from "@/hooks/use-delegation-card-model"
 import { toolStepKind } from "@/lib/activity/describe-tool-call"
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
-import { blockingPrompts } from "@/lib/blocking-prompts"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
 import type {
   LiveDelegationRun,
@@ -467,26 +460,16 @@ function UnboundDelegationRunRow() {
 function useDelegationsAwaitingUser(
   delegations: readonly LiveDelegationRun<DelegationBinding>[]
 ): boolean {
-  const store = useOptionalConnectionStore()
-  const key = delegations.map((run) => run.childConnectionId).join("\n")
-  const ids = useMemo(() => (key ? key.split("\n") : []), [key])
-  const subscribe = useCallback(
-    (cb: () => void) => {
-      if (!store) return () => {}
-      const offs = ids.map((id) => store.subscribeKey(id, cb))
-      return () => {
-        for (const off of offs) off()
-      }
-    },
-    [store, ids]
+  // A delegation's requests are open in its child conversation; one whose
+  // card's binding hasn't named that conversation yet asks nothing here.
+  const key = delegations
+    .map((run) => run.binding?.childConversationId)
+    .filter((id): id is number => id != null)
+    .join("\n")
+  const ids = useMemo(() => (key ? key.split("\n").map(Number) : []), [key])
+  return useConversationRuntimeStore((state) =>
+    ids.some((id) => selectOpenRequests(state, id).length > 0)
   )
-  const getSnapshot = useCallback(
-    () =>
-      store != null &&
-      ids.some((id) => blockingPrompts(store.getConnection(id)) != null),
-    [store, ids]
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /** "3m 5s" since `startedAt`, driven by the shared 1s clock (paused while hidden). */

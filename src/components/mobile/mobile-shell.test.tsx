@@ -8,6 +8,14 @@ const h = vi.hoisted(() => ({
   hostMounts: 0,
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
+// Asked by the conversations' list and the empty screen beside it; each has
+// tests of its own.
+vi.mock("@/lib/api/onboarding", () => ({
+  shouldOfferAgentGuide: async () => false,
+}))
+vi.mock("@/components/agents/instance-picker/use-agent-instances", () => ({
+  useAgentInstances: () => ({ instances: null, refresh: vi.fn() }),
+}))
 // The conversations list's own tests cover its sync; here it would only reach a backend.
 vi.mock("./conversations/inbox-sync", () => ({ InboxSync: () => null }))
 // The screens' own tests cover them; here only where the shell puts them.

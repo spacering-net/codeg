@@ -202,6 +202,13 @@ pub async fn apply_snapshot_core(
         return Err(AppCommandError::database_error("Config apply cleanup").with_detail(e.to_string()));
     }
 
+    // A package from before the native agents carries their old values.
+    if let Err(e) = crate::native_cutover::carry_imported(&tx).await {
+        let _ = tx.rollback().await;
+        return Err(AppCommandError::database_error("Convert imported agent settings")
+            .with_detail(e.to_string()));
+    }
+
     tx.commit().await.map_err(|e| {
         AppCommandError::database_error("Commit config apply").with_detail(e.to_string())
     })?;
@@ -631,6 +638,72 @@ mod tests {
         );
     }
 
+    /// A package from before the native agents: its option ids arrive as the
+    /// drivers read them, and applying it again changes nothing. A program
+    /// that is not on this computer is dropped.
+    #[tokio::test]
+    async fn a_snapshot_from_before_the_native_agents_is_converted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = serde_json::json!({
+            "CODEX_PATH": dir.path().join("codex").to_string_lossy()
+        })
+        .to_string();
+        let snapshot = ConfigSnapshot {
+            schema_version: SCHEMA_VERSION,
+            domains: BTreeMap::from([
+                (
+                    "agentSettings".to_string(),
+                    serde_json::json!([
+                        { "agentType": "\"codex\"", "registryId": "codex-acp",
+                          "enabled": true, "envJson": missing },
+                    ]),
+                ),
+                (
+                    "taskTemplates".to_string(),
+                    serde_json::json!([
+                        { "name": "Fix", "config": r#"{"agent_type":"pi","mode_id":"high"}"# },
+                    ]),
+                ),
+                (
+                    "preferences".to_string(),
+                    serde_json::json!({
+                        "delegation.agent_defaults": r#"{"codex":{"mode_id":"agent"}}"#,
+                    }),
+                ),
+            ]),
+        };
+        let target = fresh_in_memory_db().await;
+        for round in 0..2 {
+            apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+                .await
+                .expect("apply");
+            let setting = agent_setting::Entity::find()
+                .one(&target.conn)
+                .await
+                .expect("settings")
+                .expect("codex");
+            assert_eq!(setting.env_json.as_deref(), None);
+            let template = crate::db::entities::work_task_template::Entity::find()
+                .one(&target.conn)
+                .await
+                .expect("templates")
+                .expect("the template");
+            let config: Value = serde_json::from_str(&template.config).expect("JSON");
+            assert_eq!(
+                config["config_values"],
+                serde_json::json!({ "thought_level": "high" }),
+                "round {round}"
+            );
+            let defaults =
+                app_metadata_service::get_value(&target.conn, "delegation.agent_defaults")
+                    .await
+                    .expect("metadata")
+                    .expect("defaults");
+            let defaults: Value = serde_json::from_str(&defaults).expect("JSON");
+            assert_eq!(defaults["codex"]["mode_id"], "auto-review", "round {round}");
+        }
+    }
+
     /// A snapshot row from before providers were keyed by format names one
     /// agent's provider. A same-named local provider serving other formats is
     /// not taken over (its endpoints are what agents here are bound through):
@@ -1015,6 +1088,8 @@ mod tests {
             model_provider_model: Set(Some("deepseek-chat".to_string())),
             created_at: Set(now),
             updated_at: Set(now),
+            use_as_backup: Set(true),
+            backup_order: Set(0),
         }
         .insert(conn)
         .await

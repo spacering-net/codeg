@@ -7,6 +7,10 @@ import type { AcpAgentInfo, AgentOptionsSnapshot } from "@/lib/types"
 
 const api = vi.hoisted(() => ({ describeAgentOptions: vi.fn() }))
 vi.mock("@/lib/api", () => api)
+// One account: the default.
+vi.mock("@/lib/api/agent-instances", () => ({
+  listAgentInstances: vi.fn().mockResolvedValue([]),
+}))
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({
     agents: [
@@ -93,6 +97,7 @@ describe("PolishAgentDialog", () => {
     })
     expect(onPick.mock.calls[0][0]).toMatchObject({
       agent_type: "open_code",
+      agent_instance: "open_code",
       agent_options: { mode_id: null, config_values: { model: "small" } },
       label_snapshot: {
         options: [{ id: "model", value_label: "small" }],

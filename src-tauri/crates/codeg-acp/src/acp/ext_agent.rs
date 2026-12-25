@@ -48,7 +48,6 @@ use crate::acp::agent_process::AcpAgent;
 use crate::acp::connection::{agent_debug_callback, merge_agent_env};
 use crate::acp::error::AcpError;
 use crate::acp::registry::{AcpAgentMeta, AgentDistribution};
-use crate::acp::reported_usage::PromptUsageMode;
 use crate::acp::stderr_tail::StderrTail;
 use crate::acp::types::AcpAgentInfo;
 use crate::db::entities::agent_setting;
@@ -87,7 +86,7 @@ pub struct ExtensionAgentSpawn {
 /// What keeps a running extension agent registered with the revocation gate:
 /// its in-flight item and the handle on its process tree.
 ///
-/// Held next to the `Child` by whoever reaps it (`agent_process`'s
+/// Held next to the `Child` by whoever reaps it (`driver::process`'s
 /// `ChildGuard`) and dropped once the child is reaped. Meanwhile a supervisor
 /// task watches the item's cancellation: when the activation is revoked it
 /// asks the whole tree to stop and kills it [`AGENT_TERMINATE_GRACE`] later.
@@ -256,7 +255,7 @@ pub async fn build_extension_agent(
     stderr_tail: &Arc<StderrTail>,
     scratch: Option<&Path>,
     prompt_suggestions: bool,
-) -> Result<(AcpAgent, PromptUsageMode), AcpError> {
+) -> Result<AcpAgent, AcpError> {
     let _ = prompt_suggestions;
     let Some(entry) = catalog_entry(agent_type) else {
         return Err(unavailable(agent_type));
@@ -269,8 +268,7 @@ pub async fn build_extension_agent(
     let _ = cancel_on_drop.disarm();
     let command = prepared?;
     let gate = Arc::clone(&crate::acp::ext_bridge::current().gate);
-    let usage = prompt_usage_mode(agent_type, &entry);
-    let agent = agent_from_command(
+    Ok(agent_from_command(
         &entry,
         command,
         runtime_env,
@@ -278,8 +276,7 @@ pub async fn build_extension_agent(
         stderr_tail,
         scratch,
         gate,
-    );
-    Ok((agent, usage))
+    ))
 }
 
 /// The `AcpAgent` that runs a prepared command.
@@ -334,32 +331,6 @@ pub(crate) fn agent_from_command(
     } else {
         agent
     }
-}
-
-/// How a prompt's usage counters are read, by the same rule as a user's
-/// custom agent with the same declaration: only the official Claude adapter,
-/// run from its npm package, has a known contract.
-fn prompt_usage_mode(agent_type: AgentType, entry: &ExtensionAgentEntry) -> PromptUsageMode {
-    let Some(DeclaredDistribution::Npx(npx)) = declaration(entry).map(|d| &d.distribution) else {
-        return PromptUsageMode::Unsupported;
-    };
-    let Some((name, version)) = npx.name_and_version() else {
-        return PromptUsageMode::Unsupported;
-    };
-    let cmd = npx
-        .cmd
-        .as_deref()
-        .unwrap_or_else(|| name.rsplit('/').next().unwrap_or(name));
-    // Interned like every registry string; bounded by the declarations seen.
-    let described = AgentDistribution::Npx {
-        version: crate::intern::intern(version),
-        package: crate::intern::intern(&npx.package),
-        cmd: crate::intern::intern(cmd),
-        args: &[],
-        env: &[],
-        node_required: None,
-    };
-    PromptUsageMode::for_distribution(agent_type, &described)
 }
 
 /// Seam, `verify_agent_installed` (`commands/acp.rs`): whether an extension

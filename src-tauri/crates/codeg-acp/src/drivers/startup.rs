@@ -1,0 +1,224 @@
+//! Startup wiring of the native drivers (task W1), shared by both entry
+//! points: the desktop app (`lib.rs`) and `codeg-server`. [`install`] runs
+//! once, after the readiness and sign-in services exist and before
+//! `readiness::start`, so the first readiness pass already has the sign-in
+//! probes and the shared-folder checks.
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use codeg_protocol::agent::{AgentInstanceId, AuthState, CredentialBinding};
+
+use super::codex::auth::{CodexAccountLogin, CodexAuthProbe};
+use super::codex::pool::CodexPool;
+use super::runtime::{self, NativeClis};
+use crate::acp::account_moves;
+use crate::acp::manager::ConnectionManager;
+use crate::agent_auth::hooks::{
+    install_credentials_changed, install_executable_locator, install_readiness_refresh,
+    CredentialsChanged, ExecutableLocator, ReadinessRefresh,
+};
+use crate::agent_auth::SignInService;
+use crate::agents::manifest::ManifestStore;
+use crate::agents::shadow_home;
+use crate::commands::agent_instances::{
+    agent_instances_repair_sharing_core, shadow_layout_of, shadow_pair,
+};
+use crate::db::AppDatabase;
+use crate::models::agent::AgentType;
+use crate::readiness::{
+    install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
+};
+use crate::runtime_store::{Cli, RuntimeStore};
+use crate::trust::{self, TrustStores};
+use crate::web::event_bridge::EventEmitter;
+
+/// How long after startup the versions nothing uses are removed: once the
+/// sessions being restored have started.
+const STORE_CLEANUP_DELAY: Duration = Duration::from_secs(60);
+
+/// What [`install`] wires together.
+pub struct Startup<'a> {
+    pub db: &'a AppDatabase,
+    pub data_dir: PathBuf,
+    pub emitter: EventEmitter,
+    /// The store `readiness` was built over (`runtime::open_store`).
+    pub store: Arc<RuntimeStore>,
+    pub manifest: &'a Arc<ManifestStore>,
+    pub readiness: &'a Arc<ReadinessService>,
+    pub sign_in: &'a SignInService,
+    pub manager: ConnectionManager,
+}
+
+/// Wire the native drivers in. Call it once, inside the tokio runtime.
+pub fn install(startup: Startup<'_>) {
+    let Startup {
+        db,
+        data_dir,
+        emitter,
+        store,
+        manifest,
+        readiness,
+        sign_in,
+        manager,
+    } = startup;
+
+    // Which copy of each CLI a launch runs; before the drivers, so no launch
+    // finds a kind hosted and its CLI not looked up.
+    let clis = NativeClis::new(db, Arc::clone(&store), manifest);
+    runtime::install(Arc::clone(&clis));
+    tokio::spawn({
+        let clis = Arc::clone(&clis);
+        async move { clis.warm_up().await }
+    });
+    // Versions that stopped being active a week ago go here at the latest.
+    tokio::spawn(async move {
+        tokio::time::sleep(STORE_CLEANUP_DELAY).await;
+        store.gc_in_background(Cli::ALL);
+    });
+    let pool = super::register_builtin();
+
+    // Folder trust, over the same pool.
+    trust::install(TrustStores::new(
+        &data_dir,
+        Arc::new(runtime::version_of),
+        pool.clone(),
+    ));
+
+    // Sign-in, and who is signed in. Pi signs in from the terminal
+    // (`pi auth login`): it has a probe and no in-app sign-in.
+    sign_in.register(
+        AgentType::Codex,
+        Arc::new(CodexAccountLogin::new(pool.clone())),
+    );
+    register_auth_probe(
+        AgentType::Codex,
+        Arc::new(CodexAuthProbe::new(pool.clone())),
+    );
+    register_auth_probe(AgentType::Pi, super::pi::auth::auth_probe());
+    sign_in.register(AgentType::ClaudeCode, super::claude::auth::account_login());
+    register_auth_probe(AgentType::ClaudeCode, super::claude::auth::auth_probe());
+
+    manager.install_history(db.conn.clone(), data_dir.clone());
+    // Moving conversations between accounts, on a usage limit too.
+    account_moves::install(
+        manager.clone_ref(),
+        &db.conn,
+        data_dir.clone(),
+        emitter.clone(),
+        Arc::clone(readiness),
+    );
+
+    // Readiness and sign-in, over the live connections.
+    let _ = READINESS.set(Arc::clone(readiness));
+    install_readiness_refresh(Arc::new(Refresh(Arc::clone(readiness))));
+    install_executable_locator(Arc::new(Locator(clis)));
+    install_credentials_changed(Arc::new(LiveConnections { manager, pool }));
+    install_shared_folders(Arc::new(CodexShadows {
+        db: AppDatabase {
+            conn: db.conn.clone(),
+        },
+        data_dir,
+        emitter,
+    }));
+}
+
+static READINESS: OnceLock<Arc<ReadinessService>> = OnceLock::new();
+
+/// A session of `instance` failed to authenticate: readiness shows it signed
+/// out until a probe or the user says otherwise.
+pub fn report_auth_failure(instance: &AgentInstanceId) {
+    if let Some(readiness) = READINESS.get() {
+        readiness.report_auth_failure(instance);
+    }
+}
+
+/// Readiness, re-probed after a sign-in.
+struct Refresh(Arc<ReadinessService>);
+
+#[async_trait]
+impl ReadinessRefresh for Refresh {
+    async fn refresh(&self, instance: &AgentInstanceId) -> AuthState {
+        match self.0.refresh_instance(instance).await {
+            Ok(snapshot) => snapshot.auth,
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::drivers::startup",
+                    %instance, %error, "readiness could not be refreshed after a sign-in");
+                AuthState::Unknown
+            }
+        }
+    }
+}
+
+/// The CLI a sign-in runs is the one a launch would.
+struct Locator(Arc<NativeClis>);
+
+#[async_trait]
+impl ExecutableLocator for Locator {
+    async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf> {
+        runtime::for_kind(instance.kind())?;
+        self.0
+            .locate(instance)
+            .await
+            .ok()
+            .map(|located| located.program)
+    }
+}
+
+/// The live connections, restarted on a new credential once idle.
+struct LiveConnections {
+    manager: ConnectionManager,
+    pool: CodexPool,
+}
+
+impl CredentialsChanged for LiveConnections {
+    fn on_credentials_changed(&self, binding: &CredentialBinding) {
+        self.manager.credentials_changed(binding, &self.pool);
+    }
+}
+
+/// The accounts whose Codex home is a shadow of another's
+/// (`agents::shadow_home`).
+struct CodexShadows {
+    db: AppDatabase,
+    data_dir: PathBuf,
+    emitter: EventEmitter,
+}
+
+#[async_trait]
+impl SharedFolders for CodexShadows {
+    async fn has_conflict(&self, instance: &AgentInstanceId) -> bool {
+        let Some(layout) = shadow_layout_of(instance.kind()) else {
+            return false;
+        };
+        let (shadow, base) = match shadow_pair(&self.db, &self.data_dir, instance).await {
+            Ok(Some((shadow, base, _))) => (shadow, base),
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::drivers::startup",
+                    %instance, error = %error.message, "the shared folder can't be resolved");
+                return false;
+            }
+        };
+        // What a launch would refuse to start over is a conflict.
+        tokio::task::spawn_blocking(move || {
+            shadow_home::conflicts(&shadow, &base, layout)
+                .map_or(true, |conflicts| !conflicts.is_empty())
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn repair(&self, instance: &AgentInstanceId) -> Result<(), String> {
+        agent_instances_repair_sharing_core(
+            &self.db,
+            &self.emitter,
+            &self.data_dir,
+            instance.clone(),
+        )
+        .await
+        .map_err(|error| error.message)
+    }
+}

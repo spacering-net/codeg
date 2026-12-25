@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::acp::connection::AntigravityCachedAuth;
+use crate::agents::resolver::{CLAUDE_KEY_VARS, CLAUDE_PROVIDER_SWITCH_VARS, CODEX_KEY_VARS};
 use crate::models::agent::AgentType;
 
 use super::model::{NotApplicable, UsageSource};
@@ -153,7 +154,7 @@ pub fn decide(
         AgentType::Antigravity => antigravity_ownership(env, disk.antigravity_cache.as_ref()),
         // Phase 2 (§6.2): the env rules here; what needs the agent's own
         // files (Kimi's config, Gemini's settings, a login at all) is checked
-        // where the location is read (`service::discover_agent`).
+        // where the location is read (`service::account_of`).
         AgentType::KimiCode => unless(sources::kimi::not_subscription(env), UsageSource::Kimi),
         AgentType::Grok => unless(sources::grok::not_subscription(env), UsageSource::Grok),
         AgentType::Cursor => unless(sources::cursor::not_subscription(env), UsageSource::Cursor),
@@ -227,11 +228,7 @@ fn api_key(var: &str) -> Ownership {
 
 /// paseo `claude-usage-source` `shouldSuppressLocalClaudeAuth`.
 fn claude_ownership(env: &EffectiveEnv) -> Ownership {
-    for var in [
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-    ] {
+    for &var in CLAUDE_KEY_VARS {
         if env.non_blank(var) {
             return api_key(var);
         }
@@ -242,11 +239,7 @@ fn claude_ownership(env: &EffectiveEnv) -> Ownership {
             return api_key("ANTHROPIC_BASE_URL");
         }
     }
-    for var in [
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ] {
+    for &var in CLAUDE_PROVIDER_SWITCH_VARS {
         if switched_on(env.get(var)) {
             return api_key(var);
         }
@@ -260,7 +253,7 @@ fn claude_ownership(env: &EffectiveEnv) -> Ownership {
 /// config file's. A lone `OPENAI_API_KEY` does not count (codex ignores it for
 /// a ChatGPT login).
 fn codex_ownership(env: &EffectiveEnv, config_toml: Option<&str>) -> Ownership {
-    for var in ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"] {
+    for &var in CODEX_KEY_VARS {
         if env.non_blank(var) {
             return api_key(var);
         }

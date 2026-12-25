@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { refreshAgentInstances } from "@/components/agents/instance-picker"
 import enMessages from "@/i18n/messages/en.json"
+import type { InstanceSummary } from "@/lib/agent-contract"
 import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type {
   AgentOptionsSnapshot,
@@ -69,6 +72,17 @@ vi.mock("@/components/automations/use-agent-options", () => ({
   },
 }))
 
+// The accounts the pickers offer: the default ones alone unless a test says.
+let instances: InstanceSummary[] = []
+vi.mock("@/lib/api/agent-instances", () => ({
+  listAgentInstances: vi.fn(async () => instances),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  subscribe: vi.fn(() => Promise.resolve(() => {})),
+  onTransportReconnect: () => null,
+}))
+
 function select(
   id: string,
   current: string,
@@ -115,7 +129,8 @@ const draft: PromptDraft = {
 }
 
 function renderComposer(
-  onSubmit = vi.fn<(d: PromptDraft, p: unknown) => boolean>(() => true)
+  onSubmit = vi.fn<(d: PromptDraft, p: unknown) => boolean>(() => true),
+  account?: string
 ) {
   render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -123,6 +138,7 @@ function renderComposer(
         selection="some text"
         mention={{ conversationId: 7, label: "Main" }}
         defaultAgentType="claude_code"
+        defaultAgentInstance={account}
         live={live}
         defaultPath="/repo"
         onSubmit={onSubmit}
@@ -166,6 +182,45 @@ describe("SelectionAskComposer", () => {
     }
   })
 
+  it("holds the question while its account is gone, until another is picked", async () => {
+    const user = userEvent.setup()
+    const DEFAULT: InstanceSummary = {
+      id: "claude_code",
+      name: "",
+      enabled: true,
+    }
+    instances = [
+      DEFAULT,
+      { id: "claude_code@work", name: "Work", enabled: true },
+    ]
+    try {
+      await refreshAgentInstances()
+      const onSubmit = renderComposer(undefined, "claude_code@work")
+      expect(inputProps.disabled).toBe(false)
+
+      instances = [DEFAULT]
+      await act(() => refreshAgentInstances())
+      expect(inputProps.disabled).toBe(true)
+      expect(screen.getByRole("status")).toHaveTextContent(/was removed/)
+      const picker = screen.getByRole("combobox", { name: "Account" })
+      expect(picker).toHaveTextContent("Removed account")
+
+      await user.click(picker)
+      await user.click(
+        await screen.findByRole("option", { name: /Claude Code/ })
+      )
+      expect(inputProps.disabled).toBe(false)
+      expect(screen.queryByRole("status")).toBeNull()
+      send()
+      expect(onSubmit.mock.calls[0]?.[1]).toMatchObject({
+        agentInstance: "claude_code",
+      })
+    } finally {
+      instances = []
+      await act(() => refreshAgentInstances())
+    }
+  })
+
   it("starts on the conversation's agent, with a new conversation's settings", () => {
     const onSubmit = renderComposer()
     expect(screen.getByTestId("agent-selector").dataset.agent).toBe(
@@ -182,6 +237,7 @@ describe("SelectionAskComposer", () => {
     send()
     expect(onSubmit).toHaveBeenCalledWith(draft, {
       agentType: "claude_code",
+      agentInstance: "claude_code",
       modeId: null,
       configValues: { model: "opus", mode: "default", fast: "false" },
     })
@@ -286,6 +342,7 @@ describe("SelectionAskComposer", () => {
     send()
     expect(onSubmit.mock.calls[0][1]).toEqual({
       agentType: "codex",
+      agentInstance: "codex",
       modeId: null,
       configValues: { model: "gpt-6.2" },
     })

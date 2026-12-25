@@ -1,38 +1,56 @@
+/**
+ * Transcript items → the parts the message components render.
+ *
+ * The input is the store's per-turn view of the transcript (`TimelineTurnView`:
+ * a logical turn and every item in it, children included). Which row a tool
+ * call gets is decided by its `canonical` family (Rust computes it, see
+ * `@/lib/tool-call-normalization`), never by its native name, the agent's
+ * private metadata or the text around it. The output types are the ones the
+ * part renderers have always taken (`AdaptedMessage`, `AdaptedContentPart`).
+ */
+
 import type {
-  MessageTurn,
-  ContentBlock,
-  MessageRole,
-  TurnUsage,
   AgentExecutionStats,
+  AgentToolCall,
   AgentTranscriptEntry,
-  ToolCallStatus,
-  PlanEntryInfo,
   ImageData,
+  MessageRole,
+  PlanEntryInfo,
+  ToolCallStatus,
+  TurnUsage,
 } from "@/lib/types"
 import {
-  isAgentLikeToolName,
-  isDelegationStatusToolName,
-} from "@/lib/adapters/tool-kind-classifier"
-import { normalizeToolName } from "@/lib/tool-call-normalization"
+  itemRenderKind,
+  parseAgentInstanceId,
+  type FileChange,
+  type Item,
+  type ItemId,
+  type ItemImage,
+  type ItemStatus,
+  type MoveMethod,
+  type MoveReason,
+  type NoticeBody,
+  type NoticeCode,
+  type ToolApproval as ItemToolApproval,
+  type ToolCanonical,
+  type ToolKind,
+  type ToolLocation,
+} from "@/lib/agent-contract"
+import type { ReplyStats } from "@/lib/api/reply-stats"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 import {
-  CODEX_SEARCH_ACTION_META_KEY,
-  isCodexGrepNoMatchEnvelope,
-} from "@/lib/codex-command-action"
+  normalizeToolName,
+  toolCallFamily,
+  toolInputText,
+  toolRenderName,
+} from "@/lib/tool-call-normalization"
+import { isCodexGrepNoMatchEnvelope } from "@/lib/codex-command-action"
 import { isGrepNoMatchCommandResult } from "@/lib/grep-no-match"
 import { isBackgroundTaskToolCall } from "@/lib/background-task"
-import { isContextCompactionMeta } from "@/lib/context-compaction"
-import { readKimiMcpOAuth } from "@/lib/kimi-mcp-oauth"
+import { COMPACTION_SUMMARY_META_KEY } from "@/lib/context-compaction"
 import { isUnsettledToolCall } from "@/lib/tool-call-lifecycle"
 import { feedbackCheckHasContent } from "@/lib/feedback-check"
-import {
-  extractPlanMarkdown,
-  isPlanLikeToolName,
-  isPlanModeToolName,
-  planEntriesForToolCall,
-  // plan-parse's separator-stripping form, distinct from the underscore-
-  // preserving `normalizeToolName` imported above from tool-call-normalization.
-  normalizeToolName as normalizePlanToolName,
-} from "@/lib/plan-parse"
+import { extractPlanMarkdown, planEntriesForToolCall } from "@/lib/plan-parse"
 import {
   tokenizeReferenceLinks,
   unescapeReferenceLabel,
@@ -43,6 +61,8 @@ import {
   readPageHandoffBlock,
   type PageHandoffBlock,
 } from "@/lib/browser/page-handoff-block"
+import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
+import { ownContentOf } from "@/lib/adapters/relay-messages"
 // The composer's own serialization of a reference badge, so a badge rebuilt
 // here is the same inline token the transcript already knows how to parse —
 // including the escaping, which decides whether a label containing `]` or `)`
@@ -64,8 +84,21 @@ export type ToolCallState =
 
 export type AdaptedToolCallPart = {
   type: "tool-call"
+  /** The item id. */
   toolCallId: string
+  /**
+   * The row the call draws (`toolRenderName`): its family, narrowed where the
+   * family has several rows. What the row components dispatch on.
+   */
   toolName: string
+  /** The tool's native name (`Bash`, `exec_command`, `mcp__srv__tool`), for
+   *  a row that shows the name as the agent spelled it. */
+  nativeName?: string | null
+  /** The family the call renders as (`ToolCall.canonical`). Absent on a part
+   *  built without an item; `familyOfRenderName(toolName)` stands in. */
+  canonical?: ToolCanonical
+  /** The ACP tool kind, when the agent gave one. */
+  kind?: ToolKind
   displayTitle?: string | null
   input: string | null
   state: ToolCallState
@@ -73,59 +106,63 @@ export type AdaptedToolCallPart = {
   errorText?: string
   agentStats?: AgentExecutionStats | null
   /**
-   * Forwarded ACP tool-call status for live/promoted turns (`ContentBlock.
-   * tool_use.status`); absent/`null` for DB-persisted rows (the Rust `ToolUse`
-   * model has no status field). Consumed via `isUnsettledToolCall` by both the
-   * generic empty-call filter (`dropEmptyInFlightToolCalls`) and the specialized
-   * lane row-builders (`buildDelegationTaskRows` / `buildBackgroundTaskRows`) to
-   * recognise an interrupted arg-less orphan that survives `COMPLETE_TURN`
-   * promotion (its `state` flips to `output-available`, but its status stays
-   * unsettled).
+   * The item status in the ACP vocabulary the lifecycle predicates read
+   * (`pending` / `in_progress` / `completed` / `failed`; a cancelled call
+   * reads `failed`). Consumed via `isUnsettledToolCall`.
    */
   toolStatus?: string | null
+  /** The item status as the transcript has it, `cancelled` included. */
+  itemStatus?: ItemStatus
   /**
-   * ACP extensibility metadata forwarded from `ContentBlock.tool_use.meta`.
-   * Opaque pass-through, read by narrow accessors rather than interpreted here:
-   * the delegation row takes `meta["codeg.delegation"]` as a binding
-   * fallback when the live DelegationContext entry is missing (page refresh,
-   * late mount), every row takes `meta["codeg.approval"]` for the approval
-   * the user gave the call, and the command row takes
-   * `meta.jetbrains.air.asyncTasks.backgrounded` (`toolCallMovedToBackground`)
-   * to explain a call that will never settle inside the turn.
+   * Codeg's own metadata for the call, projected from the transcript's
+   * structure — never an agent's: `codeg.delegation` from the call's
+   * `delegation` item, `codeg.codeModeCalls` from a script's child calls,
+   * `contextCompaction` / `codeg.compactionSummary` for a compaction.
    */
   meta?: Record<string, unknown> | null
   /**
-   * The child's mixed timeline: the live transcript
-   * (`ContentBlock.tool_result.agent_transcript`, claude-agent-acp ≥0.63),
-   * which stays attached through settle and promotion, or — once history
-   * reloads from disk — the parsed `agent_stats.timeline`. Its `tool_call`
-   * markers index into `agentStats.tool_calls`.
+   * The child's mixed timeline, built from the items nested under the call
+   * (a sub-agent's text, thinking and tool calls in transcript order). Its
+   * `tool_call` markers index into `agentStats.tool_calls`.
    */
   agentTranscript?: AgentTranscriptEntry[] | null
-  /** The command's exit code, when the transcript keeps it as a field
-   *  (`ContentBlock.tool_result.exit_code`). */
+  /**
+   * A sub-agent's own steps as parts, by the same index as
+   * `agentStats.tool_calls`: each call adapted as a call of the turn is (its
+   * id, its real lifecycle state, its edits, approval, exit code and the
+   * notices raised under it). Absent on a part built without items.
+   */
+  agentChildParts?: AdaptedContentPart[][] | null
+  /** The command's exit code (`ToolCall.exit_code`). */
   exitCode?: number | null
+  /** The files the call changes (`ToolCall.changes`). */
+  changes?: FileChange[] | null
+  /** The places the call touches (`ToolCall.locations`). */
+  locations?: ToolLocation[] | null
+  /** How its latest approval was answered (`ToolCall.approval`). */
+  approval?: ItemToolApproval | null
+  /** The background task the call left running (a `background_task` item
+   *  naming it as its `tool_call`). */
+  backgroundTaskId?: string | null
+  /** The snapshot left the call's payload out; `expandItem` loads it. */
+  trimmed?: boolean
 }
 
 /**
- * Inline rendering of codex-acp v0.14+ image generation. Mirrors the
- * `ContentBlock::ImageGeneration` data shape. Distinct from regular tool
- * calls: each image stands alone, drawn in place with its own label. One
- * image per part — multi-image turns are already split into multiple
- * consecutive blocks at the runtime layer.
+ * Inline rendering of an image an agent produced or a tool returned. One image
+ * per part.
  *
  * `status` lets the renderer distinguish "still generating" from "the call
- * failed without producing an image" when `image` is null. `null` means
- * the source didn't carry status (Rust JSONL replay) — by definition such
- * blocks always have an image, so the status is irrelevant there.
+ * failed without producing an image" when `image` is null. `null` means the
+ * source didn't carry status — such parts always have an image.
  */
 export type AdaptedGeneratedImagePart = {
   type: "generated-image"
   revisedPrompt: string | null
-  /** `null` while the agent has emitted the ToolCall but no image yet. */
+  /** `null` while the agent has started the image but sent none yet. */
   image: UserImageDisplay | null
   status: ToolCallStatus | null
-  /** Unset for Codex image generation; otherwise the tool or page name. */
+  /** Unset for image generation; otherwise the tool or page name. */
   label?: string | null
   /** Text an ordinary tool returned next to its image. */
   outputText?: string | null
@@ -141,12 +178,8 @@ export type AdaptedGoalRunPart = {
 
 /**
  * A plan / todo checklist, drawn as the timeline's plan row instead of a
- * generic tool call (and never as a `reasoning`/thinking block). Produced
- * from two converging sources:
- *   - the LIVE synthetic `ContentBlock.plan` (ACP PlanUpdate → reducer), and
- *   - a persisted plan-like `TodoWrite` tool_use (converted in
- *     `adaptMessageTurn` so live and historical render identically).
- * `isStreaming` is set on the last block of an actively streaming turn.
+ * generic tool call: a `todo` item, or a `todo` tool call whose input parses
+ * into entries. `isStreaming` is set while it is still being written.
  */
 export type AdaptedPlanPart = {
   type: "plan"
@@ -155,12 +188,8 @@ export type AdaptedPlanPart = {
 }
 
 /**
- * A codex Plan-mode `<proposed_plan>…</proposed_plan>` block, lifted out of the
- * assistant's message text and rendered as a dedicated card. Unlike
- * `AdaptedPlanPart` (a TodoWrite checklist), the body is free-form markdown (the
- * plan document codex proposes), so it renders through the normal markdown
- * pipeline inside card chrome. Detection lives purely in the frontend adapter,
- * so live and reload converge (both hand raw assistant text to the same path).
+ * A `plan` item — the markdown plan an agent proposes — rendered as a
+ * dedicated card through the normal markdown pipeline.
  */
 export type AdaptedProposedPlanPart = {
   type: "proposed-plan"
@@ -192,11 +221,11 @@ export type AdaptedContentPart =
       polls: AdaptedToolCallPart[]
     }
   /**
-   * A run of consecutive Claude Code background-task polls (`TaskOutput`),
-   * merged into one card. The agent re-polls the same `task_id` until it
-   * settles (first timeout/running, then success/completed); rather than stack
-   * N near-identical cards, the renderer collapses the run and (grouping by
-   * `task_id`) shows the latest poll per task. See `@/lib/background-task`.
+   * A run of consecutive background-task polls (a `background` call that
+   * polls a task), merged into one card. The agent re-polls the same
+   * `task_id` until it settles; rather than stack N near-identical cards, the
+   * renderer collapses the run and (grouping by `task_id`) shows the latest
+   * poll per task. See `@/lib/background-task`.
    */
   | {
       type: "background-task-group"
@@ -207,10 +236,40 @@ export type AdaptedContentPart =
   | AdaptedPlanPart
   | AdaptedProposedPlanPart
   /**
-   * The turn FAILED, in the agent's own words (`turn_error` block) — drawn as
+   * The turn FAILED, in the agent's own words (an `error` item) — drawn as
    * one muted line closing the round, never as a reply.
    */
   | { type: "turn-error"; message: string }
+  | AdaptedNoticePart
+  | AdaptedSegmentBoundaryPart
+  /** Codeg asked the agent to go on where another account stopped
+   *  (`CONTINUATION_MESSAGE`): a divider, not something the user wrote. */
+  | { type: "continuation" }
+
+/**
+ * A notice the transcript carries: one of Codeg's own (`code`, which the
+ * renderer words from `params`) or the agent's (`text` as is). A top-level
+ * notice is a line of its own; one under a tool call (an MCP server's sign-in
+ * link) follows the call's card.
+ */
+export interface AdaptedNoticePart {
+  type: "notice"
+  severity: NoticeBody["severity"]
+  text: string
+  detail: string | null
+  /** Absent, or `other`: `text` is what shows. */
+  code: NoticeCode | null
+  params: Readonly<Record<string, string>> | null
+}
+
+/** Where the conversation moved to another instance; the renderer words it. */
+export interface AdaptedSegmentBoundaryPart {
+  type: "segment-boundary"
+  fromInstance: string
+  toInstance: string
+  method: MoveMethod
+  reason: MoveReason
+}
 
 export interface UserResourceDisplay {
   name: string
@@ -240,8 +299,16 @@ export interface AdaptedMessage {
   usage?: TurnUsage | null
   duration_ms?: number | null
   model?: string | null
-  /** Wall-clock completion time as ISO string (parsed once at the Rust layer). */
+  /** Every model that gave the reply, when more than one did. */
+  models?: string[]
+  /** Wall-clock completion time as ISO string. */
   completed_at?: string | null
+  /** The message's tool calls whose payload the snapshot left out. */
+  trimmedItemIds?: ItemId[]
+  /** A user message's dispatch (`UserMessageBody.op_id`): the id Codeg sent
+   *  the prompt or steer under, which its extension marks are kept by. The
+   *  message's own `id` (the item) is what a rewind names. */
+  opId?: string
 }
 
 export interface AdapterMessageText {
@@ -254,712 +321,20 @@ export interface AdapterMessageText {
   pageHandoffName: (handoff: PageHandoffBlock) => string
 }
 
-type InlineToolSegment =
-  | { kind: "text"; value: string }
-  | { kind: "tool_call" | "tool_result"; value: string }
-
-const INLINE_TOOL_TAG_RE = /<(tool_call|tool_result)>\s*([\s\S]*?)\s*<\/\1>/gi
-const GOAL_UPDATE_MARKER_RE = /Goal updated \(([^)]+)\):\s*/g
+/** Everything the adapter takes besides the turn. */
+export interface AdaptContext {
+  text: AdapterMessageText
+  /** Items whose payload the snapshot left out (`ClientTranscript.trimmed`). */
+  trimmed?: ReadonlySet<ItemId>
+  /** What the finished replies cost, by an item of each (`useReplyStats`). */
+  replyStats?: ReadonlyMap<ItemId, ReplyStats>
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null
   }
   return value as Record<string, unknown>
-}
-
-function toInlinePayloadString(value: unknown): string | null {
-  if (value === null || value === undefined) return null
-  if (typeof value === "string") {
-    const trimmed = value.trim()
-    return trimmed.length > 0 ? trimmed : null
-  }
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
-
-function splitInlineToolSegments(text: string): InlineToolSegment[] | null {
-  INLINE_TOOL_TAG_RE.lastIndex = 0
-  const segments: InlineToolSegment[] = []
-  let cursor = 0
-  let foundTag = false
-
-  for (const match of text.matchAll(INLINE_TOOL_TAG_RE)) {
-    const full = match[0]
-    const tag = match[1]
-    const body = match[2]
-    const start = match.index ?? -1
-    if (start < 0) continue
-
-    foundTag = true
-    if (start > cursor) {
-      segments.push({
-        kind: "text",
-        value: text.slice(cursor, start),
-      })
-    }
-
-    if (tag === "tool_call" || tag === "tool_result") {
-      segments.push({
-        kind: tag,
-        value: body ?? "",
-      })
-    }
-
-    cursor = start + full.length
-  }
-
-  if (!foundTag) return null
-
-  if (cursor < text.length) {
-    segments.push({
-      kind: "text",
-      value: text.slice(cursor),
-    })
-  }
-
-  return segments
-}
-
-function parseInlineToolCallPayload(payload: string): {
-  toolName: string
-  toolCallId: string | null
-  input: string | null
-} {
-  const trimmed = payload.trim()
-  if (trimmed.length === 0) {
-    return { toolName: "tool", toolCallId: null, input: null }
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    const obj = asRecord(parsed)
-    if (!obj) {
-      return {
-        toolName: "tool",
-        toolCallId: null,
-        input: toInlinePayloadString(parsed),
-      }
-    }
-
-    const nameCandidates = [
-      obj.name,
-      obj.tool_name,
-      obj.tool,
-      obj.kind,
-      obj.type,
-    ]
-    const toolName =
-      nameCandidates
-        .find((value): value is string => typeof value === "string")
-        ?.trim() || "tool"
-
-    const idCandidates = [
-      obj.id,
-      obj.tool_call_id,
-      obj.tool_use_id,
-      obj.call_id,
-      obj.callId,
-    ]
-    const toolCallId =
-      idCandidates.find(
-        (value): value is string => typeof value === "string"
-      ) ?? null
-
-    const directInput =
-      obj.arguments ?? obj.input ?? obj.params ?? obj.payload ?? null
-    if (directInput !== null) {
-      return {
-        toolName,
-        toolCallId,
-        input: toInlinePayloadString(directInput),
-      }
-    }
-
-    const passthroughEntries = Object.entries(obj).filter(
-      ([key]) =>
-        ![
-          "name",
-          "tool_name",
-          "tool",
-          "kind",
-          "type",
-          "id",
-          "tool_call_id",
-          "tool_use_id",
-          "call_id",
-          "callId",
-        ].includes(key)
-    )
-    const fallbackInput =
-      passthroughEntries.length > 0
-        ? Object.fromEntries(passthroughEntries)
-        : null
-
-    return {
-      toolName,
-      toolCallId,
-      input: toInlinePayloadString(fallbackInput),
-    }
-  } catch {
-    return {
-      toolName: "tool",
-      toolCallId: null,
-      input: trimmed,
-    }
-  }
-}
-
-function parseInlineToolResultPayload(payload: string): {
-  output: string | null
-  isError: boolean
-} {
-  const trimmed = payload.trim()
-  if (trimmed.length === 0) {
-    return { output: null, isError: false }
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    if (typeof parsed === "string") {
-      return { output: parsed, isError: false }
-    }
-
-    const obj = asRecord(parsed)
-    if (!obj) {
-      return { output: toInlinePayloadString(parsed), isError: false }
-    }
-
-    const isError =
-      obj.is_error === true ||
-      obj.error === true ||
-      (typeof obj.status === "string" && obj.status.toLowerCase() === "error")
-
-    const outputCandidates = [
-      obj.output,
-      obj.result,
-      obj.text,
-      obj.content,
-      obj.stdout,
-      obj.stderr,
-      obj.message,
-    ]
-    const output = outputCandidates
-      .map((value) => toInlinePayloadString(value))
-      .find((value): value is string => typeof value === "string")
-
-    return {
-      output: output ?? toInlinePayloadString(parsed),
-      isError,
-    }
-  } catch {
-    return {
-      output: trimmed,
-      isError: false,
-    }
-  }
-}
-
-const PROPOSED_PLAN_OPEN = "<proposed_plan>"
-const PROPOSED_PLAN_CLOSE = "</proposed_plan>"
-
-/** A `[start, end)` slice of an assistant text block. */
-type TextRange = readonly [number, number]
-
-/**
- * The spans of `text` that markdown renders as literal code: fenced blocks and
- * inline code spans.
- *
- * `<proposed_plan>` is matched as a bare substring, so an assistant that merely
- * *writes about* the tag hits the same detector codex's real plans do — and any
- * agent can do that, not just codex. It happens for real: an unclosed mention
- * inside a code span (``…助手的 `<proposed_plan>` 记录…``) used to swallow the
- * whole rest of the message into a plan card. Anything the reader will see as
- * literal code is quoting the tag, never emitting it, so it is skipped here.
- *
- * Inline spans are matched within a single line only. A stray unbalanced
- * backtick then marks nothing, where a document-wide search could mark a real
- * plan as "quoted" and suppress its card — the failure worth avoiding.
- */
-function markdownCodeSpans(text: string): TextRange[] {
-  const spans: TextRange[] = []
-  let fence: { char: string; length: number; start: number } | null = null
-  let lineStart = 0
-
-  for (;;) {
-    const newline = text.indexOf("\n", lineStart)
-    const lineEnd = newline === -1 ? text.length : newline
-    // A CRLF line keeps its `\r` in the slice, and `.` matches every character
-    // EXCEPT a line terminator — leaving it in makes every fence unrecognisable
-    // on Windows-style text, which would quietly disable the guard below.
-    const contentEnd =
-      lineEnd > lineStart && text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(
-      text.slice(lineStart, contentEnd)
-    )
-
-    if (fence) {
-      // A closing fence repeats the opener's character at least as many times,
-      // with nothing but whitespace after it.
-      if (
-        marker &&
-        marker[1][0] === fence.char &&
-        marker[1].length >= fence.length &&
-        marker[2].trim().length === 0
-      ) {
-        spans.push([fence.start, lineEnd])
-        fence = null
-      }
-    } else if (marker) {
-      fence = { char: marker[1][0], length: marker[1].length, start: lineStart }
-    } else {
-      collectInlineCodeSpans(text, lineStart, contentEnd, spans)
-    }
-
-    if (newline === -1) break
-    lineStart = newline + 1
-  }
-
-  // An unclosed fence runs to the end of the block, which is also how the
-  // renderer shows it.
-  if (fence) spans.push([fence.start, text.length])
-  return spans
-}
-
-/**
- * Append the inline code spans of `text[lineStart, lineEnd)` to `spans`. A run
- * of N backticks opens a span that only a later run of *exactly* N backticks
- * closes (CommonMark); an unmatched run is ordinary text.
- */
-function collectInlineCodeSpans(
-  text: string,
-  lineStart: number,
-  lineEnd: number,
-  spans: TextRange[]
-): void {
-  const runEnd = (from: number) => {
-    let end = from
-    while (end < lineEnd && text[end] === "`") end += 1
-    return end
-  }
-
-  let index = lineStart
-  while (index < lineEnd) {
-    if (text[index] !== "`") {
-      index += 1
-      continue
-    }
-    const openEnd = runEnd(index)
-    const width = openEnd - index
-
-    let close = -1
-    let scan = openEnd
-    while (scan < lineEnd) {
-      if (text[scan] !== "`") {
-        scan += 1
-        continue
-      }
-      const end = runEnd(scan)
-      if (end - scan === width) {
-        close = end
-        break
-      }
-      scan = end
-    }
-
-    if (close === -1) {
-      index = openEnd
-      continue
-    }
-    spans.push([index, close])
-    index = close
-  }
-}
-
-function isWithin(index: number, ranges: readonly TextRange[]): boolean {
-  return ranges.some(([start, end]) => index >= start && index < end)
-}
-
-/** The next `marker` at or after `from` that is not quoted as code, or -1. */
-function indexOfOutsideCode(
-  text: string,
-  marker: string,
-  from: number,
-  codeSpans: readonly TextRange[]
-): number {
-  let at = text.indexOf(marker, from)
-  while (at !== -1 && isWithin(at, codeSpans)) {
-    at = text.indexOf(marker, at + marker.length)
-  }
-  return at
-}
-
-/**
- * Whether the opener at `index` begins its own line.
- *
- * codex writes the block as its own record, so across the local corpus every
- * real plan opener starts a line (most at offset 0) and the only mid-line one
- * is codex itself naming the tag in prose. Requiring it costs nothing and keeps
- * a mention that escaped the code-span check from eating the rest of the reply.
- * The indent cap is CommonMark's: past three spaces the line is an indented
- * code block, so markdown would render the tag literally anyway.
- */
-function opensOwnLine(text: string, index: number): boolean {
-  const lead = text.slice(text.lastIndexOf("\n", index - 1) + 1, index)
-  if (lead.trim().length > 0) return false
-  // CommonMark advances a tab to the next multiple-of-4 column, so a single
-  // leading tab is already past the threshold on its own.
-  return lead.replace(/\t/g, "    ").length <= 3
-}
-
-/**
- * Lift codex Plan-mode `<proposed_plan>…</proposed_plan>` block(s) out of an
- * assistant text block into dedicated `proposed-plan` parts, leaving surrounding
- * prose as normal text. Returns `null` when the text has no such block (so it
- * falls through to the normal text path) — including when every tag it contains
- * is only being quoted, which leaves such a message rendering verbatim.
- * While the turn streams, an as-yet unclosed block renders as a streaming card
- * (its markdown grows in place); once `</proposed_plan>` arrives it settles. The
- * open/close markers are always consumed so the raw tags never render, even for
- * an empty or truncated block.
- */
-function expandProposedPlanText(
-  text: string,
-  isStreaming: boolean
-): AdaptedContentPart[] | null {
-  if (!text.includes(PROPOSED_PLAN_OPEN)) return null
-
-  const codeSpans = markdownCodeSpans(text)
-  const parts: AdaptedContentPart[] = []
-  let cursor = 0
-  let sawPlan = false
-
-  for (;;) {
-    let open = indexOfOutsideCode(text, PROPOSED_PLAN_OPEN, cursor, codeSpans)
-    while (open !== -1 && !opensOwnLine(text, open)) {
-      open = indexOfOutsideCode(
-        text,
-        PROPOSED_PLAN_OPEN,
-        open + PROPOSED_PLAN_OPEN.length,
-        codeSpans
-      )
-    }
-    if (open === -1) break
-    sawPlan = true
-
-    const lead = text.slice(cursor, open)
-    if (lead.trim().length > 0) parts.push({ type: "text", text: lead })
-
-    const bodyStart = open + PROPOSED_PLAN_OPEN.length
-    // The closer is not held to the line-start rule: a plan whose closing tag
-    // went unrecognised would drag the trailing prose into the card, which is
-    // worse than a card that ends early.
-    const close = indexOfOutsideCode(
-      text,
-      PROPOSED_PLAN_CLOSE,
-      bodyStart,
-      codeSpans
-    )
-    const stillStreaming = close === -1
-    const body = (
-      stillStreaming ? text.slice(bodyStart) : text.slice(bodyStart, close)
-    ).trim()
-    const streamingCard = stillStreaming && isStreaming
-    if (body.length > 0 || streamingCard) {
-      parts.push({
-        type: "proposed-plan",
-        markdown: body,
-        isStreaming: streamingCard,
-      })
-    }
-
-    if (stillStreaming) {
-      cursor = text.length
-      break
-    }
-    cursor = close + PROPOSED_PLAN_CLOSE.length
-  }
-
-  const trail = text.slice(cursor)
-  if (trail.trim().length > 0) parts.push({ type: "text", text: trail })
-
-  return sawPlan ? parts : null
-}
-
-function expandInlineToolText(
-  text: string,
-  messageId: string,
-  blockIndex: number,
-  toolCallFailedText: string
-): AdaptedContentPart[] | null {
-  const segments = splitInlineToolSegments(text)
-  if (!segments) return null
-
-  const parts: AdaptedContentPart[] = []
-  let inlineCounter = 0
-
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index]
-
-    if (segment.kind === "text") {
-      if (segment.value.trim().length > 0) {
-        parts.push({
-          type: "text",
-          text: segment.value,
-        })
-      }
-      continue
-    }
-
-    if (segment.kind === "tool_call") {
-      const parsedCall = parseInlineToolCallPayload(segment.value)
-      const fallbackId = `${messageId}-inline-tool-${blockIndex}-${inlineCounter}`
-      const toolCallId = parsedCall.toolCallId ?? fallbackId
-
-      let output: string | null = null
-      let errorText: string | undefined
-      let state: ToolCallState = "output-available"
-
-      let lookahead = index + 1
-      while (
-        lookahead < segments.length &&
-        segments[lookahead].kind === "text" &&
-        segments[lookahead].value.trim().length === 0
-      ) {
-        lookahead += 1
-      }
-
-      if (
-        lookahead < segments.length &&
-        segments[lookahead].kind === "tool_result"
-      ) {
-        const parsedResult = parseInlineToolResultPayload(
-          segments[lookahead].value
-        )
-        output = parsedResult.output
-        if (parsedResult.isError) {
-          state = "output-error"
-          errorText = output ?? toolCallFailedText
-        }
-        index = lookahead
-      }
-
-      parts.push({
-        type: "tool-call",
-        toolCallId,
-        toolName: parsedCall.toolName,
-        input: parsedCall.input,
-        state,
-        output,
-        errorText,
-      })
-      inlineCounter += 1
-      continue
-    }
-
-    const parsedResult = parseInlineToolResultPayload(segment.value)
-    const toolCallId = `${messageId}-inline-tool-result-${blockIndex}-${inlineCounter}`
-    parts.push({
-      type: "tool-result",
-      toolCallId,
-      output: parsedResult.output,
-      errorText: parsedResult.isError
-        ? (parsedResult.output ?? toolCallFailedText)
-        : undefined,
-      state: parsedResult.isError ? "output-error" : "output-available",
-    })
-    inlineCounter += 1
-  }
-
-  return parts
-}
-
-function normalizeGoalStatusText(status: string): string {
-  return status
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_")
-}
-
-function createSyntheticGoalToolPart(
-  status: string,
-  objective: string,
-  messageId: string,
-  blockIndex: number,
-  goalIndex: number
-): AdaptedToolCallPart {
-  const normalizedStatus = normalizeGoalStatusText(status)
-  const isActive = normalizedStatus === "active"
-  const goal = {
-    objective,
-    status: normalizedStatus,
-  }
-
-  return {
-    type: "tool-call",
-    toolCallId: `${messageId}-goal-${blockIndex}-${goalIndex}`,
-    toolName: isActive ? "create_goal" : "update_goal",
-    input: JSON.stringify(
-      isActive ? { objective } : { status: normalizedStatus }
-    ),
-    state: "output-available",
-    output: JSON.stringify({ goal }),
-  }
-}
-
-const GOAL_TRAILING_PROSE_START_PATTERNS: RegExp[] = [
-  /我(?:也|会|先|已经|将|再|接下来|现在|继续|顺手|把|已)/g,
-  /已(?:完成|分析|读取|检查|修复|更新)/g,
-  /\bI(?:'ll| will| also| have| just| checked| read| updated| fixed)\b/g,
-]
-
-function inferObjectiveFromGoalPayload(payload: string): string {
-  const firstLine = payload.split(/\r?\n/)[0]?.trim() ?? ""
-  if (firstLine.length === 0) return ""
-
-  let proseStart = firstLine.length
-  for (const pattern of GOAL_TRAILING_PROSE_START_PATTERNS) {
-    pattern.lastIndex = 0
-    for (const match of firstLine.matchAll(pattern)) {
-      const index = match.index ?? -1
-      if (index > 0 && index < proseStart) {
-        proseStart = index
-      }
-    }
-  }
-
-  return firstLine.slice(0, proseStart).trim()
-}
-
-function expandGoalUpdateText(
-  text: string,
-  messageId: string,
-  blockIndex: number,
-  toolCallFailedText: string,
-  objectiveHints: readonly string[] = []
-): AdaptedContentPart[] | null {
-  type GoalUpdateMarker = {
-    start: number
-    payloadStart: number
-    payloadEnd: number
-    status: string
-    payload: string
-  }
-
-  GOAL_UPDATE_MARKER_RE.lastIndex = 0
-  const markers: GoalUpdateMarker[] = []
-  for (const match of text.matchAll(GOAL_UPDATE_MARKER_RE)) {
-    const start = match.index ?? -1
-    const status = match[1]?.trim() ?? ""
-    if (start < 0 || status.length === 0) continue
-    markers.push({
-      start,
-      payloadStart: start + match[0].length,
-      payloadEnd: text.length,
-      status,
-      payload: "",
-    })
-  }
-
-  if (markers.length === 0) return null
-
-  for (let index = 0; index < markers.length; index += 1) {
-    const next = markers[index + 1]
-    markers[index].payloadEnd = next ? next.start : text.length
-    markers[index].payload = text.slice(
-      markers[index].payloadStart,
-      markers[index].payloadEnd
-    )
-  }
-
-  const payloadFirstLines = markers
-    .map((marker) => marker.payload.replace(/^\s+/, "").split(/\r?\n/)[0])
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .sort((a, b) => a.length - b.length)
-  const sharedObjective =
-    markers.length > 1
-      ? (payloadFirstLines.find((candidate) =>
-          payloadFirstLines.every((line) => line.startsWith(candidate))
-        ) ?? null)
-      : null
-  const sortedObjectiveHints = objectiveHints
-    .map((hint) => hint.trim())
-    .filter((hint) => hint.length > 0)
-    .sort((a, b) => b.length - a.length)
-
-  const parts: AdaptedContentPart[] = []
-  let textBuffer = ""
-  let goalCounter = 0
-  let textSegmentCounter = 0
-
-  const flushText = () => {
-    const cleaned = textBuffer.replace(/^\n+|\n+$/g, "")
-    textBuffer = ""
-    if (cleaned.trim().length === 0) return
-
-    const expanded = expandInlineToolText(
-      cleaned,
-      messageId,
-      blockIndex * 100 + textSegmentCounter,
-      toolCallFailedText
-    )
-    textSegmentCounter += 1
-
-    if (expanded) {
-      parts.push(...expanded)
-    } else {
-      parts.push({ type: "text", text: cleaned })
-    }
-  }
-
-  let cursor = 0
-  for (const marker of markers) {
-    if (marker.start > cursor) {
-      textBuffer += text.slice(cursor, marker.start)
-    }
-
-    const payloadWithoutLeading = marker.payload.replace(/^\s+/, "")
-    const fallbackObjective = inferObjectiveFromGoalPayload(
-      payloadWithoutLeading
-    )
-    const hintedObjective =
-      sortedObjectiveHints.find((hint) =>
-        payloadWithoutLeading.startsWith(hint)
-      ) ?? null
-    const objective = sharedObjective ?? hintedObjective ?? fallbackObjective
-    if (marker.status.length === 0 || objective.length === 0) {
-      textBuffer += text.slice(marker.start, marker.payloadEnd)
-      cursor = marker.payloadEnd
-      continue
-    }
-    const trailingText = payloadWithoutLeading.startsWith(objective)
-      ? payloadWithoutLeading.slice(objective.length)
-      : ""
-
-    flushText()
-    parts.push(
-      createSyntheticGoalToolPart(
-        marker.status,
-        objective,
-        messageId,
-        blockIndex,
-        goalCounter
-      )
-    )
-    goalCounter += 1
-    textBuffer += trailingText
-    cursor = marker.payloadEnd
-  }
-
-  if (cursor < text.length) {
-    textBuffer += text.slice(cursor)
-  }
-  flushText()
-  return parts
 }
 
 function sanitizeMentionName(raw: string): string {
@@ -1469,128 +844,6 @@ function splitUserTextAndResources(
   return { parts: nextParts, resources }
 }
 
-function deriveImageNameFromBlock(
-  block: Extract<ContentBlock, { type: "image" }>
-): string {
-  if (block.uri && block.uri.trim().length > 0) {
-    return fileNameFromUri(block.uri)
-  }
-  const ext = block.mime_type.split("/")[1]?.split("+")[0] ?? "image"
-  return `image.${ext}`
-}
-
-function extractUserImagesFromBlocks(
-  blocks: ContentBlock[]
-): UserImageDisplay[] {
-  const images: UserImageDisplay[] = []
-  for (const block of blocks) {
-    if (block.type !== "image") continue
-    if (!block.data || !block.mime_type) continue
-    addImage(images, {
-      name: deriveImageNameFromBlock(block),
-      data: block.data,
-      mime_type: block.mime_type,
-      uri: block.uri ?? null,
-    })
-  }
-  return images
-}
-
-/**
- * Generate a stable tool call ID based on message ID and block index
- */
-function generateToolCallId(messageId: string, blockIndex: number): string {
-  return `${messageId}-tool-${blockIndex}`
-}
-
-/**
- * Transform a single ContentBlock to AdaptedContentPart
- */
-function adaptContentBlock(
-  block: ContentBlock,
-  messageId: string,
-  blockIndex: number,
-  isStreaming: boolean = false
-): AdaptedContentPart | null {
-  switch (block.type) {
-    case "text":
-      return {
-        type: "text",
-        text: block.text,
-      }
-
-    case "tool_use":
-      return {
-        type: "tool-call",
-        toolCallId:
-          block.tool_use_id ?? generateToolCallId(messageId, blockIndex),
-        toolName: block.tool_name,
-        input: block.input_preview,
-        state: "input-available",
-        meta: block.meta ?? null,
-      }
-
-    case "tool_result": {
-      // An unpaired (orphan) image result still shows its picture rather than
-      // an empty result row. Paired image results are intercepted earlier in
-      // `adaptMessageTurn`; this only fires for the rare standalone case, where
-      // a single image is the realistic shape.
-      const imageParts = adaptImageToolResultParts(block)
-      if (imageParts) return imageParts[0]
-      return {
-        type: "tool-result",
-        toolCallId: generateToolCallId(messageId, blockIndex),
-        output: block.output_preview,
-        errorText: block.is_error
-          ? block.output_preview || undefined
-          : undefined,
-        state: block.is_error ? "output-error" : "output-available",
-      }
-    }
-
-    case "thinking":
-      return {
-        type: "reasoning",
-        content: block.text,
-        isStreaming,
-      }
-
-    case "image_generation": {
-      const img = block.image ?? null
-      const display: UserImageDisplay | null =
-        img && img.data && img.mime_type
-          ? {
-              name: deriveImageNameFromImageData(img),
-              data: img.data,
-              mime_type: img.mime_type,
-              uri: img.uri ?? null,
-            }
-          : null
-      return {
-        type: "generated-image",
-        revisedPrompt: block.revised_prompt ?? null,
-        image: display,
-        status: block.status ?? null,
-        label: block.label ?? null,
-        outputText: block.output_text ?? null,
-      }
-    }
-
-    case "plan":
-      return {
-        type: "plan",
-        entries: block.entries,
-        isStreaming,
-      }
-
-    case "turn_error":
-      return { type: "turn-error", message: block.message }
-
-    default:
-      return null
-  }
-}
-
 function deriveImageNameFromImageData(img: {
   data: string
   mime_type: string
@@ -1643,7 +896,8 @@ function adaptImageToolResultParts(
   })
   const parts: AdaptedGeneratedImagePart[] = []
   for (const img of images) {
-    if (!img.data || !img.mime_type) continue
+    // A picture saved to a file comes by its `uri` alone.
+    if (!img.mime_type || (!img.data && !img.uri)) continue
     parts.push({
       type: "generated-image",
       // Null for a Read and friends — only codex image generation has one.
@@ -1688,6 +942,14 @@ function previewWithoutImageBytes(
   return carriesImage ? null : preview
 }
 
+/** Whether the part is the Codeg tool `name` (`get_delegation_status`, …). */
+function isCodegTool(part: AdaptedToolCallPart, name: string): boolean {
+  return (
+    toolCallFamily(part) === "codeg" &&
+    normalizeToolName(part.toolName) === name
+  )
+}
+
 /**
  * Drop `check_user_feedback` tool-call parts that have nothing to surface — the
  * no-op polls (count: 0), in-flight checks, and unparseable results. Only checks
@@ -1697,20 +959,21 @@ function previewWithoutImageBytes(
 export function dropHiddenFeedbackChecks(
   parts: AdaptedContentPart[]
 ): AdaptedContentPart[] {
-  return parts.filter((part) => {
+  const kept = parts.filter((part) => {
     if (part.type !== "tool-call") return true
-    if (normalizeToolName(part.toolName) !== "check_user_feedback") return true
+    if (!isCodegTool(part, "check_user_feedback")) return true
     // Surface errors (rare) so a failed check isn't silently swallowed.
     if (part.state === "output-error" || part.errorText?.trim()) return true
     return feedbackCheckHasContent(part.output ?? null)
   })
+  return kept.length === parts.length ? parts : kept
 }
 
 /**
  * Whether a tool-call's `input` string carries any real argument. Treats the
- * empty shapes an arg-less initial `tool_call` serializes to — `null`, `""`,
- * `"{}"`, `"[]"`, `"null"`, and any JSON that parses to an empty object/array —
- * as "no input". Non-JSON but non-empty text counts as input.
+ * empty shapes an arg-less call serializes to — `null`, `""`, `"{}"`, `"[]"`,
+ * `"null"`, and any JSON that parses to an empty object/array — as "no
+ * input". Non-JSON but non-empty text counts as input.
  */
 function toolCallHasInput(input: string | null | undefined): boolean {
   if (input == null) return false
@@ -1735,62 +998,43 @@ function toolCallHasInput(input: string | null | undefined): boolean {
 }
 
 /**
- * Drop empty, unsettled generic tool-call parts. claude-agent-acp emits an
- * arg-less initial `tool_call` at `content_block_start` (`rawInput = {}`) and
- * fills the real args on a later same-id `tool_call_update`. When a turn is
- * interrupted and retried (connection error / Claude API retry), the aborted
- * attempt's arg-less `tool_call` — which carries its own id, never gets refined,
- * and is never written to the JSONL transcript — lingers in `liveMessage`. It
- * then inflates the reply's command count and draws as a blank running
- * command. The settled view (rebuilt from the transcript) never contains it,
- * hence the live-only mismatch.
+ * The families that draw a row of their own and handle their own empty
+ * in-flight calls, so the generic empty-call filter leaves them be.
+ */
+const OWN_LANE_FAMILIES: ReadonlySet<ToolCanonical> = new Set([
+  "subagent",
+  "codeg",
+  "question",
+  "goal",
+  "plan_mode",
+  "background",
+])
+
+/**
+ * Drop an empty, unsettled generic tool-call part: one that has been
+ * announced but has no arguments, output or error yet, which would only draw
+ * as a blank running row and inflate the reply's counts. It shows as soon as
+ * anything arrives for it.
  *
- * Two render passes see the orphan, so the predicate spans both: (1) during
- * streaming its state is `input-available` (running); (2) after `COMPLETE_TURN`
- * the same unpruned `liveMessage` is promoted into `localTurns` and re-adapted
- * with `isStreaming=false`, flipping the unmatched orphan to `output-available`
- * — still caught, because its forwarded ACP status stays unsettled until an
- * authoritative detail reload replaces the promoted copy. DB-persisted history
- * carries no forwarded status, so it is exempt.
- *
- * Only generic calls are ever removed. Every specialized lane
- * (agent/delegation/ask/feedback/goal via `isAgentLikeToolName`, plan-mode,
- * background-task, context compaction) is left untouched — those draw through
- * their own rows and handle their own empty in-flight polls (see commit
- * 1ddf751b, same disease in the other lanes).
+ * Only generic calls are ever removed. Every family with a row of its own
+ * (`OWN_LANE_FAMILIES`) and a compaction are left alone — a compaction runs
+ * with no arguments until it completes, and hiding it would hide the
+ * "compacting" divider for as long as it works.
  */
 export function dropEmptyInFlightToolCalls(
   parts: AdaptedContentPart[]
 ): AdaptedContentPart[] {
-  return parts.filter((part) => {
+  const kept = parts.filter((part) => {
     if (part.type !== "tool-call") return true
-    // Specialized lanes render standalone — never our concern.
-    if (
-      isAgentLikeToolName(part.toolName) ||
-      isPlanModeToolName(part.toolName) ||
-      isBackgroundTaskToolCall(part) ||
-      // A compaction runs with no arguments until it completes; dropping it
-      // would hide the "compacting" divider for as long as it works.
-      isContextCompactionMeta(part.meta) ||
-      // Kimi's synthetic authenticate tool takes {} and has no result while
-      // awaiting OAuth. Its scoped progress is the content the user needs.
-      readKimiMcpOAuth(part.meta)?.toolName === part.toolName
-    ) {
-      return true
-    }
-    // Keep unless the part is unsettled — still running (live orphan) or carrying
-    // an unsettled forwarded status (a promoted orphan whose state flipped to
-    // output-available at COMPLETE_TURN). DB-persisted rows have no forwarded
-    // status → settled → always kept here. See `isUnsettledToolCall`.
-    if (!isUnsettledToolCall(part)) {
-      return true
-    }
+    if (OWN_LANE_FAMILIES.has(toolCallFamily(part))) return true
+    if (part.meta && "contextCompaction" in part.meta) return true
+    if (!isUnsettledToolCall(part)) return true
     if (part.state === "output-error" || part.errorText?.trim()) return true
-    if (part.output && part.output.trim().length > 0) return true // streaming output → keep
-    if (toolCallHasInput(part.input)) return true // has a real command/args → keep
-    // Empty args + unsettled + no output/error → orphaned arg-less initial call.
+    if (part.output && part.output.trim().length > 0) return true
+    if (toolCallHasInput(part.input)) return true
     return false
   })
+  return kept.length === parts.length ? parts : kept
 }
 
 /**
@@ -1817,7 +1061,7 @@ export function groupConsecutiveDelegationStatus(
   for (const part of parts) {
     if (
       part.type === "tool-call" &&
-      isDelegationStatusToolName(part.toolName)
+      isCodegTool(part, "get_delegation_status")
     ) {
       buffer.push(part)
       continue
@@ -1865,8 +1109,8 @@ export function mergeAdjacentDelegationStatusGroups(
 }
 
 /**
- * Wrap each run of consecutive Claude Code background-task polls
- * (`TaskOutput`/`TaskStop`) into a single `background-task-group` part. Mirrors
+ * Wrap each run of consecutive background-task polls (a `background` call
+ * that polls a task) into a single `background-task-group` part. Mirrors
  * `groupConsecutiveDelegationStatus`: any other part breaks the run, so only
  * genuinely consecutive polls collapse. Even a single poll is wrapped, so the
  * merged status resolution applies uniformly.
@@ -1885,7 +1129,11 @@ export function groupConsecutiveBackgroundTasks(
   }
 
   for (const part of parts) {
-    if (part.type === "tool-call" && isBackgroundTaskToolCall(part)) {
+    if (
+      part.type === "tool-call" &&
+      toolCallFamily(part) === "background" &&
+      isBackgroundTaskToolCall(part)
+    ) {
       buffer.push(part)
       continue
     }
@@ -1935,6 +1183,7 @@ function isGoalStartPart(
 ): part is AdaptedToolCallPart {
   return (
     part.type === "tool-call" &&
+    toolCallFamily(part) === "goal" &&
     normalizeToolName(part.toolName) === "create_goal"
   )
 }
@@ -1942,6 +1191,7 @@ function isGoalStartPart(
 function isGoalEndPart(part: AdaptedContentPart): part is AdaptedToolCallPart {
   return (
     part.type === "tool-call" &&
+    toolCallFamily(part) === "goal" &&
     normalizeToolName(part.toolName) === "update_goal"
   )
 }
@@ -1998,13 +1248,6 @@ function goalObjectiveKeyFromTool(part: AdaptedToolCallPart): string | null {
   return objective ? objective.trim() : null
 }
 
-function goalObjectiveKeyFromRun(part: AdaptedGoalRunPart): string | null {
-  return (
-    (part.end ? goalObjectiveKeyFromTool(part.end) : null) ??
-    goalObjectiveKeyFromTool(part.start)
-  )
-}
-
 /**
  * Which goal a goal marker belongs to, for telling a stale re-sent opening
  * from a new goal: its objective, plus its `id` where the goal object carries
@@ -2029,46 +1272,8 @@ function goalRunKeyFromRun(part: AdaptedGoalRunPart): string | null {
   )
 }
 
-function collectGoalObjectives(parts: AdaptedContentPart[]): string[] {
-  const objectives: string[] = []
-  const seen = new Set<string>()
-
-  const add = (objective: string | null) => {
-    if (!objective || seen.has(objective)) return
-    seen.add(objective)
-    objectives.push(objective)
-  }
-
-  for (const part of parts) {
-    if (part.type === "goal-run") {
-      add(goalObjectiveKeyFromRun(part))
-      for (const item of collectGoalObjectives(part.items)) {
-        add(item)
-      }
-    } else if (part.type === "tool-call") {
-      add(goalObjectiveKeyFromTool(part))
-    }
-  }
-
-  return objectives
-}
-
-function mergeGoalObjectiveHints(
-  existing: readonly string[] | undefined,
-  incoming: readonly string[]
-): readonly string[] {
-  const merged = new Set(existing ?? [])
-  for (const objective of incoming) {
-    if (objective.trim().length > 0) merged.add(objective.trim())
-  }
-  // Nothing new: the same list, so a turn adapted with it reads as adapted
-  // with the hints it has (see the adapter's cache).
-  if (existing && merged.size === existing.length) return existing
-  return Array.from(merged).sort((a, b) => b.length - a.length)
-}
-
 /**
- * Wrap a Codex `/goal` lifecycle into one card-style part:
+ * Wrap a goal's lifecycle into one card-style part:
  * `create_goal` starts the run, every intervening adapted part becomes card
  * body content, and `update_goal` closes the run.
  *
@@ -2104,6 +1309,9 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "proposed-plan":
     case "generated-image":
     case "turn-error":
+    case "notice":
+    case "segment-boundary":
+    case "continuation":
       return true
     case "reasoning":
     case "tool-call":
@@ -2384,110 +1592,26 @@ export function mergeRunParts(
 }
 
 /**
- * Build a map of tool_use_id → tool_result ContentBlock from content blocks.
- * Used to correlate tool calls with their results.
- */
-function buildToolResultMap(
-  blocks: ContentBlock[]
-): Map<string, ContentBlock & { type: "tool_result" }> {
-  const map = new Map<string, ContentBlock & { type: "tool_result" }>()
-  for (const block of blocks) {
-    if (block.type === "tool_result" && block.tool_use_id) {
-      map.set(block.tool_use_id, block)
-    }
-  }
-  return map
-}
-
-/**
- * Codex reports a ripgrep search with no matches as a failed ACP tool result.
- * Treat only its three no-match shapes as a successful presentation state; the
- * ContentBlock stays untouched, and every other failure remains an error.
- *
- * 1. The command envelope: exit 1 with otherwise empty output. Shares
- *    `isCodexGrepNoMatchEnvelope` with the search body in
- *    `content-parts-renderer`, which recognises the same envelope to render
- *    "No matches" instead of a raw JSON dump. Two predicates for one fact
- *    would let the card's status and its body disagree.
- * 2. A live `failed` with NO output at all, on a call the backend marked as
- *    codex's own search (`CODEX_SEARCH_ACTION_META_KEY`). codeg advertises
- *    `_meta.terminal_output_delta` to codex, and with it codex-acp stops
- *    sending `rawOutput` on every command completion — so a search that
- *    printed nothing arrives as a bare status, with no exit code left to
- *    check. Output is the discriminator that remains: rg/grep print a
- *    diagnostic on a real failure (exit 2), and that text streams in like any
- *    other output. The marker is what keeps this to codex: an interrupted
- *    grep from another adapter can look exactly the same. A persisted row
- *    carries neither the marker nor a status and keeps its own rendering.
- *    The caller renders the absent body as `""`, i.e. "No matches".
- * 3. A shell card whose command ENDS in a search — `rg --files src | rg foo`,
- *    `cat f | grep foo`. codex only makes a grep card of a command it reduces
- *    to one search action; a pipeline is several actions, so it arrives as a
- *    plain `bash` call, and its exit lives only in the exit line the backend
- *    appends. `isGrepNoMatchCommandResult` requires that line to read exit 1
- *    and to be ALL the call printed. Nothing here is codex's own: the exit
- *    line is codeg's record of the process, and a pipeline exits with its
- *    last stage's status, so any agent's card of that shape is the same no
- *    match. The output (the exit line) is kept, so the raw exit code still
- *    shows.
- */
-function isGrepNoMatchResult(
-  toolUse: ContentBlock & { type: "tool_use" },
-  result: ContentBlock & { type: "tool_result" }
-): boolean {
-  if (!result.is_error) return false
-  const toolName = normalizeToolName(toolUse.tool_name)
-  if (toolName === "bash") {
-    return isGrepNoMatchCommandResult(
-      toolUse.input_preview,
-      result.output_preview
-    )
-  }
-  if (toolName !== "grep") return false
-
-  if (typeof result.output_preview === "string") {
-    if (isCodexGrepNoMatchEnvelope(result.output_preview)) return true
-  }
-  return (
-    toolUse.status === "failed" &&
-    toolUse.meta?.[CODEX_SEARCH_ACTION_META_KEY] === true &&
-    (result.output_preview ?? "").trim().length === 0
-  )
-}
-
-/**
- * Transform a MessageTurn (from backend) to AdaptedMessage format.
- * Same correlation logic as adaptUnifiedMessage but operates on turn.blocks.
- *
- * `inProgressToolCallIds` lets streaming consumers expose partial tool output
- * (e.g. terminal stdout streamed during execution) without flipping the tool
- * into a "completed" visual state. When a tool_use's id is in this set, the
- * adapter emits state="input-available" with the partial output attached, so
- * the renderer can keep showing the running spinner while the live output
- * streams in.
- */
-/**
  * Drop an assistant text part that only repeats a plan already rendered as a
- * card by a `plan_review` tool call in the SAME turn.
+ * card in the same message: a `plan` item, or a plan-mode call whose input
+ * carries the plan. An agent may publish its plan both as prose and as the
+ * plan itself, and the reader would see it twice, once bare and once boxed.
  *
- * codex publishes its Plan-mode plan on two live channels at once: as an
- * ordinary `agent_message` (so it streams as normal assistant prose) and as
- * `rawInput.plan` on the plan-review permission request codeg seeds a tool call
- * from. Both land in one turn — the live turn splitter only cuts a new turn on
- * a content block that FOLLOWS a completed tool call — so the reader sees the
- * whole plan twice, once bare and once boxed.
- *
- * The card wins: it carries the title, the clamp and the decision marker. Only
- * an exact match (after trimming) is dropped, so a message that merely quotes
- * or extends the plan keeps its text.
+ * The card wins. Only an exact match (after trimming) is dropped, so a message
+ * that merely quotes or extends the plan keeps its text.
  */
-export function dropPlanTextDuplicatedByReviewCard(
+export function dropPlanTextDuplicatedByPlanCard(
   parts: AdaptedContentPart[]
 ): AdaptedContentPart[] {
   const planned = new Set<string>()
   for (const part of parts) {
-    if (part.type !== "tool-call") continue
-    if (normalizePlanToolName(part.toolName) !== "planreview") continue
+    if (part.type === "proposed-plan") {
+      if (part.markdown.trim()) planned.add(part.markdown.trim())
+      continue
+    }
+    if (part.type !== "tool-call" || toolCallFamily(part) !== "plan_mode") {
+      continue
+    }
     let parsed: unknown
     try {
       parsed = part.input ? JSON.parse(part.input) : null
@@ -2500,508 +1624,1142 @@ export function dropPlanTextDuplicatedByReviewCard(
   }
   if (planned.size === 0) return parts
 
-  return parts.filter(
+  const kept = parts.filter(
     (part) => part.type !== "text" || !planned.has(part.text.trim())
   )
+  return kept.length === parts.length ? parts : kept
 }
 
-export function adaptMessageTurn(
-  turn: MessageTurn,
-  text: AdapterMessageText,
-  isStreaming: boolean = false,
-  inProgressToolCallIds?: Set<string>,
-  goalObjectiveHints?: readonly string[]
-): AdaptedMessage {
-  const adaptedContent: AdaptedContentPart[] = []
-  const resultMap = buildToolResultMap(turn.blocks)
-  const matchedResultIds = new Set<string>()
+// ── items → parts ─────────────────────────────────────────────────────────
 
-  // Track indices of tool_result blocks consumed by position-based matching
-  const positionMatchedIndices = new Set<number>()
+type ToolCallItem = Extract<Item, { type: "tool_call" }>
+type NoticeItem = Extract<Item, { type: "notice" }>
+type SubagentItem = Extract<Item, { type: "subagent" }>
+type DelegationItem = Extract<Item, { type: "delegation" }>
+type BackgroundTaskItem = Extract<Item, { type: "background_task" }>
+type UserMessageItem = Extract<Item, { type: "user_message" }>
 
-  for (let index = 0; index < turn.blocks.length; index++) {
-    const block = turn.blocks[index]
+function isOpenStatus(status: ItemStatus): boolean {
+  return status === "pending" || status === "in_progress"
+}
 
-    if (turn.role === "assistant" && block.type === "text") {
-      const goalExpandedParts = expandGoalUpdateText(
-        block.text,
-        turn.id,
-        index,
-        text.toolCallFailed,
-        goalObjectiveHints
-      )
-      if (goalExpandedParts) {
-        adaptedContent.push(...goalExpandedParts)
-        continue
-      }
-
-      const expandedParts = expandInlineToolText(
-        block.text,
-        turn.id,
-        index,
-        text.toolCallFailed
-      )
-      if (expandedParts) {
-        adaptedContent.push(...expandedParts)
-        continue
-      }
-
-      // Codex Plan mode emits its plan as a `<proposed_plan>…</proposed_plan>`
-      // block inside the assistant text; render it as a dedicated card instead
-      // of raw text with visible tags. Covers live + reload (same adapter).
-      const proposedPlanParts = expandProposedPlanText(block.text, isStreaming)
-      if (proposedPlanParts) {
-        adaptedContent.push(...proposedPlanParts)
-        continue
-      }
-    }
-
-    if (block.type === "tool_use") {
-      // Persisted plan-like tool calls (TodoWrite, *plan*) become the same plan
-      // part the live stream produces, so live and historical look identical.
-      // Gated on `!isStreaming`: while streaming, the plan's single source of
-      // truth is the synthetic `plan` block (ACP PlanUpdate), so converting a
-      // live TodoWrite tool call here would double-render it.
-      // Gated on BOTH a plan-like name AND successfully parsed entries so
-      // unrelated tools (e.g. "explain") never convert — unparsable input
-      // falls through to the normal tool-call path below.
-      const planEntries =
-        !isStreaming && isPlanLikeToolName(block.tool_name)
-          ? planEntriesForToolCall(block.tool_name, block.input_preview)
-          : []
-      if (planEntries.length > 0) {
-        // Consume the paired tool_result so its "Todos modified" text does not
-        // render as an orphan tool-result part.
-        if (block.tool_use_id && resultMap.get(block.tool_use_id)) {
-          matchedResultIds.add(block.tool_use_id)
-        } else {
-          const nextBlock = turn.blocks[index + 1]
-          if (
-            !block.tool_use_id &&
-            nextBlock?.type === "tool_result" &&
-            !nextBlock.tool_use_id
-          ) {
-            positionMatchedIndices.add(index + 1)
-          }
-        }
-        adaptedContent.push({
-          type: "plan",
-          entries: planEntries,
-          isStreaming: false,
-        })
-        continue
-      }
-
-      const toolCallId = block.tool_use_id || generateToolCallId(turn.id, index)
-      const matchedResult = block.tool_use_id
-        ? resultMap.get(block.tool_use_id)
-        : undefined
-
-      const isToolStillRunning =
-        !!block.tool_use_id && !!inProgressToolCallIds?.has(block.tool_use_id)
-
-      if (matchedResult) {
-        matchedResultIds.add(block.tool_use_id!)
-        // A Read whose result carries image bytes renders in-position as
-        // image card(s) (matching the live ACP path) instead of a generic
-        // "Read foo.png" tool card. Only when the tool is no longer running —
-        // mid-stream we keep the spinner via the normal tool-call path.
-        const imageParts = isToolStillRunning
-          ? null
-          : adaptImageToolResultParts(matchedResult, {
-              toolName: block.tool_name,
-              input: block.input_preview,
-            })
-        if (imageParts) {
-          adaptedContent.push(...imageParts)
-          continue
-        }
-        const isNoMatch = isGrepNoMatchResult(block, matchedResult)
-        adaptedContent.push({
-          type: "tool-call",
-          toolCallId,
-          toolName: block.tool_name,
-          input: block.input_preview,
-          state: isToolStillRunning
-            ? "input-available"
-            : matchedResult.is_error && !isNoMatch
-              ? "output-error"
-              : "output-available",
-          output: isNoMatch
-            ? (matchedResult.output_preview ?? "")
-            : matchedResult.output_preview,
-          errorText:
-            matchedResult.is_error && !isNoMatch
-              ? matchedResult.output_preview || undefined
-              : undefined,
-          agentStats: matchedResult.agent_stats ?? undefined,
-          exitCode: matchedResult.exit_code ?? undefined,
-          meta: block.meta ?? null,
-          // The settled card keeps its interleaved view from whichever source
-          // survives: the live transcript while localTurns still holds it, the
-          // parsed child transcript once history reloads from disk.
-          agentTranscript: matchedResult.agent_transcript?.length
-            ? matchedResult.agent_transcript
-            : matchedResult.agent_stats?.timeline?.length
-              ? matchedResult.agent_stats.timeline
-              : undefined,
-        })
-      } else {
-        // Position-based matching: if this tool_use has no ID, check next block
-        const nextBlock = turn.blocks[index + 1]
-        const positionalResult =
-          !block.tool_use_id &&
-          nextBlock?.type === "tool_result" &&
-          !nextBlock.tool_use_id
-            ? nextBlock
-            : undefined
-
-        if (positionalResult) {
-          positionMatchedIndices.add(index + 1)
-          // Same image-result handling as the id-matched branch above: a Read
-          // returning image bytes renders as image card(s) in-position.
-          const imageParts = adaptImageToolResultParts(positionalResult, {
-            toolName: block.tool_name,
-            input: block.input_preview,
-          })
-          if (imageParts) {
-            adaptedContent.push(...imageParts)
-            continue
-          }
-          const isNoMatch = isGrepNoMatchResult(block, positionalResult)
-          adaptedContent.push({
-            type: "tool-call",
-            toolCallId,
-            toolName: block.tool_name,
-            input: block.input_preview,
-            state:
-              positionalResult.is_error && !isNoMatch
-                ? "output-error"
-                : "output-available",
-            output: isNoMatch
-              ? (positionalResult.output_preview ?? "")
-              : positionalResult.output_preview,
-            errorText:
-              positionalResult.is_error && !isNoMatch
-                ? positionalResult.output_preview || undefined
-                : undefined,
-            agentStats: positionalResult.agent_stats ?? undefined,
-            exitCode: positionalResult.exit_code ?? undefined,
-            meta: block.meta ?? null,
-            // Same dual source as the id-matched branch above.
-            agentTranscript: positionalResult.agent_transcript?.length
-              ? positionalResult.agent_transcript
-              : positionalResult.agent_stats?.timeline?.length
-                ? positionalResult.agent_stats.timeline
-                : undefined,
-          })
-        } else {
-          // For live streaming, unmatched tools are still running.
-          // For DB historical data, default to "completed" since the
-          // conversation has already ended — EXCEPT when the caller can prove
-          // otherwise. A persisted transcript of a conversation that is running
-          // right now (a work-task viewer whose attach missed, a cross-client
-          // reader) carries the in-flight round's calls with no result yet, and
-          // the caller marks them via `inProgressToolCallIds` off the backend's
-          // `in_flight_user_turn_id`. Without that arm a `get_delegation_status`
-          // blocking on its sub-agent shows a green ✓ for the entire wait.
-          adaptedContent.push({
-            type: "tool-call",
-            toolCallId,
-            toolName: block.tool_name,
-            input: block.input_preview,
-            state:
-              isStreaming || isToolStillRunning
-                ? "input-available"
-                : "output-available",
-            // Forward status so a promoted arg-less orphan (unmatched, no
-            // result) can be recognised after COMPLETE_TURN flips its state to
-            // output-available. See dropEmptyInFlightToolCalls.
-            toolStatus: block.status ?? null,
-            meta: block.meta ?? null,
-          })
-        }
-      }
-      continue
-    }
-
-    // Skip tool_result blocks already matched by ID or position
-    if (
-      block.type === "tool_result" &&
-      ((block.tool_use_id && matchedResultIds.has(block.tool_use_id)) ||
-        positionMatchedIndices.has(index))
-    ) {
-      continue
-    }
-
-    const adapted = adaptContentBlock(block, turn.id, index, false)
-    if (adapted) {
-      // Drop stray empty redacted-thinking capsules (`{thinking:"",signature}`)
-      // on the history/replay path. Gated on `!isStreaming`: while streaming, an
-      // empty thinking block is a legitimate live state that drives the
-      // "Thinking…" indicator (and is permanent for reasoning-redacting models),
-      // so the streaming reducer keeps it on purpose.
-      if (
-        adapted.type === "reasoning" &&
-        adapted.content.trim() === "" &&
-        !isStreaming
-      ) {
-        continue
-      }
-      adaptedContent.push(adapted)
-    }
-  }
-
-  // Mark the last reasoning/plan block as streaming if the turn is actively
-  // streaming (a live plan is always re-appended at the end of content).
-  if (isStreaming) {
-    const last = adaptedContent[adaptedContent.length - 1]
-    if (last?.type === "reasoning" || last?.type === "plan") {
-      last.isStreaming = true
-    }
-  }
-
-  const groupedContent =
-    turn.role === "assistant"
-      ? groupGoalRuns(
-          groupConsecutiveBackgroundTasks(
-            groupConsecutiveDelegationStatus(
-              dropEmptyInFlightToolCalls(
-                dropHiddenFeedbackChecks(
-                  dropPlanTextDuplicatedByReviewCard(adaptedContent)
-                )
-              )
-            )
-          ),
-          isStreaming
-        )
-      : adaptedContent
-
-  const userSplit =
-    turn.role === "user"
-      ? splitUserTextAndResources(groupedContent, text)
-      : { parts: groupedContent, resources: [] as UserResourceDisplay[] }
-  // Only user-uploaded images surface as top-of-message attachments.
-  // Assistant-side image_generation flows through the inline
-  // `generated-image` part, rendered in-position.
-  const userImages =
-    turn.role === "user" ? extractUserImagesFromBlocks(turn.blocks) : []
-
-  return {
-    id: turn.id,
-    role: turn.role,
-    content: userSplit.parts,
-    userResources:
-      userSplit.resources.length > 0 ? userSplit.resources : undefined,
-    userImages: userImages.length > 0 ? userImages : undefined,
-    timestamp: turn.timestamp,
-    usage: turn.usage,
-    duration_ms: turn.duration_ms,
-    model: turn.model,
-    completed_at: turn.completed_at,
+/** An item status in the ACP tool-call vocabulary. */
+function acpStatusOf(status: ItemStatus): ToolCallStatus {
+  switch (status) {
+    case "pending":
+      return "pending"
+    case "in_progress":
+      return "in_progress"
+    case "completed":
+      return "completed"
+    default:
+      return "failed"
   }
 }
 
 /**
- * Transform all turns in a conversation to AdaptedMessage[].
- * Internally computes completedToolIds so callers don't need to.
- *
- * `inProgressToolCallIdsByIndex` carries the set of tool_call_ids that are
- * still streaming for each streaming-phase turn (keyed by turn index). The
- * adapter forwards this to adaptMessageTurn so partial output renders without
- * flipping the tool out of the running visual state.
+ * One turn's items, arranged: which are drawn where they stand, and which are
+ * drawn inside another item (a sub-agent's work inside its launch card, a
+ * call's `delegation` record on the call).
  */
-export function adaptMessageTurns(
-  turns: MessageTurn[],
-  text: AdapterMessageText,
-  streamingIndices?: Set<number>,
-  inProgressToolCallIdsByIndex?: Map<number, Set<string>>
-): AdaptedMessage[] {
-  return turns.map((turn, i) =>
-    adaptMessageTurn(
-      turn,
-      text,
-      streamingIndices?.has(i) ?? false,
-      inProgressToolCallIdsByIndex?.get(i)
-    )
+interface TurnLayout {
+  /** The items drawn where they stand, in transcript order. */
+  top: Item[]
+  /** For a top-level item, every item nested under it, in transcript order. */
+  nested: Map<ItemId, Item[]>
+  /** For any item, the items directly under it, in transcript order. */
+  children: Map<ItemId, Item[]>
+  /** The turn has a `todo` item, which is what its plan renders from. */
+  hasTodoItem: boolean
+}
+
+const NO_ITEMS: readonly Item[] = []
+
+/** The items directly under `id`, in transcript order. */
+function childrenOf(layout: TurnLayout, id: ItemId): readonly Item[] {
+  return layout.children.get(id) ?? NO_ITEMS
+}
+
+const MAX_NESTING = 32
+
+function layoutTurn(items: readonly Item[]): TurnLayout {
+  const live = items.filter((item) => item.status !== "retracted")
+  const byId = new Map<ItemId, Item>()
+  for (const item of live) byId.set(item.id, item)
+  // A sub-agent item nests under the call that started it, when it names no
+  // parent of its own.
+  const startedBy = new Map<ItemId, ItemId>()
+  for (const item of live) {
+    if (item.type === "tool_call" && item.subagent_ref) {
+      startedBy.set(item.subagent_ref, item.id)
+    }
+  }
+  const parentOf = (item: Item): ItemId | null => {
+    if (item.parent_id && byId.has(item.parent_id)) return item.parent_id
+    // A background task belongs to the call that started it.
+    if (
+      item.type === "background_task" &&
+      item.tool_call &&
+      item.tool_call !== item.id &&
+      byId.has(item.tool_call)
+    ) {
+      return item.tool_call
+    }
+    const starter = startedBy.get(item.id)
+    return starter && starter !== item.id ? starter : null
+  }
+  const rootOf = (item: Item): ItemId => {
+    let current = item
+    for (let depth = 0; depth < MAX_NESTING; depth += 1) {
+      const parent = parentOf(current)
+      const next = parent ? byId.get(parent) : undefined
+      if (!next || next === item) return current.id
+      current = next
+    }
+    return current.id
+  }
+
+  const top: Item[] = []
+  const nested = new Map<ItemId, Item[]>()
+  const children = new Map<ItemId, Item[]>()
+  let hasTodoItem = false
+  for (const item of live) {
+    if (item.type === "todo") hasTodoItem = true
+    const root = rootOf(item)
+    if (root === item.id) {
+      top.push(item)
+      continue
+    }
+    const list = nested.get(root)
+    if (list) list.push(item)
+    else nested.set(root, [item])
+    // Under its own parent (the root's chain stops short of a cycle, so a
+    // nested item always has one in the turn).
+    const parent = parentOf(item)
+    if (parent) {
+      const siblings = children.get(parent)
+      if (siblings) siblings.push(item)
+      else children.set(parent, [item])
+    }
+  }
+  return { top, nested, children, hasTodoItem }
+}
+
+/** The item's pictures: inline ones with their bytes, and ones the agent
+ *  saved to a file with only its `uri` (an empty `data`, which the card reads
+ *  from the file). */
+function imageDataOf(images: readonly ItemImage[] | undefined): ImageData[] {
+  const out: ImageData[] = []
+  for (const image of images ?? []) {
+    if (!image.mime_type || (!image.data && !image.uri)) continue
+    out.push({
+      data: image.data ?? "",
+      mime_type: image.mime_type,
+      uri: image.uri,
+    })
+  }
+  return out
+}
+
+/** What a delegation record says, in the `codeg.delegation` shape the
+ *  delegation card binds from. */
+function delegationMeta(item: DelegationItem): Record<string, unknown> {
+  const status = isOpenStatus(item.status)
+    ? "running"
+    : item.status === "completed"
+      ? "completed"
+      : "failed"
+  const record: Record<string, unknown> = { status, task_id: item.task_id }
+  if (item.child_conversation_id !== undefined) {
+    record.child_conversation_id = item.child_conversation_id
+  }
+  if (item.child_connection_id !== undefined) {
+    record.child_connection_id = item.child_connection_id
+  }
+  const agent = item.agent ? parseAgentInstanceId(item.agent) : null
+  if (agent) record.agent_type = agent.kind
+  if (item.preview) record.task_preview = item.preview
+  if (item.assistant_id !== undefined) record.assistant_id = item.assistant_id
+  if (item.assistant_name) record.assistant_name = item.assistant_name
+  return record
+}
+
+/** The status a code-mode script's call is listed with. */
+function codeModeStatusOf(status: ItemStatus): string {
+  if (isOpenStatus(status)) return "running"
+  if (status === "completed") return "completed"
+  if (status === "cancelled") return "interrupted"
+  return "error"
+}
+
+interface NestedWork {
+  agentStats: AgentExecutionStats | null
+  agentTranscript: AgentTranscriptEntry[] | null
+  agentChildParts: AdaptedContentPart[][] | null
+  meta: Record<string, unknown> | null
+  backgroundTaskId: string | null
+}
+
+/** The items a launch's sub-agent did: those under the launch call (bar its
+ *  own records) and those under its `subagent` item, in transcript order. */
+function subagentWorkItems(
+  layout: TurnLayout,
+  call: ToolCallItem | null,
+  subagent: SubagentItem | null
+): Item[] {
+  const own = (item: Item) =>
+    item !== subagent &&
+    item.type !== "delegation" &&
+    item.type !== "background_task" &&
+    // Drawn after the launch card (`adaptToolCall`).
+    item.type !== "notice"
+  const lists = [
+    ...(call ? [childrenOf(layout, call.id).filter(own)] : []),
+    ...(subagent ? [childrenOf(layout, subagent.id)] : []),
+  ].filter((list) => list.length > 0)
+  if (lists.length <= 1) return lists[0] ? [...lists[0]] : []
+  // Both: back in transcript order, which each list keeps.
+  const order = new Map<Item, number>()
+  for (const list of layout.nested.values()) {
+    list.forEach((entry, index) => order.set(entry, index))
+  }
+  return lists.flat().sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+}
+
+/** A sub-agent's work, as the Agent card shows it: the mixed timeline, the
+ *  counts, and its own steps as parts, from the items it did. */
+function subagentWork(
+  work: readonly Item[],
+  subagent: SubagentItem | null,
+  layout: TurnLayout,
+  ctx: AdaptContext
+): Pick<NestedWork, "agentStats" | "agentTranscript" | "agentChildParts"> {
+  const toolCalls: AgentToolCall[] = []
+  const childParts: AdaptedContentPart[][] = []
+  const transcript: AgentTranscriptEntry[] = []
+  let reads = 0
+  let searches = 0
+  let commands = 0
+  let edits = 0
+  let others = 0
+  for (const item of work) {
+    switch (item.type) {
+      case "assistant_text":
+        if (item.text) transcript.push({ type: "text", text: item.text })
+        break
+      case "reasoning":
+        if (item.text) transcript.push({ type: "thinking", text: item.text })
+        break
+      case "subagent": {
+        // A sub-agent of its own that no call of this one started.
+        transcript.push({ type: "tool_call", childIndex: toolCalls.length })
+        toolCalls.push({
+          tool_name: "agent",
+          input_preview: null,
+          output_preview: null,
+          is_error: item.status === "failed",
+        })
+        childParts.push(adaptSubagent(item, layout, ctx))
+        others += 1
+        break
+      }
+      case "tool_call": {
+        transcript.push({ type: "tool_call", childIndex: toolCalls.length })
+        toolCalls.push({
+          tool_name: toolRenderName(item),
+          input_preview: toolInputText(item),
+          output_preview: item.output ?? null,
+          is_error: item.status === "failed",
+        })
+        childParts.push(
+          adaptToolCall(item, layout, ctx, ctx.trimmed?.has(item.id) ?? false)
+        )
+        switch (item.canonical) {
+          case "read":
+          case "image_view":
+            reads += 1
+            break
+          case "search":
+          case "glob":
+            searches += 1
+            break
+          case "shell":
+          case "background":
+            commands += 1
+            break
+          case "edit":
+          case "write":
+            edits += 1
+            break
+          default:
+            others += 1
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+  const stats: AgentExecutionStats = {
+    read_count: reads,
+    search_count: searches,
+    bash_count: commands,
+    edit_file_count: edits,
+    other_tool_count: others,
+  }
+  stats.total_tool_use_count = toolCalls.length
+  stats.tool_calls = toolCalls
+  stats.timeline = transcript
+  if (subagent) {
+    stats.agent_type = subagent.agent ?? null
+    stats.status = isOpenStatus(subagent.status)
+      ? "running"
+      : subagent.status === "completed"
+        ? "completed"
+        : "failed"
+    stats.child_session_id = subagent.child_session_id ?? null
+    stats.total_duration_ms = subagent.duration_ms ?? null
+  }
+  return {
+    agentStats: stats,
+    agentTranscript: transcript.length > 0 ? transcript : null,
+    agentChildParts: childParts.length > 0 ? childParts : null,
+  }
+}
+
+/** What the items nested under a call add to its part. */
+function nestedWorkOf(
+  call: ToolCallItem,
+  layout: TurnLayout,
+  ctx: AdaptContext
+): NestedWork {
+  const nested = childrenOf(layout, call.id)
+  if (nested.length === 0) {
+    return {
+      agentStats: null,
+      agentTranscript: null,
+      agentChildParts: null,
+      meta: null,
+      backgroundTaskId: null,
+    }
+  }
+  const background = nested.find(
+    (item): item is BackgroundTaskItem =>
+      item.type === "background_task" && item.tool_call === call.id
+  )
+  const backgroundTaskId = background?.task_id ?? null
+  let meta: Record<string, unknown> | null = null
+  const delegation = nested.find(
+    (item): item is DelegationItem => item.type === "delegation"
+  )
+  if (delegation) meta = { "codeg.delegation": delegationMeta(delegation) }
+  const subagent =
+    nested.find((item): item is SubagentItem => item.type === "subagent") ??
+    null
+  if (call.canonical === "subagent" || subagent) {
+    return {
+      ...subagentWork(
+        subagentWorkItems(layout, call, subagent),
+        subagent,
+        layout,
+        ctx
+      ),
+      meta,
+      backgroundTaskId,
+    }
+  }
+  const calls = nested.filter(
+    (item): item is ToolCallItem => item.type === "tool_call"
+  )
+  if (calls.length > 0) {
+    meta = {
+      ...meta,
+      [CODE_MODE_CALLS_META_KEY]: calls.map((child) => ({
+        tool: child.name,
+        status: codeModeStatusOf(child.status),
+        input: asRecord(child.input) ?? parseJsonRecord(toolInputText(child)),
+      })),
+    }
+  }
+  return {
+    agentStats: null,
+    agentTranscript: null,
+    agentChildParts: null,
+    meta,
+    backgroundTaskId,
+  }
+}
+
+/**
+ * A search that found nothing, which `rg`/`grep` report as exit 1 and some
+ * agents as a failed call: an empty result, not a failure. Recognised by the
+ * exit code (a field, or the command envelope's), or — for a shell call
+ * whose command ends in a search — the exit line that is all it printed.
+ */
+function isNoMatchFailure(call: ToolCallItem, input: string | null): boolean {
+  if (call.status !== "failed") return false
+  if (call.canonical === "shell") {
+    return isGrepNoMatchCommandResult(input, call.output)
+  }
+  if (call.canonical !== "search") return false
+  if (call.exit_code === 1 && !call.output?.trim()) return true
+  return (
+    typeof call.output === "string" && isCodexGrepNoMatchEnvelope(call.output)
   )
 }
 
-interface TurnCacheEntry {
+function toolCallState(
+  status: ItemStatus,
+  streamingInput: boolean,
+  noMatch: boolean
+): ToolCallState {
+  switch (status) {
+    case "pending":
+    case "in_progress":
+      return streamingInput ? "input-streaming" : "input-available"
+    case "completed":
+      return "output-available"
+    case "failed":
+      return noMatch ? "output-available" : "output-error"
+    default:
+      return "output-error"
+  }
+}
+
+/** A tool call's parts: its card (or the pictures it returned, or the plan
+ *  its input is), then the notices raised under it — an MCP server's sign-in
+ *  link, say. */
+function adaptToolCall(
+  call: ToolCallItem,
+  layout: TurnLayout,
+  ctx: AdaptContext,
+  trimmed: boolean
+): AdaptedContentPart[] {
+  const parts = adaptToolCallCard(call, layout, ctx, trimmed)
+  const notices = childrenOf(layout, call.id).filter(
+    (item): item is NoticeItem => item.type === "notice"
+  )
+  return notices.length > 0 ? [...parts, ...notices.map(noticePart)] : parts
+}
+
+function adaptToolCallCard(
+  call: ToolCallItem,
+  layout: TurnLayout,
+  ctx: AdaptContext,
+  trimmed: boolean
+): AdaptedContentPart[] {
+  const renderName = toolRenderName(call)
+  const input = trimmed ? null : toolInputText(call)
+
+  // A to-do call draws as the plan row — unless the turn has the `todo` item
+  // itself, which is then where the plan renders from.
+  if (call.canonical === "todo" && !layout.hasTodoItem && input) {
+    const entries = planEntriesForToolCall(call.name, input)
+    if (entries.length > 0) {
+      return [{ type: "plan", entries, isStreaming: isOpenStatus(call.status) }]
+    }
+  }
+
+  // A settled call that returned pictures shows them in place.
+  if (!isOpenStatus(call.status) && call.images && call.images.length > 0) {
+    const imageParts = adaptImageToolResultParts(
+      { images: imageDataOf(call.images), output_preview: call.output ?? null },
+      { toolName: renderName, input, title: call.title ?? null }
+    )
+    if (imageParts) return imageParts
+  }
+
+  const noMatch = isNoMatchFailure(call, input)
+  const failed =
+    (call.status === "failed" && !noMatch) || call.status === "cancelled"
+  const output = trimmed ? null : (call.output ?? null)
+  const work = nestedWorkOf(call, layout, ctx)
+  const part: AdaptedToolCallPart = {
+    type: "tool-call",
+    toolCallId: call.id,
+    toolName: renderName,
+    nativeName: call.name,
+    canonical: call.canonical,
+    displayTitle: call.title ?? null,
+    input,
+    state: toolCallState(
+      call.status,
+      call.input === undefined && call.input_streaming !== undefined,
+      noMatch
+    ),
+    output: noMatch ? (output ?? "") : output,
+    errorText: failed && output ? output : undefined,
+    toolStatus: acpStatusOf(call.status),
+    itemStatus: call.status,
+    meta: work.meta,
+    agentStats: work.agentStats,
+    agentTranscript: work.agentTranscript,
+  }
+  if (work.agentChildParts) part.agentChildParts = work.agentChildParts
+  if (call.kind !== undefined) part.kind = call.kind
+  if (call.exit_code !== undefined) part.exitCode = call.exit_code
+  if (call.changes && !trimmed) part.changes = call.changes
+  if (call.locations && !trimmed) part.locations = call.locations
+  if (call.approval) part.approval = call.approval
+  if (work.backgroundTaskId) part.backgroundTaskId = work.backgroundTaskId
+  if (trimmed) part.trimmed = true
+  return [part]
+}
+
+/** A sub-agent no call started (or whose call is not in the turn): drawn as
+ *  the same Agent card a launch would be. */
+function adaptSubagent(
+  item: SubagentItem,
+  layout: TurnLayout,
+  ctx: AdaptContext
+): AdaptedContentPart[] {
+  const input: Record<string, unknown> = {}
+  if (item.title) input.description = item.title
+  if (item.agent) input.subagent_type = item.agent
+  const work = subagentWork(
+    subagentWorkItems(layout, null, item),
+    item,
+    layout,
+    ctx
+  )
+  const card: AdaptedToolCallPart = {
+    type: "tool-call",
+    toolCallId: item.id,
+    toolName: "agent",
+    nativeName: item.agent ?? null,
+    canonical: "subagent",
+    displayTitle: item.title ?? null,
+    input: JSON.stringify(input),
+    state: toolCallState(item.status, false, false),
+    output: null,
+    toolStatus: acpStatusOf(item.status),
+    itemStatus: item.status,
+    agentStats: work.agentStats,
+    agentTranscript: work.agentTranscript,
+    meta: null,
+  }
+  if (work.agentChildParts) card.agentChildParts = work.agentChildParts
+  return [card]
+}
+
+/** The name a context compaction's frame carries. */
+const COMPACTION_FRAME = "context_compaction"
+
+/**
+ * A native frame no item models: a compaction draws its divider (the frame
+ * keeps the compaction's own record), anything else a collapsed raw block —
+ * the generic row, its arguments the frame's payload.
+ */
+function adaptUnmodelled(item: Item): AdaptedContentPart[] {
+  const frame = item.type === "unmodelled" ? item.frame : "unknown"
+  const payload = item.type === "unmodelled" ? asRecord(item.payload) : null
+  const truncated = item.type === "unmodelled" && item.truncated === true
+  const record = asRecord(payload?.meta)
+  const compaction = record?.contextCompaction
+  if (frame === COMPACTION_FRAME || compaction !== undefined) {
+    const meta: Record<string, unknown> = {
+      contextCompaction: compaction ?? true,
+    }
+    if (record?.[COMPACTION_SUMMARY_META_KEY] === true) {
+      meta[COMPACTION_SUMMARY_META_KEY] = true
+    }
+    const output = payload?.output
+    return [
+      {
+        type: "tool-call",
+        toolCallId: item.id,
+        toolName: COMPACTION_FRAME,
+        nativeName: frame,
+        canonical: "other",
+        input: null,
+        state: toolCallState(item.status, false, false),
+        output: typeof output === "string" ? output : null,
+        toolStatus: acpStatusOf(item.status),
+        itemStatus: item.status,
+        meta,
+      },
+    ]
+  }
+  let input: string | null = null
+  if (item.type === "unmodelled" && item.payload !== undefined) {
+    try {
+      input = JSON.stringify(item.payload)
+    } catch {
+      input = null
+    }
+  }
+  return [
+    {
+      type: "tool-call",
+      toolCallId: item.id,
+      toolName: frame || "unknown",
+      nativeName: frame,
+      canonical: "other",
+      input,
+      state: "output-available",
+      output: truncated ? "…" : null,
+      itemStatus: item.status,
+      meta: null,
+    },
+  ]
+}
+
+/** One assistant-side item's parts. */
+function adaptAssistantItem(
+  item: Item,
+  layout: TurnLayout,
+  ctx: AdaptContext
+): AdaptedContentPart[] {
+  switch (itemRenderKind(item)) {
+    case "assistant_text": {
+      if (item.type !== "assistant_text") return []
+      return item.text ? [{ type: "text", text: item.text }] : []
+    }
+    case "reasoning": {
+      if (item.type !== "reasoning") return []
+      const open = isOpenStatus(item.status)
+      // An empty settled thought (a redacted one) draws nothing; while it
+      // streams, an empty one is the "Thinking…" indicator.
+      if (!open && item.text.trim() === "") return []
+      return [{ type: "reasoning", content: item.text, isStreaming: open }]
+    }
+    case "tool_call":
+      return item.type === "tool_call"
+        ? adaptToolCall(item, layout, ctx, ctx.trimmed?.has(item.id) ?? false)
+        : []
+    case "plan":
+      return item.type === "plan"
+        ? [
+            {
+              type: "proposed-plan",
+              markdown: item.text,
+              isStreaming: isOpenStatus(item.status),
+            },
+          ]
+        : []
+    case "todo":
+      return item.type === "todo"
+        ? [
+            {
+              type: "plan",
+              entries: item.entries.map((entry) => ({
+                content: entry.content,
+                priority: "medium",
+                status: entry.status,
+              })),
+              isStreaming: isOpenStatus(item.status),
+            },
+          ]
+        : []
+    case "image_generation": {
+      if (item.type !== "image_generation") return []
+      const status = acpStatusOf(item.status)
+      const images = imageDataOf(item.images)
+      if (images.length === 0) {
+        return [
+          {
+            type: "generated-image",
+            revisedPrompt: item.prompt ?? null,
+            image: null,
+            status,
+          },
+        ]
+      }
+      return images.map((image) => ({
+        type: "generated-image" as const,
+        revisedPrompt: item.prompt ?? null,
+        image: {
+          name: deriveImageNameFromImageData(image),
+          data: image.data,
+          mime_type: image.mime_type,
+          uri: image.uri ?? null,
+        },
+        status,
+      }))
+    }
+    case "subagent":
+      return item.type === "subagent" ? adaptSubagent(item, layout, ctx) : []
+    case "unmodelled":
+      return adaptUnmodelled(item)
+    // Run state the "N running" chip shows, and a delegation's record, which
+    // its launch call carries: neither is a part of its own.
+    case "background_task":
+    case "delegation":
+    // Drawn as messages of their own (`adaptTurnItems`).
+    case "user_message":
+    case "notice":
+    case "error":
+    case "segment_boundary":
+      return []
+  }
+}
+
+/** Parts that were built for an earlier copy of an item, reused while the
+ *  item (and what decides its parts: the items nested under it, too) is the
+ *  same. */
+interface ItemPartsEntry {
+  nested: readonly Item[]
+  /** Which of the item and its nested ones came without their payload. */
+  trimmed: string
+  hasTodoItem: boolean
+  parts: AdaptedContentPart[]
+}
+
+type ItemPartsCache = WeakMap<Item, ItemPartsEntry>
+
+function itemParts(
+  item: Item,
+  nested: readonly Item[],
+  layout: TurnLayout,
+  ctx: AdaptContext,
+  cache: ItemPartsCache | null
+): AdaptedContentPart[] {
+  if (!cache) return adaptAssistantItem(item, layout, ctx)
+  const trimmed = trimmedKeyOf([item, ...nested], ctx.trimmed)
+  const cached = cache.get(item)
+  if (
+    cached &&
+    cached.trimmed === trimmed &&
+    cached.hasTodoItem === layout.hasTodoItem &&
+    // An item drawn with what is nested under it changes with those items.
+    cached.nested.length === nested.length &&
+    cached.nested.every((child, index) => child === nested[index])
+  ) {
+    return cached.parts
+  }
+  const parts = adaptAssistantItem(item, layout, ctx)
+  cache.set(item, { nested, trimmed, hasTodoItem: layout.hasTodoItem, parts })
+  return parts
+}
+
+/** A user message: its text with the attachments lifted onto the chip row,
+ *  and its pictures. What Codeg sent when the conversation went on under
+ *  another account is a divider, or nothing. */
+function adaptUserMessage(
+  item: UserMessageItem,
   text: AdapterMessageText
-  blocks: ContentBlock[]
-  blocksLen: number
-  timestamp: string
-  role: MessageRole
-  usage: TurnUsage | null | undefined
-  duration_ms: number | null | undefined
-  model: string | null | undefined
-  completed_at: string | null | undefined
-  source_turn_id: string | null | undefined
-  /** Adapted as a turn still being written. */
-  isStreaming: boolean
-  /** Its calls still running as it was adapted (`inProgressKey`). */
-  inProgressKey: string
-  /** The goal objectives it was adapted with — checked only for a turn still
-   *  being written, which picks up the objectives its own earlier copies named
-   *  (see `collectGoalObjectives`). */
-  hints: readonly string[] | undefined
-  adapted: AdaptedMessage
+): AdaptedMessage | null {
+  const textParts: AdaptedContentPart[] = []
+  const images: UserImageDisplay[] = []
+  const own = ownContentOf(item.content)
+  if (own.content.length === 0 && item.content.length > 0) {
+    if (!own.continued) return null
+    return {
+      id: item.id,
+      role: "system",
+      content: [{ type: "continuation" }],
+      timestamp: item.at ?? "",
+    }
+  }
+  for (const block of own.content) {
+    if (block.type === "text") {
+      textParts.push({ type: "text", text: block.text })
+    } else if (block.data && block.mime_type) {
+      addImage(images, {
+        name: deriveImageNameFromImageData(block),
+        data: block.data,
+        mime_type: block.mime_type,
+        uri: block.uri ?? null,
+      })
+    }
+  }
+  const split = splitUserTextAndResources(textParts, text)
+  const message: AdaptedMessage = {
+    id: item.id,
+    role: "user",
+    content: split.parts,
+    userResources: split.resources.length > 0 ? split.resources : undefined,
+    userImages: images.length > 0 ? images : undefined,
+    timestamp: item.at ?? "",
+  }
+  if (item.op_id) message.opId = item.op_id
+  return message
+}
+
+/** A notice item's part. */
+function noticePart(item: NoticeItem): AdaptedNoticePart {
+  return {
+    type: "notice",
+    severity: item.severity,
+    text: item.text,
+    detail: item.detail ?? null,
+    code: item.code ?? null,
+    params: item.params ?? null,
+  }
+}
+
+/** A line that isn't the agent's reply: a notice, a failure, a move. */
+function adaptSystemItem(item: Item): AdaptedMessage | null {
+  let content: AdaptedContentPart[]
+  switch (item.type) {
+    case "notice":
+      content = [noticePart(item)]
+      break
+    case "error":
+      content = [{ type: "turn-error", message: item.failure.message }]
+      break
+    case "segment_boundary":
+      content = [
+        {
+          type: "segment-boundary",
+          fromInstance: item.from_instance,
+          toInstance: item.to_instance,
+          method: item.method,
+          reason: item.reason,
+        },
+      ]
+      break
+    default:
+      return null
+  }
+  return { id: item.id, role: "system", content, timestamp: item.at ?? "" }
+}
+
+/** Messages that were built for an earlier copy of an item. */
+type MessageCache = WeakMap<
+  Item,
+  { text: AdapterMessageText; message: AdaptedMessage }
+>
+
+function cachedMessage(
+  item: Item,
+  text: AdapterMessageText,
+  cache: MessageCache | null,
+  build: () => AdaptedMessage | null
+): AdaptedMessage | null {
+  const cached = cache?.get(item)
+  if (cached && cached.text === text) return cached.message
+  const message = build()
+  if (message && cache) cache.set(item, { text, message })
+  return message
 }
 
 /**
- * Which of a turn's calls `inProgress` holds, as a string: all the adapter reads
- * of the set, since a call's running state is all it takes from there.
+ * The passes a reply's parts go through: plan text a card already shows, the
+ * feedback checks with nothing in them and the empty in-flight calls are
+ * dropped; delegation-status and background-task polls are grouped, and a
+ * goal's lifecycle becomes its run.
  */
-function inProgressKey(
-  turn: MessageTurn,
-  inProgress: ReadonlySet<string> | undefined
-): string {
-  if (!inProgress || inProgress.size === 0) return ""
-  let key = ""
-  for (const block of turn.blocks) {
+function finishAssistantParts(
+  parts: AdaptedContentPart[],
+  isStreaming: boolean
+): AdaptedContentPart[] {
+  let out = parts
+  // The last thought or plan of a turn still being written streams.
+  if (isStreaming) {
+    const last = out[out.length - 1]
     if (
-      block.type === "tool_use" &&
-      block.tool_use_id &&
-      inProgress.has(block.tool_use_id)
+      (last?.type === "reasoning" || last?.type === "plan") &&
+      !last.isStreaming
     ) {
-      key += `${block.tool_use_id}\u0000`
+      out = [...out.slice(0, -1), { ...last, isStreaming: true }]
     }
+  }
+  return groupGoalRuns(
+    groupConsecutiveBackgroundTasks(
+      groupConsecutiveDelegationStatus(
+        dropEmptyInFlightToolCalls(
+          dropHiddenFeedbackChecks(dropPlanTextDuplicatedByPlanCard(out))
+        )
+      )
+    ),
+    isStreaming
+  )
+}
+
+/** An assistant message as last built, with the parts it was built from. */
+interface AssistantEntry {
+  raw: AdaptedContentPart[]
+  live: boolean
+  timing: TurnTiming | null
+  stats: ReplyStats | null
+  message: AdaptedMessage
+}
+
+/**
+ * How long a finished turn ran, as its items' timestamps tell: from the
+ * first item's to the latest one's. What the reply's stats row shows beside
+ * the usage and models of `AdaptContext.replyStats`.
+ */
+interface TurnTiming {
+  durationMs: number
+  completedAt: string
+}
+
+function turnTimingOf(view: TimelineTurnView): TurnTiming | null {
+  if (view.live || view.turn?.stop_reason === undefined) return null
+  let first = Infinity
+  let last = -Infinity
+  let completedAt: string | null = null
+  for (const item of view.items) {
+    if (!item.at) continue
+    const at = Date.parse(item.at)
+    if (Number.isNaN(at)) continue
+    if (at < first) first = at
+    if (at > last) {
+      last = at
+      completedAt = item.at
+    }
+  }
+  if (completedAt === null || last <= first) return null
+  return { durationMs: last - first, completedAt }
+}
+
+function sameTiming(a: TurnTiming | null, b: TurnTiming | null): boolean {
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.durationMs === b.durationMs &&
+      a.completedAt === b.completedAt)
+  )
+}
+
+/** How many assistant messages the adapter remembers by id. */
+const ASSISTANT_CACHE_LIMIT = 512
+
+interface AdaptCaches {
+  parts: ItemPartsCache
+  messages: MessageCache
+  assistants: Map<string, AssistantEntry>
+}
+
+function sameParts(
+  a: readonly AdaptedContentPart[],
+  b: readonly AdaptedContentPart[]
+): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function sameIds(
+  a: readonly ItemId[] | undefined,
+  b: readonly ItemId[]
+): boolean {
+  const left = a ?? []
+  if (left.length !== b.length) return false
+  return left.every((id, i) => id === b[i])
+}
+
+/**
+ * The assistant message for a stretch of items: the one built last time when
+ * it was built from the same parts (a turn that changed elsewhere — a later
+ * reply streaming — keeps its earlier replies' objects), else a new one.
+ */
+function assistantMessage(
+  first: Item,
+  raw: AdaptedContentPart[],
+  trimmedIds: ItemId[],
+  live: boolean,
+  timing: TurnTiming | null,
+  stats: ReplyStats | null,
+  caches: AdaptCaches | null
+): AdaptedMessage {
+  const cached = caches?.assistants.get(first.id)
+  if (
+    cached &&
+    cached.live === live &&
+    sameTiming(cached.timing, timing) &&
+    cached.stats === stats &&
+    sameParts(cached.raw, raw) &&
+    sameIds(cached.message.trimmedItemIds, trimmedIds)
+  ) {
+    return cached.message
+  }
+  const message: AdaptedMessage = {
+    id: first.id,
+    role: "assistant",
+    content: finishAssistantParts(raw, live),
+    timestamp: first.at ?? "",
+  }
+  if (trimmedIds.length > 0) message.trimmedItemIds = trimmedIds
+  if (timing) {
+    message.duration_ms = timing.durationMs
+    message.completed_at = timing.completedAt
+  }
+  if (stats?.usage) message.usage = stats.usage
+  if (stats?.models?.length) {
+    message.model = stats.models[0]
+    if (stats.models.length > 1) message.models = stats.models
+  }
+  if (caches) {
+    const { assistants } = caches
+    assistants.delete(first.id)
+    assistants.set(first.id, { raw, live, timing, stats, message })
+    if (assistants.size > ASSISTANT_CACHE_LIMIT) {
+      const oldest = assistants.keys().next().value
+      if (oldest !== undefined) assistants.delete(oldest)
+    }
+  }
+  return message
+}
+
+function adaptTurnItems(
+  view: TimelineTurnView,
+  ctx: AdaptContext,
+  caches: AdaptCaches | null
+): AdaptedMessage[] {
+  const layout = layoutTurn(view.items)
+  const messageCache = caches?.messages ?? null
+  // Built in order; a reply is built once the turn is read to its end, so
+  // the last one can carry the turn's timing.
+  type Slot =
+    | { message: AdaptedMessage }
+    | {
+        first: Item
+        parts: AdaptedContentPart[]
+        trimmedIds: ItemId[]
+        stats: ReplyStats | null
+      }
+  const slots: Slot[] = []
+  let parts: AdaptedContentPart[] = []
+  let first: Item | null = null
+  let trimmedIds: ItemId[] = []
+  let stats: ReplyStats | null = null
+
+  const flush = () => {
+    if (first) slots.push({ first, parts, trimmedIds, stats })
+    parts = []
+    first = null
+    trimmedIds = []
+    stats = null
+  }
+
+  for (const item of layout.top) {
+    if (item.type === "user_message") {
+      flush()
+      const message = cachedMessage(item, ctx.text, messageCache, () =>
+        adaptUserMessage(item, ctx.text)
+      )
+      if (message) slots.push({ message })
+      continue
+    }
+    if (
+      item.type === "notice" ||
+      item.type === "error" ||
+      item.type === "segment_boundary"
+    ) {
+      flush()
+      const message = cachedMessage(item, ctx.text, messageCache, () =>
+        adaptSystemItem(item)
+      )
+      if (message) slots.push({ message })
+      continue
+    }
+    const nested = layout.nested.get(item.id) ?? NO_ITEMS
+    const itemOut = itemParts(item, nested, layout, ctx, caches?.parts ?? null)
+    if (ctx.trimmed && ctx.trimmed.size > 0) {
+      if (ctx.trimmed.has(item.id)) trimmedIds.push(item.id)
+      for (const child of nested) {
+        if (ctx.trimmed.has(child.id)) trimmedIds.push(child.id)
+      }
+    }
+    // Also of an item that draws nothing: it is the reply's all the same.
+    if (!view.live) stats = ctx.replyStats?.get(item.id) ?? stats
+    if (itemOut.length === 0) continue
+    first ??= item
+    parts = parts.length === 0 ? itemOut : parts.concat(itemOut)
+  }
+  flush()
+
+  let lastReply = -1
+  slots.forEach((slot, i) => {
+    if ("first" in slot) lastReply = i
+  })
+  const timing = lastReply >= 0 ? turnTimingOf(view) : null
+  return slots.map((slot, i) =>
+    "message" in slot
+      ? slot.message
+      : assistantMessage(
+          slot.first,
+          slot.parts,
+          slot.trimmedIds,
+          view.live,
+          i === lastReply ? timing : null,
+          slot.stats,
+          caches
+        )
+  )
+}
+
+/**
+ * One turn's messages: each user message, the reply between them (one
+ * assistant message per stretch of agent items) and the system lines (notices,
+ * failures, moves). A turn still being written (`view.live`) streams its last
+ * thought or plan and keeps an unfinished goal running.
+ */
+export function adaptTimelineTurn(
+  view: TimelineTurnView,
+  ctx: AdaptContext
+): AdaptedMessage[] {
+  return adaptTurnItems(view, ctx, null)
+}
+
+export interface TimelineAdapter {
+  /**
+   * The turn's messages, the same array for the same view object (and the
+   * same text, trimmed items and reply stats). Within a turn that changed, an
+   * item that did not keeps its parts, and a user message or a system line its
+   * message.
+   */
+  adapt(view: TimelineTurnView, ctx: AdaptContext): AdaptedMessage[]
+}
+
+/** The trimmed ones of these items, as a string the caches can compare. */
+function trimmedKeyOf(
+  items: readonly Item[],
+  trimmed: ReadonlySet<ItemId> | undefined
+): string {
+  if (!trimmed || trimmed.size === 0) return ""
+  let key = ""
+  for (const item of items) {
+    if (trimmed.has(item.id)) key += `${item.id}\u0000`
   }
   return key
 }
 
-export interface MessageTurnAdapter {
-  /**
-   * Adapt all turns to messages, reusing previously computed `AdaptedMessage`
-   * references for turns whose content hasn't changed. A turn still being
-   * written is reused too, while it is the same object (the live message keeps
-   * the rounds that did not change, see `buildStreamingTurnsFromLiveMessage`)
-   * with the same calls running.
-   */
-  adapt(
-    turns: MessageTurn[],
-    text: AdapterMessageText,
-    streamingIndices?: Set<number>,
-    inProgressToolCallIdsByIndex?: Map<number, Set<string>>
-  ): AdaptedMessage[]
-  clear(): void
-}
-
 /**
- * Build a stateful adapter that caches per-turn results. Intended to live for
- * the lifetime of a chat view — instantiate once via `useRef` so the cache
- * survives across re-renders triggered by streaming deltas.
- *
- * Cache invalidation: an entry is reused only when `(text, blocks,
- * blocksLen, timestamp, role, usage, duration_ms, model)` all match. The
- * blocks reference catches whole-turn rewrites (e.g. detail refetch
- * replacing `detail.turns`) where blocksLen/timestamp may stay equal but
- * a tool's output_preview was updated; PATCH_TURN_METADATA preserves the
- * blocks reference, so it still hits. The usage trio is patched in by
- * `syncTurnMetadata` after a stream finishes (initial blocks land first,
- * token totals arrive on a later DB roundtrip), so excluding them would
- * freeze the turn at its pre-patch state and the post-stream stats row
- * would never appear. `source_turn_id` rides along for the same reason even
- * though nothing here renders it: a LATER sync can place the parser's name on
- * a turn whose stats an earlier one already pinned, and downstream caches take
- * "same adapted message" to mean "same turn object" — `mergedRunCache` reuses a
- * merged run's frozen `sourceTurns` on that basis, which would leave the reply's
- * "fork from here" greyed out as unnamed for the rest of the session. Turns no
- * longer present are GC'd at the end of every adapt() call so the cache size
- * tracks the conversation.
+ * A stateful adapter that caches per view, per item and per message. Intended
+ * to live as long as a chat view — instantiate once (`useState`) so the cache
+ * survives the re-renders streaming causes. The store keeps a view object
+ * while its turn is unchanged and an item object while the item is, so the
+ * caches are keyed by identity and need no clearing.
  */
-export function createMessageTurnAdapter(): MessageTurnAdapter {
-  const cache = new Map<string, TurnCacheEntry>()
-  const goalObjectiveHints = new Map<string, readonly string[]>()
-
+export function createTimelineAdapter(): TimelineAdapter {
+  const byView = new WeakMap<
+    TimelineTurnView,
+    {
+      text: AdapterMessageText
+      trimmedKey: string
+      replyStats: AdaptContext["replyStats"]
+      out: AdaptedMessage[]
+    }
+  >()
+  const caches: AdaptCaches = {
+    parts: new WeakMap(),
+    messages: new WeakMap(),
+    assistants: new Map(),
+  }
   return {
-    adapt(turns, text, streamingIndices, inProgressToolCallIdsByIndex) {
-      const seen = new Set<string>()
-      const out: AdaptedMessage[] = new Array(turns.length)
-
-      for (let i = 0; i < turns.length; i += 1) {
-        const turn = turns[i]
-        seen.add(turn.id)
-        const isStreaming = streamingIndices?.has(i) ?? false
-        const inProgress = inProgressToolCallIdsByIndex?.get(i)
-        const live = isStreaming || inProgress !== undefined
-        const running = inProgressKey(turn, inProgress)
-        const hints = goalObjectiveHints.get(turn.id)
-        const blocksLen = turn.blocks.length
-
-        const cached = cache.get(turn.id)
-        if (
-          cached &&
-          cached.text === text &&
-          cached.blocks === turn.blocks &&
-          cached.blocksLen === blocksLen &&
-          cached.timestamp === turn.timestamp &&
-          cached.role === turn.role &&
-          cached.usage === turn.usage &&
-          cached.duration_ms === turn.duration_ms &&
-          cached.model === turn.model &&
-          cached.completed_at === turn.completed_at &&
-          cached.source_turn_id === turn.source_turn_id &&
-          cached.isStreaming === isStreaming &&
-          cached.inProgressKey === running &&
-          (!live || cached.hints === hints)
-        ) {
-          out[i] = cached.adapted
-          continue
-        }
-
-        const adapted = adaptMessageTurn(
-          turn,
-          text,
-          isStreaming,
-          inProgress,
-          hints
-        )
-        out[i] = adapted
-
-        const objectives = collectGoalObjectives(adapted.content)
-        if (objectives.length > 0) {
-          goalObjectiveHints.set(
-            turn.id,
-            mergeGoalObjectiveHints(hints, objectives)
-          )
-        }
-
-        cache.set(turn.id, {
-          text,
-          blocks: turn.blocks,
-          blocksLen,
-          timestamp: turn.timestamp,
-          role: turn.role,
-          usage: turn.usage,
-          duration_ms: turn.duration_ms,
-          model: turn.model,
-          completed_at: turn.completed_at,
-          source_turn_id: turn.source_turn_id,
-          isStreaming,
-          inProgressKey: running,
-          hints,
-          adapted,
-        })
+    adapt(view, ctx) {
+      const trimmedKey = trimmedKeyOf(view.items, ctx.trimmed)
+      const cached = byView.get(view)
+      if (
+        cached &&
+        cached.text === ctx.text &&
+        cached.trimmedKey === trimmedKey &&
+        cached.replyStats === ctx.replyStats
+      ) {
+        return cached.out
       }
-
-      if (cache.size > seen.size) {
-        for (const id of cache.keys()) {
-          if (!seen.has(id)) cache.delete(id)
-        }
-      }
-      if (goalObjectiveHints.size > seen.size) {
-        for (const id of goalObjectiveHints.keys()) {
-          if (!seen.has(id)) goalObjectiveHints.delete(id)
-        }
-      }
-
+      const out = adaptTurnItems(view, ctx, caches)
+      const { text, replyStats } = ctx
+      byView.set(view, { text, trimmedKey, replyStats, out })
       return out
-    },
-    clear() {
-      cache.clear()
-      goalObjectiveHints.clear()
     },
   }
 }

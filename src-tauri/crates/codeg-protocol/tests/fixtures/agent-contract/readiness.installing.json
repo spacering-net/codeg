@@ -1,0 +1,7 @@
+{
+  "instance": "codex",
+  "launch": { "type": "blocked", "reason": "not_installed" },
+  "auth": "unknown",
+  "install": { "type": "installing", "progress": 42 },
+  "fix": "install"
+}

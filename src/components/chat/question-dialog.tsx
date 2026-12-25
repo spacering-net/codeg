@@ -7,85 +7,69 @@ import { Button } from "@/components/ui/button"
 import {
   BlockingCardCollapseButton,
   firstNonEmptyLine,
-  isPromiseLike,
   useBlockingCardCollapse,
-  useBlockingCardResponse,
 } from "@/components/chat/blocking-card-collapse"
+import {
+  useRequestAnswer,
+  type RequestResponder,
+} from "@/components/chat/permission-dialog"
 import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useImeGuard } from "@/hooks/use-ime-guard"
+import {
+  declineAnswer,
+  freeTextAnswer,
+  type QuestionRequest,
+} from "@/lib/permission-request"
 import { cn } from "@/lib/utils"
-import type { PendingQuestion } from "@/contexts/acp-connections-context"
 
 interface QuestionDialogProps {
-  question: PendingQuestion | null
   /**
-   * Send the answer. A host that returns a promise gets the in-flight state:
-   * the answer stays in the box until the promise settles — cleared once it
-   * resolves, kept with an inline error when it rejects. A host that returns
-   * nothing keeps the card as it was: the box empties at once.
+   * An open question request asking one free-text question (see
+   * `isFreeTextQuestion`); `null` renders nothing. A multiple-choice set
+   * renders as `QuestionRequestCard` instead.
    */
-  onAnswer: (answer: string) => void | Promise<void>
+  request: QuestionRequest | null
+  /**
+   * Send the answer. While the returned promise is out the answer stays in
+   * the box and the card is locked; once it resolves the card stays locked
+   * until the request is resolved or withdrawn and the card goes; a rejection
+   * shows inline with the box editable again.
+   */
+  onRespond: RequestResponder
 }
 
-export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
+export function QuestionDialog({ request, onRespond }: QuestionDialogProps) {
   const t = useTranslations("Folder.chat.questionDialog")
+  const tAsk = useTranslations("Folder.chat.askQuestion")
   const ime = useImeGuard()
   const { shortcuts } = useShortcutSettings()
   const [answer, setAnswer] = useState("")
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const prevQuestionIdRef = useRef<string | null>(null)
+  const prevRequestIdRef = useRef<string | null>(null)
 
-  const questionId = question?.tool_call_id ?? null
-  // The answer on its way, and how the last one went — both for the question
-  // they were sent for only (see the settlement in `handleSubmit`).
-  const { state: submitState, record: recordSubmit } =
-    useBlockingCardResponse(questionId)
-  if (questionId !== prevQuestionIdRef.current) {
-    prevQuestionIdRef.current = questionId
-    if (questionId && answer !== "") {
+  const requestId = request?.request_id ?? null
+  if (requestId !== prevRequestIdRef.current) {
+    prevRequestIdRef.current = requestId
+    if (requestId && answer !== "") {
       setAnswer("")
     }
   }
-  const sending = submitState === "sending"
-  const collapse = useBlockingCardCollapse(questionId, { locked: sending })
-
-  // The question on the card now, read by a settlement that comes back later.
-  const currentIdRef = useRef(questionId)
-  useEffect(() => {
-    currentIdRef.current = questionId
-  }, [questionId])
+  const response = useRequestAnswer(requestId, onRespond)
+  const { sending, send } = response
+  const collapse = useBlockingCardCollapse(requestId, { locked: sending })
 
   useEffect(() => {
-    if (question) {
+    if (requestId) {
       textareaRef.current?.focus()
     }
-  }, [question])
+  }, [requestId])
 
   const handleSubmit = useCallback(() => {
     const trimmed = answer.trim()
-    if (!trimmed || sending) return
-    const id = questionId
-    const result = onAnswer(trimmed)
-    if (!isPromiseLike(result)) {
-      setAnswer("")
-      return
-    }
-    recordSubmit(id, "sending")
-    // A settlement for a question no longer on the card is dropped: the new
-    // one's answer, lock and error are its own.
-    result.then(
-      () => {
-        if (currentIdRef.current !== id) return
-        setAnswer("")
-        recordSubmit(id, "idle")
-      },
-      () => {
-        if (currentIdRef.current !== id) return
-        recordSubmit(id, "failed")
-      }
-    )
-  }, [answer, onAnswer, questionId, sending, recordSubmit])
+    if (!request || !trimmed || sending) return
+    send(freeTextAnswer(request, trimmed))
+  }, [answer, request, send, sending])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -99,9 +83,9 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
     [ime, handleSubmit, shortcuts]
   )
 
-  if (!question) return null
-
-  const firstLine = firstNonEmptyLine(question.question)
+  if (!request) return null
+  const question = request.questions[0]?.question ?? ""
+  const firstLine = firstNonEmptyLine(question)
 
   return (
     <div
@@ -124,7 +108,7 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
       {/* Folded, hidden rather than unmounted: what is typed stays. */}
       <div id={collapse.bodyId} hidden={collapse.collapsed}>
         <p className="mt-2 text-sm text-foreground/90 whitespace-pre-wrap">
-          {question.question}
+          {question}
         </p>
 
         <div className="mt-3 flex gap-2">
@@ -142,17 +126,27 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
               sending && "opacity-70"
             )}
           />
-          <Button
-            size="sm"
-            disabled={!answer.trim() || sending}
-            onClick={handleSubmit}
-            className="self-end"
-          >
-            <SendHorizonal className="mr-1.5 h-3.5 w-3.5" />
-            {t("send")}
-          </Button>
+          <div className="flex flex-col justify-end gap-1.5">
+            {/* Every card can be declined. */}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={sending}
+              onClick={() => send(declineAnswer())}
+            >
+              {tAsk("skip")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={!answer.trim() || sending}
+              onClick={handleSubmit}
+            >
+              <SendHorizonal className="mr-1.5 h-3.5 w-3.5" />
+              {t("send")}
+            </Button>
+          </div>
         </div>
-        {submitState === "failed" && (
+        {response.state === "failed" && (
           <p role="alert" className="mt-2 text-xs text-destructive">
             {t("sendFailed")}
           </p>

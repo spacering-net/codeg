@@ -7,7 +7,10 @@
  * - **Background tasks** — the AIR async-task table (`liveAsyncTasks`):
  *   Claude's background shells, workflows and monitors and the turns Claude
  *   starts on its own, codex's background terminals, Grok's workflows. The
- *   adapter reports their terminal edge, and can stop them.
+ *   adapter reports their terminal edge, and can stop them. Plus the ones
+ *   only the live transcript records (`transcriptBackgroundTasks`: its
+ *   `background_task` items still open, which its driver closes), each
+ *   listed once — a task the table has is the table's.
  * - **Sub-agents** — the agent's own. A FOREGROUND one is an Agent / collab
  *   call of the reply now streaming that has not settled: it blocks its turn,
  *   so it never outlives it. A BACKGROUND one returns at once and works on
@@ -32,11 +35,13 @@ import type {
 import { toolStepKind } from "@/lib/activity/describe-tool-call"
 import { liveAsyncTasks } from "@/lib/async-tasks"
 import { isUnsettledToolCall } from "@/lib/tool-call-lifecycle"
+import type { BackgroundTaskKind } from "@/lib/agent-contract"
 import type {
   AgentType,
   AsyncTaskRecord,
   BackgroundOutstandingTask,
 } from "@/lib/types"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
 /** The parts of a `DelegationProvider` binding the list reads. */
 export interface LiveRunDelegationBinding {
@@ -84,6 +89,10 @@ export interface LiveRunsInput<
   B extends LiveRunDelegationBinding = LiveRunDelegationBinding,
 > {
   asyncTasks: readonly AsyncTaskRecord[]
+  /** The background work the live transcript says still runs
+   *  (`transcriptBackgroundTasks`); a task `asyncTasks` or `backgroundTasks`
+   *  already has is left to them. */
+  transcriptTasks?: readonly AsyncTaskRecord[]
   /** The streaming reply's unsettled sub-agent calls (`runningSubAgentCalls`);
    *  empty while no turn runs. */
   foregroundAgents: readonly AdaptedToolCallPart[]
@@ -100,6 +109,26 @@ export function collectLiveRuns<B extends LiveRunDelegationBinding>(
   input: LiveRunsInput<B>
 ): LiveRuns<B> {
   const tasks = liveAsyncTasks(input.asyncTasks as AsyncTaskRecord[])
+  if (input.transcriptTasks && input.transcriptTasks.length > 0) {
+    // Every record the connection has, settled ones too: a task it reports
+    // done is done, whatever the transcript has not caught up with yet.
+    const known = new Set<string>()
+    const knownCalls = new Set<string>()
+    for (const task of input.asyncTasks) {
+      known.add(task.task_id)
+      if (task.tool_call_id) knownCalls.add(task.tool_call_id)
+    }
+    for (const task of input.backgroundTasks) {
+      known.add(task.task_id)
+      if (task.tool_use_id) knownCalls.add(task.tool_use_id)
+    }
+    for (const task of input.transcriptTasks) {
+      if (known.has(task.task_id)) continue
+      if (task.tool_call_id && knownCalls.has(task.tool_call_id)) continue
+      known.add(task.task_id)
+      tasks.push(task)
+    }
+  }
 
   const subagents: LiveSubAgentRun[] = []
   const seenCalls = new Set<string>()
@@ -174,6 +203,64 @@ export function collectLiveRuns<B extends LiveRunDelegationBinding>(
     delegations,
     count: tasks.length + subagents.length + delegations.length,
   }
+}
+
+/** The task type a transcript's background task kind reads as. */
+const TASK_TYPE_OF_KIND: Readonly<Record<BackgroundTaskKind, string>> = {
+  shell: "shell",
+  monitor: "monitor",
+  workflow: "workflow",
+  turn: "turn",
+  other: "task",
+}
+
+const transcriptTasksByView = new WeakMap<TimelineTurnView, AsyncTaskRecord[]>()
+
+/** A turn's open `background_task` items, as task rows. */
+function viewBackgroundTasks(view: TimelineTurnView): AsyncTaskRecord[] {
+  const cached = transcriptTasksByView.get(view)
+  if (cached) return cached
+  const tasks: AsyncTaskRecord[] = []
+  for (const item of view.items) {
+    if (item.type !== "background_task") continue
+    if (item.status !== "pending" && item.status !== "in_progress") continue
+    tasks.push({
+      task_id: item.task_id,
+      name: item.name || item.description || item.task_id,
+      task_type: TASK_TYPE_OF_KIND[item.kind] ?? "task",
+      description: item.description ?? "",
+      show_in_transcript: false,
+      can_stop: item.can_stop === true,
+      state: "running",
+      summary: item.summary ?? null,
+      last_tool_name: item.last_tool ?? null,
+      output_file_path: item.output_path ?? null,
+      tool_call_id: item.tool_call ?? null,
+      phase: item.phase ?? null,
+      current_agent: item.current_agent ?? null,
+    })
+  }
+  transcriptTasksByView.set(view, tasks)
+  return tasks
+}
+
+/**
+ * The background work a live transcript records as still running: its
+ * `background_task` items not yet closed, which its driver closes as they
+ * end — work no task table lists (a Codex background terminal, a monitor
+ * started outside one) included. Only for a transcript that follows a live
+ * connection: a history's open item says nothing about now. Each turn's rows
+ * are kept while its view is the same object.
+ */
+export function transcriptBackgroundTasks(
+  views: readonly TimelineTurnView[]
+): AsyncTaskRecord[] {
+  const out: AsyncTaskRecord[] = []
+  for (const view of views) {
+    const tasks = viewBackgroundTasks(view)
+    if (tasks.length > 0) out.push(...tasks)
+  }
+  return out
 }
 
 /** Whether a tool call starts one of the agent's own sub-agents. */

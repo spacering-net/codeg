@@ -10,6 +10,7 @@ import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import type { ScanResult } from "@/lib/types"
 import { ImportSessionsWindow } from "./import-sessions-window"
+import { recentSessionKeys } from "./import-sessions-rows"
 
 // Render every row (windowing off) and expose a controllable handle, mirroring
 // the sidebar test template — jsdom has no layout, so real virtua would render
@@ -410,6 +411,46 @@ describe("ImportSessionsWindow", () => {
     expect(screen.getByText("1 selected")).toBeVisible()
   })
 
+  it("checks the recent new sessions when asked to (onboarding)", async () => {
+    const daysAgo = (days: number) =>
+      new Date(Date.now() - days * 86_400_000).toISOString()
+    const fixture = scanFixture()
+    const [alpha, beta] = fixture.folders
+    alpha.sessions[0].started_at = daysAgo(2) // new, recent
+    alpha.sessions[1].started_at = daysAgo(45) // new, old
+    alpha.sessions[1].ended_at = daysAgo(40)
+    alpha.sessions[2].started_at = daysAgo(1) // imported
+    beta.sessions[0].started_at = daysAgo(1) // deleted
+    beta.sessions[1].started_at = daysAgo(60) // new, active lately
+    beta.sessions[1].ended_at = daysAgo(3)
+    scanMock.mockResolvedValue(fixture)
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ImportSessionsWindow
+          focusPath={null}
+          onClose={vi.fn()}
+          preselectRecentDays={30}
+        />
+      </NextIntlClientProvider>
+    )
+    await screen.findByText("alpha")
+
+    expect(sessionCheckbox("Alpha one")).toBeChecked()
+    expect(sessionCheckbox("Alpha two")).not.toBeChecked()
+    expect(sessionCheckbox("Alpha old")).not.toBeChecked()
+    expect(sessionCheckbox("Beta gone")).not.toBeChecked()
+    expect(sessionCheckbox("Beta new")).toBeChecked()
+    expect(screen.getByText("2 selected")).toBeVisible()
+  })
+
+  it("checks nothing by default", async () => {
+    scanMock.mockResolvedValue(scanFixture())
+    renderWindow()
+    await screen.findByText("alpha")
+    expect(sessionCheckbox("Alpha one")).not.toBeChecked()
+    expect(screen.getByText("0 selected")).toBeVisible()
+  })
+
   it("recovers from a scan failure via retry", async () => {
     scanMock.mockRejectedValueOnce(new Error("boom"))
     renderWindow()
@@ -420,5 +461,37 @@ describe("ImportSessionsWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findByText("alpha")).toBeVisible()
     expect(scanMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("recentSessionKeys", () => {
+  const now = Date.parse("2026-07-20T08:00:00Z")
+  const at = (iso: string, endedIso: string | null = null) => ({
+    ...session("x", "codex", "X", "new"),
+    started_at: iso,
+    ended_at: endedIso,
+  })
+
+  it("keeps new sessions last active within the window", () => {
+    const folders = scanFixture().folders
+    folders[0].sessions = [
+      { ...at("2026-07-10T00:00:00Z"), external_id: "in" },
+      { ...at("2026-05-01T00:00:00Z"), external_id: "out" },
+      {
+        ...at("2026-05-01T00:00:00Z", "2026-07-19T00:00:00Z"),
+        external_id: "ended-lately",
+      },
+      { ...at("not a date"), external_id: "bad" },
+      {
+        ...at("2026-07-19T00:00:00Z"),
+        external_id: "done",
+        status: "imported" as const,
+      },
+    ]
+    folders[1].sessions = []
+    expect([...recentSessionKeys(folders, 30, now)]).toEqual([
+      "codex:in",
+      "codex:ended-lately",
+    ])
   })
 })

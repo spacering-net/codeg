@@ -92,6 +92,7 @@ import {
 } from "@/components/chat/conversation-context-bar"
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
+import { ComposerAccountChip } from "@/components/chat/composer/composer-account"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import {
@@ -362,14 +363,15 @@ const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
 /** The box's two shapes (see `ComposerFrame`). One line: "+", the
  *  extensions' buttons, the editor, the settings chip — as wide as the
  *  values it shows, which leave the editor its room (`textRef`) — the
- *  microphone and send. Open: the image strip (when there is one), the
+ *  account, the microphone and send. Open: the image strip (when there is one), the
  *  editor, then "+", the extensions' buttons, the chip (taking what room is
- *  left), the microphone and send. The extensions' buttons are in the same place in both, so they are on hand in
+ *  left), the account, the microphone and send. The extensions' buttons are in the same place in both, so they are on hand in
  *  either. Dictating, always open: the recording's bar in the place of the
- *  buttons, all but send. */
+ *  buttons, all but send. The account chip is there for an agent with two
+ *  accounts; without one its column takes no room. */
 const SHAPE_LINE = {
-  areas: '"plus ext editor capsule mic send"',
-  columns: "auto auto minmax(0,1fr) auto auto auto",
+  areas: '"plus ext editor capsule account mic send"',
+  columns: "auto auto minmax(0,1fr) auto auto auto auto",
 }
 /** The same while the chip has no values to fit to the room (they are still
  *  loading, or it reads the agent's name): its column is capped instead, at
@@ -378,11 +380,11 @@ const SHAPE_LINE = {
 const SHAPE_LINE_NO_VALUES = {
   ...SHAPE_LINE,
   columns:
-    "auto auto minmax(0,1fr) fit-content(calc(100% - 12.75rem)) auto auto",
+    "auto auto minmax(0,1fr) fit-content(calc(100% - 12.75rem)) auto auto auto",
 }
-const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto"
-const OPEN_BUTTONS = "plus ext capsule mic send"
-const VOICE_BUTTONS = "voice voice voice voice send"
+const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto auto"
+const OPEN_BUTTONS = "plus ext capsule account mic send"
+const VOICE_BUTTONS = "voice voice voice voice voice send"
 
 /** Whether a new conversation's tab, or a conversation, is still there to be
  *  opened with its draft. */
@@ -3023,6 +3025,16 @@ export function MessageInput({
                     slotStyle={{ gridArea: "capsule" }}
                   />
                 )}
+                {!voiceUp && agentPicker?.account ? (
+                  <ComposerAccountChip
+                    agentType={agentType ?? null}
+                    account={agentPicker.account}
+                    // Its colour only, too, while the settings' chip has no
+                    // values to give up for the text's room.
+                    iconOnly={chipIconOnly || (!open && !hasSettingValues)}
+                    style={{ gridArea: "account" }}
+                  />
+                ) : null}
                 {voiceUp ? (
                   <div className="min-w-0" style={{ gridArea: "voice" }}>
                     <VoiceBar voice={voice} textInset={COMPOSER_TEXT_INSET} />

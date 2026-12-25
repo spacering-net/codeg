@@ -19,7 +19,8 @@ export interface CommitMessageGenerationInput {
   files: string[]
   /** What the box holds now: the agent's hint, and what stays if it fails. */
   draft: string
-  /** The agent to use when the settings name none. */
+  /** The agent to use when the settings name none: `<agent>`, or one of its
+   *  accounts (`<agent>@<slug>`). */
   fallbackAgent: AgentType | null
 }
 

@@ -1,8 +1,8 @@
 /**
  * The Command Code panel writes its API key through `persistEnv`, while the
- * enable switch persists the raw editor's draft WHOLESALE. The panel's save has
- * to fold its key into that draft, or flipping the switch afterwards would
- * silently bring back a key the user just cleared.
+ * enable switch persists the page's saved copy of the env WHOLESALE. The
+ * panel's save has to fold its key into that copy, or flipping the switch
+ * afterwards would silently bring back a key the user just cleared.
  */
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -31,6 +31,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 function commandCodeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
   return {

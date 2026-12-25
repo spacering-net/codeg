@@ -28,13 +28,19 @@ import {
   RotateCw,
 } from "lucide-react"
 
+import {
+  AgentInstanceRow,
+  instanceOf,
+  isDefaultInstance,
+} from "@/components/agents/instance-picker"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
 import {
-  type AgentDelegationDefaults,
   type AgentOptionsSnapshot,
   type AgentType,
+  type DelegationAgentDefaults,
 } from "@/lib/types"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { describeAgentOptions } from "@/lib/api"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { toErrorMessage } from "@/lib/app-error"
@@ -62,9 +68,18 @@ interface CachedSnapshot {
 }
 const SNAPSHOT_TTL_MS = 30_000
 const MAX_CACHED_SNAPSHOTS = 32
-// Keyed by (agent, model): an agent that derives one option's choices from
-// another's value (opencode lists `effort` per model) answers differently per
-// model, so a cached snapshot for one model must not serve another.
+/** What a probe asks: the agent, the account it runs as (`null` for the
+ *  default one, or an added account's id) and the model it is set to. */
+interface ProbeTarget {
+  agent: AgentType
+  account: AgentInstanceId | null
+  model: string | null
+}
+
+// Keyed by the whole target: accounts can offer different models, and an agent
+// that derives one option's choices from another's value (opencode lists
+// `effort` per model) answers differently per model, so a cached snapshot for
+// one must not serve another.
 const snapshotCache = new Map<string, CachedSnapshot>()
 
 function rememberSnapshot(key: string, entry: CachedSnapshot): void {
@@ -83,15 +98,12 @@ function rememberSnapshot(key: string, entry: CachedSnapshot): void {
   }
 }
 
-function snapshotKey(agent: AgentType, model: string | null): string {
-  return JSON.stringify([agent, model])
+function snapshotKey({ agent, account, model }: ProbeTarget): string {
+  return JSON.stringify([agent, account, model])
 }
 
-function readCache(
-  agent: AgentType,
-  model: string | null
-): AgentOptionsSnapshot | null {
-  const key = snapshotKey(agent, model)
+function readCache(target: ProbeTarget): AgentOptionsSnapshot | null {
+  const key = snapshotKey(target)
   const entry = snapshotCache.get(key)
   if (!entry) return null
   if (Date.now() - entry.ts > SNAPSHOT_TTL_MS) {
@@ -102,26 +114,27 @@ function readCache(
   return entry.snapshot
 }
 
-function writeCache(
-  agent: AgentType,
-  model: string | null,
-  snapshot: AgentOptionsSnapshot
-): void {
-  rememberSnapshot(snapshotKey(agent, model), { snapshot, ts: Date.now() })
+function writeCache(target: ProbeTarget, snapshot: AgentOptionsSnapshot): void {
+  rememberSnapshot(snapshotKey(target), { snapshot, ts: Date.now() })
 }
 
-/** How many values an agent's defaults override. */
-function overrideCount(defaults: AgentDelegationDefaults | undefined): number {
+/** How many values an agent's defaults override, an account of its own
+ *  counting as one. */
+function overrideCount(
+  agent: AgentType,
+  defaults: DelegationAgentDefaults | undefined
+): number {
   if (!defaults) return 0
   return (
+    (isDefaultInstance(instanceOf(agent, defaults.agent_instance)) ? 0 : 1) +
     (defaults.mode_id ? 1 : 0) +
     Object.keys(defaults.config_values ?? {}).length
   )
 }
 
 export interface DelegationAgentDefaultsPanelProps {
-  value: Partial<Record<AgentType, AgentDelegationDefaults>>
-  onChange: (next: Partial<Record<AgentType, AgentDelegationDefaults>>) => void
+  value: Partial<Record<AgentType, DelegationAgentDefaults>>
+  onChange: (next: Partial<Record<AgentType, DelegationAgentDefaults>>) => void
   disabled?: boolean
   /** The form's multi-agent switch: while it is off nothing here can be
    *  edited, and the tab says so. `null` while it loads. */
@@ -147,52 +160,47 @@ export function DelegationAgentDefaultsPanel({
   const [picked, setPicked] = useState<AgentType | null>(null)
   const selectedAgent =
     picked ?? agents.find((a) => a.enabled && a.available)?.agent_type ?? null
-  // The latest snapshot and what it was probed FOR (agent + model), in ONE
-  // state value. It outlives a newer probe: the agent's list of models does
-  // not depend on the model picked, so its model row stays offered while the
-  // rest is probed again for a newly picked model.
-  const [loaded, setLoaded] = useState<{
-    agent: AgentType
-    model: string | null
-    snapshot: AgentOptionsSnapshot
-  } | null>(null)
-  // The probe for the latest (agent, model) asked for: running, or failed.
-  const [probe, setProbe] = useState<{
-    agent: AgentType
-    model: string | null
-    loading: boolean
-    error: string | null
-  } | null>(null)
+  // The latest snapshot and what it was probed FOR, in ONE state value. It
+  // outlives a newer probe: the account's list of models does not depend on
+  // the model picked, so its model row stays offered while the rest is probed
+  // again for a newly picked model.
+  const [loaded, setLoaded] = useState<
+    (ProbeTarget & { snapshot: AgentOptionsSnapshot }) | null
+  >(null)
+  // The probe for the latest target asked for: running, or failed.
+  const [probe, setProbe] = useState<
+    (ProbeTarget & { loading: boolean; error: string | null }) | null
+  >(null)
   const reqIdRef = useRef(0)
 
   const loadSnapshot = useCallback(
-    async (agent: AgentType, model: string | null, force: boolean) => {
+    async (target: ProbeTarget, force: boolean) => {
+      const { agent, account, model } = target
       // Bump FIRST so a cache hit also invalidates a probe still in flight for
-      // the previous (agent, model) — otherwise that probe's late answer would
+      // the previous target — otherwise that probe's late answer would
       // replace the snapshot just shown for the current one.
       const reqId = ++reqIdRef.current
       if (!force) {
-        const cached = readCache(agent, model)
+        const cached = readCache(target)
         if (cached) {
-          setLoaded({ agent, model, snapshot: cached })
-          setProbe({ agent, model, loading: false, error: null })
+          setLoaded({ ...target, snapshot: cached })
+          setProbe({ ...target, loading: false, error: null })
           return
         }
       }
-      setProbe({ agent, model, loading: true, error: null })
+      setProbe({ ...target, loading: true, error: null })
       try {
-        const fresh = await describeAgentOptions(
-          agent,
-          null,
-          model ? { model } : null
-        )
+        const values = model ? { model } : null
+        const fresh = await (account
+          ? describeAgentOptions(agent, null, values, account)
+          : describeAgentOptions(agent, null, values))
         if (reqIdRef.current !== reqId) return
-        writeCache(agent, model, fresh)
-        setLoaded({ agent, model, snapshot: fresh })
-        setProbe({ agent, model, loading: false, error: null })
+        writeCache(target, fresh)
+        setLoaded({ ...target, snapshot: fresh })
+        setProbe({ ...target, loading: false, error: null })
       } catch (err: unknown) {
         if (reqIdRef.current !== reqId) return
-        setProbe({ agent, model, loading: false, error: toErrorMessage(err) })
+        setProbe({ ...target, loading: false, error: toErrorMessage(err) })
       }
     },
     []
@@ -204,32 +212,46 @@ export function DelegationAgentDefaultsPanel({
   const probeModel = selectedAgent
     ? (value[selectedAgent]?.config_values?.model ?? null)
     : null
+  // The account its subagents run as, where that is an added one.
+  const savedAccount = selectedAgent
+    ? instanceOf(selectedAgent, value[selectedAgent]?.agent_instance)
+    : null
+  const probeAccount =
+    savedAccount && !isDefaultInstance(savedAccount) ? savedAccount : null
 
   useEffect(() => {
     if (!selectedAgent) return
     // Debounce so rapid agent picks / model changes (each would fire a real
     // probe — even with backend serialization, each one still spawns the
     // CLI) collapse into a single load. Cancelling on cleanup means the
-    // *last* (agent, model) the user lands on wins, not the first.
+    // *last* target the user lands on wins, not the first.
     const handle = window.setTimeout(() => {
-      void loadSnapshot(selectedAgent, probeModel, false)
+      void loadSnapshot(
+        { agent: selectedAgent, account: probeAccount, model: probeModel },
+        false
+      )
     }, PROBE_DEBOUNCE_MS)
     return () => window.clearTimeout(handle)
-  }, [selectedAgent, probeModel, loadSnapshot])
+  }, [selectedAgent, probeAccount, probeModel, loadSnapshot])
 
   // Rows of the selected agent's latest snapshot, in its producer's
   // vocabulary — whichever model that snapshot was probed for.
-  const agentLoaded = loaded && loaded.agent === selectedAgent ? loaded : null
+  const agentLoaded =
+    loaded && loaded.agent === selectedAgent && loaded.account === probeAccount
+      ? loaded
+      : null
   const rows = useOptionRows(
     agentLoaded?.agent ?? null,
     agentLoaded?.snapshot ?? null
   )
-  const forSelection = <T extends { agent: AgentType; model: string | null }>(
-    x: T | null
-  ): x is T => x !== null && x.agent === selectedAgent && x.model === probeModel
+  const forSelection = <T extends ProbeTarget>(x: T | null): x is T =>
+    x !== null &&
+    x.agent === selectedAgent &&
+    x.account === probeAccount &&
+    x.model === probeModel
   const probing = forSelection(probe) && probe.loading
   const probeError = forSelection(probe) && !probe.loading ? probe.error : null
-  // Only a snapshot probed for EXACTLY the current (agent, model) is offered
+  // Only a snapshot probed for EXACTLY the current target is offered
   // whole. For the whole debounce window after a pick the selection is
   // already the new one while the snapshot is still the previous one's; a
   // value picked off its other rows would land in the new selection.
@@ -245,14 +267,17 @@ export function DelegationAgentDefaultsPanel({
     (agentLoaded?.snapshot.unapplied_config_ids?.includes("model") ?? false)
 
   const updateAgentDefaults = useCallback(
-    (agent: AgentType, next: AgentDelegationDefaults | null) => {
-      const updated: Partial<Record<AgentType, AgentDelegationDefaults>> = {
+    (agent: AgentType, next: DelegationAgentDefaults) => {
+      const updated: Partial<Record<AgentType, DelegationAgentDefaults>> = {
         ...value,
       }
+      // An entry naming an account stays without any option: one that names
+      // the default account (the bare agent) too, which resets the account
+      // saved — an option picked after it would keep that one otherwise.
       if (
-        next === null ||
-        ((!next.mode_id || next.mode_id.length === 0) &&
-          Object.keys(next.config_values).length === 0)
+        !next.agent_instance &&
+        !next.mode_id &&
+        Object.keys(next.config_values).length === 0
       ) {
         delete updated[agent]
       } else {
@@ -266,11 +291,16 @@ export function DelegationAgentDefaultsPanel({
   const saved = selectedAgent ? value[selectedAgent] : undefined
   const currentModeId = saved?.mode_id ?? null
   const currentConfigValues = saved?.config_values ?? {}
+  // Absent stays out of the entry: a save without it keeps the account.
+  const currentAccount = saved?.agent_instance
+    ? { agent_instance: saved.agent_instance }
+    : {}
 
   const setRowValue = (row: OptionRow, next: string | null) => {
     if (!selectedAgent) return
     if (row.kind === "mode") {
       updateAgentDefaults(selectedAgent, {
+        ...currentAccount,
         mode_id: next ?? undefined,
         config_values: { ...currentConfigValues },
       })
@@ -283,8 +313,18 @@ export function DelegationAgentDefaultsPanel({
       nextConfig[row.id] = next
     }
     updateAgentDefaults(selectedAgent, {
+      ...currentAccount,
       mode_id: currentModeId ?? undefined,
       config_values: nextConfig,
+    })
+  }
+
+  const setAccount = (next: AgentInstanceId) => {
+    if (!selectedAgent) return
+    updateAgentDefaults(selectedAgent, {
+      agent_instance: next,
+      mode_id: currentModeId ?? undefined,
+      config_values: { ...currentConfigValues },
     })
   }
 
@@ -310,7 +350,11 @@ export function DelegationAgentDefaultsPanel({
       variant="outline"
       className="bg-background"
       onClick={() => {
-        if (selectedAgent) void loadSnapshot(selectedAgent, probeModel, true)
+        if (!selectedAgent) return
+        void loadSnapshot(
+          { agent: selectedAgent, account: probeAccount, model: probeModel },
+          true
+        )
       }}
     >
       <RotateCw aria-hidden />
@@ -423,12 +467,21 @@ export function DelegationAgentDefaultsPanel({
               )}
               // Which agents already carry overrides, without opening each.
               badge={(agent) => {
-                const count = overrideCount(value[agent.agent_type])
+                const count = overrideCount(
+                  agent.agent_type,
+                  value[agent.agent_type]
+                )
                 return count > 0 ? t("overrideCount", { count }) : null
               }}
               disabled={disabled}
             />
           }
+        />
+        <AgentInstanceRow
+          kind={selectedAgent}
+          value={saved?.agent_instance}
+          onChange={setAccount}
+          disabled={disabled}
         />
         {options()}
       </SettingCard>

@@ -47,20 +47,65 @@ pub(crate) fn strip_heartbeat_block(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     let units: Vec<u16> = text.encode_utf16().collect();
+    let (shown, held) = units.split_at(held_start(&units));
+    if is_trailing_block(held) {
+        Cow::Owned(String::from_utf16_lossy(shown))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// The same over a message that arrives in deltas: the adapter's
+/// `HeartbeatBlockStream`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct HeartbeatStream {
+    /// Text that is, or may still become, a block at the end.
+    pending: Vec<u16>,
+}
+
+impl HeartbeatStream {
+    /// What can be shown now that `delta` came.
+    pub(super) fn push(&mut self, delta: &str) -> String {
+        let mut text = std::mem::take(&mut self.pending);
+        text.extend(delta.encode_utf16());
+        let held = held_start(&text);
+        self.pending = text.split_off(held);
+        String::from_utf16_lossy(&text)
+    }
+
+    /// The text held back, once the message is complete: nothing if it is a
+    /// block.
+    pub(super) fn flush(&mut self) -> String {
+        let rest = std::mem::take(&mut self.pending);
+        if is_trailing_block(&rest) {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&rest)
+        }
+    }
+}
+
+/// Where the text to hold back starts: a block at the very end, whole or cut
+/// off, or an opening tag cut off by the end.
+fn held_start(units: &[u16]) -> usize {
     let open: Vec<u16> = OPEN.encode_utf16().collect();
     let mut from = 0;
-    while let Some(start) = find(&units, &open, from) {
-        match parse_block(&units, start) {
-            // The text ends inside a block: the adapter holds it back and
-            // releases it unchanged once the message is complete.
-            Err(Stop::Partial) => return Cow::Borrowed(text),
-            Ok(end) if is_blank(&units[end..]) => {
-                return Cow::Owned(String::from_utf16_lossy(&units[..start]));
-            }
+    while let Some(start) = find(units, &open, from) {
+        match parse_block(units, start) {
+            Err(Stop::Partial) => return start,
+            Ok(end) if is_blank(&units[end..]) => return start,
             _ => from = start + 1,
         }
     }
-    Cow::Borrowed(text)
+    let tail = units.len().saturating_sub(open.len() - 1).max(from);
+    (tail..units.len())
+        .find(|&start| open.starts_with(&units[start..]))
+        .unwrap_or(units.len())
+}
+
+/// Whether `units` is a whole block, and nothing but whitespace after it.
+fn is_trailing_block(units: &[u16]) -> bool {
+    parse_block(units, 0).is_ok_and(|end| is_blank(&units[end..]))
 }
 
 fn find(units: &[u16], needle: &[u16], from: usize) -> Option<usize> {

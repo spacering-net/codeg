@@ -1,0 +1,572 @@
+//! codex driver: `turn` (task D2).
+//!
+//! The root thread's turns as the TurnController needs them (DESIGN §2.2,
+//! §16.3, §16.9):
+//!
+//! - **Dispatch grading.** A `turn/start` answered with a turn is
+//!   `Admitted` and binds that native turn to the dispatch; the prompt's
+//!   user-message echo (`clientId` = the dispatch's op id, sent as
+//!   `clientUserMessageId`; the turn's first user message when Codex leaves
+//!   `clientId` null) makes it `Accepted`, at once when it comes within
+//!   [`ECHO_WAIT`], later through `dispatch_update`. Frames of a native turn
+//!   nobody bound yet belong to the dispatch in flight, so a `turn/completed`
+//!   that beats the `turn/start` response ends the right turn.
+//! - **Turn ends.** `turn/completed` ends the native turn once ([`Turns::end`]
+//!   ignores repeats): `completed` → `end_turn`, `interrupted` → `cancelled`,
+//!   `failed` → `error` with D3's classification
+//!   (`limits`, applied by the caller). A thread that goes
+//!   `systemError` stops its turn: the turn ends `error` when no
+//!   `turn/completed` follows within [`SYSTEM_ERROR_GRACE`].
+//! - **Steers** join the running turn only with its settings and while no
+//!   approval of it is open; otherwise the shell queues a prompt
+//!   (`PromptRequired`).
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use codeg_history::acp::types::PromptInputBlock;
+use codeg_protocol::agent::{Failure, FailureClass, ItemStatus, StopReason};
+
+use super::session::Settings;
+use super::types::{ImageInput, TurnStatus, UserInput};
+use crate::driver::TurnRef;
+
+/// How long `prompt` waits for the user-message echo after the `turn/start`
+/// response before it returns `Admitted`.
+pub const ECHO_WAIT: Duration = Duration::from_secs(2);
+/// How long a turn whose thread went `systemError` waits for its
+/// `turn/completed` before it is ended as failed.
+pub const SYSTEM_ERROR_GRACE: Duration = Duration::from_secs(2);
+
+/// One native turn of the root thread.
+#[derive(Debug, Clone)]
+pub struct NativeTurn {
+    pub id: String,
+    /// The contract turn; `None` when the controller had no turn for it (the
+    /// activity belongs to the turn already running).
+    pub turn: Option<TurnRef>,
+    /// The dispatch it carries.
+    pub op_id: Option<String>,
+    /// A review that hasn't begun: an error now is its end
+    /// ([`Turns::fail_review`]).
+    pub review: bool,
+    /// The dispatch's echo came.
+    pub echoed: bool,
+    /// `prompt` returned `Admitted`: the echo goes as `dispatch_update`.
+    pub admitted: bool,
+    /// The settings it runs with (steers must match).
+    pub settings: Settings,
+    /// Steers sent into it, waiting for their echo.
+    pub steers: VecDeque<String>,
+    /// The native ids of the user messages it showed so far.
+    pub user_messages: Vec<String>,
+    /// A failure an `error{willRetry: false}` reported.
+    pub failure: Option<Failure>,
+    /// The thread went `systemError` while it ran.
+    pub system_error: bool,
+    /// A retry status is showing (`session.patch.retry`).
+    pub retrying: bool,
+    pub ended: bool,
+}
+
+impl NativeTurn {
+    pub fn new(id: &str, turn: Option<TurnRef>, op_id: Option<String>, settings: Settings) -> Self {
+        Self {
+            id: id.to_owned(),
+            turn,
+            op_id,
+            review: false,
+            echoed: false,
+            admitted: false,
+            settings,
+            steers: VecDeque::new(),
+            user_messages: Vec::new(),
+            failure: None,
+            system_error: false,
+            retrying: false,
+            ended: false,
+        }
+    }
+}
+
+/// The prompt in flight.
+#[derive(Debug, Clone)]
+pub struct Dispatching {
+    pub op_id: String,
+    pub turn: TurnRef,
+    pub settings: Settings,
+    /// It is a review (`review/start`).
+    pub review: bool,
+    /// The native turn it was bound to, once one was.
+    pub native: Option<String>,
+    /// `cancel` came before a native turn was bound: interrupt it once it
+    /// is (a frame or the `turn/start` response names it,
+    /// [`Turns::take_cancel`]).
+    pub cancel: bool,
+}
+
+/// What a user message echoed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Echo {
+    /// The turn's prompt: report `Accepted` (as an update when `prompt`
+    /// returned `Admitted` already).
+    Prompt {
+        op_id: String,
+        turn: TurnRef,
+        late: bool,
+    },
+    /// A steer the turn consumed.
+    Steer(String),
+    None,
+}
+
+/// Where a frame of a native turn belongs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// The driver knows the turn.
+    Known,
+    /// It was unknown and now carries the dispatch in flight.
+    Bound,
+    /// Unknown with no dispatch in flight: the agent started it; ask the
+    /// controller for a turn.
+    Agent,
+}
+
+/// The root thread's turns.
+#[derive(Debug, Default)]
+pub struct Turns {
+    turns: Vec<NativeTurn>,
+    pub dispatching: Option<Dispatching>,
+    /// The error of a review that never began, which Codex reports again as
+    /// the next turn's.
+    review_error: Option<String>,
+}
+
+impl Turns {
+    pub fn get(&self, native: &str) -> Option<&NativeTurn> {
+        self.turns.iter().find(|turn| turn.id == native)
+    }
+
+    pub fn get_mut(&mut self, native: &str) -> Option<&mut NativeTurn> {
+        self.turns.iter_mut().find(|turn| turn.id == native)
+    }
+
+    /// The running native turn (the newest not ended).
+    pub fn active(&self) -> Option<&NativeTurn> {
+        self.turns.iter().rev().find(|turn| !turn.ended)
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut NativeTurn> {
+        self.turns.iter_mut().rev().find(|turn| !turn.ended)
+    }
+
+    /// The model sent with the newest turn that carried one.
+    pub fn latest_model(&self) -> Option<String> {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.settings.model.clone())
+    }
+
+    /// Every native turn not ended.
+    pub fn open(&self) -> Vec<String> {
+        self.turns
+            .iter()
+            .filter(|turn| !turn.ended)
+            .map(|turn| turn.id.clone())
+            .collect()
+    }
+
+    /// The contract turn of a native one.
+    pub fn turn_ref(&self, native: &str) -> Option<TurnRef> {
+        self.get(native).and_then(|turn| turn.turn.clone())
+    }
+
+    /// Who owns a frame of `native`; binds an unknown turn to the dispatch
+    /// in flight.
+    pub fn owner(&mut self, native: &str) -> Owner {
+        if self.get(native).is_some() {
+            return Owner::Known;
+        }
+        match self.dispatching.as_mut() {
+            Some(dispatch) if dispatch.native.is_none() => {
+                dispatch.native = Some(native.to_owned());
+                let mut turn = NativeTurn::new(
+                    native,
+                    Some(dispatch.turn.clone()),
+                    Some(dispatch.op_id.clone()),
+                    dispatch.settings.clone(),
+                );
+                turn.review = dispatch.review;
+                self.turns.push(turn);
+                Owner::Bound
+            }
+            _ => Owner::Agent,
+        }
+    }
+
+    /// `native` failed with `message` (no retry). Whether that ends it: Codex
+    /// reports no end of a review that failed before it began (0.179.0, as
+    /// codex-acp 2.17.0 has it).
+    pub fn fail_review(&mut self, native: &str, message: &str) -> bool {
+        let failed = self
+            .get(native)
+            .is_some_and(|turn| turn.review && !turn.ended);
+        if failed {
+            self.review_error = Some(message.to_owned());
+        }
+        failed
+    }
+
+    /// Whether the error `message` of the ending turn `native` is only that
+    /// of the review before it.
+    pub fn take_review_error(&mut self, native: &str, message: Option<&str>) -> bool {
+        let Some(turn) = self.get(native).filter(|turn| !turn.ended) else {
+            return false;
+        };
+        let failed = turn.failure.is_some();
+        let Some(leaked) = self.review_error.take() else {
+            return false;
+        };
+        !failed && message == Some(leaked.as_str())
+    }
+
+    /// Mark the dispatch in flight for interrupting, when no native turn is
+    /// bound to it yet.
+    pub fn cancel_unbound(&mut self) {
+        let unbound = self.dispatching.as_mut().filter(|dispatch| dispatch.native.is_none());
+        if let Some(dispatch) = unbound {
+            dispatch.cancel = true;
+        }
+    }
+
+    /// The native turn just bound to the dispatch in flight, when a
+    /// `cancel` waits for it; the wait is over.
+    pub fn take_cancel(&mut self) -> Option<String> {
+        let dispatch = self.dispatching.as_mut()?;
+        if !dispatch.cancel {
+            return None;
+        }
+        let native = dispatch.native.clone()?;
+        dispatch.cancel = false;
+        Some(native)
+    }
+
+    /// Record a turn the agent started (`turn` from the controller).
+    pub fn agent_turn(&mut self, native: &str, turn: Option<TurnRef>, settings: Settings) {
+        if self.get(native).is_none() {
+            self.turns.push(NativeTurn::new(native, turn, None, settings));
+        }
+    }
+
+    /// The `turn/start` response named `native`: bind it to the dispatch
+    /// unless a frame did already.
+    pub fn bind_response(&mut self, native: &str) {
+        let _ = self.owner(native);
+    }
+
+    /// A user message of `native` came (`item_id` its native id,
+    /// `client_id` its `clientId`). `None` when it came before (its
+    /// started and completed frames).
+    pub fn user_message(
+        &mut self,
+        native: &str,
+        item_id: &str,
+        client_id: Option<&str>,
+    ) -> Option<Echo> {
+        let turn = self.get_mut(native)?;
+        if turn.user_messages.iter().any(|seen| seen == item_id) {
+            return None;
+        }
+        turn.user_messages.push(item_id.to_owned());
+        Some(turn_echo(turn, client_id))
+    }
+
+    /// End `native` once: its contract turn, when it has one and wasn't
+    /// ended before.
+    pub fn end(&mut self, native: &str) -> Option<Option<TurnRef>> {
+        let turn = self.get_mut(native)?;
+        if turn.ended {
+            return None;
+        }
+        turn.ended = true;
+        Some(turn.turn.clone())
+    }
+
+    /// Forget `natives` (reverted).
+    pub fn forget(&mut self, natives: &[String]) {
+        self.turns.retain(|turn| !natives.contains(&turn.id));
+    }
+}
+
+/// What a new user message of `turn` echoes.
+fn turn_echo(turn: &mut NativeTurn, client_id: Option<&str>) -> Echo {
+    let first = turn.user_messages.len() == 1;
+    let prompt = match (client_id, turn.op_id.as_deref()) {
+        (Some(client), Some(op_id)) => client == op_id,
+        (None, Some(_)) => first,
+        _ => false,
+    };
+    if prompt && !turn.echoed {
+        turn.echoed = true;
+        return match (turn.op_id.clone(), turn.turn.clone()) {
+            (Some(op_id), Some(turn_ref)) => Echo::Prompt {
+                op_id,
+                turn: turn_ref,
+                late: turn.admitted,
+            },
+            _ => Echo::None,
+        };
+    }
+    if prompt {
+        return Echo::None;
+    }
+    let steer = match client_id {
+        Some(client) => turn
+            .steers
+            .iter()
+            .position(|op_id| op_id == client)
+            .and_then(|at| turn.steers.remove(at)),
+        None => turn.steers.pop_front(),
+    };
+    steer.map_or(Echo::None, Echo::Steer)
+}
+
+/// How a `turn/completed` ends the contract turn; `error` is the turn's
+/// error as D3's `limits::classify_turn_error` read it.
+pub fn stop_of(
+    status: &TurnStatus,
+    error: Option<Failure>,
+    turn: Option<&NativeTurn>,
+) -> (StopReason, Option<Failure>) {
+    let stored = turn.and_then(|turn| turn.failure.clone());
+    let system_error = turn.is_some_and(|turn| turn.system_error);
+    match status {
+        TurnStatus::Completed if system_error => (
+            StopReason::Error,
+            Some(stored.unwrap_or_else(system_error_failure)),
+        ),
+        TurnStatus::Completed => (StopReason::EndTurn, None),
+        TurnStatus::Interrupted => (StopReason::Cancelled, None),
+        TurnStatus::Failed => {
+            let failure = error
+                .or(stored)
+                .unwrap_or_else(|| Failure::new(FailureClass::Other, "the turn failed"));
+            (StopReason::Error, Some(failure))
+        }
+        TurnStatus::InProgress | TurnStatus::Unknown(_) => (StopReason::Other, None),
+    }
+}
+
+/// What a turn's open items close as when it ends with `stop`.
+pub fn settle_status(stop: StopReason) -> ItemStatus {
+    match stop {
+        StopReason::EndTurn => ItemStatus::Completed,
+        StopReason::Cancelled | StopReason::Superseded => ItemStatus::Cancelled,
+        _ => ItemStatus::Failed,
+    }
+}
+
+/// The failure of a turn whose thread went `systemError` without saying
+/// more.
+pub fn system_error_failure() -> Failure {
+    Failure::new(
+        FailureClass::Other,
+        "codex app-server stopped the thread with a system error",
+    )
+}
+
+/// A dispatch's blocks as Codex input.
+pub fn prompt_input(blocks: &[PromptInputBlock]) -> Vec<UserInput> {
+    blocks.iter().filter_map(input_of).collect()
+}
+
+fn input_of(block: &PromptInputBlock) -> Option<UserInput> {
+    match block {
+        PromptInputBlock::Text { text } => Some(UserInput::text(text.clone())),
+        PromptInputBlock::Image {
+            data, mime_type, ..
+        } => Some(image(mime_type, data)),
+        PromptInputBlock::Resource {
+            uri,
+            mime_type,
+            text,
+            blob,
+        } => match (text, blob, mime_type) {
+            (Some(text), _, _) => Some(UserInput::text(format!(
+                "<context ref=\"{uri}\">\n{text}\n</context>"
+            ))),
+            (None, Some(blob), Some(mime)) if mime.starts_with("image/") => {
+                Some(image(mime, blob))
+            }
+            _ => Some(UserInput::text(uri.clone())),
+        },
+        PromptInputBlock::ResourceLink { uri, name, .. } => {
+            Some(UserInput::text(format!("[@{name}]({uri})")))
+        }
+    }
+}
+
+fn image(mime_type: &str, data: &str) -> UserInput {
+    UserInput::Image(ImageInput {
+        url: Some(format!("data:{mime_type};base64,{data}")),
+        file_id: None,
+        detail: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codeg_protocol::agent::TurnId;
+
+    fn turn_ref(id: &str) -> TurnRef {
+        TurnRef {
+            turn_id: TurnId::new(id),
+            attempt: 1,
+        }
+    }
+
+    fn dispatching(op_id: &str, turn: &str) -> Dispatching {
+        Dispatching {
+            op_id: op_id.to_owned(),
+            turn: turn_ref(turn),
+            settings: Settings::default(),
+            review: false,
+            native: None,
+            cancel: false,
+        }
+    }
+
+    #[test]
+    fn an_unknown_turn_binds_to_the_dispatch_in_flight_once() {
+        let mut turns = Turns {
+            dispatching: Some(dispatching("op-1", "t1")),
+            ..Turns::default()
+        };
+        assert_eq!(turns.owner("n1"), Owner::Bound);
+        assert_eq!(turns.owner("n1"), Owner::Known);
+        // The dispatch has its turn: a second unknown one is the agent's.
+        assert_eq!(turns.owner("n2"), Owner::Agent);
+        assert_eq!(turns.turn_ref("n1"), Some(turn_ref("t1")));
+    }
+
+    #[test]
+    fn a_review_that_never_began_ends_with_its_error_once() {
+        let mut turns = Turns {
+            dispatching: Some(Dispatching {
+                review: true,
+                ..dispatching("op-1", "t1")
+            }),
+            ..Turns::default()
+        };
+        assert_eq!(turns.owner("n1"), Owner::Bound);
+        assert!(turns.fail_review("n1", "no such branch"));
+        turns.end("n1");
+        assert!(!turns.fail_review("n1", "no such branch"));
+
+        // Codex says it again about the next turn, which did not fail.
+        turns.agent_turn("n2", None, Settings::default());
+        assert!(!turns.fail_review("n2", "no such branch"));
+        assert!(turns.take_review_error("n2", Some("no such branch")));
+        assert!(!turns.take_review_error("n2", Some("no such branch")));
+    }
+
+    #[test]
+    fn the_prompt_echo_is_the_correlated_or_first_user_message() {
+        let mut turns = Turns {
+            dispatching: Some(dispatching("op-1", "t1")),
+            ..Turns::default()
+        };
+        turns.bind_response("n1");
+        assert_eq!(
+            turns.user_message("n1", "u0", Some("someone-else")),
+            Some(Echo::None)
+        );
+        assert_eq!(
+            turns.user_message("n1", "u1", Some("op-1")),
+            Some(Echo::Prompt {
+                op_id: "op-1".to_owned(),
+                turn: turn_ref("t1"),
+                late: false,
+            })
+        );
+        // Its completion is the same message.
+        assert_eq!(turns.user_message("n1", "u1", Some("op-1")), None);
+
+        let mut nulls = Turns {
+            dispatching: Some(dispatching("op-2", "t2")),
+            ..Turns::default()
+        };
+        nulls.bind_response("n2");
+        nulls.get_mut("n2").expect("bound").admitted = true;
+        assert!(matches!(
+            nulls.user_message("n2", "u1", None),
+            Some(Echo::Prompt { late: true, .. })
+        ));
+        nulls
+            .get_mut("n2")
+            .expect("bound")
+            .steers
+            .push_back("op-3".to_owned());
+        assert_eq!(
+            nulls.user_message("n2", "u2", None),
+            Some(Echo::Steer("op-3".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_turn_ends_once() {
+        let mut turns = Turns {
+            dispatching: Some(dispatching("op-1", "t1")),
+            ..Turns::default()
+        };
+        turns.bind_response("n1");
+        assert_eq!(turns.end("n1"), Some(Some(turn_ref("t1"))));
+        assert_eq!(turns.end("n1"), None);
+        assert_eq!(turns.end("unknown"), None);
+        assert!(turns.active().is_none());
+    }
+
+    #[test]
+    fn turn_statuses_map_to_stop_reasons() {
+        assert_eq!(
+            stop_of(&TurnStatus::Completed, None, None),
+            (StopReason::EndTurn, None)
+        );
+        assert_eq!(
+            stop_of(&TurnStatus::Interrupted, None, None).0,
+            StopReason::Cancelled
+        );
+        let (stop, failure) = stop_of(&TurnStatus::Failed, None, None);
+        assert_eq!(stop, StopReason::Error);
+        assert!(failure.is_some());
+        let mut errored = NativeTurn::new("n1", None, None, Settings::default());
+        errored.system_error = true;
+        assert_eq!(
+            stop_of(&TurnStatus::Completed, None, Some(&errored)).0,
+            StopReason::Error
+        );
+    }
+
+    #[test]
+    fn prompt_blocks_become_codex_input() {
+        let input = prompt_input(&[
+            PromptInputBlock::Text {
+                text: "hi".to_owned(),
+            },
+            PromptInputBlock::Image {
+                data: "AAAA".to_owned(),
+                mime_type: "image/png".to_owned(),
+                uri: None,
+            },
+        ]);
+        assert_eq!(input[0], UserInput::text("hi"));
+        match &input[1] {
+            UserInput::Image(image) => {
+                assert_eq!(image.url.as_deref(), Some("data:image/png;base64,AAAA"))
+            }
+            other => panic!("not an image: {other:?}"),
+        }
+    }
+}

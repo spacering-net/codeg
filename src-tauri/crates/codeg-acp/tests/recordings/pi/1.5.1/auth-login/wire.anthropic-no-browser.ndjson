@@ -1,0 +1,8 @@
+{"seq":0,"ts_ms":445,"dir":"a2c","line":"Select Anthropic login method: Copy code login (headless)"}
+{"seq":1,"ts_ms":447,"dir":"a2c","line":"Open this URL to sign in:"}
+{"seq":2,"ts_ms":447,"dir":"a2c","line":"  https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload&code_challenge=<REDACTED>&code_challenge_method=S256&state=<REDACTED>"}
+{"seq":3,"ts_ms":447,"dir":"a2c","line":"Complete login in your browser, then copy the code Anthropic shows and paste it here."}
+{"seq":4,"ts_ms":8379,"dir":"a2c","line":"\u001b[1G\u001b[0JPaste the code Anthropic shows after you sign in: (code#state): \u001b[65G"}
+{"seq":5,"ts_ms":8379,"dir":"c2a","line":"\u0003"}
+{"seq":6,"ts_ms":8380,"dir":"a2c","line":""}
+{"seq":7,"ts_ms":8381,"dir":"a2c","line":"Login cancelled."}

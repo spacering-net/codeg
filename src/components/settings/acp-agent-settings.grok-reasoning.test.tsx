@@ -36,6 +36,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 const CONFIG_TOML = [
   "[models]",
@@ -93,6 +107,8 @@ function grokAgent(settings: Partial<GrokSettings> = {}): AcpAgentInfo {
     icon_url: null,
   }
 }
+
+const SAVE = enMessages.AcpAgentSettings.saveBar.save
 
 async function openPanel(agent: AcpAgentInfo) {
   vi.mocked(acpListAgents).mockResolvedValue([agent])
@@ -157,7 +173,7 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
       )
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     const saved = await savedGrokStructured()
     expect(saved?.customModelId).toBe("grok-4.7")
     // Chip order, not click order: the first level is where Grok starts a
@@ -178,7 +194,7 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
 
     // null = "leave it as it is", so an edit made in the raw config.toml
     // editor (the merge base) is not reverted by what the chips were read as.
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     const saved = await savedGrokStructured()
     expect(saved?.customModelId).toBe("grok-4.7")
     expect(saved?.customReasoningEfforts).toBeNull()
@@ -196,7 +212,7 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
     const group = await openPanel(grokAgent())
     await user.click(within(group).getByRole("button", { name: "high" }))
     await user.click(within(group).getByRole("button", { name: "low" }))
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     expect((await savedGrokStructured())?.customReasoningEfforts).toEqual([
       "low",
       "high",
@@ -219,11 +235,9 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
       medium: "false",
     })
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Save Grok Config" })
-      ).toBeEnabled()
+      expect(screen.getByRole("button", { name: SAVE })).toBeEnabled()
     )
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(2))
     expect(
       vi.mocked(acpUpdateAgentConfig).mock.calls[1][1].grok_structured
@@ -239,8 +253,7 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
     vi.mocked(acpListAgents).mockRejectedValue(new Error("offline"))
     const levels = () =>
       screen.getByRole("group", { name: "Reasoning effort levels" })
-    const save = () =>
-      user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    const save = () => user.click(screen.getByRole("button", { name: SAVE }))
 
     await user.click(within(levels()).getByRole("button", { name: "high" }))
     await save()
@@ -248,9 +261,7 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
       "high",
     ])
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Save Grok Config" })
-      ).toBeEnabled()
+      expect(screen.getByRole("button", { name: SAVE })).toBeEnabled()
     )
 
     // Back to what the panel was first read as — but `high` is on disk now,
@@ -273,7 +284,7 @@ describe("AcpAgentSettings — Grok custom model reasoning-effort levels", () =>
     await user.click(within(group).getByRole("button", { name: "high" }))
     expect(screen.getByText(/^No levels declared\./)).toBeInTheDocument()
 
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     expect((await savedGrokStructured())?.customReasoningEfforts).toEqual([])
   })
 })

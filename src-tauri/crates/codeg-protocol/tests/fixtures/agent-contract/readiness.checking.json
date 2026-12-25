@@ -1,0 +1,6 @@
+{
+  "instance": "codex@work",
+  "launch": { "type": "checking" },
+  "auth": "unknown",
+  "install": { "type": "idle" }
+}

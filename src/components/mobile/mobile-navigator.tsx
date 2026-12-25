@@ -21,6 +21,7 @@ import { isConversationDeleted } from "@/stores/app-workspace-store"
 import { effectiveTabOf, ownerTabOf, useMobileLayout } from "./mobile-layout"
 import {
   explicitEntrySearch,
+  levelAboveOf,
   mobileHref,
   parseMobileLocation,
   sameMobileLocation,
@@ -35,8 +36,8 @@ import {
  * Each entry this pushes carries its depth — how many screens above the first
  * entry it is — which is what tells "back" whether there is a screen of ours
  * to go back to: an address opened cold (a reload, a link) has depth 0, and
- * going back from it would leave the app, so "back" goes to the tab root in
- * place instead.
+ * going back from it would leave the app, so "back" goes to the level above
+ * (a Settings page's drill-down) or the tab root in place instead.
  */
 
 const DEPTH_KEY = "codegMobileDepth"
@@ -106,7 +107,8 @@ export interface MobileNavigator {
   push: (view: MobileView) => void
   /** Swap the top screen for `view` (`null`: the tab root). */
   replace: (view: MobileView | null) => void
-  /** One screen back — to the tab root when there is no entry of ours. */
+  /** One screen back — when there is no entry of ours, to the level above
+   *  in a Settings page's drill-down, else to the tab root. */
   back: () => void
   /** Show a tab's root — side by side, with what it showed last beside it.
    *  Tabs do not stack: a switch replaces the entry. */
@@ -179,18 +181,22 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
       window.history.go(-(1 + leftoverBackDismissEntries()))
       return
     }
-    const toRoot = () =>
-      go({ tab: currentLocation().tab, view: null }, "replace")
+    const goUp = () => {
+      const { tab, view } = currentLocation()
+      // On a wide screen a page's levels are side by side: back leaves it.
+      const above = layout === "wide" ? null : levelAboveOf(view)
+      go({ tab, view: above }, "replace")
+    }
     const leftover = leftoverBackDismissEntries()
     if (leftover === 0) {
-      toRoot()
+      goUp()
       return
     }
     // The screen's own entry, below what closed layers left on it: replacing
     // the top one alone would have the next back show the screen again.
-    window.addEventListener("popstate", toRoot, { once: true })
+    window.addEventListener("popstate", goUp, { once: true })
     window.history.go(-leftover)
-  }, [])
+  }, [layout])
   useEffect(() => {
     const onNativeBack = (event: Event) => {
       event.preventDefault()

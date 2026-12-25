@@ -1,0 +1,4 @@
+resume (process default provider openai, no override) ok codeg
+unsubscribe ('unsubscribed', {'method': 'thread/closed', 'params': {'threadId': '01a29868-e6ba-7cc2-95cc-fbf05faa6ab8'}, 'emittedAtMs': 1797853432657})
+resume with modelProvider=openai err {"code": -32600, "message": "failed to load configuration: Cannot change this thread's model provider from `codeg` to `openai` on resume."}
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl']

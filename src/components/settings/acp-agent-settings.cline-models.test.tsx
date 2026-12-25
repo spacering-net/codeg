@@ -3,7 +3,13 @@
  * provider's listed models, and the models.json table — the only models a
  * Cline session can pick for it — is edited as a list and saved whole.
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -34,6 +40,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 function clineAgent(config: Record<string, unknown>): AcpAgentInfo {
   return {
@@ -84,11 +104,19 @@ async function openPanel(agent: AcpAgentInfo) {
       <AcpAgentSettings />
     </NextIntlClientProvider>
   )
-  await screen.findByRole("button", { name: "Save Cline Config" })
+  // The raw config lives in Advanced, folded until opened.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Advanced", expanded: false })
+  )
+  await screen.findByPlaceholderText(/"apiProvider": "anthropic"/)
 }
 
 async function savedConfig(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: "Save Cline Config" }))
+  await user.click(
+    screen.getByRole("button", {
+      name: enMessages.AcpAgentSettings.saveBar.save,
+    })
+  )
   await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalled())
   const [, patch] = vi.mocked(acpUpdateAgentConfig).mock.calls[0]
   return JSON.parse(patch.config_json ?? "{}") as Record<string, unknown>

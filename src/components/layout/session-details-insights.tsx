@@ -38,6 +38,7 @@ import {
   useLinkedConversations,
   type LinkedConversationKind,
 } from "@/hooks/use-ask-conversations"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useSessionDetailsSectionOpen } from "@/lib/session-details-prefs"
 import type {
@@ -60,6 +61,8 @@ import {
  *  agent, in its folder — where the ask's row is created. */
 export interface SessionDetailsAskTarget {
   agentType: AgentType
+  /** The conversation's own account; the bare agent for the default one. */
+  agentInstance: AgentInstanceId
   folderId: number
   workingDir: string
   /** The conversation's title, for the composer's mention of it. */
@@ -605,6 +608,7 @@ function AskThisConversation({
             `#${parentConversationId}`,
         }}
         defaultAgentType={target.agentType}
+        defaultAgentInstance={target.agentInstance}
         defaultPath={target.workingDir}
         placeholder={t("askThisPlaceholder")}
         onClose={() => setComposing(false)}
@@ -612,6 +616,7 @@ function AskThisConversation({
           const opened = openNew({
             parentConversationId,
             agentType: pick.agentType,
+            agentInstance: pick.agentInstance,
             folderId: target.folderId,
             workingDir: target.workingDir,
             initialSend: { draft, modeId: pick.modeId },

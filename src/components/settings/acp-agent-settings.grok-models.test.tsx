@@ -36,6 +36,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 const CONFIG_TOML = [
   "[models]",
@@ -95,6 +109,8 @@ function grokAgent(settings: Partial<GrokSettings> = {}): AcpAgentInfo {
   }
 }
 
+const SAVE = enMessages.AcpAgentSettings.saveBar.save
+
 async function openPanel(agent: AcpAgentInfo) {
   vi.mocked(acpListAgents).mockResolvedValue([agent])
   render(
@@ -102,7 +118,7 @@ async function openPanel(agent: AcpAgentInfo) {
       <AcpAgentSettings />
     </NextIntlClientProvider>
   )
-  await screen.findByRole("button", { name: "Save Grok Config" })
+  await screen.findByRole("button", { name: SAVE })
 }
 
 async function savedGrokStructured() {
@@ -144,7 +160,7 @@ describe("AcpAgentSettings — Grok's other models from the endpoint", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Use 2 models" })
     )
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     expect((await savedGrokStructured())?.customExtraModels).toEqual([
       "extra-a",
       "extra-b",
@@ -154,7 +170,7 @@ describe("AcpAgentSettings — Grok's other models from the endpoint", () => {
   it("keeps the extras as they are while the list is untouched", async () => {
     const user = userEvent.setup()
     await openPanel(grokAgent())
-    await user.click(screen.getByRole("button", { name: "Save Grok Config" }))
+    await user.click(screen.getByRole("button", { name: SAVE }))
     expect(await savedGrokStructured()).not.toHaveProperty("customExtraModels")
   })
 })

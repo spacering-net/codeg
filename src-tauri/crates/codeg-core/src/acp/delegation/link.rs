@@ -19,6 +19,11 @@ pub struct DelegationLink {
     /// Set when the delegation runs as an assistant: written onto the child row
     /// (`assistant_id` + `assistant_snapshot`) with the link itself.
     pub assistant: Option<AssistantLink>,
+    /// The added agent instance the child runs on, written onto the child
+    /// row (`agent_instance`) with the link itself, so a resume finds it
+    /// there. `None`, a default instance or one of another agent leave the
+    /// column NULL: the agent's default instance.
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 /// The assistant a delegated child runs as, and what the child row keeps of it.

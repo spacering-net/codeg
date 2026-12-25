@@ -7,6 +7,7 @@
 //! the crates below are completed by re-exports.
 
 pub mod acp;
+pub mod agents;
 pub mod app_error;
 pub mod chat_channel;
 pub mod commands;

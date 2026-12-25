@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Dump the session tables of an OpenCode 2 `opencode.db` as JSON.
+
+Usage: python3 -I dumpdb.py <home> <outdir>
+Copies opencode.db (+ -wal/-shm) to a scratch dir first so the live file is
+never opened. Writes <outdir>/opencode-db.json with the rows Codeg's OpenCode
+parser reads: session_v2 (the columns it reads), session_message and
+session_part (whole rows, `data` parsed from its JSON text).
+"""
+import json
+import os
+import shutil
+import sqlite3
+import sys
+
+home, outdir = sys.argv[1], sys.argv[2]
+src = os.path.join(home, ".local/share/opencode/opencode.db")
+scratch = "/NDLIVE/tmp/dbcopy"
+if os.path.exists(scratch):
+    shutil.rmtree(scratch)
+os.makedirs(scratch)
+for suffix in ("", "-wal", "-shm"):
+    if os.path.exists(src + suffix):
+        shutil.copy2(src + suffix, os.path.join(scratch, "opencode.db" + suffix))
+conn = sqlite3.connect(os.path.join(scratch, "opencode.db"))
+conn.row_factory = sqlite3.Row
+
+
+def rows(sql):
+    out = []
+    for r in conn.execute(sql):
+        d = dict(r)
+        if "data" in d and isinstance(d["data"], str):
+            try:
+                d["data"] = json.loads(d["data"])
+            except ValueError:
+                pass
+        for k in ("fork_boundary", "metadata", "model", "revert"):
+            if isinstance(d.get(k), str):
+                try:
+                    d[k] = json.loads(d[k])
+                except ValueError:
+                    pass
+        out.append(d)
+    return out
+
+
+dump = {
+    "session_v2": rows(
+        "SELECT id, parent_id, fork_session_id, fork_boundary, directory, title, version, agent, model, "
+        "time_created, time_updated FROM session_v2 ORDER BY time_created, id"),
+    "session_message": rows(
+        "SELECT id, session_id, type, seq, time_created, time_updated, data FROM session_message "
+        "ORDER BY session_id, seq"),
+    "session_part": rows(
+        "SELECT message_id, session_id, ordinal, type, call_id, time_created, time_updated, data "
+        "FROM session_part ORDER BY session_id, message_id, ordinal"),
+}
+os.makedirs(outdir, exist_ok=True)
+with open(os.path.join(outdir, "opencode-db.json"), "w") as f:
+    json.dump(dump, f, indent=1, ensure_ascii=False)
+    f.write("\n")
+print("  dumped", {k: len(v) for k, v in dump.items()})

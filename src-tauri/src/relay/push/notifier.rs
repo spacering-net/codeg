@@ -785,6 +785,83 @@ mod tests {
         assert!(!tracker.connections.contains_key("c"));
     }
 
+    /// A connection a native driver hosts is told as one on ACP: a request
+    /// once, and each turn once, by how it ended.
+    #[tokio::test]
+    async fn a_hosted_connection_pushes_its_requests_and_each_turn_once() {
+        use codeg_protocol::agent::{
+            CancelCause, Failure, FailureClass, Request, RequestId, StopReason,
+        };
+
+        use crate::acp::manager::ConnectionManager;
+        use crate::acp::prompt_admission::PromptSource;
+        use crate::acp::types::PromptInputBlock;
+        use crate::driver::fake::FakeStep;
+        use crate::driver::shell::on_fake::HostedOnFake;
+        use crate::web::event_bridge::EventEmitter;
+
+        let manager = ConnectionManager::new();
+        let commands = manager
+            .insert_test_connection_live("hosted", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("hosted").await.expect("it is live");
+        let hosted = HostedOnFake::start(commands, state, EventEmitter::Noop).await;
+        let send = |text: &str| {
+            let text = text.to_string();
+            manager.send_prompt(
+                "hosted",
+                vec![PromptInputBlock::Text { text }],
+                PromptSource::user(),
+            )
+        };
+
+        send("first").await.expect("admitted");
+        hosted.turn().await;
+        let card: Request = serde_json::from_value(json!({
+            "request_id": "req-1", "response_route": "live", "type": "approval",
+            "subject": "tool", "title": "Run `ls`?",
+            "options": [{"option_id": "allow", "label": "Allow"}],
+        }))
+        .unwrap();
+        let withdraws = async {
+            while hosted.driver.waiting_requests().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let id = RequestId::new("req-1");
+            let step = FakeStep::Withdraw(id, CancelCause::AgentWithdrew);
+            hosted.driver.play(vec![step]).await;
+        };
+        tokio::join!(
+            hosted.driver.play(vec![FakeStep::OpenRequest(card)]),
+            withdraws
+        );
+        hosted.finish_turn("Done.", StopReason::EndTurn, None).await;
+        // The state is ready for the next prompt once the end is told.
+        hosted.told().await;
+        send("second").await.expect("admitted");
+        let failure = Failure::new(FailureClass::Request, "the model is gone");
+        hosted
+            .finish_turn("", StopReason::Error, Some(failure))
+            .await;
+
+        let mut tracker = Tracker::default();
+        let kinds: Vec<PushKind> = hosted
+            .told()
+            .await
+            .iter()
+            .filter_map(|event| tracker.observe(event))
+            .map(|trigger| trigger.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PushKind::PermissionRequest,
+                PushKind::TurnComplete,
+                PushKind::Error
+            ]
+        );
+    }
+
     fn at(t0: Instant, ms: u64) -> Instant {
         t0 + Duration::from_millis(ms)
     }

@@ -19,6 +19,7 @@
 //!   always comes back to "needs you" rather than to the pile it left.
 
 use chrono::Utc;
+use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -77,6 +78,7 @@ fn to_info(m: work_task::Model) -> WorkTaskInfo {
         worktree_folder_id: m.worktree_folder_id,
         worktree_missing: false, // stamped by the command layer (needs disk + folder rows)
         agent_type: None,        // stamped by the command layer (needs folder settings)
+        agent_instance: None,    // stamped with it
         conversation_id: m.conversation_id,
         connection_id: m.connection_id,
         base_branch: m.base_branch,
@@ -668,7 +670,9 @@ pub async fn attention_count(conn: &DatabaseConnection) -> Result<u64, DbError> 
 
 // ── agent config ────────────────────────────────────────────────────────────
 
-/// A task's agent + mode + config option values.
+/// A task's agent + mode + config option values. The agent — here, in a
+/// config's `agent_type` and in the task settings' `default_agent_type` — may
+/// name one of its accounts (`kind@slug`); the bare kind is its default one.
 pub type AgentTuple = (
     Option<String>,
     Option<String>,
@@ -720,8 +724,41 @@ pub async fn resolve_agent_config<C: ConnectionTrait>(
     let folder_default = folder::Entity::find_by_id(folder_id)
         .one(conn)
         .await?
-        .and_then(|f| f.default_agent_type);
+        .and_then(|f| stored_agent_pick(f.default_agent_type, f.default_agent_instance));
     Ok(layer_agent_config(cfg, &settings, folder_default))
+}
+
+/// The agent a pick names, without its account.
+pub fn agent_pick_kind(pick: &str) -> &str {
+    pick.split_once('@').map_or(pick, |(kind, _)| kind)
+}
+
+/// Refuse a pick whose account part is no account id. Whether the account
+/// still exists is for the launch to say, by its name: a task is never moved
+/// to another account on its own.
+fn check_agent_pick(pick: Option<&str>) -> Result<(), DbError> {
+    match pick.filter(|pick| pick.contains('@')) {
+        Some(pick) => pick
+            .parse::<AgentInstanceId>()
+            .map(drop)
+            .map_err(|e| DbError::Validation(format!("{pick:?} names no account: {e}"))),
+        None => Ok(()),
+    }
+}
+
+/// An agent and its account as a row stores them side by side (a folder's
+/// default agent, a conversation), as a task's agent pick names them: the
+/// account (`kind@slug`) when there is one of that agent, else the agent
+/// itself (its default account).
+pub fn stored_agent_pick(
+    agent_type: Option<String>,
+    agent_instance: Option<String>,
+) -> Option<String> {
+    let kind = agent_type?;
+    Some(match agent_instance {
+        Some(instance) if instance.split_once('@').is_some_and(|(of, _)| of == kind) => instance,
+        _ => kind,
+    })
 }
 
 /// Freeze a config that is not frozen yet: replace its selector tuple with
@@ -852,7 +889,7 @@ fn validate_draft(draft: &WorkTaskDraft) -> Result<(), DbError> {
     if cfg.display_text.trim().is_empty() && cfg.prompt_blocks.is_empty() {
         return Err(DbError::Validation("prompt is required".into()));
     }
-    Ok(())
+    check_agent_pick(cfg.agent_type.as_deref())
 }
 
 pub async fn create(
@@ -1575,9 +1612,10 @@ fn work_order_part(config: &serde_json::Value) -> serde_json::Value {
 /// Edit a task. The selector tuple is merged server-side (codeg#1179):
 ///
 /// - a task that already has a conversation keeps its AGENT — any edit that
-///   would change it is rejected — and its tuple is kept verbatim: its model
-///   and options are changed in that conversation, and a rerun continues it
-///   with the conversation's own selection. The exception is a legacy task
+///   would change it is rejected — and its tuple is kept verbatim: its
+///   account, model and options are changed in that conversation, and a rerun
+///   continues it on the conversation's account with its own selection. The
+///   exception is a legacy task
 ///   whose agent was changed while bound (its conversation runs another
 ///   agent): its next run starts a new conversation with the task's tuple, so
 ///   deliberate tuple edits ARE kept (agent still locked), also as a
@@ -1625,6 +1663,7 @@ pub async fn update_with(
     };
     let bound = conv_agent.is_some();
     let (current_agent, _, _) = resolve_agent_config(&txn, row.folder_id, &current).await?;
+    let current_agent = current_agent.map(|pick| agent_pick_kind(&pick).to_owned());
     // A legacy task whose agent was changed while bound: its conversation
     // runs another agent, so its next run replaces the conversation.
     let mismatched = bound && current_agent.is_some() && current_agent != conv_agent;
@@ -1696,7 +1735,7 @@ pub async fn update_with(
         if let Some(req) = requested.as_ref() {
             // Including a reset that resolves to NO agent: a bound task keeps
             // the agent it has.
-            if req.agent_type != locked_agent {
+            if req.agent_type.as_deref().map(agent_pick_kind) != locked_agent.as_deref() {
                 return Err(DbError::Validation(
                     "this task already has a conversation — its agent can't be changed".into(),
                 ));
@@ -2651,7 +2690,7 @@ pub async fn freeze_outgoing_task_conversation<C: ConnectionTrait>(
     }
     let cfg: WorkTaskConfig = serde_json::from_str(&task.config).unwrap_or_default();
     let (agent, mode_id, config_values) = resolve_agent_config(txn, task.folder_id, &cfg).await?;
-    let selection = if agent.as_deref() == Some(conv.agent_type.as_str()) {
+    let selection = if agent.as_deref().map(agent_pick_kind) == Some(conv.agent_type.as_str()) {
         crate::models::ConversationSelection {
             mode_id,
             composer_mode_id: None,
@@ -4614,6 +4653,7 @@ pub async fn settings_set(
     folder_id: i32,
     settings: &WorkTaskFolderSettings,
 ) -> Result<(), DbError> {
+    check_agent_pick(settings.default_agent_type.as_deref())?;
     let config = serde_json::to_string(settings)
         .map_err(|e| DbError::Validation(format!("settings not serializable: {e}")))?;
     let now = Utc::now();
@@ -4682,6 +4722,7 @@ pub async fn template_save(
     if !draft.config.is_object() {
         return Err(DbError::Validation("template config must be an object".into()));
     }
+    check_agent_pick(draft.config.get("agent_type").and_then(|v| v.as_str()))?;
     let config = serde_json::to_string(&draft.config)
         .map_err(|e| DbError::Validation(format!("template config not serializable: {e}")))?;
     let now = Utc::now();
@@ -8015,6 +8056,156 @@ mod tests {
         let now = backfill_frozen_config(&db.conn, &row).await.unwrap().unwrap();
         assert_eq!(now.agent_type.as_deref(), Some("codex"));
         assert_eq!(now.config_values.get("model").map(String::as_str), Some("gpt-a"));
+    }
+
+    /// A task that inherits the folder's default agent runs on the account
+    /// picked for it there.
+    #[tokio::test]
+    async fn an_inherited_folder_default_keeps_its_account() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-folder-default-instance").await;
+        crate::db::service::folder_service::update_folder_default_agent_instance(
+            &db.conn,
+            folder_id,
+            Some("codex@work".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let cfg = cfg_of(&t);
+        assert!(cfg.agent_config_frozen);
+        assert_eq!(cfg.agent_type.as_deref(), Some("codex@work"));
+
+        assert_eq!(
+            stored_agent_pick(Some("codex".into()), None).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            stored_agent_pick(Some("codex".into()), Some("claude_code@x".into()))
+                .as_deref(),
+            Some("codex")
+        );
+        assert_eq!(stored_agent_pick(None, Some("codex@work".into())), None);
+    }
+
+    fn draft_on(folder_id: i32, title: &str, agent: &str) -> WorkTaskDraft {
+        let mut d = draft(folder_id, title);
+        d.config["agent_type"] = serde_json::json!(agent);
+        d
+    }
+
+    /// The account travels with the agent through every place a task's pick
+    /// comes from, and an edit moves it.
+    #[tokio::test]
+    async fn a_task_carries_the_account_its_pick_names() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-account").await;
+        let picked = |info: &WorkTaskInfo| cfg_of(info).agent_type;
+
+        // Its own pick, whether or not the account exists: the launch refuses
+        // one that is gone.
+        let own = create(&db.conn, draft_on(folder_id, "own", "codex@gone"))
+            .await
+            .unwrap();
+        assert_eq!(picked(&own).as_deref(), Some("codex@gone"));
+
+        // The folder's task settings.
+        settings_with(&db, folder_id, "codex@work", "gpt-a").await;
+        let inherited = create(&db.conn, draft(folder_id, "inherited")).await.unwrap();
+        assert_eq!(picked(&inherited).as_deref(), Some("codex@work"));
+
+        // An edit to another account, and back to the default one.
+        for agent in ["codex@team", "codex"] {
+            let edited = update(&db.conn, inherited.id, draft_on(folder_id, "inherited", agent))
+                .await
+                .unwrap();
+            assert_eq!(picked(&edited).as_deref(), Some(agent));
+        }
+
+        // A template.
+        let saved = template_save(
+            &db.conn,
+            &crate::models::WorkTaskTemplateDraft {
+                name: "On work".into(),
+                title: "t".into(),
+                config: draft_on(folder_id, "t", "codex@work").config,
+            },
+        )
+        .await
+        .unwrap();
+        let from_template = create(
+            &db.conn,
+            WorkTaskDraft {
+                folder_id,
+                title: saved.title,
+                config: saved.config,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked(&from_template).as_deref(), Some("codex@work"));
+    }
+
+    #[tokio::test]
+    async fn a_pick_that_is_no_account_id_is_refused() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-account-bad").await;
+        let bad = "codex@No Slug";
+        let refused = |r: Result<(), DbError>| matches!(r, Err(DbError::Validation(_)));
+
+        assert!(refused(create(&db.conn, draft_on(folder_id, "t", bad)).await.map(drop)));
+        let t = create(&db.conn, draft_on(folder_id, "t", "codex")).await.unwrap();
+        assert!(refused(update(&db.conn, t.id, draft_on(folder_id, "t", bad)).await.map(drop)));
+        let settings = WorkTaskFolderSettings {
+            default_agent_type: Some(bad.to_string()),
+            ..Default::default()
+        };
+        assert!(refused(settings_set(&db.conn, folder_id, &settings).await));
+        let template = crate::models::WorkTaskTemplateDraft {
+            name: "Bad".into(),
+            title: "t".into(),
+            config: draft_on(folder_id, "t", bad).config,
+        };
+        assert!(refused(template_save(&db.conn, &template).await.map(drop)));
+    }
+
+    /// A task on an added account is not mistaken for one whose agent changed
+    /// under its conversation; its account, like its model, is the
+    /// conversation's once it has one.
+    #[tokio::test]
+    async fn a_bound_task_on_an_account_keeps_its_agent_and_tuple() {
+        use crate::models::AgentType;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-account-bound").await;
+        settings_with(&db, folder_id, "codex@work", "gpt-a").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let conversation = bind_conversation(&db, t.id, folder_id, AgentType::Codex).await;
+
+        // The bare agent, or another of its accounts: the same agent, kept.
+        for agent in ["codex", "codex@team"] {
+            let u = update(&db.conn, t.id, draft_on(folder_id, "t2", agent))
+                .await
+                .unwrap();
+            assert_eq!(u.title, "t2");
+            assert_eq!(cfg_of(&u).agent_type.as_deref(), Some("codex@work"));
+        }
+        assert!(update(&db.conn, t.id, draft_on(folder_id, "t", "claude_code@work"))
+            .await
+            .is_err());
+
+        // Replaced, the conversation keeps the tuple it ran with.
+        let row = get_model(&db.conn, t.id).await.unwrap();
+        freeze_outgoing_task_conversation(&db.conn, &row, None)
+            .await
+            .unwrap();
+        let kept = crate::db::service::conversation_service::get_selector_state(
+            &db.conn,
+            conversation,
+        )
+        .await
+        .unwrap()
+        .expect("frozen");
+        assert_eq!(kept.config_values.get("model").map(String::as_str), Some("gpt-a"));
     }
 
     #[tokio::test]

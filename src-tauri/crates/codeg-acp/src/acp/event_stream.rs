@@ -211,8 +211,9 @@ impl RecentEventsBuffer {
 /// output full of quotes/newlines, say) serializes much larger than its raw byte
 /// length and must still be recognized as oversized.
 ///
-/// Shared with `SessionState::snapshot_tool_calls`, which spends a byte budget
-/// over the same payloads and has to size them the same way.
+/// Shared with the transcript's snapshot (`session_state/transcript.rs`), which
+/// spends a byte budget over the same payloads and has to size them the same
+/// way.
 pub(super) fn json_str_len(s: &str) -> usize {
     let mut extra = 0usize;
     for b in s.bytes() {
@@ -304,27 +305,20 @@ pub(super) fn opt_json_size(v: &Option<serde_json::Value>) -> usize {
 /// allocation — far cheaper than the full-envelope `serde_json::to_vec` this
 /// replaced — and image events are infrequent (not on the per-token path).
 fn images_size(images: &Option<Vec<ToolCallImageInfo>>) -> usize {
-    images
-        .as_ref()
-        .map_or(0, |imgs| images_slice_size(imgs.as_slice()))
-}
-
-/// [`images_size`] over a plain slice. Split out so
-/// `SessionState::snapshot_tool_calls`, whose `ToolCallState.images` is a bare
-/// `Vec`, sizes an image list exactly the way the per-event cap does.
-pub(super) fn images_slice_size(images: &[ToolCallImageInfo]) -> usize {
     // `PER_IMAGE_STRUCT` conservatively bounds each object's keys/braces and
     // the trailing comma; `+ 2` is the array brackets.
     const PER_IMAGE_STRUCT: usize = 48;
-    2 + images
-        .iter()
-        .map(|img| {
-            PER_IMAGE_STRUCT
-                + json_str_len(&img.data)
-                + json_str_len(&img.mime_type)
-                + opt_str_size(&img.uri)
-        })
-        .sum::<usize>()
+    images.as_ref().map_or(0, |images| {
+        2 + images
+            .iter()
+            .map(|img| {
+                PER_IMAGE_STRUCT
+                    + json_str_len(&img.data)
+                    + json_str_len(&img.mime_type)
+                    + opt_str_size(&img.uri)
+            })
+            .sum::<usize>()
+    })
 }
 
 /// Byte size of a single user-message block, including its `{"type":..,..}`
@@ -378,15 +372,13 @@ fn estimate_envelope_size(envelope: &EventEnvelope) -> usize {
         AcpEvent::ContentDelta {
             text,
             parent_tool_use_id,
+            ..
         }
         | AcpEvent::Thinking {
             text,
             parent_tool_use_id,
+            ..
         } => json_str_len(text) + opt_str_size(parent_tool_use_id),
-        AcpEvent::ClaudeSdkMessage {
-            session_id,
-            message,
-        } => json_str_len(session_id) + json_value_size(message),
         AcpEvent::ToolCall {
             tool_call_id,
             title,
@@ -648,7 +640,11 @@ mod tests {
         Arc::new(EventEnvelope {
             seq,
             connection_id: "c".into(),
-            payload: AcpEvent::ContentDelta { text: text.into(), parent_tool_use_id: None },
+            payload: AcpEvent::ContentDelta {
+                text: text.into(),
+                parent_tool_use_id: None,
+                message_id: None,
+            },
         })
     }
 
@@ -866,7 +862,7 @@ mod tests {
 
     #[test]
     fn json_value_size_accounts_for_structural_commas_over_the_cap() {
-        // 30k empty strings inside a ClaudeSdkMessage: the element bytes alone
+        // 30k empty strings inside a tool call's meta: the element bytes alone
         // (~60 KiB) are UNDER the per-event cap, but the 29,999 commas push the
         // serialized JSON (~90 KiB) over it. A walker that ignores commas would
         // undercount and wrongly retain an oversized replay event.
@@ -876,9 +872,17 @@ mod tests {
         let env = Arc::new(EventEnvelope {
             seq: 1,
             connection_id: "c".into(),
-            payload: AcpEvent::ClaudeSdkMessage {
-                session_id: "s".into(),
-                message: serde_json::Value::Array(arr),
+            payload: AcpEvent::ToolCall {
+                tool_call_id: "s".into(),
+                title: String::new(),
+                kind: "other".into(),
+                status: "completed".into(),
+                content: None,
+                raw_input: None,
+                raw_output: None,
+                locations: None,
+                meta: Some(serde_json::Value::Array(arr)),
+                images: None,
             },
         });
         let est = estimate_envelope_size(&env);
@@ -926,7 +930,7 @@ mod tests {
         // the structural estimate must never fall below the serialized length for
         // any structural branch — else an oversized event would be wrongly
         // retained and replayed. Covers plain/escape-heavy text, thinking, nested
-        // Claude SDK JSON, a fully-populated ToolCall, an all-`null`-but-near-cap
+        // JSON in a tool call's meta, a fully-populated ToolCall, an all-`null`-but-near-cap
         // ToolCallUpdate, and user messages with many blocks / an image.
         let cases: Vec<Arc<EventEnvelope>> = vec![
             make_envelope(1, "plain"),
@@ -937,6 +941,7 @@ mod tests {
                 payload: AcpEvent::Thinking {
                     text: "reason\"ing\n".into(),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
             }),
             // Parented (subagent-attributed) chunks: the optional id is a
@@ -947,6 +952,7 @@ mod tests {
                 payload: AcpEvent::ContentDelta {
                     text: "sub text".into(),
                     parent_tool_use_id: Some("toolu_01ABC".into()),
+                    message_id: None,
                 },
             }),
             Arc::new(EventEnvelope {
@@ -955,21 +961,30 @@ mod tests {
                 payload: AcpEvent::Thinking {
                     text: "sub think".into(),
                     parent_tool_use_id: Some("id\"with\\escapes\n".into()),
+                    message_id: None,
                 },
             }),
             Arc::new(EventEnvelope {
                 seq: 4,
                 connection_id: "c".into(),
-                payload: AcpEvent::ClaudeSdkMessage {
-                    session_id: "s".into(),
-                    message: serde_json::json!({
+                payload: AcpEvent::ToolCall {
+                    tool_call_id: "s".into(),
+                    title: String::new(),
+                    kind: "other".into(),
+                    status: "completed".into(),
+                    content: None,
+                    raw_input: None,
+                    raw_output: None,
+                    locations: None,
+                    meta: Some(serde_json::json!({
                         "a": [1, 2, 3],
                         "b": "x\"y",
                         "c": true,
                         "d": null,
                         "e": 1.5,
                         "f": {"g": -7},
-                    }),
+                    })),
+                    images: None,
                 },
             }),
             Arc::new(EventEnvelope {
@@ -1374,6 +1389,7 @@ mod tests {
             payload: AcpEvent::ContentDelta {
                 text: String::new(),
                 parent_tool_use_id: None,
+                message_id: None,
             },
         });
         let serialized = serde_json::to_vec(&*env).expect("serialize").len();

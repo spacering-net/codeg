@@ -1,0 +1,5 @@
+resume#1 (still subscribed) ok events after: ['item/started', 'thread/goal/cleared', 'item/commandExecution/outputDelta']
+unsubscribe while running ('ok', {'status': 'unsubscribed'})
+resume#2 (after unsubscribe) ok events after: ['item/started', 'thread/goal/cleared']
+turn completed
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-38-31-01a29865-639b-7172-8a58-063ced642f5e.jsonl']

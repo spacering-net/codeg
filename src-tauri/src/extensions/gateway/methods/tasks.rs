@@ -612,6 +612,8 @@ fn to_task(info: WorkTaskInfo) -> Task {
         agent: info
             .agent_type
             .or(config.agent_type)
+            // The agent alone, without the account the task runs on.
+            .map(|pick| work_task_service::agent_pick_kind(&pick).to_owned())
             .filter(|agent| !agent.is_empty()),
         conversation_id: info.conversation_id.map(|id| id.to_string()),
         worktree_folder_id: info.worktree_folder_id.map(|id| id.to_string()),
@@ -1339,6 +1341,7 @@ mod tests {
             worktree_folder_id: None,
             worktree_missing: false,
             agent_type: None,
+            agent_instance: None,
             conversation_id: None,
             connection_id: None,
             base_branch: Some("main".to_owned()),
@@ -1375,6 +1378,14 @@ mod tests {
             settled_at: None,
             finished_at: None,
         }
+    }
+
+    /// The task's account is Codeg's own business: `agent` is the agent.
+    #[test]
+    fn methods_tasks_to_task_names_the_agent_without_its_account() {
+        let mut info = info_with(WorkTaskStatus::Todo, None);
+        info.config["agent_type"] = serde_json::json!("codex@work");
+        assert_eq!(to_task(info).agent.as_deref(), Some("codex"));
     }
 
     /// `pullRequest` follows the board's rule, `completion` maps each stored

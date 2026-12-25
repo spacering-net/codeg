@@ -1,0 +1,13 @@
+{
+  "id": "seg0:notice:2",
+  "status": "completed",
+  "type": "notice",
+  "severity": "warning",
+  "text": "Backup can't read this conversation's history.",
+  "code": "history_unreadable",
+  "params": {
+    "instance": "codex@backup",
+    "turn_id": "turn-5",
+    "attempt": "1"
+  }
+}

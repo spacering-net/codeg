@@ -814,8 +814,53 @@
     "selectLeftMcp": "左側でMCPを選択してください。"
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK 管理",
-    "description": "各 Agent の SDK 接続、有効化状態、環境変数、設定、バージョン事前チェックを管理します。",
+    "title": "エージェント",
+    "description": "エージェントごとに、状態、アカウント、モデルプロバイダー、既定値、設定を管理します。",
+    "setUpAgents": "エージェントをセットアップ",
+    "sections": {
+      "overview": "概要",
+      "accounts": "アカウント",
+      "provider": "モデルプロバイダー",
+      "defaults": "新しいセッションの既定値",
+      "instructions": "指示",
+      "tools": "MCP とツール",
+      "trust": "信頼の記録",
+      "advanced": "詳細設定"
+    },
+    "providerSection": {
+      "cannotBind": "{name} では、Codeg で設定したモデルプロバイダーを使えません。"
+    },
+    "defaultsSection": {
+      "hint": "新しいセッションはこの設定で始まります。実行中のセッションには影響しません。"
+    },
+    "saveBar": {
+      "save": "変更を保存",
+      "discard": "変更を破棄",
+      "unsaved": "未保存の変更があります",
+      "unsavedAgent": "{name} に未保存の変更があります",
+      "leaveTitle": "{name} の変更を保存しますか？",
+      "leaveDescription": "変更はまだ保存されていません。保存するか、破棄するか、このエージェントの画面に留まるかを選んでください。",
+      "leaveCancel": "留まる",
+      "leaveDiscard": "破棄",
+      "leaveSave": "保存して続行"
+    },
+    "readiness": {
+      "status": {
+        "ready": "準備完了",
+        "checking": "確認中",
+        "installing": "インストール中",
+        "installFailed": "インストール失敗",
+        "needsSignIn": "サインインが必要",
+        "tooOld": "バージョンが古い",
+        "needsRuntime": "Node.js が必要",
+        "notInstalled": "未インストール",
+        "disabled": "オフ",
+        "broken": "使用不可",
+        "unknown": "起動不可",
+        "unchecked": "未確認"
+      },
+      "fixAria": "{fix}：{name}"
+    },
     "loadingAgents": "エージェント一覧を読み込み中...",
     "agentList": "エージェント一覧",
     "emptyNoAgent": "利用可能なエージェントがありません。",
@@ -826,19 +871,16 @@
       "hint": "このエージェントのグローバル指示。グローバル指示ファイルに保存されます。",
       "placeholder": "グローバルなシステム指示を Markdown 形式で入力してください（役割の定義、ガイドライン、コーディング規約など）...",
       "filePath": "ファイルパス",
-      "unsaved": "未保存の変更があります",
-      "discard": "変更を破棄",
       "copyPath": "ファイルパスをコピー",
       "pathCopied": "ファイルパスをコピーしました"
     },
     "hostTools": {
       "label": "ファイルとコマンドをエージェント自身に処理させる",
-      "description": "ファイルとターミナルの操作はエージェント自身の権限で行われます。codeg はサンドボックスを提供せず、委任も無効になります。エージェント側でサンドボックスを設定済みの場合のみ有効にしてください。"
+      "description": "ファイルとターミナルの操作はエージェント自身の権限で行われます。codeg はサンドボックスを提供せず、委任も無効になります。エージェント側でサンドボックスを設定済みの場合のみ有効にしてください。",
+      "nativeDescription": "{agent} は常にファイルとコマンドを自身で処理します。オンにすると、サンドボックスの外で動作する委任ツールと拡張機能のツールも Codeg から渡されなくなります。"
     },
     "nativeJsonConfig": "ネイティブ JSON 設定",
     "modelHintDefault": "空欄の場合はシステム既定モデルを使用します。",
-    "generalConfigDescriptionClaude": "API URL、API Key、Claude モデルを設定し、ネイティブ JSON 設定と同期します。",
-    "generalConfigDescriptionDefault": "API URL、API Key、Model を設定し、ネイティブ JSON 設定を管理します。",
     "multiAgent": {
       "title": "マルチエージェント連携",
       "description": "アクティブなエージェントがサブタスクを他のエージェントに委任できるようにします。",
@@ -958,7 +1000,6 @@
       "assistantsMovedOpen": "開く"
     },
     "actions": {
-      "saveSystemInstructions": "システム指示を保存",
       "dragSort": "ドラッグして並べ替え",
       "dragSortAgent": "{name} をドラッグして並べ替え",
       "refreshCheck": "再チェック",
@@ -970,15 +1011,7 @@
       "uninstall": "アンインストール",
       "installGuide": "インストールガイド",
       "uninstalling": "アンインストール中...",
-      "saveEnvVars": "環境変数を保存",
       "saving": "保存中...",
-      "saveGrokConfig": "Grok 設定を保存",
-      "saveCodexConfig": "Codex設定を保存",
-      "saveGeminiConfig": "Gemini設定を保存",
-      "saveOpenCodeConfig": "OpenCode設定を保存",
-      "saveOpenClawConfig": "OpenClaw設定を保存",
-      "saveConfigManagement": "設定管理を保存",
-      "saveCurrentProvider": "現在のプロバイダーを保存",
       "showApiKey": "APIキーを表示",
       "hideApiKey": "APIキーを非表示",
       "showKey": "キーを表示",
@@ -990,8 +1023,6 @@
       "deleting": "削除中...",
       "confirmDelete": "削除を確認",
       "confirmUninstall": "アンインストールを確認",
-      "saveClineConfig": "Cline設定を保存",
-      "saveHermesConfig": "Hermes設定を保存",
       "saveCodeBuddyConfig": "CodeBuddy 設定を保存",
       "saveKimiCodeConfig": "Kimi Code の設定を保存",
       "customInstall": "カスタムインストール",
@@ -1003,7 +1034,6 @@
     "status": {
       "enabled": "有効",
       "disabled": "無効",
-      "unchecked": "未チェック",
       "agentEnabledAria": "{name} は有効です",
       "agentEnabledSwitch": "{name} 有効化スイッチ"
     },
@@ -1012,7 +1042,6 @@
       "notRun": "チェックはまだ実行されていません。"
     },
     "grok": {
-      "configDescription": "~/.grok/config.toml にマージされ、他のキーやコメントは保持されます。サインインは XAI_API_KEY または `grok login`。",
       "permissionModeLabel": "権限モード",
       "permissionDefault": "毎回確認",
       "permissionAcceptEdits": "編集を自動承認",
@@ -1258,7 +1287,6 @@
       "sourceLabel": "接続方法"
     },
     "codex": {
-      "configDescription": "API URL・API キー・モデルをすばやく設定し、`auth.json` / `config.toml` と同期します。",
       "authMode": "認証方式",
       "chatgptSubscription": "公式サブスクリプション",
       "chatgptSubscriptionHint": "ChatGPT 公式サブスクリプションでログイン、API Key 不要",
@@ -1275,7 +1303,7 @@
       "suppressUnstableFeaturesWarningAria": "Codex の開発中機能の警告を非表示にする",
       "suppressUnstableFeaturesWarningHint": "接続時の「Under-development features enabled」通知を隠します。",
       "sandboxGroupTitle": "サンドボックスと承認",
-      "sandboxGroupHint": "グローバルな ~/.codex/config.toml のスレッド既定値で、codex CLI・IDE と共有されます。通常のプロンプト（codex-acp 2.17.0 以降は /goal も）は入力欄のプリセットに従い、2.16.1 以降はその「Workspace access」と「Auto review」がここで設定した追加の書き込み可能フォルダーとネットワークアクセスを引き継ぎます。セッションを再起動すると反映。",
+      "sandboxGroupHint": "グローバルな ~/.codex/config.toml のスレッド既定値で、codex CLI・IDE と共有されます。入力欄で選んだモードがここより優先され、そのうち「Default」と「Auto-review」はここで設定した追加の書き込み可能フォルダーとネットワークアクセスを引き継ぎます。セッションを再起動すると反映。",
       "sandboxShadowedWarning": "config.toml に default_permissions があるため、codex はその権限プロファイルを使い sandbox_mode を無視します。下の設定を使うには default_permissions を削除してください。",
       "sandboxPermissionsTableWarning": "config.toml に [permissions] プロファイルがあるのに default_permissions がなく、codex が起動しません。下の生エディタで default_permissions を設定してください。",
       "approvalPolicyLabel": "承認ポリシー",
@@ -1296,9 +1324,8 @@
       "sandboxMode_read-only": "読み取り専用",
       "sandboxMode_workspace-write": "ワークスペース書き込み",
       "sandboxMode_danger-full-access": "フルアクセス（サンドボックスなし）",
-      "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 には読み取り専用サンドボックスがなく、codeg のセッションはワークスペース書き込み可で動きます（権限昇格はすべて引き続きあなたに届きます）。codex-acp 2.0 以降に更新してください。codex CLI・IDE は常に読み取り専用を守ります。",
       "sandboxModeHint": "Windows では、codex の実験的 Windows サンドボックスが無効な場合、ワークスペース書き込みは読み取り専用に降格されます。",
-      "sandboxModeSeedsPresetHint": "セッション開始時の承認プリセットも決めるため、通常のプロンプトにも効きます：読み取り専用 →「Read-only」。承認ポリシーが never なら、フルアクセス →「Full access」、ワークスペース書き込み可 →「Auto review」（モデルが危険と判断した権限昇格だけを転送）。それ以外では両方 →「Workspace access」（権限昇格はすべてあなたへ。codex-acp 2.0 より前は「Auto review」）。sandbox_mode 未設定 →「Auto review」。codex-acp 2.16.1 以降は codex がワークスペースについて解決した権限（プロジェクトの .codex/config.toml でも設定可）、どこにもなければ「Auto review」。入力欄のプリセットが常に優先されます。",
+      "sandboxModeSeedsPresetHint": "セッション開始時のモードも決めるため、通常のプロンプトにも効きます：読み取り専用 →「Read Only」、ワークスペース書き込み可 →「Default」（approvals_reviewer が auto_review なら「Auto-review」）、フルアクセス →「Full Access」。未設定なら codex がワークスペースについて解決した権限になります。入力欄のモードが常に優先されます。",
       "writableRootsLabel": "追加の書き込み可能フォルダ",
       "writableRootsHint": "作業ディレクトリに加えて許可する絶対パスを 1 行に 1 つ。",
       "sandboxRootsRelativeError": "絶対パスである必要があります — codex は相対パスを ~/.codex 基準で解決します: {path}",
@@ -1346,8 +1373,6 @@
       }
     },
     "openCode": {
-      "configManagement": "OpenCode 設定管理",
-      "configDescription": "OpenCode 2 の設定と認証情報ストアを管理し、下のネイティブ JSON と同期します。",
       "providerManagement": "プロバイダー管理",
       "providerCount": "{count} 個のプロバイダー",
       "emptyProvider": "カスタムプロバイダーはまだありません。「カスタムプロバイダーを追加」をクリックして作成してください。",
@@ -1513,8 +1538,6 @@
       "sessionKeyHint": "任意。gateway の session key を指定します。空欄の場合は分離されたセッションが自動割り当てされます。"
     },
     "hermes": {
-      "configManagement": "Hermes 設定",
-      "configDescription": "プロバイダーを選び、API キーとモデルを設定してください。codeg が ~/.hermes/.env と config.yaml に書き込みます。",
       "providerLabel": "プロバイダー",
       "providerHint": "Hermes が使う API キー変数と model.provider を決めます。OAuth プロバイダーは下のターミナルセットアップで設定します。",
       "groupApiKey": "API キー プロバイダー",
@@ -1533,8 +1556,7 @@
       "copyCommand": "コマンドをコピー",
       "commandCopied": "コマンドをクリップボードにコピーしました",
       "advancedTitle": "詳細: config.yaml を編集",
-      "rawConfigHint": "~/.hermes/config.yaml を直接編集します。ここで保存すると、ファイルがそのまま上書きされます。",
-      "saveRawConfig": "config.yaml を保存"
+      "rawConfigHint": "~/.hermes/config.yaml を直接編集します。ここで保存すると、ファイルがそのまま上書きされます。"
     },
     "codebuddy": {
       "configManagement": "CodeBuddy の設定",
@@ -1664,7 +1686,7 @@
       "gatewayDiscoveryAria": "ゲートウェイの Claude モデルを Claude Code に一覧させる",
       "gatewayDiscoveryHint": "Claude が API の URL に問い合わせ、「claude」か「anthropic」を含むモデル ID を残します。",
       "thinkingSummaries": "Claude の思考の要約を表示",
-      "thinkingSummariesHint": "追加のトークンは消費しません。claude-agent-acp 0.99.0 以降が必要です。"
+      "thinkingSummariesHint": "追加のトークンは消費しません。"
     },
     "dialogs": {
       "confirmDeleteProvider": "Provider {providerId} を削除しますか？",
@@ -1719,8 +1741,6 @@
       "saveGeminiFailed": "Gemini設定の保存に失敗しました",
       "providerDeleted": "Provider {providerId} を削除しました",
       "providerDeleteFailed": "Provider {providerId} の削除に失敗しました",
-      "providerSaved": "Provider {providerId} を保存しました",
-      "saveProviderFailed": "Provider {providerId} の保存に失敗しました",
       "openCodeConfigSynced": "OpenCode config と auth JSON が同期されました。",
       "openCodeSaved": "OpenCode設定を保存しました",
       "saveOpenCodeFailed": "OpenCode設定の保存に失敗しました",
@@ -1751,11 +1771,6 @@
       "savePiFailed": "Pi 設定の保存に失敗しました",
       "piRuntimeSaved": "Pi ランタイムを保存しました",
       "savePiRuntimeFailed": "Pi ランタイムの保存に失敗しました",
-      "piBinaryInstalled": "pi をインストールしました",
-      "piBinaryInstallFailed": "pi のインストールに失敗しました",
-      "piBinaryUninstalled": "pi をアンインストールしました",
-      "piBinaryUninstallFailed": "pi のアンインストールに失敗しました",
-      "savePiTrustFailed": "ワークスペースの信頼設定の保存に失敗しました",
       "qoderSaved": "Qoder の設定を保存しました",
       "saveQoderConfigFailed": "Qoder の設定の保存に失敗しました",
       "antigravitySaved": "Antigravity config saved",
@@ -1768,9 +1783,6 @@
       "saveCommandCodeFailed": "Command Code 設定の保存に失敗しました",
       "systemAgentAlreadyLatest": "{name} は最新です（{version}）"
     },
-    "distribution": {
-      "system": "公式インストーラー"
-    },
     "version": {
       "statusLabel": "バージョン状態",
       "notInstalled": "未インストール",
@@ -1780,6 +1792,7 @@
       "localInstalled": "{versionText}。インストール済みです。",
       "systemInstalled": "{versionText}。公式インストーラーで管理され、Codeg はそのまま起動します。",
       "systemInstalledUpdatable": "{versionText}。公式インストール。「アップグレード」で同梱のアップデーターを実行。",
+      "ownInstall": "{versionText}。{path} にある、自分でインストールした版です。Codeg はそのまま起動します。",
       "systemMissing": "このマシンに見つかりません。公式インストーラーでインストールしてから更新してください。",
       "platformUnsupported": "{versionText}。現在のプラットフォームではこのエージェントをサポートしていません。",
       "uvxNotReady": "{versionText}。uv が未インストールです。下の uv チェックからインストールしてください。",
@@ -1792,14 +1805,8 @@
       "unreviewedAvailable": "{versionText}。未レビューの新しいリリースがあります。"
     },
     "adapter": {
-      "label": "ACP アダプター",
-      "badge": "ACP アダプター",
-      "badgeHint": "Codeg が入れるのはベンダー CLI ではなく ACP アダプターです。両者は独立し、設定を共有します。",
-      "learnMore": "詳細",
-      "missingWithNative": "{nativeLabel} を {nativePath} で検出しましたが ACP 非対応のため、アダプター {adapterPackage} が必要です。{nativeCmd} は変更せず、{configDir} のログインと設定を共有します。下からインストールしてください。",
-      "missing": "{nativeLabel} は ACP 非対応のため、アダプター {adapterPackage} が必要です。ランタイム同梱なので {nativeCmd} は不要。既にあれば両者は {configDir} の同じサインインと設定を使います。下からインストールしてください。",
-      "readyWithNative": "アダプター {adapterCmd} はインストール済み。Codeg が起動するのはこちらで、{nativePath} の {nativeCmd} ではありません。両者は {configDir} の同じサインインと設定を使います。",
-      "ready": "アダプター {adapterCmd} はインストール済みで、Codeg はこれを起動します。{nativeLabel} は不要。入れた場合は {configDir} を共有します。"
+      "label": "アダプター",
+      "learnMore": "詳細"
     },
     "cline": {
       "configDescription": "Cline API プロバイダーと認証情報。~/.cline/data/ に保存されます。",
@@ -1835,7 +1842,7 @@
     },
     "pi": {
       "configManagement": "Pi 設定",
-      "configDescription": "Pi はモデルプロバイダーの API キーで認証します（~/.pi/agent/auth.json に保存）。",
+      "configDescription": "ターミナルで pi auth login を実行してサインインするか、モデルプロバイダーの API キーをここで保存します。どちらも ~/.pi/agent/auth.json に保存されます。",
       "providerLabel": "プロバイダー",
       "modelLabel": "モデル",
       "thinkingLabel": "思考",
@@ -1854,22 +1861,10 @@
       "saveConfig": "Pi 設定を保存",
       "providerModelRequired": "プロバイダーとモデルは必須です",
       "runtimeTitle": "ランタイム",
-      "runtimeDescription": "どの pi を実行するか選択します。デフォルト、または自分の pi ビルドを指定します。",
-      "modeDefault": "デフォルト pi",
-      "modeDefaultHint": "内蔵 pi-acp と PATH 上の pi を使用。インストール：npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "カスタム pi",
-      "modeCustomHint": "自分の pi ビルド・インストール・ラッパーを実行します。",
-      "commandLabel": "pi コマンドまたはパス",
-      "commandHint": "絶対パスまたは PATH 上のコマンド名を指定してください。",
-      "relativeCommandPath": "Pi コマンドの絶対パス、または PATH 上のコマンド名を指定してください。",
+      "runtimeDescription": "pi が設定とセッションを保存する場所です。空欄なら pi の既定のフォルダーを使います。",
       "relativeAgentDir": "Pi エージェントディレクトリの絶対パスまたは ~/... を指定してください。相対パスは作業場所によって変わります。",
-      "commandNotFound": "コマンドが見つかりません",
-      "validate": "検証",
-      "advanced": "詳細設定",
       "configDirLabel": "設定ディレクトリ (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "セッションディレクトリ (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "pi-acp はカスタム pi フラグ（--approve、-e など）を転送しません。ラッパースクリプトをコマンドに指定してください。",
-      "customIncomplete": "保存するには pi コマンドを入力してください",
       "saveRuntime": "ランタイムを保存",
       "providerPlaceholder": "プロバイダーを選択",
       "customProvider": "カスタムプロバイダー…",
@@ -1878,23 +1873,8 @@
       "baseUrlLabel": "API エンドポイント（Base URL）",
       "customProviderHint": "エンドポイントを models.json にプロバイダーとして追加します。多くのセルフホスト／プロキシは openai-completions です。",
       "baseUrlRequired": "API エンドポイント（Base URL）は必須です",
-      "binaryTitle": "pi バイナリ (pi-coding-agent)",
-      "binaryDescription": "pi-acp が実行する pi バイナリです。ここでインストールするか、下で独自ビルドを指定します。",
-      "binaryInstalled": "インストール済み",
-      "binaryMissing": "未インストール",
-      "binaryChecking": "確認中…",
-      "installBinary": "pi をインストール",
-      "installing": "インストール中…",
-      "recheck": "再確認",
       "configDirSkillsNote": "カスタム設定ディレクトリではハーネスエンジニアリングのスキル・エキスパート・オフィスツールは適用されません。スキルはそこで管理してください。",
       "dirHistoryNote": "これらのディレクトリは pi にのみ適用されます。カスタムディレクトリのセッションは codeg の会話履歴に表示されません。",
-      "projectTrustTitle": "プロジェクトの信頼",
-      "projectTrustDescription": "pi がプロジェクトファイルを読み込めるフォルダーです。信頼すると .pi/extensions が pi 起動時にコードを実行します（配下のフォルダーとターミナルでの実行も対象）。",
-      "projectTrustLoading": "読み込み中…",
-      "projectTrustEmpty": "まだ判断したフォルダーはありません。",
-      "projectTrustTrusted": "信頼済み",
-      "projectTrustDenied": "信頼しない",
-      "projectTrustRevoke": "取り消す",
       "reasoningTitle": "推論",
       "reasoningEnableLabel": "有効にする",
       "reasoningDescription": "pi は推論能力を宣言したモデルにのみ推論強度を送信します。未宣言ではすべて Off に丸められます。",
@@ -1909,8 +1889,7 @@
       "levelClamped": "{model} には「{level}」がないため、Pi は「{effective}」で実行します。「{level}」があるモデルは引き続き「{level}」で実行されます。",
       "modelNotListed": "Pi はこのプロバイダーでこのモデルを一覧に表示していません。モデル ID を確認してください。Pi は API キーまたはログインがあるプロバイダーのみを表示します。",
       "catalogUnavailable": "このモデルの思考レベルを Pi に問い合わせできませんでした。",
-      "configLoadFailed": "Pi の設定を読み込めませんでした：{message}",
-      "runtimeTooOld": "この Pi は古すぎます。Codeg には Pi {min} 以降が必要です。先に Pi を更新してください。"
+      "configLoadFailed": "Pi の設定を読み込めませんでした：{message}"
     },
     "addCustomAgent": "カスタムエージェントを追加",
     "addCustomAgentHint": "公開 ACP レジストリから ACP 対応エージェントを選ぶか、レジストリ情報を貼り付けます。",
@@ -1927,17 +1906,17 @@
     "customAgentIdLabel": "レジストリ ID",
     "customAgentNameLabel": "表示名",
     "customAgentVersionLabel": "バージョン",
-    "customAgentSpecLabel": "配布情報（JSON）",
-    "customAgentSpecHint": "ACP レジストリの distribution 形式（npx・uvx・binary）、またはレジストリ項目全体を貼り付けます。npx/uvx は、実行ファイルがパッケージ名から導かれる既定値と異なる場合に cmd を設定します。binary はプラットフォームキー別（このマシン: {platform}）で、cmd はアーカイブ内のパス、sha256 は任意です。",
+    "customAgentSpecLabel": "起動設定（JSON）",
+    "customAgentSpecHint": "Codeg がエージェントを起動する方法です。npx・uvx・binary のいずれかを ACP レジストリの形式で指定するか、レジストリ項目全体を貼り付けます。npx/uvx は、実行ファイルがパッケージ名から導かれる既定値と異なる場合に cmd を設定します。binary はプラットフォームキー別（このマシン: {platform}）で、cmd はアーカイブ内のパス、sha256 は任意です。",
     "customAgentTemplateLabel": "テンプレート",
     "customAgentKindLabel": "起動方法",
     "customAgentInvalidJson": "JSON として不正です",
-    "customAgentNoDistribution": "npx・uvx・binary のいずれの配布も見つかりません",
+    "customAgentNoDistribution": "npx・uvx・binary のいずれの起動方法も見つかりません",
     "customAgentCancel": "キャンセル",
     "customAgentSave": "エージェントを追加",
     "customAgentSaveChanges": "変更を保存",
     "customAgentEdit": "エージェントを編集",
-    "customAgentEditHint": "名前・アイコン・配布・スキルを変更できます。エージェント ID は変更不可です。",
+    "customAgentEditHint": "名前・アイコン・起動設定・スキルを変更できます。エージェント ID は変更できません。",
     "customAgentEditNotFound": "カスタムエージェント {id} が見つかりません",
     "customAgentSaved": "{name} を保存しました",
     "customAgentVersionProbeLabel": "バージョン確認コマンド（任意）",
@@ -2704,7 +2683,8 @@
         "title": "クイック操作",
         "openProject": "プロジェクトを開く",
         "browserTab": "ブラウザータブを開く",
-        "showPet": "ペットを表示"
+        "showPet": "ペットを表示",
+        "welcome": "ようこそとセットアップ"
       },
       "mcp": {
         "title": "codeg-mcp サービス",
@@ -3642,7 +3622,7 @@
           "missingConfig": "現在のエージェント設定を読み取れません。",
           "disabled": "{agent} はエージェント設定で無効になっています。接続前に有効化してください。",
           "unavailable": "{agent} は現在のプラットフォームでは利用できません。",
-          "sdkMissing": "{agent} SDK がインストールされていません",
+          "sdkMissing": "{agent} がインストールされていません",
           "adapterMissing": "{agent} の ACP アダプターがインストールされていません"
         },
         "backendErrors": {
@@ -3665,6 +3645,7 @@
           "turnFailedAuthRequired": "{agent} はこのターンを実行する前に再度のサインインを必要としています。設定からサインインしてから、メッセージを送り直してください。",
           "agentAuthRequired": "{agent} はセッションを開始できませんでした。使用可能な認証情報がありません。設定 → エージェント → {agent} で再度サインインしてから、この会話を開き直してください。",
           "agentRuntimeOutdated": "{agent} はこのバージョンの Codeg には古すぎます。更新してから、この会話を開き直してください。",
+          "workspaceTrustDeclined": "{agent} は起動しませんでした。このフォルダーを信頼しないことを選んだためです（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} は信頼されていないフォルダーを開きません。先に信頼してください: {path}",
           "cursorWorkspaceTrustRequiredDetail": "信頼すると、{agent} はこのフォルダー独自の .cursor 設定（ルール、MCP サーバー、CLI 設定）を読み込みます。内容を信頼できるフォルダーだけを信頼してください。Run Everything モードでは、{agent} はこの確認を省略します。",
           "grokModelSwitchIncompatibleAgent": "{agent} は既存の会話ではこのモデルに切り替えられません。新しいセッションを開始して使用してください。",
@@ -3675,8 +3656,7 @@
           "sessionLoadFallback": "{agent} は以前のセッションを復元できなかったため、新しいセッションを開始しました。以前のコンテキストは引き継がれていません。",
           "turnFailedEmpty": "{agent} は応答を生成せずにターンを終了しました。",
           "turnFailedEmptyProtocol": "{agent} の出力を codeg が解析できませんでした。エージェントのバージョンがプロトコルと一致していない可能性があります。",
-          "turnFailedEmptyMetadata": "{agent} はこのターンでステータス更新（計画 / モード / 使用量）のみを送信し、応答はありませんでした。",
-          "turnFailedEmptyHook": "フックにより {agent} は応答する前に停止されました。"
+          "turnFailedEmptyMetadata": "{agent} はこのターンでステータス更新（計画 / モード / 使用量）のみを送信し、応答はありませんでした。"
         },
         "cursorTrust": {
           "trusted": "{agent} は {path} を信頼しました",
@@ -3686,7 +3666,6 @@
         },
         "unableReadAgentConfig": "エージェント設定を読み取れません: {message}",
         "connectFailedTitle": "{agent} の接続に失敗しました",
-        "toolFallbackTitle": "ツール",
         "notificationTurnComplete": "{agent} の応答が完了しました",
         "notificationError": "{agent} エラー：{message}",
         "notificationQuestion": "{agent} が回答を待っています",
@@ -3705,8 +3684,7 @@
           "httpStatus": " (HTTP {status})"
         },
         "configOptionAdjusted": "{agent} は{option}を {requested} ではなく {actual} にしました",
-        "noticeTitle": "{agent}：{title}",
-        "pluginLoadFailedTitle": "{agent} で {count} 個のプラグインを読み込めませんでした"
+        "noticeTitle": "{agent}：{title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3815,6 +3793,26 @@
         "mentionManageAssistants": "アシスタントを管理…",
         "promptSuggestionHint": "スペースで入力",
         "writeWhileOffline": "先に入力できます。接続後に送信してください"
+      },
+      "composerNotices": {
+        "agentStatus": "{agent}：{status}",
+        "setUp": "セットアップ",
+        "trustAskAgain": "もう一度確認する",
+        "signInForModels": "サインインするとモデルが表示されます",
+        "accountOff": "このアカウントはオフになっています。送信するには、オンにするか別のアカウントを選んでください。",
+        "accountRemoved": "選択したアカウントは削除されました。送信するには、別のアカウントを選んでください。",
+        "lock": {
+          "afterTurn": "このターンが終わると変更できます",
+          "modelsLoading": "モデルを読み込み中…",
+          "sessionStart": "会話の開始時に決まります",
+          "other": "今は変更できません"
+        },
+        "notSentList": "未送信のメッセージ",
+        "notSent": "未送信",
+        "maybeNotArrived": "このメッセージは届いていない可能性があります。再送信する前に会話を確認してください。",
+        "sendAgain": "再送信",
+        "sendAgainLater": "エージェントの準備ができると使えます",
+        "dismiss": "閉じる"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -3930,26 +3928,13 @@
       },
       "permissionDialog": {
         "subtitle": "エージェントがこのターンを続行するための許可を要求しています。",
-        "networkRequest": "サンドボックス外へのネットワークリクエスト",
-        "networkQuestion": "この接続を許可しますか？",
-        "networkHost": "ホスト",
         "queuedCount": "他 {count} 件待機中",
         "kindFallbackTool": "ツール",
-        "kindNetwork": "ネットワーク",
         "command": "コマンド",
         "cwd": "作業ディレクトリ: {cwd}",
         "filesSummary": "ファイル: {count}",
         "moreFiles": "+{count} 件の追加ファイル",
         "plan": "計画",
-        "allowedActions": "許可されたアクション",
-        "targetMode": "対象モード: {mode}",
-        "optionGrants": "各選択肢が許可する内容",
-        "changeScopeSession": "このセッション",
-        "changeScopeProcess": "この実行",
-        "changeScopeUser": "ユーザー設定に保存",
-        "changeScopeProject": "プロジェクト設定に保存",
-        "changeScopeProjectLocal": "ローカルプロジェクト設定に保存",
-        "changeScopePersistent": "永続的に保存",
         "respondFailed": "応答できませんでした。もう一度お試しください。"
       },
       "questionDialog": {
@@ -4007,7 +3992,6 @@
       },
       "messageList": {
         "loading": "読み込み中...",
-        "loadBackgroundActivity": "バックグラウンドの動作を読み込む",
         "loadEarlier": "以前のメッセージを読み込む",
         "loadingEarlier": "以前のメッセージを読み込み中…",
         "errorTitle": "セッションの読み込みに失敗しました",
@@ -4206,10 +4190,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "{server} の認可を待機中",
-          "reconnecting": "{server} に再接続中…",
-          "open": "システムブラウザーで認可を開く",
-          "verify": "再接続後、実際の MCP ツール呼び出しでアクセスを確認してください。ブラウザーを開くだけでは認可は確認されません。",
           "openFailed": "ブラウザーを開けませんでした。認可リンクから再試行してください。"
         },
         "header": {
@@ -4467,35 +4447,6 @@
         "reconnectDisabledDuringTurn": "現在のターンが完了すると再接続できます",
         "dismiss": "閉じる",
         "applied": "新しい設定を適用しました"
-      },
-      "piProjectTrust": {
-        "title": "このプロジェクトには pi リソースが含まれています",
-        "description": "pi はリポジトリ自身の .pi ファイルを読み込んでいません。確認して判断してください。",
-        "descriptionExecutable": "リポジトリには pi 拡張機能が含まれており、起動時にコードを実行します。pi はまだ読み込んでいません。判断する前に確認してください。",
-        "review": "確認…",
-        "dismiss": "閉じる",
-        "dialogTitle": "このプロジェクトの pi リソースを信頼しますか？",
-        "dialogDescription": "フォルダーを信頼した場合にのみ、pi はリポジトリ自身の .pi ファイルを読み込みます。このリポジトリの内容を信頼できる場合にのみ許可してください。",
-        "executionWarning": "拡張機能はコードです。このフォルダーを信頼すると、メッセージを送信する前に、リポジトリの拡張機能が pi の起動時にあなたの権限で実行されます。",
-        "scopeNote": "この判断は pi の trust.json に保存され、その配下のすべてのフォルダーに適用されます。ターミナルで自分で pi を実行するときにも使われます。後から「設定 → エージェント → Pi」で変更できます。",
-        "trust": "プロジェクトを信頼",
-        "decline": "読み込まないままにする",
-        "disabledDuringTurn": "現在のターンが終了すると利用できます",
-        "trustedToast": "プロジェクトを信頼しました — pi がリソースを読み込むよう再接続しました",
-        "declinedToast": "プロジェクトのリソースは読み込まれません",
-        "saveFailed": "プロジェクトの信頼設定の保存に失敗しました",
-        "grantTitle": "このプロジェクトは既に信頼されています",
-        "grantDescription": "pi はこのリポジトリ自身の .pi ファイルを読み込みます。何が許可されるか確認してください。",
-        "grantInheritedDescription": "親フォルダーが信頼されているため、pi はこのリポジトリ自身の .pi ファイルを読み込みます。何が許可されるか確認してください。",
-        "grantDialogTitle": "このプロジェクトの pi リソースは信頼されています",
-        "grantDialogDescription": "pi はこのリポジトリ自身の .pi ファイルの読み込みを許可されています。以前のバージョンの codeg はフォルダーを開いた時点で自動的に許可していたため、確認を求められていない可能性があります。",
-        "grantExecutionWarning": "拡張機能はコードです。リポジトリの拡張機能は、メッセージを送信する前に pi の起動時にあなたの権限で実行されます。",
-        "inheritedFrom": "信頼の由来",
-        "revoke": "信頼を取り消す",
-        "keepTrusted": "信頼を維持",
-        "revokedToast": "信頼を取り消しました — 再接続したため pi はプロジェクトのリソースを読み込みません",
-        "trustedNoReconnect": "プロジェクトを信頼しました — pi の次回起動時に適用されます",
-        "revokedNoReconnect": "信頼を取り消しました — pi の次回起動時に適用されます"
       },
       "collabAgent": {
         "title": "サブエージェント",
@@ -5951,7 +5902,7 @@
     "export": {
       "description": "このマシンの codeg データ（データベースとアップロードしたファイル）を 1 つのアーカイブにまとめます。",
       "includeExternal": "会話内容を含める",
-      "includeExternalHint": "各 CLI の会話履歴（Claude、Codex、Gemini など）も保存します。サイズが増えます。",
+      "includeExternalHint": "各 CLI の会話履歴（Claude、Codex、Gemini など）も保存します。専用フォルダーを使うアカウントの履歴は含まれません。サイズが増えます。",
       "passphrase": "パスフレーズ（任意）",
       "passphrasePlaceholder": "空欄の場合は暗号化されません",
       "passphraseConfirm": "パスフレーズの確認",
@@ -7542,7 +7493,7 @@
       "degradedReason": {
         "no_provider_list": "プロバイダーがまだ応答していません"
       },
-      "conflict": "~/.codex を互換性のない Codex バージョン（{versions}）が共有しています。codex-acp を同じバージョンにそろえてください。自動更新は一時停止中です。",
+      "conflict": "~/.codex を互換性のない Codex バージョン（{versions}）が共有しています。Codex を同じバージョンにそろえてください。自動更新は一時停止中です。",
       "refreshFailed": "更新に失敗しました：{reason}",
       "refreshFailedAt": "自動更新に失敗しました（{time}）：{reason}",
       "stillUsing": "{time} に確認した一覧を引き続き使用しています。",
@@ -7566,7 +7517,7 @@
         "duplicate_slugs": "プロバイダーのカタログで {slugs} が重複しています。",
         "no_usable_models": "利用可能なモデルがありません。すべて非表示か、ChatGPT ログイン専用です。少なくとも 1 つ残してください。",
         "codex_rejected": "Codex がこのカタログを拒否しました：{reason}",
-        "codex_not_installed": "Codex がインストールされていないため、カタログを検証できません。先に codex-acp をインストールしてください。",
+        "codex_not_installed": "Codex がインストールされていないため、カタログを検証できません。先に Codex をインストールしてください。",
         "lock_busy": "別の codeg が Codex の設定を書き込み中です。もう一度お試しください。",
         "lock_held": "Codex の設定がロックされています（{path}）。他の codeg が動いていないことを確認してから、このファイルを削除してください。",
         "repair_needed": "Codex の設定の修復が必要です：途中で中断された保存を {path} で完了することも取り消すこともできません。{fix, select, copy_back {その保存より前の版が {backup} に残っています。このファイルに上書きコピーしてから、もう一度お試しください。} remove {このファイルはその保存で新しく作られるところでした。削除してから、もう一度お試しください。} other {codeg だけではその保存を完了も取り消しもできません。Codex の設定ファイルを確認し、{journal} を削除してから、Codex の設定をもう一度保存してください。}}",
@@ -14350,9 +14301,6 @@
         },
         "saveFailed": "設定を保存できませんでした"
       },
-      "permission": {
-        "answerRefused": "この応答は受け付けられませんでした"
-      },
       "panel": {
         "unavailable": "このパネルは現在利用できません。",
         "needsNewerCodeg": "このパネルには新しいバージョンの Codeg が必要です。"
@@ -15274,6 +15222,607 @@
     "editOrder": "並べ替え",
     "done": "完了",
     "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
+  },
+  "Onboarding": {
+    "pageTitle": "ようこそ",
+    "loading": "読み込み中…",
+    "loadFailed": "セットアップの進行状況を読み込めませんでした：{message}",
+    "saveFailed": "進行状況を保存できませんでした：{message}",
+    "footerHint": "これらはすべて、後から「設定」で変更できます。",
+    "startWithoutAgent": "エージェントなしで始める",
+    "welcome": {
+      "title": "Codeg へようこそ",
+      "tagline": "すべてのコーディングエージェントを、ひとつのワークスペースに。",
+      "languageLabel": "言語",
+      "languageSaveFailed": "言語を変更できませんでした：{message}",
+      "getStarted": "始める"
+    },
+    "agents": {
+      "headingNoneReady": "エージェントをセットアップ",
+      "headingReady": "{count, plural, other {# 個のエージェントが準備完了}}",
+      "description": "各エージェントには、使い始めるまでに必要な作業が表示されます。",
+      "locked": "続けるには、上のステップを完了してください。",
+      "setUpAll": "すべてセットアップ",
+      "stop": "停止",
+      "settingUp": "エージェントをセットアップ中…",
+      "redetect": "再検出",
+      "loading": "エージェントを探しています…",
+      "loadFailed": "エージェントを確認できませんでした：{message}",
+      "featuredLabel": "おすすめのエージェント",
+      "detectedLabel": "見つかったその他のエージェント",
+      "moreLabel": "その他のエージェント",
+      "moreAgents": "その他のエージェント（{count}）",
+      "addAgent": "エージェントを追加…",
+      "continueHint": "エージェントの準備ができると続行できます。",
+      "continue": "続ける"
+    },
+    "history": {
+      "heading": "履歴の取り込み（任意）",
+      "description": "Codeg は {sources} の履歴を読み取り、これまで作業したフォルダーと会話を取り込めます。",
+      "descriptionNoSources": "Codeg はエージェントの履歴を読み取り、これまで作業したフォルダーと会話を取り込めます。",
+      "locked": "続けるには、上のステップを完了してください。",
+      "lockedNoAgent": "エージェントの準備ができると使えます。",
+      "findProjects": "プロジェクトを探す",
+      "skip": "スキップ"
+    },
+    "done": {
+      "heading": "準備が整いました",
+      "locked": "続けるには、上のステップを完了してください。",
+      "defaultAgent": "新しい会話は {agent} で始まります。",
+      "changeDefault": "設定で変更",
+      "noAgent": "準備ができたエージェントはまだありません。「設定 → エージェント」でいつでもセットアップできます。",
+      "folderLabel": "プロジェクトフォルダー（任意）",
+      "folderPlaceholder": "プロジェクトフォルダーのパス",
+      "browseFolder": "フォルダーを選択",
+      "recentLabel": "最近使ったフォルダー",
+      "folderHint": "「開始」を押すと、このフォルダーで新しい会話が開きます。空欄のままにすると、ワークスペースに移動します。",
+      "openFailed": "{path} を開けませんでした：{message}",
+      "start": "開始"
+    }
+  },
+  "AgentAccounts": {
+    "title": "アカウント",
+    "description": "{agent} を複数のアカウントで使えます。サインインはアカウントごとに行い、会話は開始したときのアカウントのまま続きます。",
+    "addAccount": "アカウントを追加",
+    "listLabel": "アカウント",
+    "loading": "アカウントを読み込み中…",
+    "loadFailed": "アカウントを読み込めませんでした：{error}",
+    "modesFailed": "アカウントの追加方法を読み込めませんでした：{error}",
+    "badge": {
+      "default": "既定",
+      "off": "オフ"
+    },
+    "mode": {
+      "default": "エージェント自身のフォルダー",
+      "separateFolder": "専用フォルダー",
+      "shareHistory": "履歴を共有",
+      "preset": "プリセット"
+    },
+    "status": {
+      "checking": "確認中…",
+      "signedIn": "サインイン済み",
+      "signedOut": "未サインイン",
+      "signInUnknown": "サインイン状態は不明",
+      "disabled": "オフ",
+      "needsRepair": "共有フォルダーの修復が必要",
+      "broken": "起動できません",
+      "unavailable": "{agent} の準備がまだできていません",
+      "unknown": "状態は不明"
+    },
+    "color": {
+      "none": "色なし"
+    },
+    "fields": {
+      "name": "名前",
+      "slug": "ID",
+      "color": "色",
+      "enabled": "オン",
+      "enabledHint": "オフにしたアカウントは、新しい会話の選択肢に出ず、予備としても使われません。",
+      "backup": "予備として使う",
+      "backupHint": "別のアカウントが使用量の上限に達したとき、会話をこのアカウントで続けられます。",
+      "env": "環境変数",
+      "envHint": "1 行に 1 つずつ KEY=VALUE の形式で入力します。エージェント自身の変数に追加されます。保存すると、このアカウントの変数はすべて置き換わります。",
+      "envBadLines": "KEY=VALUE の形式ではない行があります：{lines}",
+      "envLoading": "変数を読み込み中…",
+      "envLoadFailed": "このアカウントの変数を読み込めませんでした：{error}"
+    },
+    "detail": {
+      "defaultNote": "{agent} 自身のアカウントです。フォルダー、変数、オン／オフは、このページにあるエージェントの設定に従います。ここでは予備として使うかどうかだけを選びます。"
+    },
+    "actions": {
+      "save": "保存",
+      "saveEnv": "変数を保存",
+      "signIn": "サインイン",
+      "signInAgain": "再度サインイン",
+      "repair": "共有フォルダーを修復",
+      "delete": "アカウントを削除",
+      "cancel": "キャンセル"
+    },
+    "add": {
+      "title": "{agent} アカウントを追加",
+      "description": "名前を付け、サインイン情報と履歴の保存方法を選んでから、サインインします。",
+      "namePlaceholder": "仕事用",
+      "slugHint": "ID は {id} になります。後から変更できません。",
+      "slugEmpty": "ID を入力してください。使えるのは英小文字、数字、- です。",
+      "slugInvalid": "使えるのは英小文字、数字、-（先頭は不可）だけで、40 文字以内です。",
+      "slugTaken": "この ID はすでに使われています。アカウントを削除した後も、同じ ID は再利用できません。",
+      "mode": "サインインと履歴",
+      "modeHint": {
+        "separateFolder": "サインイン、設定、履歴を、専用のフォルダーに個別に保存します。",
+        "shareHistory": "サインインだけが別です。履歴と設定は別の {agent} アカウントと共有するので、会話を互いに移動できます。",
+        "preset": "フォルダーとサインインは別のアカウントと同じで、変数だけが異なります（例：別のモデルプロバイダーを使う）。"
+      },
+      "shareWith": "共有するアカウント",
+      "presetOf": "同じフォルダーを使うアカウント",
+      "folder": "フォルダー（任意）",
+      "folderPlaceholder": "空欄の場合は新しいフォルダーを作成",
+      "folderHint": "Codeg を実行しているコンピューター上の絶対パスです。入力したとおりに使われます。既存のフォルダーの中身はそのまま残ります。",
+      "envHint": "任意。1 行に 1 つずつ KEY=VALUE の形式で入力します。{agent} 自身の変数に追加されます。",
+      "saveAndSignIn": "保存してサインイン",
+      "save": "保存"
+    },
+    "autoSwitch": {
+      "title": "使用量の上限に達したらアカウントを自動で切り替える",
+      "description": "すべてのエージェントが対象です。アカウントが使用量の上限に達すると、同じエージェントの次の予備アカウントで会話を続けます。"
+    },
+    "backups": {
+      "title": "予備アカウントの順序",
+      "description": "予備アカウントはこの順に試されます。ドラッグして変更できます。",
+      "drag": "ドラッグして並べ替え",
+      "dragAccount": "{name} をドラッグして並べ替え"
+    },
+    "delete": {
+      "title": "{name} を削除しますか？",
+      "body": "会話は既定のアカウントに移動します。移動できない会話も引き続き開けます。Codeg が作成したフォルダーからはサインイン情報が削除され、どの会話でも使われていなければ Codeg のごみ箱に移されます。自分で選んだフォルダーはそのまま残ります。",
+      "confirm": "削除"
+    },
+    "toasts": {
+      "added": "{name} を追加しました",
+      "deleted": "アカウントを削除しました",
+      "saveFailed": "変更を保存できませんでした",
+      "repairFailed": "共有フォルダーを修復できませんでした",
+      "repaired": "共有フォルダーを修復しました。妨げになっていたものは、名前に .codeg-conflict を付けて残してあります。",
+      "orderFailed": "予備アカウントの順序を保存できませんでした"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "準備完了",
+      "checking": "確認中…",
+      "installing": "インストール中…",
+      "installingProgress": "インストール中… {progress}%",
+      "installFailed": "インストールに失敗しました",
+      "needsSignIn": "サインインが必要です",
+      "tooOldNeeds": "バージョン {version} は古すぎます（{min} 以降が必要）",
+      "tooOld": "バージョン {version} は古すぎます",
+      "tooOldNoVersion": "このバージョンは古すぎます",
+      "needsRuntime": "Node.js が必要です",
+      "notInstalled": "未インストール",
+      "disabled": "オフ",
+      "broken": "このバージョンは動作しないことが確認されています",
+      "unknown": "起動できません"
+    },
+    "auth": {
+      "signedIn": "サインイン済み",
+      "signedOut": "未サインイン",
+      "unknown": "サインイン状態は不明"
+    },
+    "source": {
+      "mine": "自分の版",
+      "codeg": "Codeg 管理の版"
+    },
+    "fix": {
+      "enable": "オンにする",
+      "install": "インストール",
+      "installRuntime": "Node.js をインストール",
+      "useManaged": "Codeg 管理の版を使う",
+      "updateMine": "自分の版を更新",
+      "signIn": "サインイン",
+      "repairSharedFolder": "共有フォルダーを修復",
+      "chooseBinary": "インストール済みの実行ファイルを選択…",
+      "useAutomatic": "自動検出に戻す"
+    },
+    "advisory": {
+      "updateAvailable": "更新があります：{version}",
+      "heldBack": "{version} への更新を保留中",
+      "rolledBack": "{from} から {to} に戻しました",
+      "credentialExpiring": "サインインの有効期限：{at}"
+    },
+    "retry": "再試行",
+    "copyLog": "ログをコピー",
+    "copyCommand": "コマンドをコピー",
+    "copied": "コピーしました",
+    "guide": {
+      "title": "エージェントをセットアップして始めましょう",
+      "description": "準備ができたエージェントはまだありません。下から選んでセットアップしてください。",
+      "loading": "エージェントを探しています…",
+      "loadFailed": "エージェントを確認できませんでした：{message}",
+      "listLabel": "エージェント",
+      "redetect": "再検出",
+      "addAgent": "エージェントを追加…"
+    },
+    "attention": {
+      "text": "対応が必要なエージェントがあります",
+      "view": "見る",
+      "dismiss": "閉じる"
+    }
+  },
+  "AgentAuth": {
+    "title": "{agent} にサインイン",
+    "description": "サインインすると、Codeg があなたのアカウントで {agent} を実行できるようになります。",
+    "starting": "サインインを開始しています…",
+    "waiting": "サインインを待っています…",
+    "verifying": "サインインを確認しています…",
+    "browser": {
+      "title": "ブラウザーで続けてください",
+      "body": "Codeg がブラウザーを開きました。そこでサインインを完了すると、このウィンドウは自動で更新されます。",
+      "fallback": "ブラウザーが開かない場合は、このリンクを使ってください："
+    },
+    "deviceCode": {
+      "title": "このコードを入力してください",
+      "body": "下のページをお好きなデバイスで開いてサインインし、求められたらこのコードを入力してください。",
+      "copy": "コードをコピー",
+      "copied": "コードをコピーしました"
+    },
+    "pasteCode": {
+      "title": "コードを貼り付けてください",
+      "body": "下のページをお好きなデバイスで開いてサインインし、表示されたコードをここに貼り付けてください。",
+      "label": "サインインコード",
+      "placeholder": "コードを貼り付け",
+      "submit": "続ける"
+    },
+    "terminal": {
+      "title": "ターミナルでサインイン",
+      "body": "下のターミナルの手順に従ってください。完了すると、Codeg がサインインを確認します。",
+      "done": "完了しました",
+      "checking": "サインインを確認しています…",
+      "notYet": "サインインをまだ確認できません。ターミナルの手順を完了してから、もう一度お試しください。",
+      "cantTell": "Codeg はこのエージェントのサインインを確認できません。手順が完了していれば、このウィンドウを閉じてかまいません。",
+      "checkFailed": "サインインを確認できませんでした：{error}"
+    },
+    "unknown": {
+      "title": "このサインイン方法はここでは表示できません",
+      "body": "このバージョンの Codeg は、このサインイン方法に対応していません。このウィンドウを閉じ、エージェント付属のツールでサインインしてください。"
+    },
+    "useTerminal": "代わりにターミナルを使う",
+    "succeeded": {
+      "title": "サインインしました",
+      "body": "{agent} にサインインしました。このウィンドウを閉じてかまいません。"
+    },
+    "failed": {
+      "title": "サインインが完了しませんでした",
+      "noDetail": "エージェントから理由の説明がありませんでした。もう一度お試しください。"
+    },
+    "cancelled": {
+      "title": "サインインをキャンセルしました",
+      "body": "サインインは完了する前に中止されました。"
+    },
+    "done": "完了",
+    "close": "閉じる",
+    "cancel": "キャンセル",
+    "tryAgain": "再試行"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "エージェントが回答を記憶する場合は、{agent} 自身の設定に保存され、ターミナルで使うときにも共有されます。",
+      "keptUnnamed": "エージェントが回答を記憶する場合は、エージェント自身の設定に保存され、ターミナルで使うときにも共有されます。",
+      "title": {
+        "workspace_trust": "このフォルダーを信頼しますか？",
+        "hooks": "これらのフックを信頼しますか？",
+        "mcp_servers": "これらの MCP サーバーを信頼しますか？",
+        "external_imports": "フォルダー外にあるこれらのファイルを許可しますか？"
+      },
+      "entries": {
+        "workspace_trust": "このフォルダーが実行または変更するもの：",
+        "hooks": "実行されるフック：",
+        "mcp_servers": "起動される MCP サーバー：",
+        "external_imports": "読み取られるファイル："
+      }
+    },
+    "records": {
+      "loading": "保存された信頼を読み込み中…",
+      "loadFailed": "アカウントを読み込めませんでした：{message}",
+      "accountLoadFailed": "このアカウントの信頼の記録を読み込めませんでした：{message}",
+      "retry": "再試行",
+      "empty": "保存された信頼はまだありません。{agent} は、信頼が必要なフォルダーを初めて開くときに確認し、回答を自身の設定に保存します。",
+      "noNativeStore": "{agent} 自身は信頼の記録を保存しません。",
+      "accountEmpty": "保存された信頼はありません。",
+      "subjects": {
+        "workspace_trust": "フォルダー",
+        "hooks": "フック",
+        "mcp_servers": "MCP サーバー",
+        "external_imports": "外部インポート",
+        "tool": "ツール",
+        "plan": "プラン",
+        "unknown": "その他"
+      },
+      "revoke": "取り消す",
+      "revokeLabel": "{path}（{subject}）を取り消す",
+      "confirm": {
+        "title": "この信頼を取り消しますか？",
+        "description": "{agent} は {path} についての回答を破棄し、次に必要になったときに改めて確認します。",
+        "cancel": "キャンセル",
+        "confirm": "取り消す",
+        "failed": "取り消せませんでした：{message}"
+      }
+    }
+  },
+  "ConversationMove": {
+    "menuLabel": "別のアカウントに移動…",
+    "title": "別のアカウントに移動",
+    "intro": "「{title}」を続けるアカウントを選んでください。",
+    "untitled": "無題の会話",
+    "current": "現在のアカウント：{account}",
+    "accounts": "アカウント",
+    "noAccounts": "オンになっているアカウントはほかにありません。",
+    "checkAgain": "再確認",
+    "cancel": "キャンセル",
+    "move": "移動",
+    "stopAndMove": "バックグラウンド作業を停止して移動",
+    "withdraws": "{count, plural, other {移動すると、未回答のリクエスト # 件が取り下げられます。}}",
+    "pickAgain": "この会話は {account} に移動できなくなりました。別のアカウントを選んでください。",
+    "background": {
+      "stops": "バックグラウンドで実行中の作業は停止されます：{tasks}"
+    },
+    "plan": {
+      "gone": "このアカウントは使えなくなりました。",
+      "checking": "確認中…",
+      "resume_in_group": "履歴はすべて引き継がれます。",
+      "transplant": "履歴はすべて、コピーとして引き継がれます。",
+      "unknown": "履歴がどこまで引き継がれるかを確認できませんでした。"
+    },
+    "handoff": {
+      "provider_mismatch": "このアカウントは別のプロバイダーを使うため、この会話の要約を付けて新しいセッションを始めます。",
+      "destination_differs": "このアカウントには内容の異なる履歴のコピーがすでにあるため、この会話の要約を付けて新しいセッションを始めます。",
+      "history_unreadable": "このアカウントでは履歴を読み取れないため、この会話の要約を付けて新しいセッションを始めます。",
+      "other": "この会話の要約を付けて新しいセッションを始めます。"
+    },
+    "refusal": {
+      "target_not_ready": "このアカウントはまだ準備ができていません。エージェントの設定で確認してください。",
+      "different_kind": "このアカウントは別のエージェントのものです。",
+      "codeg_transcript": "このエージェントの会話は、アカウント間で移動できません。",
+      "same_instance": "この会話はすでにこのアカウントにあります。",
+      "other": "この会話はこのアカウントに移動できません。"
+    },
+    "ineligible": {
+      "turn_running": "エージェントがまだ作業中です。先に停止するか、完了を待ってください。",
+      "pending_requests": "エージェントがあなたの回答を待っています。先に回答してください。",
+      "background_work": "バックグラウンドで作業がまだ実行中です：{tasks}",
+      "delegated_child": "この会話は別の会話から開始されたため、元のアカウントから移動できません。",
+      "pinned": "この会話は、現在のアカウントに留まるよう設定されています。",
+      "archived": "この会話は削除されています。",
+      "other": "この会話は今は移動できません。"
+    },
+    "stay": {
+      "hint": "{account} が使用量の上限に達しても、この会話は別のアカウントに切り替わりません。自分で移動すると、この設定はオフになります。",
+      "failed": "この設定を読み取れないか、変更できませんでした：{message}"
+    },
+    "error": {
+      "stale": "その間に会話が進みました。もう一度お試しください。",
+      "failed": "移動できませんでした：{message}"
+    },
+    "toast": {
+      "moved": "会話を {account} に移動しました",
+      "pending": "次のメッセージから {account} で続行します",
+      "stopped": "停止しました：{tasks}",
+      "withdrawn": "{count, plural, other {# 件のリクエストを取り下げました}}"
+    }
+  },
+  "UsageLimitRelay": {
+    "cardLabel": "使用量の上限",
+    "hit": {
+      "five_hour": "{account} が 5 時間の上限に達しました",
+      "weekly": "{account} が週間の上限に達しました",
+      "monthly": "{account} が月間の上限に達しました",
+      "other": "{account} が使用量の上限に達しました",
+      "credits": "{account} のクレジットがなくなりました",
+      "not_entitled": "{account} のプランではこの機能を利用できません"
+    },
+    "hitModel": {
+      "five_hour": "{account} が {model} の 5 時間の上限に達しました",
+      "weekly": "{account} が {model} の週間の上限に達しました",
+      "monthly": "{account} が {model} の月間の上限に達しました",
+      "other": "{account} が {model} の使用量の上限に達しました",
+      "credits": "{account} の {model} 用クレジットがなくなりました",
+      "not_entitled": "{account} のプランでは {model} を利用できません"
+    },
+    "hitResets": "{hit}（{time} にリセット）",
+    "switchAndContinue": "{account} に切り替えて続行",
+    "continuing": "アカウントを切り替えています…",
+    "otherAccounts": "別のアカウント…",
+    "stay": "このアカウントのまま続ける",
+    "noneReady": "今この会話を引き受けられるアカウントは、ほかにありません。",
+    "gone": "その後に会話が進んだため、このターンをここから続けることはできません。",
+    "pending": "次のメッセージから、この会話の要約を付けて {account} で続行します。",
+    "switched": "{hit}。この会話は {to} で続行します。",
+    "switchedModel": "{hit}。この会話は {to} の {model} で続行します。",
+    "notSwitched": {
+      "allExhaustedReset": "アカウントを切り替えませんでした：すべてのアカウントが使用量の上限に達しています。最も早いリセットは {time} です。",
+      "noModelNamed": "アカウントを切り替えませんでした：{model} を使えるアカウントがほかにありません。",
+      "maxTriesCount": "それ以上アカウントを切り替えませんでした：{tries} 回試して停止しました。",
+      "moveFailedError": "アカウントを切り替えませんでした：移動に失敗しました：{error}",
+      "reason": {
+        "no_backup": "アカウントを切り替えませんでした：予備に設定されたアカウントがほかにありません。",
+        "all_exhausted": "アカウントを切り替えませんでした：すべてのアカウントが使用量の上限に達しています。",
+        "sign_in_needed": "アカウントを切り替えませんでした：もう一方のアカウントはサインインが必要です。",
+        "no_model": "アカウントを切り替えませんでした：このモデルを使えるアカウントがほかにありません。",
+        "max_tries": "それ以上アカウントを切り替えませんでした：試行回数が多すぎます。",
+        "move_failed": "アカウントを切り替えませんでした：別のアカウントへの移動に失敗しました。",
+        "pinned": "アカウントを切り替えませんでした：この会話は、現在のアカウントに留まるよう設定されています。",
+        "archived": "アカウントを切り替えませんでした：この会話は削除されています。",
+        "unconfirmed": "アカウントを切り替えませんでした：直前のメッセージがエージェントに届いたかどうかを確認できません。同じメッセージが二重に送信されることはありません。",
+        "other": "アカウントを切り替えませんでした：問題が発生しました。"
+      }
+    },
+    "moving": "この会話を {to} に移動しています…",
+    "parked": "{hit}。リセットを待っています。",
+    "parkedUntil": "{hit}。{time} のリセットを待っています。",
+    "historyUnreadable": {
+      "text": "{account} ではこの会話の履歴を読み取れません。会話の要約を付けてこのアカウントで新しいセッションを始めるか、会話を別のアカウントに移動してください。",
+      "freshReady": "{account} ではこの会話の履歴を読み取れません。このアカウントに新しいセッションを用意しました。メッセージを再送信すると、この会話の要約を付けて始まります。",
+      "startFresh": "ここで新しいセッションを始める",
+      "starting": "新しいセッションを始めています…",
+      "ready": "ここに新しいセッションを用意しました。次のメッセージと、この会話の要約から始まります。",
+      "gone": "その後に会話が進んだため、ここから新しいセッションを始めることはできません。"
+    }
+  },
+  "AgentRequests": {
+    "decline": "拒否",
+    "submitFailed": "回答を送信できませんでした。もう一度お試しください。",
+    "unknown": {
+      "title": "Codeg で表示できないリクエストがエージェントから届きました",
+      "description": "このバージョンの Codeg は、この種類のリクエストに対応していません。拒否すると、エージェントは作業を続けられます。"
+    },
+    "form": {
+      "title": "エージェントが情報の入力を求めています",
+      "titleServer": "{server} が情報の入力を求めています",
+      "submit": "送信",
+      "errors": {
+        "required": "必須です",
+        "number": "数値を入力してください",
+        "integer": "整数を入力してください",
+        "tooSmall": "{min} 以上にしてください",
+        "tooLarge": "{max} 以下にしてください",
+        "tooShort": "{min} 文字以上にしてください",
+        "tooLong": "{max} 文字以内にしてください",
+        "tooFew": "{min} 個以上選択してください",
+        "tooMany": "選択できるのは {max} 個までです"
+      }
+    },
+    "fileOp": {
+      "add": "作成",
+      "update": "変更",
+      "delete": "削除",
+      "move": "移動",
+      "moveFrom": "{from} から移動"
+    },
+    "url": {
+      "title": "エージェントがリンクを開くよう求めています",
+      "titleServer": "{server} がリンクを開くよう求めています",
+      "open": "リンクを開く",
+      "done": "完了",
+      "cancel": "キャンセル",
+      "unsafe": "このリンクはここから開けません。"
+    }
+  },
+  "AgentInstall": {
+    "copied": "コピーしました",
+    "copyCommand": "コマンドをコピー",
+    "copyLog": "ログをコピー",
+    "install": {
+      "title": "{agent} をインストール",
+      "description": "Codeg は専用の {agent} をインストールします。自分でインストールした版が変更されることはありません。",
+      "loading": "インストール内容を確認しています…",
+      "loadFailed": "インストール内容を確認できませんでした：{message}",
+      "reload": "再試行",
+      "detailsLabel": "インストール内容",
+      "route": "方法",
+      "routes": {
+        "managed_download": "提供元からダウンロード",
+        "npm": "npm パッケージ",
+        "binary_release": "リリース版バイナリ",
+        "unknown": "その他"
+      },
+      "version": "バージョン",
+      "source": "取得元",
+      "directory": "インストール先",
+      "size": "サイズ",
+      "prerequisites": "事前に必要なもの",
+      "prerequisiteMet": "{name}：あり",
+      "prerequisiteMissing": "{name}：なし",
+      "installYourself": "{name} をインストールしてから、再確認してください。",
+      "blocked": "必要なものがそろうと、インストールを開始できます。",
+      "checkAgain": "再確認",
+      "fixFailed": "修復できませんでした：{message}",
+      "command": "または、自分で実行します：",
+      "cancel": "キャンセル",
+      "start": "インストール",
+      "installing": "インストール中…",
+      "installingProgress": "インストール中… {progress}%",
+      "continuesInBackground": "このウィンドウを閉じてもインストールは続きます。進行状況はエージェントの行に表示されます。",
+      "close": "閉じる",
+      "succeeded": "{agent} をインストールしました。",
+      "done": "完了",
+      "failed": "インストールが完了しませんでした",
+      "requestFailed": "インストールを開始できませんでした：{message}",
+      "chooseBinary": "インストール済みの実行ファイルを選択…",
+      "retry": "再試行"
+    },
+    "choose": {
+      "title": "インストール済みの実行ファイルを選択",
+      "description": "すでにインストールされている {agent} を指定します。Codeg は専用の版をインストールせず、それを使います。",
+      "label": "{agent} の実行ファイルのパス",
+      "placeholder": "プログラムのフルパス",
+      "browse": "ファイルを選択",
+      "use": "この実行ファイルを使う",
+      "cancel": "キャンセル",
+      "done": "完了",
+      "used": "Codeg はこの実行ファイルを使います。",
+      "usedVersion": "Codeg はこのパスの {agent} {version} を使います。",
+      "tooOldNeeds": "バージョン {version} は古すぎます。Codeg には {min} 以降が必要です。",
+      "tooOld": "このバージョンは Codeg で使うには古すぎます。",
+      "broken": "このバージョンは Codeg で動作しないことが確認されています。別のものを選んでください。",
+      "notFound": "このパスの {agent} を実行できませんでした。",
+      "refused": "Codeg はこのパスを受け付けませんでした。"
+    },
+    "diagnostics": {
+      "title": "見つかった {agent} の実行ファイル",
+      "description": "Codeg が探す順に並べ、それぞれを使った理由またはスキップした理由を示します。",
+      "loading": "実行ファイルを探しています…",
+      "loadFailed": "実行ファイルの一覧を取得できませんでした：{message}",
+      "empty": "Codeg が探す場所に {agent} は見つかりませんでした。",
+      "listLabel": "見つかった実行ファイル",
+      "noVersion": "バージョン不明",
+      "origin": {
+        "explicit": "自分で指定したパス",
+        "path": "PATH",
+        "login_shell": "ログインシェルの PATH",
+        "vendor_dir": "提供元のインストールフォルダー",
+        "version_manager": "バージョンマネージャー",
+        "managed": "Codeg 管理の版",
+        "unknown": "その他の場所"
+      },
+      "verdict": {
+        "used": "使用中",
+        "superseded": "スキップ：先に見つかったものを使用",
+        "duplicate": "スキップ：上にあるものと同じ実行ファイル",
+        "too_old": "スキップ：バージョンが古すぎる",
+        "broken": "スキップ：動作しないことが確認されているバージョン",
+        "unreadable_version": "スキップ：バージョンを読み取れない",
+        "not_executable": "スキップ：実行できない",
+        "excluded_by_source": "スキップ：取得元の設定で対象外",
+        "unknown": "スキップ"
+      },
+      "updateMine": {
+        "title": "自分の版を更新",
+        "description": "自分でインストールした版を Codeg が変更することはありません。次のコマンドで、インストールしたときと同じ方法で更新できます：",
+        "run": "ターミナルで実行",
+        "rechecking": "更新が終了しました。{agent} を再確認しています…",
+        "startFailed": "ターミナルを開けませんでした：{message}"
+      },
+      "lastInstallLog": "前回のインストールログ"
+    }
+  },
+  "AgentInstancePicker": {
+    "label": "アカウント",
+    "hint": "このエージェントを実行するアカウントです。",
+    "removed": "削除されたアカウント"
+  },
+  "ChatTranscript": {
+    "instance": "{agent}（{slug}）",
+    "segmentBoundary": {
+      "manual": "{from} から {to} に移動しました",
+      "usageLimit": "{from} が使用量の上限に達しました。{to} で続行しました",
+      "instanceRemoved": "{from} が削除されました。{to} で続行しました",
+      "fresh": "{to} で新しいセッションを始めました（これまでの会話の要約付き）"
+    },
+    "continuation": "止まったところから続行しています",
+    "notice": {
+      "requests_withdrawn": "{count, plural, other {# 件のリクエストを取り下げました}}",
+      "background_work_stopped": "バックグラウンド作業を停止しました：{tasks}",
+      "folder_config_skipped": "{path} のフォルダー設定をスキップしました",
+      "shared_folder_repaired": "共有フォルダーを修復しました：{moved}"
+    }
   },
   "Voice": {
     "button": {

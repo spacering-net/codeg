@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { BookmarkPlus, LayoutTemplate, Trash2 } from "lucide-react"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { AgentInstanceSelect } from "@/components/agents/instance-picker"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import {
   TaskMessageComposer,
@@ -16,6 +17,7 @@ import {
   useBooleanOptionLabels,
 } from "@/components/automations/agent-config-section"
 import { useAgentOptions } from "@/components/automations/use-agent-options"
+import { agentPickKind, storedAgentPick } from "@/lib/agent-pick"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { Button } from "@/components/ui/button"
 import {
@@ -162,13 +164,18 @@ function TaskEditorBody({
   // While clean, the controls display the folder's effective task settings and
   // the draft keeps inheriting (agent_type null) — nothing is frozen.
   const [agentDirty, setAgentDirty] = useState(task?.config?.agent_type != null)
-  const [agentType, setAgentType] = useState<AgentType>(
+  // The agent and its account as one pick (`kind@slug`; the bare kind is the
+  // agent's default account), which is how a task keeps them. An account
+  // removed since stays picked, shown as such, until another one is.
+  const [agentPick, setAgentPick] = useState<AgentType>(
     task?.config?.agent_type ?? "claude_code"
   )
+  const agentType = agentPickKind(agentPick)
   // What an agent-less task launches with in this folder, resolved the way the
   // engine does it: the effective task settings' agent, else the folder's
-  // default agent — `null` when neither names one. Keyed by folder, so the
-  // answer for a previous folder never stands in for the current one's.
+  // default agent, each with its account — `null` when neither names one.
+  // Keyed by folder, so the answer for a previous folder never stands in for
+  // the current one's.
   const [inherited, setInherited] = useState<{
     folderId: number
     agent: AgentType | null
@@ -273,10 +280,13 @@ function TaskEditorBody({
     }
   }, [])
 
-  const folderDefaultAgent = useMemo(
-    () => folders.find((f) => f.id === folderId)?.default_agent_type ?? null,
-    [folders, folderId]
-  )
+  const folderDefaultAgent = useMemo(() => {
+    const folder = folders.find((f) => f.id === folderId)
+    return storedAgentPick(
+      folder?.default_agent_type,
+      folder?.default_agent_instance
+    )
+  }, [folders, folderId])
 
   // Prefill the agent controls from the folder's effective settings while the
   // user hasn't touched them; follows folder switches and template resets
@@ -291,7 +301,7 @@ function TaskEditorBody({
         setInherited({ folderId, agent })
         // Nothing to inherit: a placeholder, which a save keeps rather than
         // inherits (see `pinsShownAgent`).
-        setAgentType(agent ?? "claude_code")
+        setAgentPick(agent ?? "claude_code")
         setModeId(s.mode_id ?? null)
         setConfigValues(s.config_values ?? {})
       })
@@ -338,7 +348,7 @@ function TaskEditorBody({
     agentShown &&
     inherited != null &&
     inherited.folderId === folderId &&
-    inherited.agent !== agentType
+    inherited.agent !== agentPick
   const createAwaitsSettings =
     task == null &&
     !agentDirty &&
@@ -349,7 +359,7 @@ function TaskEditorBody({
     : inherited?.agent == null
       ? t("agentNoDefaultHint")
       : t("agentInheritedUnavailableHint", {
-          agent: getAgentLabel(inherited.agent),
+          agent: getAgentLabel(agentPickKind(inherited.agent)),
         })
 
   // The captured composer + agent state as a `WorkTaskConfig` — the shared
@@ -384,7 +394,7 @@ function TaskEditorBody({
     return {
       prompt_blocks: blocks,
       display_text: displayText,
-      agent_type: agentType,
+      agent_type: agentPick,
       mode_id,
       config_values,
       label_snapshot: {
@@ -482,7 +492,7 @@ function TaskEditorBody({
       // selection: a template brings its work order only.
     } else if (cfg?.agent_type != null) {
       setAgentDirty(true)
-      setAgentType(cfg.agent_type)
+      setAgentPick(cfg.agent_type)
       setModeId(cfg.mode_id ?? null)
       setConfigValues(cfg.config_values ?? {})
       touchSelection()
@@ -574,7 +584,8 @@ function TaskEditorBody({
             disabled={bound}
             onSelect={(a) => {
               setAgentDirty(true)
-              setAgentType(a)
+              // Another agent starts on its default account.
+              if (a !== agentType) setAgentPick(a)
               setModeId(null)
               setConfigValues({})
               touchSelection()
@@ -584,7 +595,7 @@ function TaskEditorBody({
             // it replaces are not the substitute's, though, and a substitute
             // on an untouched pill is saved with the task.
             onFallback={(a) => {
-              setAgentType(a)
+              setAgentPick(a)
               setModeId(null)
               setConfigValues({})
             }}
@@ -592,6 +603,20 @@ function TaskEditorBody({
               setAgentShown(agents.some((a) => a.enabled && a.available))
             }
           />
+          {/* A conversation keeps its account as it does its selection: named
+              with that below. */}
+          {agentShown && !selectionReadOnly ? (
+            <AgentInstanceSelect
+              kind={agentType}
+              value={agentPick}
+              onChange={(next) => {
+                setAgentDirty(true)
+                setAgentPick(next)
+                touchSelection()
+              }}
+              className="w-auto max-w-56"
+            />
+          ) : null}
           {bound ? (
             <span className="text-xs text-muted-foreground">
               {t("agentLockedHint")}

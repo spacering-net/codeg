@@ -1116,6 +1116,8 @@ mod tests {
             model_provider_model: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
+            use_as_backup: Set(true),
+            backup_order: Set(0),
         }
         .insert(&db.conn)
         .await

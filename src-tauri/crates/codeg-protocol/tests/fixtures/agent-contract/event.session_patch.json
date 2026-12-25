@@ -1,0 +1,25 @@
+{
+  "seq": 8,
+  "connection_id": "conn-1",
+  "type": "session.patch",
+  "patch": {
+    "session_id": "019a-native",
+    "title": "Fix flaky test",
+    "commands": [
+      { "name": "compact", "description": "Summarize the conversation" },
+      { "name": "review", "input_hint": "<path>" }
+    ],
+    "context_usage": { "used": 51200, "size": 200000 },
+    "credential_binding": "claude:9c1e",
+    "instance": "claude_code@work",
+    "relay": {
+      "state": "moving",
+      "to": "claude_code@backup",
+      "reason": "usage_limit_auto"
+    },
+    "retry": null,
+    "prompt_suggestion": "run the tests again",
+    "remote_control": { "session_url": "https://claude.ai/code/abc" },
+    "config_stale": true
+  }
+}

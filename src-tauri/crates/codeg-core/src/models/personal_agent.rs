@@ -14,6 +14,7 @@ use super::assistant::{AssistantAgentConfig, AssistantLabelSnapshot};
 use super::personal_agent_bots::BotAvatar;
 use super::system::AppLocale;
 use codeg_protocol::acp::delegation::types::AgentDelegationDefaults;
+use codeg_protocol::agent::AgentInstanceId;
 use crate::db::entities::personal_agent_batch::BatchKind;
 use crate::db::entities::personal_agent_check::{FactCheckState, FactVerdict};
 use crate::db::entities::personal_agent_dispatch::{DispatchMode, DispatchState};
@@ -223,9 +224,13 @@ pub struct PersonalAgentInfo {
     /// before there was a primary to copy one from (it can be @-mentioned,
     /// not talked to).
     pub agent_type: Option<AgentType>,
+    /// The instance of `agent_type` the brain runs on (`agent_type` itself
+    /// unless an added one was picked); `None` with no brain.
+    pub agent_instance: Option<AgentInstanceId>,
     pub agent_options: Option<AgentDelegationDefaults>,
     pub label_snapshot: Option<AssistantLabelSnapshot>,
-    /// The agent its work runs on, with every option picked; `None` when
+    /// The agent its work runs on, with every option picked (its instance in
+    /// `agent_instance`, absent for the default one); `None` when
     /// what is stored names no agent codeg knows.
     pub work: Option<AssistantAgentConfig>,
     /// What every session its work runs in is told first; "" for none.
@@ -373,6 +378,8 @@ pub struct SegmentInfo {
     pub id: i32,
     pub seq: i32,
     pub agent_type: AgentType,
+    /// The instance of `agent_type` the segment ran on.
+    pub agent_instance: AgentInstanceId,
     /// The agent's display name and option labels when the segment started.
     pub label_snapshot: AssistantLabelSnapshot,
     pub conversation_id: Option<i32>,

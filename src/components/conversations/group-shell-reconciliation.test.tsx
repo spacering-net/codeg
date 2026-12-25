@@ -7,7 +7,6 @@ import { act, render } from "@testing-library/react"
 import {
   claimRuntimeSession,
   getRuntimeSession,
-  getTimelineTurns,
   releaseRuntimeSession,
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
@@ -23,8 +22,6 @@ import { singleGroupLayout, splitGroup } from "@/lib/tab-group-layout"
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(),
 }))
-
-const { getFolderConversation } = await import("@/lib/api")
 
 const source = readFileSync(
   resolve(
@@ -186,10 +183,7 @@ describe("split group shell source shape", () => {
  * remounted by design. The connection is deliberately carried across that
  * unmount (`isTransientUnmount`), and the runtime session — which holds the
  * transcript — has to be carried with it. Dropping the session there left the
- * message list empty for as long as the tab stayed open: the remounted view
- * re-registers its live-message sink on the connection it just kept, that
- * recreates the session with live data and no detail, and `fetchDetail` skips
- * a session that already has live data. Nothing refetches after that.
+ * message list empty until the remounted view loaded the transcript again.
  */
 describe("a reparented conversation view keeps its runtime session", () => {
   it("consults the reparent classifier before anything that ends the session's work", () => {
@@ -204,44 +198,15 @@ describe("a reparented conversation view keeps its runtime session", () => {
     expect(cleanupEnd).toBeGreaterThan(cleanupStart)
     const cleanup = source.slice(cleanupStart, cleanupEnd)
     const guardIdx = cleanup.indexOf("isReparentUnmount(useTabStore.getState()")
-    const cancelSyncIdx = cleanup.indexOf("syncCancelRef.current?.()")
     const deferIdx = cleanup.indexOf("setPendingCleanup(")
     const removeIdx = cleanup.indexOf("releaseRuntimeSession(")
     expect(guardIdx).toBeGreaterThan(-1)
     // Both ways of ending a session sit behind the classifier.
     expect(deferIdx).toBeGreaterThan(guardIdx)
     expect(removeIdx).toBeGreaterThan(guardIdx)
-    // So does cancelling its post-turn metadata sync: the sync patches the
-    // session the reparent keeps, and a reply whose sync was cancelled never
-    // gets its usage, model or fork-point name while the tab stays open.
-    expect(cancelSyncIdx).toBeGreaterThan(guardIdx)
     // Same inputs the connection's own guard uses, so the two agree on what a
     // reparent is.
     expect(cleanup.slice(guardIdx, deferIdx)).toContain("tabId, groupId")
-  })
-
-  it("cannot reload the transcript once a live sink has recreated the session", async () => {
-    resetConversationRuntimeStore()
-    const { actions } = useConversationRuntimeStore.getState()
-
-    // What the remounted view does first: re-register its live-message sink on
-    // the connection it kept. The session comes back empty, but live.
-    act(() => {
-      actions.setLiveMessage(
-        7,
-        { id: "lm-1", role: "assistant", content: [], startedAt: 0 },
-        true
-      )
-    })
-    expect(getTimelineTurns(7)).toHaveLength(0)
-
-    act(() => {
-      actions.fetchDetail(7)
-    })
-    await act(async () => {})
-
-    expect(getFolderConversation).not.toHaveBeenCalled()
-    expect(getTimelineTurns(7)).toHaveLength(0)
   })
 })
 

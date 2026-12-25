@@ -38,7 +38,7 @@ impl Env {
         let dir = tempfile::tempdir().unwrap();
         let cache = EndpointCache::at(dir.path().join("cache"));
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
-        test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", "/fake/a/codex.js")));
+        test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", "/fake/a/codex")));
         test_hooks::set_judge(Some(Box::new(|_, bytes| {
             if String::from_utf8_lossy(bytes).contains("REJECT-ME") {
                 Err(JudgeError::Rejected("unknown variant `REJECT-ME`".into()))
@@ -343,6 +343,7 @@ fn a_catalog_with_nothing_usable_is_refused() {
 #[test]
 fn codegs_auth_default_follows_how_codex_reads_actor_authorization() {
     let input = TomlInput {
+        shadow_group_base: false,
         base: None,
         baseline: None,
         edits: vec![TomlEdit::ProviderEndpoint {
@@ -403,6 +404,7 @@ fn codegs_auth_default_follows_how_codex_reads_actor_authorization() {
 #[test]
 fn a_bound_provider_endpoint_keeps_the_users_keys_and_comments() {
     let input = TomlInput {
+        shadow_group_base: false,
         base: None,
         baseline: None,
         edits: vec![TomlEdit::ProviderEndpoint {
@@ -512,6 +514,11 @@ fn removing_a_root_key_keeps_the_comments_above_it() {
         ),
         "# trailing\n"
     );
+    // With nothing written after it they end the file.
+    assert_eq!(
+        removed("a = 1\n# header\nmodel = \"m\"\n# trailing\n", "model"),
+        "a = 1\n# header\n# trailing\n"
+    );
     assert_eq!(removed("model = \"m\"\n", "absent"), "model = \"m\"\n");
 }
 
@@ -521,6 +528,7 @@ fn leaving_codegs_provider_prunes_only_a_table_that_is_all_codegs() {
     // own keys goes with it…
     let switched = "[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://r/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n";
     let input = TomlInput {
+        shadow_group_base: false,
         base: Some(switched.to_string()),
         baseline: None,
         edits: vec![],
@@ -531,6 +539,7 @@ fn leaving_codegs_provider_prunes_only_a_table_that_is_all_codegs() {
     // refuses a provider without it.
     let mixed = format!("{switched}model_catalog_url = \"https://mine\"\n");
     let input = TomlInput {
+        shadow_group_base: false,
         base: Some(mixed.clone()),
         baseline: None,
         edits: vec![],
@@ -545,6 +554,7 @@ fn leaving_codegs_provider_prunes_only_a_table_that_is_all_codegs() {
     // Still the active provider: never touched.
     let active = format!("model_provider = \"codeg\"\n{switched}");
     let input = TomlInput {
+        shadow_group_base: false,
         base: Some(active.clone()),
         baseline: None,
         edits: vec![],
@@ -656,6 +666,7 @@ async fn editing_a_managed_key_by_hand_is_refused_but_a_disk_change_is_not() {
         async move {
             let published = env.published();
             let toml = TomlInput {
+                shadow_group_base: false,
                 base: Some(text),
                 baseline: Some(baseline),
                 edits: vec![],
@@ -755,14 +766,14 @@ async fn the_commit_check_drops_results_built_on_something_that_changed() {
     .await;
     assert!(matches!(r, Err(CommitError::Stale(_))));
     // Runtime upgraded meanwhile.
-    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", "/fake/b/codex.js")));
+    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", "/fake/b/codex")));
     let r = commit(CurrentIntent {
         binding: Binding::Panel,
         intent_raw: Some(intent.into()),
     })
     .await;
     assert!(matches!(r, Err(CommitError::Stale(_))));
-    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", "/fake/a/codex.js")));
+    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", "/fake/a/codex")));
     // Another process published a catalog meanwhile.
     env.write(catalog::CATALOG_REL, "{\"models\":[]}");
     let r = commit(CurrentIntent {
@@ -1077,21 +1088,18 @@ async fn an_answer_codex_refuses_is_reported_to_the_user() {
 
 // ─── Runtimes ───────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 #[tokio::test]
 async fn compatible_runtimes_share_a_catalog_and_incompatible_ones_conflict() {
     let env = Env::new();
     let root = env.dir.path().join("installs");
-    let a =
-        crate::acp::codex_runtime::tests::fake_global_install(&root.join("a"), "2.2.2", "0.160.1");
-    let b =
-        crate::acp::codex_runtime::tests::fake_global_install(&root.join("b"), "2.3.0", "0.161.0");
-    let js = |p: &Path| {
-        p.join("node_modules/@openai/codex/bin/codex.js")
+    let install = |name: &str, version: &str| {
+        codex_runtime::tests::fake_codex(&root.join(name), version)
             .to_string_lossy()
             .into_owned()
     };
-    let (js_a, js_b) = (js(&a), js(&b));
-    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", &js_a)));
+    let (codex_a, codex_b) = (install("a", "0.160.1"), install("b", "0.161.0"));
+    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", &codex_a)));
     let intent = r#"{"customs":[{"slug":"gw/x","base":"gpt-6.1-sol"}]}"#;
     save_panel(&env, Some(intent), FetchPolicy::IfNeeded)
         .await
@@ -1099,7 +1107,7 @@ async fn compatible_runtimes_share_a_catalog_and_incompatible_ones_conflict() {
     assert_eq!(env.meta().validated_versions(), ["0.160.1"]);
 
     // The other runtime accepts it too: both recorded, newest first.
-    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", &js_b)));
+    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", &codex_b)));
     let intent2 = r#"{"customs":[{"slug":"gw/y","base":"gpt-6.1-sol"}]}"#;
     save_panel(&env, Some(intent2), FetchPolicy::IfNeeded)
         .await
@@ -1109,9 +1117,9 @@ async fn compatible_runtimes_share_a_catalog_and_incompatible_ones_conflict() {
 
     // The older one refuses what the newer one builds: still published (this
     // launch can use it), the conflict recorded.
-    let refusing = js_a.clone();
-    test_hooks::set_judge(Some(Box::new(move |js, bytes| {
-        if js.to_string_lossy() == refusing {
+    let refusing = codex_a.clone();
+    test_hooks::set_judge(Some(Box::new(move |program, bytes| {
+        if program.to_string_lossy() == refusing {
             Err(JudgeError::Rejected("unknown field".into()))
         } else {
             Ok(serde_json::from_slice::<Value>(bytes).unwrap()["models"]
@@ -1236,7 +1244,7 @@ async fn a_result_built_on_older_provenance_is_dropped() {
         .await
         .unwrap();
     let published = env.published();
-    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", "/fake/b/codex.js")));
+    test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", "/fake/b/codex")));
     let prepared = prepare(PrepareInput {
         origin: Origin::Prelaunch,
         binding: Binding::Panel,
@@ -1427,7 +1435,7 @@ async fn a_save_that_changes_everything_publishes_the_commit_point_last() {
     );
 }
 
-/// Against the codex-acp installed on this machine (`--ignored` only): the
+/// Against the codex on this machine's PATH (`--ignored` only): the
 /// config.toml a switch to the ChatGPT subscription leaves loads in codex —
 /// codeg's provider table gone when it held only codeg's keys, kept whole
 /// when it held one of the user's own — while the table a removal of
@@ -1436,17 +1444,13 @@ async fn a_save_that_changes_everything_publishes_the_commit_point_last() {
 #[tokio::test]
 #[ignore]
 async fn the_real_codex_loads_what_a_switch_to_the_subscription_leaves() {
-    crate::acp::codex_runtime::invalidate();
-    let runtime = codex_runtime::current().await;
-    let js = runtime.codex_js.clone().expect("codex-acp installed");
-    let node = which::which("node").expect("node on PATH");
+    let program = which::which("codex").expect("codex installed");
     let loads = |toml: String| {
-        let (node, js) = (node.clone(), js.clone());
+        let program = program.clone();
         async move {
             let home = tempfile::tempdir().unwrap();
             std::fs::write(home.path().join("config.toml"), &toml).unwrap();
-            let out = crate::process::tokio_command(&node)
-                .arg(&js)
+            let out = crate::process::tokio_command(&program)
                 .args(["debug", "models"])
                 .env("CODEX_HOME", home.path())
                 .output()
@@ -1463,6 +1467,7 @@ async fn the_real_codex_loads_what_a_switch_to_the_subscription_leaves() {
         let text = format!("model = \"gpt-5.5\"\n\n[model_providers.codeg]\n{table}");
         compose_toml(
             &TomlInput {
+                shadow_group_base: false,
                 base: Some(text),
                 baseline: None,
                 edits: Vec::new(),
@@ -1489,4 +1494,244 @@ async fn the_real_codex_loads_what_a_switch_to_the_subscription_leaves() {
     let (ok, _) =
         loads("[model_providers.codeg]\nhttp_headers = { \"X-Team\" = \"a\" }\n".into()).await;
     assert!(!ok, "codex took a provider without `name`");
+}
+
+// ─── Codex shadow groups ────────────────────────────────────────────────
+
+/// Prepare and commit a save over what is on disk, as the settings page's
+/// caller does: `toml` and `auth` as resolved for `binding`, `intent`
+/// published. Nothing is fetched.
+async fn save_as(
+    env: &Env,
+    binding: Binding,
+    intent: Option<&str>,
+    toml: &TomlInput,
+    auth: &AuthInput,
+) -> CommitOutcome {
+    let published = env.published();
+    let prepare_auth = if toml.shadow_group_base {
+        auth_for_group_base(auth)
+    } else {
+        auth.clone()
+    };
+    let config = compose_toml(toml, published.config_text()).unwrap();
+    let auth_text = compose_auth(&prepare_auth, published.auth_text()).unwrap();
+    let prepared = prepare(PrepareInput {
+        origin: Origin::User,
+        binding: binding.clone(),
+        intent_raw: intent.map(str::to_string),
+        toml_text: &config,
+        auth_text: &auth_text,
+        published: &published,
+        fetch: FetchPolicy::Never,
+        cache: &env.cache,
+    })
+    .await
+    .unwrap();
+    let locked = lock_home(&env.home()).await.unwrap();
+    locked
+        .commit(
+            &prepared,
+            &CurrentIntent {
+                binding,
+                intent_raw: intent.map(str::to_string),
+            },
+            toml,
+            auth,
+            &ReleaseModel::Keep,
+        )
+        .await
+        .unwrap()
+}
+
+/// A bound provider's save: its endpoint and key, over what is on disk.
+async fn save_with_endpoint(env: &Env, base_url: &str, group_base: bool) -> CommitOutcome {
+    let toml = TomlInput {
+        shadow_group_base: group_base,
+        base: None,
+        baseline: None,
+        edits: vec![TomlEdit::ProviderEndpoint {
+            base_url: base_url.into(),
+        }],
+    };
+    let auth = AuthInput::SetKey {
+        base: None,
+        key: "sk-bound".into(),
+    };
+    save_as(env, Binding::Provider(7), None, &toml, &auth).await
+}
+
+const GATEWAY: &str = "https://gw.example/v1";
+
+/// A home no shadow shares keeps codeg's routing and gets the bound key.
+#[tokio::test]
+async fn a_standalone_home_gets_the_bound_providers_routing() {
+    let env = Env::new();
+    env.write(CONFIG_REL, "# my notes\napproval_policy = \"on-request\"\n");
+    let out = save_with_endpoint(&env, GATEWAY, false).await;
+    let value: toml::Table = out.config_toml.parse().unwrap();
+    assert_eq!(value["model_provider"].as_str(), Some(CODEG_PROVIDER));
+    assert_eq!(
+        codeg_provider_parts(&out.config_toml).unwrap().base_url,
+        GATEWAY
+    );
+    assert_eq!(auth_api_key(&env.read(AUTH_REL).unwrap()).as_deref(), Some("sk-bound"));
+}
+
+/// The regression (review item 3): a shadow group's base already routed to
+/// codeg's provider, saved with a bound provider's key. Before, the old
+/// endpoint stayed in the shared config.toml and the new key went into
+/// auth.json: one provider's key behind another's endpoint. Now neither the
+/// endpoint nor the key is written, codeg's old routing goes, and the rest of
+/// the file stays.
+#[tokio::test]
+async fn a_shadow_groups_base_gets_neither_endpoint_nor_key() {
+    let env = Env::new();
+    let old = "https://old.example/v1";
+    env.write(
+        CONFIG_REL,
+        &format!("approval_policy = \"on-request\"\n{}", panel_toml(old)),
+    );
+    env.write(AUTH_REL, AUTH);
+    env.write(catalog::SOURCE_REL, NATIVE_INTENT);
+
+    let toml = TomlInput {
+        shadow_group_base: true,
+        base: None,
+        baseline: None,
+        edits: vec![TomlEdit::ProviderEndpoint {
+            base_url: GATEWAY.into(),
+        }],
+    };
+    let auth = AuthInput::SetKey {
+        base: None,
+        key: "sk-bound".into(),
+    };
+    let out = save_as(&env, Binding::Provider(7), Some(NATIVE_INTENT), &toml, &auth).await;
+
+    let written = env.read(CONFIG_REL).unwrap();
+    assert_eq!(written, out.config_toml);
+    let value: toml::Table = written.parse().unwrap();
+    assert!(value.get("model_provider").is_none(), "{written}");
+    assert!(value.get("model_providers").is_none(), "{written}");
+    assert!(!written.contains(old) && !written.contains(GATEWAY), "{written}");
+    assert!(written.contains("# my notes"), "{written}");
+    assert_eq!(value["approval_policy"].as_str(), Some("on-request"));
+    // auth.json is as it was: the bound key is the launch's, not the file's.
+    assert_eq!(env.read(AUTH_REL).as_deref(), Some(AUTH));
+    assert!(!out.auth_json.contains("sk-bound"));
+    // No endpoint is left to fetch a provider list from: the source goes, so
+    // a background refresh has nothing to do here.
+    assert!(env
+        .read(catalog::SOURCE_REL)
+        .is_none_or(|sidecar| !sidecar.contains("catalog")));
+    let published = env.published();
+    let assessment = crate::acp::codex_catalog_refresh::assess(
+        &published,
+        &codex_runtime::current().await,
+        crate::acp::provider_models::clock::now(),
+        None,
+    );
+    assert_eq!(assessment.paused, None);
+    assert!(!assessment.provider_source);
+}
+
+/// In a shadow group the catalog reference is the file's absolute path, so
+/// every member, reading the base's config.toml through its link, finds the
+/// same file; a later commit that doesn't know about the group (a background
+/// refresh) keeps it absolute.
+#[tokio::test]
+async fn a_shadow_groups_catalog_reference_is_absolute() {
+    let env = Env::new();
+    env.write(CONFIG_REL, "approval_policy = \"never\"\n");
+    let intent = r#"{"customs":[{"slug":"gw/x","base":"gpt-6.1-sol"}],"default":"gw/x"}"#;
+    let group = TomlInput {
+        shadow_group_base: true,
+        ..TomlInput::disk()
+    };
+    save_as(&env, Binding::Panel, Some(intent), &group, &AuthInput::Keep).await;
+    let absolute = std::path::absolute(env.home())
+        .unwrap()
+        .join(catalog::CATALOG_REL);
+    let reference = |env: &Env| {
+        root_str_of(&env.read(CONFIG_REL).unwrap(), "model_catalog_json").unwrap()
+    };
+    assert_eq!(reference(&env), absolute.to_string_lossy());
+    assert!(absolute.is_file());
+    assert!(env.published().references_codeg_catalog());
+
+    save_as(&env, Binding::Panel, Some(intent), &TomlInput::disk(), &AuthInput::Keep).await;
+    assert_eq!(reference(&env), absolute.to_string_lossy());
+}
+
+/// A home that just became a shadow group's base is brought in line under
+/// the lock: codeg's routing out, the catalog reference absolute, the
+/// provider source dropped; auth.json untouched. Once settled, nothing more.
+#[tokio::test]
+async fn a_new_shadow_groups_base_is_settled() {
+    let env = Env::new();
+    env.write(
+        CONFIG_REL,
+        &format!(
+            "model_catalog_json = \"{}\"\n{}",
+            catalog::CATALOG_REL,
+            panel_toml(GATEWAY)
+        ),
+    );
+    env.write(catalog::CATALOG_REL, r#"{"models":[]}"#);
+    env.write(catalog::SOURCE_REL, NATIVE_INTENT);
+    env.write(AUTH_REL, AUTH);
+
+    let changed = settle_group_base(&env.home(), true).await.unwrap();
+    assert!(!changed.is_empty());
+    let config = env.read(CONFIG_REL).unwrap();
+    let value: toml::Table = config.parse().unwrap();
+    assert!(value.get("model_provider").is_none(), "{config}");
+    assert!(value.get("model_providers").is_none(), "{config}");
+    assert!(!config.contains(GATEWAY));
+    let absolute = std::path::absolute(env.home())
+        .unwrap()
+        .join(catalog::CATALOG_REL);
+    assert_eq!(value["model_catalog_json"].as_str(), absolute.to_str());
+    assert!(!env.read(catalog::SOURCE_REL).unwrap().contains("catalog"));
+    assert_eq!(env.read(AUTH_REL).as_deref(), Some(AUTH));
+
+    assert!(settle_group_base(&env.home(), true).await.unwrap().is_empty());
+    // A home with nothing of codeg's is left as it is, uncreated.
+    let empty = env.dir.path().join("never-used");
+    assert!(settle_group_base(&empty, true).await.unwrap().is_empty());
+    assert!(!empty.exists());
+}
+
+/// A base bound to no provider keeps the endpoint in its file, and the list
+/// fetched from it, when the group is made and on the panel's saves after:
+/// only the catalog reference changes.
+#[tokio::test]
+async fn an_unbound_groups_base_keeps_its_own_endpoint() {
+    let env = Env::new();
+    env.write(
+        CONFIG_REL,
+        &format!(
+            "model_catalog_json = \"{}\"\n{}",
+            catalog::CATALOG_REL,
+            panel_toml(GATEWAY)
+        ),
+    );
+    env.write(catalog::CATALOG_REL, r#"{"models":[]}"#);
+    env.write(catalog::SOURCE_REL, NATIVE_INTENT);
+
+    settle_group_base(&env.home(), false).await.unwrap();
+    let config = env.read(CONFIG_REL).unwrap();
+    assert_eq!(codeg_provider_parts(&config).unwrap().base_url, GATEWAY);
+    let reference = root_str_of(&config, "model_catalog_json").unwrap();
+    assert!(Path::new(&reference).is_absolute(), "{reference}");
+    assert_eq!(env.read(catalog::SOURCE_REL).as_deref(), Some(NATIVE_INTENT));
+
+    let panel = TomlInput {
+        shadow_group_base: true,
+        base: Some(config.clone()),
+        ..TomlInput::disk()
+    };
+    let saved = compose_toml(&panel, &config).unwrap();
+    assert_eq!(codeg_provider_parts(&saved).unwrap().base_url, GATEWAY);
 }

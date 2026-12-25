@@ -12,11 +12,18 @@ import {
   StaticDelegationProvider,
   type DelegationContextValue,
 } from "@/contexts/delegation-context"
-import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import {
+  adaptTimelineTurn,
+  type AdaptedContentPart,
+} from "@/lib/adapters/ai-elements-adapter"
+import type { Item } from "@/lib/agent-contract"
 import { BACKGROUND_TASK_MARKER } from "@/lib/background-agent"
+import type { AgentType } from "@/lib/types"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 import { mockTruncateLayout } from "@/test-layout"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
 import { RunningBackgroundAgentsProvider } from "../../running-background-agents-context"
+import { TurnAgentProvider } from "../../turn-agent-context"
 
 /**
  * The sub-agent row (Claude Code's Agent/Task, codex's spawned agents, Cursor's
@@ -49,6 +56,50 @@ function renderRow(part: ToolCallPart) {
       <StaticConnectionStoreProvider store={STORE}>
         <StaticDelegationProvider value={DELEGATION}>
           <ContentPartsRenderer parts={[part]} role="assistant" />
+        </StaticDelegationProvider>
+      </StaticConnectionStoreProvider>
+    </NextIntlClientProvider>
+  )
+}
+
+/** The launch's card, adapted from transcript items the way the message
+ *  list adapts a turn. */
+function launchOf(items: Item[]): ToolCallPart {
+  const view: TimelineTurnView = {
+    key: "t1",
+    turn: { turn_id: "t1", attempt: 1 },
+    items,
+    live: false,
+  }
+  const part = adaptTimelineTurn(view, {
+    text: {
+      attachedResources: "Attached resources",
+      toolCallFailed: "Tool call failed",
+      pageHandoffName: () => "page",
+    },
+  })
+    .flatMap((message) => message.content)
+    .find((p): p is ToolCallPart => p.type === "tool-call")
+  if (!part) throw new Error("no launch card")
+  return part
+}
+
+/** A row drawn inside a thread of `agentType`, with the launches the
+ *  connection still counts as running. */
+function renderThread(
+  part: ToolCallPart,
+  agentType: AgentType,
+  running: ReadonlySet<string> = new Set()
+) {
+  return render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <StaticConnectionStoreProvider store={STORE}>
+        <StaticDelegationProvider value={DELEGATION}>
+          <TurnAgentProvider value={{ agentType, conversationId: null }}>
+            <RunningBackgroundAgentsProvider value={running}>
+              <ContentPartsRenderer parts={[part]} role="assistant" />
+            </RunningBackgroundAgentsProvider>
+          </TurnAgentProvider>
         </StaticDelegationProvider>
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
@@ -929,65 +980,90 @@ describe("sub-agent row: Grok's live progress", () => {
 })
 
 describe("sub-agent row: the child's own session", () => {
-  it("offers it from the live spawn meta while the child runs", () => {
-    // Grok forwards none of the child's work over ACP: the session is the only
-    // way to watch it.
-    renderRow(
-      agent(
-        JSON.stringify({ subagent_type: "explore", description: "map repo" }),
-        "input-available",
-        {
-          meta: {
-            grokSubagentSession: {
-              subagentId: "sub-1",
-              childSessionId: "019fe6bf-0bcb-70c2-a02d-e5c006dfc32a",
-            },
-          },
-        }
-      )
-    )
+  // Grok forwards none of the child's work over ACP: the session is the only
+  // way to watch it. The transcript names it on the launch's `subagent` item.
+  const CHILD = "019fe6bf-0bcb-70c2-a02d-e5c006dfc32a"
+  const spawn = (status: "in_progress" | "completed"): Item[] => [
+    {
+      id: "call-agent",
+      turn_id: "t1",
+      type: "tool_call",
+      status,
+      name: "spawn_subagent",
+      canonical: "subagent",
+      input: { subagent_type: "explore", description: "map repo" },
+      ...(status === "completed" ? { output: "final result" } : {}),
+      subagent_ref: "sub-1",
+    },
+    {
+      id: "sub-1",
+      turn_id: "t1",
+      type: "subagent",
+      status,
+      agent: "explore",
+      child_session_id: CHILD,
+    },
+  ]
+
+  it("offers it while the child runs", () => {
+    renderThread(launchOf(spawn("in_progress")), "grok")
     expect(
       screen.getByRole("button", { name: /Open conversation/ })
     ).toBeInTheDocument()
   })
 
-  it("offers it from the parsed stats of a finished call", () => {
-    renderRow(
-      agent(
-        JSON.stringify({ subagent_type: "explore", description: "map repo" }),
-        "output-available",
-        {
-          output: "final result",
-          agentStats: {
-            agent_type: "explore",
-            status: "completed",
-            child_session_id: "019fe6bf-0bcb-70c2-a02d-e5c006dfc32a",
-          },
-        }
-      )
-    )
+  it("offers it once the call has finished", () => {
+    renderThread(launchOf(spawn("completed")), "grok")
     expect(
       screen.getByRole("button", { name: /Open conversation/ })
     ).toBeInTheDocument()
+  })
+
+  it("can't offer it where the thread doesn't say whose it is", () => {
+    // The child is a session of the parent's own kind; without the thread's
+    // agent there is no session to open.
+    renderRow(launchOf(spawn("completed")))
+    expect(
+      screen.queryByRole("button", { name: /Open conversation/ })
+    ).not.toBeInTheDocument()
   })
 })
 
 describe("sub-agent row: an Antigravity child conversation", () => {
   const CHILD = "bd3cabb7-c298-4ced-ac05-8b72585fd4d4"
-  const launch = (output: string) =>
-    agent(
-      JSON.stringify({
-        subagent_type: "research",
-        description: "File Researcher",
-        prompt: "List the files",
-        model: "flash",
-      }),
-      "output-available",
+  /** agy's `invoke_subagent` launch as the transcript holds it — the call
+   *  settles at once — and the child it created. */
+  const launch = (
+    output: string,
+    child: "in_progress" | "completed" = "in_progress"
+  ) =>
+    launchOf([
       {
+        id: "call-agent",
+        turn_id: "t1",
+        type: "tool_call",
+        status: "completed",
+        name: "invoke_subagent",
+        canonical: "subagent",
+        input: {
+          subagent_type: "research",
+          description: "File Researcher",
+          prompt: "List the files",
+          model: "flash",
+        },
         output,
-        meta: { antigravitySubagent: { childSessionId: CHILD } },
-      }
-    )
+        subagent_ref: "sub-ag",
+      },
+      {
+        id: "sub-ag",
+        turn_id: "t1",
+        type: "subagent",
+        status: child,
+        agent: "research",
+        title: "File Researcher",
+        child_session_id: CHILD,
+      },
+    ])
   const marker = (status: string | null, result: string | null) =>
     `${BACKGROUND_TASK_MARKER}${JSON.stringify({
       task_id: CHILD,
@@ -996,10 +1072,11 @@ describe("sub-agent row: an Antigravity child conversation", () => {
       result,
     })}`
 
-  it("offers it from the launch's meta, live or reloaded", () => {
-    // Both the history parser and the live path name an `invoke_subagent`
-    // child on the launch's meta; its result is the child's report.
-    renderRow(launch(marker("completed", "Two files: README.md, main.py")))
+  it("offers it, and shows the child's report once it reported", () => {
+    renderThread(
+      launch(marker("completed", "Two files: README.md, main.py"), "completed"),
+      "antigravity"
+    )
     expect(
       screen.getByRole("button", { name: /Open conversation/ })
     ).toBeInTheDocument()
@@ -1011,32 +1088,25 @@ describe("sub-agent row: an Antigravity child conversation", () => {
   })
 
   it("runs on after its launch settles, until the child reports", () => {
-    // agy completes the launch at once; the live path hands the card agy's
-    // receipt, which reads as a sub-agent still at work.
-    renderRow(launch("Created the following subagent:"))
+    // agy completes the launch at once; its receipt reads as a sub-agent
+    // still at work.
+    renderThread(launch("Created the following subagent:"), "antigravity")
     expect(row()).toHaveAttribute("data-status", "running")
     expect(
       within(header()).getByText("Running in background")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /Open conversation/ })
     ).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("Created the following")
   })
 
   it("runs on, reloaded, while the connection still counts the child", () => {
     const pending = launch(marker(null, null))
-    const { unmount } = renderRow(pending)
+    const { unmount } = renderThread(pending, "antigravity")
     expect(within(header()).getByText("launched")).toBeInTheDocument()
     unmount()
-    render(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <RunningBackgroundAgentsProvider value={new Set(["call-agent"])}>
-              <ContentPartsRenderer parts={[pending]} role="assistant" />
-            </RunningBackgroundAgentsProvider>
-          </StaticDelegationProvider>
-        </StaticConnectionStoreProvider>
-      </NextIntlClientProvider>
-    )
+    renderThread(pending, "antigravity", new Set(["call-agent"]))
     expect(row()).toHaveAttribute("data-status", "running")
     expect(
       within(header()).getByText("Running in background")

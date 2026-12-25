@@ -1,0 +1,45 @@
+{
+  "kind": "open_code",
+  "protocol": "acp",
+  "command": "opencode",
+  "install": [
+    {
+      "type": "binary_release",
+      "source": "https://github.com/anomalyco/opencode/releases"
+    }
+  ],
+  "tested_version": "2.6.7",
+  "update_command": "opencode upgrade",
+  "home_vars": [["XDG_DATA_HOME"]],
+  "store_vars": ["OPENCODE_DB"],
+  "account_modes": ["preset"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["auth", "login"] },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "overview",
+    "accounts",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ],
+  "featured": 4
+}

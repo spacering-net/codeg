@@ -1,4 +1,13 @@
 pub use codeg_acp::commands::acp;
+pub use codeg_acp::commands::agent_auth;
+pub use codeg_acp::commands::agent_instances;
+pub use codeg_acp::commands::agent_readiness;
+pub use codeg_acp::commands::agent_trust;
+pub use codeg_acp::commands::conversation_move;
+pub use codeg_acp::commands::history_transcript;
+pub use codeg_acp::commands::onboarding;
+/// A live connection's transcript and answering its requests (both runtimes).
+pub use codeg_acp::commands::transcript;
 /// An agent's own skills on the Skills page and in the composer menus,
 /// through the skills engine (both runtimes).
 pub use codeg_harness::commands::agent_skills;

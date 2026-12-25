@@ -35,6 +35,12 @@ export type AttachDetachReason =
  * frame; subsequent `onEvent` envelopes have `envelope.seq > highWaterSeq`.
  */
 export interface AttachHandlers {
+  /**
+   * The attach was answered (called ahead of `onSnapshot` / `onReplay`): from
+   * here on the connection's `agent://event`s after `seq` arrive. Those up to
+   * it may never have been sent to this client.
+   */
+  onTranscriptSeq?(seq: number): void
   onSnapshot(snapshot: LiveSessionSnapshot, eventSeq: number): void
   onReplay(events: EventEnvelope[], highWaterSeq: number): void
   onEvent(envelope: EventEnvelope): void

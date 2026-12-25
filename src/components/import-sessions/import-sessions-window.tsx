@@ -47,6 +47,7 @@ import {
   FolderHeaderRow,
   SessionRow,
   isSessionSelectable,
+  recentSessionKeys,
   sessionKey,
 } from "./import-sessions-rows"
 
@@ -80,11 +81,15 @@ interface ScanAgentProgress {
 interface ImportSessionsWindowProps {
   focusPath: string | null
   onClose: () => void
+  /** Checks the new sessions active within this many days once a scan is
+   *  in (onboarding's default); without it nothing starts checked. */
+  preselectRecentDays?: number
 }
 
 export function ImportSessionsWindow({
   focusPath,
   onClose,
+  preselectRecentDays,
 }: ImportSessionsWindowProps) {
   const t = useTranslations("ImportSessions")
 
@@ -128,6 +133,9 @@ export function ImportSessionsWindow({
       if (scanGen.current !== gen) return
       setScan(result)
       setPhase("ready")
+      if (preselectRecentDays !== undefined) {
+        setSelected(recentSessionKeys(result.folders, preselectRecentDays))
+      }
       if (focusPath && !focusAppliedRef.current) {
         focusAppliedRef.current = true
         const target = normalizePathLoose(focusPath)
@@ -174,7 +182,7 @@ export function ImportSessionsWindow({
       setScanError(toErrorMessage(err))
       setPhase("error")
     }
-  }, [focusPath])
+  }, [focusPath, preselectRecentDays])
 
   // Re-scan from a user action: reset to the clean scanning state first.
   const runScan = useCallback(() => {

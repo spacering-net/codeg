@@ -327,6 +327,7 @@ async fn async_main(
     let db = codeg_lib::db::init_database(&data_dir, app_version)
         .await
         .expect("Failed to initialize database");
+    codeg_lib::native_cutover::run(&db.conn).await;
 
     // Logging phase 2: override the default level from the persisted
     // `logging.level` now that the DB is open. Phase 3 (wiring the emitter)
@@ -427,6 +428,46 @@ async fn async_main(
             data_dir.clone(),
         )
     };
+    // Agent sign-in flows (task B8).
+    let sign_in = Arc::new(codeg_lib::agent_auth::SignInService::new(
+        codeg_lib::db::AppDatabase {
+            conn: db.conn.clone(),
+        },
+        data_dir.clone(),
+        terminal_manager.clone_ref(),
+        emitter.clone(),
+    ));
+    // Agent readiness (mirrors lib.rs setup): the compatibility manifest is
+    // read from its cache once and fetched again in the background; the
+    // first readiness pass runs in the background too.
+    let compat_manifest = codeg_lib::readiness::load_compat_manifest(&data_dir);
+    let runtime_store = codeg_lib::drivers::runtime::open_store(&data_dir);
+    let readiness = codeg_lib::readiness::ReadinessService::production(
+        &db,
+        &data_dir,
+        emitter.clone(),
+        terminal_manager.clone_ref(),
+        &compat_manifest,
+        runtime_store.clone(),
+    );
+    // Claude, Codex and Pi run on their native drivers (mirrors lib.rs).
+    codeg_lib::drivers::startup::install(codeg_lib::drivers::startup::Startup {
+        db: &db,
+        data_dir: data_dir.clone(),
+        emitter: emitter.clone(),
+        store: runtime_store,
+        manifest: &compat_manifest,
+        readiness: &readiness,
+        sign_in: &sign_in,
+        manager: connection_manager.clone_ref(),
+    });
+    codeg_lib::readiness::start(
+        &readiness,
+        &compat_manifest,
+        codeg_lib::update::version::manifest_client()
+            .cloned()
+            .unwrap_or_default(),
+    );
     let state = Arc::new(AppState {
         voice: codeg_lib::voice::VoiceService::new(db.conn.clone(), emitter.clone()),
         db,
@@ -460,6 +501,9 @@ async fn async_main(
         extensions,
         direct_pairing: codeg_lib::web::direct_pairing::DirectPairing::global().clone(),
         relay_runtime: std::sync::OnceLock::new(),
+        sign_in,
+        readiness,
+        compat_manifest,
     });
 
     // Broadcast every turn's end, so each client sees the conversation turn
@@ -794,7 +838,12 @@ async fn async_main(
     }
 
     // The Codex model list refresher (mirrors lib.rs setup).
-    if let Some(scheduler) = codeg_lib::acp::codex_catalog_refresh::build(state.emitter.clone()) {
+    if let Some(scheduler) = codeg_lib::acp::codex_catalog_refresh::build(
+        state.emitter.clone(),
+        codeg_lib::db::AppDatabase {
+            conn: state.db.conn.clone(),
+        },
+    ) {
         tokio::spawn(codeg_lib::acp::codex_catalog_refresh::run(scheduler));
     }
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -26,6 +26,15 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
+// The accounts the pickers offer: the default ones alone unless a test says.
+const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
+vi.mock("@/lib/api/agent-instances", () => accounts)
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: () => Promise.resolve(() => {}),
+  onTransportReconnect: () => null,
+}))
+
 const agents = vi.hoisted(() => ({ list: [] as unknown[] }))
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({ agents: agents.list, fresh: true, refresh: () => {} }),
@@ -42,6 +51,10 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 // Radix selects driven through several probe rounds.
 vi.setConfig({ testTimeout: 20_000 })
 
+import {
+  refreshAgentInstances,
+  resetAgentInstancesForTest,
+} from "@/components/agents/instance-picker/use-agent-instances"
 import enMessages from "@/i18n/messages/en.json"
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
 import {
@@ -177,6 +190,19 @@ async function pick(user: User, label: string, option: string) {
 
 const saveButton = () => screen.getByRole("button", { name: "Save" })
 
+const OPEN_CODE = { id: "open_code", name: "OpenCode", enabled: true }
+const OPEN_CODE_WORK = { id: "open_code@work", name: "Work", enabled: true }
+
+const onAccount = (agent_instance: string): CommitMessageSettings => ({
+  ...ON_MODEL_B,
+  agent: { ...ON_MODEL_B.agent!, agent_instance },
+})
+
+beforeEach(() => {
+  resetAgentInstancesForTest()
+  accounts.listAgentInstances.mockReset().mockResolvedValue([OPEN_CODE])
+})
+
 describe("CommitMessageSettingsDialog", () => {
   beforeEach(() => {
     __resetAgentOptionsCacheForTests()
@@ -256,8 +282,9 @@ describe("CommitMessageSettingsDialog", () => {
 
     await pick(user, "Effort", "Max")
     await user.click(saveButton())
+    // The agent picked here starts on its default account, named so.
     expect(api.setCommitMessageSettings).toHaveBeenCalledWith(null, {
-      ...ON_MODEL_B,
+      ...onAccount("open_code"),
       instructions: "",
       auto_commit: false,
     })
@@ -468,6 +495,114 @@ describe("CommitMessageSettingsDialog", () => {
       FOLDER.id,
       ON_MODEL_B
     )
+    // One account: nothing to choose.
+    expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull()
+  })
+
+  it("saves the account picked with the agent, its options as saved", async () => {
+    accounts.listAgentInstances.mockResolvedValue([OPEN_CODE, OPEN_CODE_WORK])
+    saved(new Map([[FOLDER.id, ON_MODEL_B]]))
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await waitFor(() =>
+      expect(trigger("Account")).toHaveTextContent("OpenCode")
+    )
+    await pick(user, "Account", "Work")
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(
+      FOLDER.id,
+      onAccount("open_code@work")
+    )
+  })
+
+  it("keeps the account picked when it is deleted before the save, shown as removed", async () => {
+    accounts.listAgentInstances.mockResolvedValue([OPEN_CODE, OPEN_CODE_WORK])
+    saved(new Map([[FOLDER.id, ON_MODEL_B]]))
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await waitFor(() =>
+      expect(trigger("Account")).toHaveTextContent("OpenCode")
+    )
+    await pick(user, "Account", "Work")
+    accounts.listAgentInstances.mockResolvedValue([OPEN_CODE])
+    await act(() => refreshAgentInstances())
+    expect(trigger("Account")).toHaveTextContent("Removed account")
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(
+      FOLDER.id,
+      onAccount("open_code@work")
+    )
+  })
+
+  it("leaves the account out of a save that didn't touch it", async () => {
+    accounts.listAgentInstances.mockResolvedValue([OPEN_CODE, OPEN_CODE_WORK])
+    saved(new Map([[FOLDER.id, onAccount("open_code@work")]]))
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await waitFor(() => expect(trigger("Account")).toHaveTextContent("Work"))
+    await pick(user, "Effort", "Medium")
+    await user.click(saveButton())
+    const [, sent] = api.setCommitMessageSettings.mock.calls[0]
+    expect(sent.agent.agent_options.config_values.effort).toBe("medium")
+    expect(sent.agent).not.toHaveProperty("agent_instance")
+  })
+
+  it("keeps the global settings' account when a folder starts from them", async () => {
+    accounts.listAgentInstances.mockResolvedValue([OPEN_CODE, OPEN_CODE_WORK])
+    saved(new Map([[null, onAccount("open_code@work")]]))
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await user.click(
+      await screen.findByRole("button", {
+        name: "All folders (global defaults)",
+      })
+    )
+    await user.click(await screen.findByText("app"))
+    await user.click(await screen.findByRole("tab", { name: "Custom" }))
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await user.click(saveButton())
+    // The folder has no account saved to keep: it has to be named.
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(
+      FOLDER.id,
+      onAccount("open_code@work")
+    )
+  })
+
+  it("starts another agent on its default account", async () => {
+    saved(new Map([[FOLDER.id, onAccount("open_code@work")]]))
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await pick(user, "Agent", "Codex")
+    await waitFor(() => expect(trigger("Model")).toHaveTextContent("Select"))
+    await pick(user, "Model", "Model B")
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Select"))
+    await pick(user, "Effort", "Max")
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings.mock.calls[0][1].agent).toMatchObject({
+      agent_type: "codex",
+      agent_instance: "codex",
+    })
+  })
+
+  it("shows an account removed since as such, with the default to fall back to", async () => {
+    saved(new Map([[FOLDER.id, onAccount("open_code@gone")]]))
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await waitFor(() =>
+      expect(trigger("Account")).toHaveTextContent("Removed account")
+    )
+    await user.click(trigger("Account"))
+    await user.click(await screen.findByRole("option", { name: /OpenCode/ }))
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(
+      FOLDER.id,
+      onAccount("open_code")
+    )
   })
 })
 
@@ -524,5 +659,33 @@ describe("PrTextSettingsDialog", () => {
     })
     expect(api.getCommitMessageSettings).not.toHaveBeenCalled()
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it("saves the account its agent writes on", async () => {
+    accounts.listAgentInstances.mockResolvedValue([OPEN_CODE, OPEN_CODE_WORK])
+    api.describeAgentOptions.mockImplementation(probe)
+    const settings = {
+      agent: ON_MODEL_B.agent,
+      instructions: "",
+      include_issue_comments: true,
+      auto_generate: false,
+    }
+    api.getPrTextSettings.mockResolvedValue(settings)
+    const user = userEvent.setup()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PrTextSettingsDialog open onOpenChange={vi.fn()} folderId={null} />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await waitFor(() =>
+      expect(trigger("Account")).toHaveTextContent("OpenCode")
+    )
+    await pick(user, "Account", "Work")
+    await user.click(saveButton())
+    expect(api.setPrTextSettings).toHaveBeenCalledWith(null, {
+      ...settings,
+      agent: { ...ON_MODEL_B.agent, agent_instance: "open_code@work" },
+    })
   })
 })

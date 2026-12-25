@@ -39,6 +39,7 @@ import {
   fileTreeRowIndentStyle,
   useFileTreeDepth,
 } from "@/components/ai-elements/file-tree"
+import { accountOfTab } from "@/components/chat/composer/conversation-account"
 import { CommitFileTreeRowContent } from "@/components/layout/commit-file-tree-row"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -584,10 +585,10 @@ export function GitChangesTab() {
   }, [activeTabId, tabs])
   const canAttachToSession = Boolean(activeSessionTabId && folder?.path)
   // Who writes a generated commit message when its settings name no agent:
-  // the agent of the session in front of the user.
-  const activeAgentType = useMemo(() => {
+  // the agent of the session in front of the user, on that session's account.
+  const activeSessionTab = useMemo(() => {
     const activeTab = tabs.find((tab) => tab.id === activeTabId)
-    return activeTab?.kind === "conversation" ? activeTab.agentType : null
+    return activeTab?.kind === "conversation" ? activeTab : null
   }, [activeTabId, tabs])
 
   const changes = useMemo<WorkingTreeChange[]>(() => {
@@ -930,7 +931,7 @@ export function GitChangesTab() {
       const generated = await generateCommitMessage({
         files,
         draft: commitMessage,
-        fallbackAgent: activeAgentType,
+        fallbackAgent: activeSessionTab ? accountOfTab(activeSessionTab) : null,
       })
       if (generated === null) return
       setCommitMessage(generated.message)
@@ -944,7 +945,7 @@ export function GitChangesTab() {
       await commitFiles(generated.message, files)
     },
     [
-      activeAgentType,
+      activeSessionTab,
       commitFiles,
       commitMessage,
       generateCommitMessage,

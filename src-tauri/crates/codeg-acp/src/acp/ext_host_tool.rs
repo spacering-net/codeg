@@ -617,7 +617,7 @@ mod tests {
         state
             .read()
             .await
-            .recent_events_after(0)
+            .in_process_events_after(0)
             .unwrap_or_default()
             .iter()
             .filter_map(|envelope| match &envelope.payload {

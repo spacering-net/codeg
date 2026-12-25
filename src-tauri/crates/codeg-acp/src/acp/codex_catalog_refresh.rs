@@ -1,8 +1,8 @@
 //! Keeping the codex catalog codeg published current without the user.
 //!
-//! Besides a save, three things refresh it: the scheduler (one per process),
-//! the check before each Codex session starts, and the refresh after codeg
-//! installs or upgrades codex-acp. All three work from what is already
+//! Besides a save, two things refresh it: the scheduler (one per process,
+//! asked to look at once when codeg installs or finds another codex) and the
+//! check before each Codex session starts. Both work from what is already
 //! published (see [`crate::acp::codex_catalog_commit`]) and never change the
 //! intent, the binding or the key.
 //!
@@ -10,7 +10,7 @@
 //! offline, a catalog the codex about to run has not loaded yet; fetching is
 //! the scheduler's, and a fetch that fails keeps what is published.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -27,6 +27,8 @@ use crate::acp::codex_endpoint_catalog::{self as endpoint, EndpointCache};
 use crate::acp::codex_model_catalog as catalog;
 use crate::acp::codex_runtime::{self, CodexRuntime};
 use crate::acp::provider_models::clock;
+use crate::db::AppDatabase;
+use crate::models::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 /// Emitted after a refresh nobody asked for changed what is published, so an
@@ -117,7 +119,8 @@ pub fn assess(
         return paused("provider_not_codeg");
     }
     let meta = published.meta.as_ref();
-    if meta.is_some_and(|m| !m.conflict.is_empty()) {
+    // Refused by the codex inside codex-acp: no session runs that one now.
+    if meta.is_some_and(|m| m.conflict.iter().any(|v| !v.is_adapters())) {
         return paused("conflict");
     }
     let runtime_moved = runtime.confirmed
@@ -335,15 +338,14 @@ pub async fn prelaunch_check(
     Ok(PrelaunchOutcome::Rechecked(report.outcome))
 }
 
-/// The pre-launch check for codeg's `CODEX_HOME`, waited on for at most
-/// [`PRELAUNCH_WAIT`].
-pub async fn before_launch() {
-    before_launch_at(
-        crate::commands::acp::codex_home_dir(),
-        EndpointCache::default(),
-        PRELAUNCH_WAIT,
-    )
-    .await;
+/// The pre-launch check for the `CODEX_HOME` of a Codex launched with `env`,
+/// waited on for at most [`PRELAUNCH_WAIT`].
+pub async fn before_launch(env: &BTreeMap<String, String>) {
+    // A home nobody can locate has nothing codeg published.
+    let Some(home) = crate::commands::acp::agent_native_home(AgentType::Codex, env) else {
+        return;
+    };
+    before_launch_at(home, EndpointCache::default(), PRELAUNCH_WAIT).await;
 }
 
 /// [`before_launch`] for `home`, waiting at most `wait`. The check runs as a
@@ -364,43 +366,6 @@ async fn before_launch_at(home: PathBuf, cache: EndpointCache, wait: Duration) {
     }
 }
 
-// ─── After an install ───────────────────────────────────────────────────
-
-/// After codeg installed or upgraded codex-acp: re-read the codex it now
-/// drives, bring what is published in line with it, and ask the provider
-/// again. Never fails the install; the caller logs the result.
-pub async fn after_install() -> Result<RefreshReport, CatalogError> {
-    codex_runtime::invalidate();
-    if crate::acp::codex_catalog_source::refresh_live_catalog()
-        .await
-        .is_none()
-    {
-        tracing::warn!(target: "codeg_lib::acp::codex_catalog_refresh", "[codex-catalog] codex installed, but its model catalog could not be read");
-    }
-    refresh_after_install(
-        &crate::commands::acp::codex_home_dir(),
-        &EndpointCache::default(),
-    )
-    .await
-}
-
-/// [`after_install`]'s refresh of `home`, once the codex it drives is known.
-async fn refresh_after_install(
-    home: &Path,
-    cache: &EndpointCache,
-) -> Result<RefreshReport, CatalogError> {
-    let report = refresh_published(home, Origin::Install, FetchPolicy::Force, cache).await;
-    if let Ok(RefreshReport {
-        outcome: RefreshOutcome::Published(changed),
-        ..
-    }) = &report
-    {
-        emit_refreshed("install", changed);
-    }
-    kick(Kick::Published);
-    report
-}
-
 // ─── The scheduler ──────────────────────────────────────────────────────
 
 /// Why the scheduler should look again before its next wake.
@@ -408,11 +373,11 @@ async fn refresh_after_install(
 pub enum Kick {
     /// Something may be due.
     Due,
-    /// codex-acp changed outside codeg: ask the provider again, whatever the
-    /// list's age.
-    AdapterChanged,
     /// A user's save or refresh published: earlier failures no longer count.
     Published,
+    /// Another codex was installed or found: earlier failures were the old
+    /// one's. That it is another version makes the refresh due.
+    CodexChanged,
 }
 
 /// The scheduler's view, for the status line. In memory only: a restart
@@ -499,6 +464,8 @@ pub struct Scheduler {
     kicks: mpsc::UnboundedSender<Kick>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<Kick>>>,
     emitter: EventEmitter,
+    /// Where the default account's settings, and so its `CODEX_HOME`, are.
+    db: AppDatabase,
 }
 
 static SCHEDULER: OnceLock<Arc<Scheduler>> = OnceLock::new();
@@ -506,12 +473,13 @@ static SCHEDULER: OnceLock<Arc<Scheduler>> = OnceLock::new();
 /// Build this process's scheduler and publish it, then spawn [`run`] with it.
 /// Desktop setup and codeg-server each do this once; a second call returns
 /// `None`.
-pub fn build(emitter: EventEmitter) -> Option<Arc<Scheduler>> {
+pub fn build(emitter: EventEmitter, db: AppDatabase) -> Option<Arc<Scheduler>> {
     let (kicks, receiver) = mpsc::unbounded_channel();
     let scheduler = Arc::new(Scheduler {
         kicks,
         receiver: Mutex::new(Some(receiver)),
         emitter,
+        db,
     });
     SCHEDULER.set(scheduler.clone()).ok()?;
     Some(scheduler)
@@ -557,7 +525,8 @@ async fn startup_cleanup(home: &Path) {
 /// The scheduler's loop: sleep until something is due (or for an hour at
 /// most), or until kicked; then look at what is published and do what is
 /// due. Kicks that arrive during a run are taken by the next turn, so one
-/// process refreshes one `CODEX_HOME` once at a time.
+/// process refreshes one `CODEX_HOME` once at a time. Which one is read each
+/// time: the user can move the default account's.
 #[codeg_macros::boxed_async]
 pub async fn run(scheduler: Arc<Scheduler>) {
     let Some(mut receiver) = scheduler
@@ -568,28 +537,34 @@ pub async fn run(scheduler: Arc<Scheduler>) {
     else {
         return;
     };
-    let home = crate::commands::acp::codex_home_dir();
     let cache = EndpointCache::default();
     let mut wake = tokio::time::Instant::now() + FIRST_WAKE;
     let mut cleaned = false;
     let mut backoff = Backoff::default();
     loop {
-        let mut force = false;
         tokio::select! {
             kick = receiver.recv() => match kick {
-                Some(kick) => take_kick(kick, &mut force, &mut backoff),
+                Some(kick) => take_kick(kick, &mut backoff),
                 None => return,
             },
             _ = tokio::time::sleep_until(wake) => {}
         }
         while let Ok(kick) = receiver.try_recv() {
-            take_kick(kick, &mut force, &mut backoff);
+            take_kick(kick, &mut backoff);
         }
+        let home = match crate::commands::acp::default_codex_home(&scheduler.db).await {
+            Ok(home) => home,
+            Err(e) => {
+                tracing::warn!(target: "codeg_lib::acp::codex_catalog_refresh", "[codex-catalog] no home to refresh: {e}");
+                wake = tokio::time::Instant::now() + MAX_SLEEP.to_std().unwrap_or(FIRST_WAKE);
+                continue;
+            }
+        };
         if !cleaned {
             startup_cleanup(&home).await;
             cleaned = true;
         }
-        let next = run_due(&home, &cache, force, &mut backoff).await;
+        let next = run_due(&home, &cache, &mut backoff).await;
         let sleep = (next - clock::now())
             .to_std()
             .unwrap_or(Duration::ZERO)
@@ -598,24 +573,15 @@ pub async fn run(scheduler: Arc<Scheduler>) {
     }
 }
 
-fn take_kick(kick: Kick, force: &mut bool, backoff: &mut Backoff) {
+fn take_kick(kick: Kick, backoff: &mut Backoff) {
     match kick {
         Kick::Due => {}
-        Kick::AdapterChanged => {
-            *force = true;
-            backoff.reset();
-        }
-        Kick::Published => backoff.reset(),
+        Kick::Published | Kick::CodexChanged => backoff.reset(),
     }
 }
 
 /// One turn: do what is due, return when to look next.
-async fn run_due(
-    home: &Path,
-    cache: &EndpointCache,
-    force: bool,
-    backoff: &mut Backoff,
-) -> DateTime<Utc> {
+async fn run_due(home: &Path, cache: &EndpointCache, backoff: &mut Backoff) -> DateTime<Utc> {
     let now = clock::now();
     let ttl = refresh_ttl();
     let runtime = codex_runtime::current().await;
@@ -632,13 +598,8 @@ async fn run_due(
         }
     };
     let assessment = assess(&published, &runtime, now, ttl);
-    let action = if force && assessment.provider_source && assessment.paused.is_none() {
-        Some(Action::Fetch)
-    } else {
-        assessment.action
-    };
-    let gated = backoff.gate().filter(|gate| *gate > now && !force);
-    let Some(action) = action.filter(|_| gated.is_none()) else {
+    let gated = backoff.gate().filter(|gate| *gate > now);
+    let Some(action) = assessment.action.filter(|_| gated.is_none()) else {
         let next_fetch = match (assessment.action, gated) {
             (Some(_), Some(gate)) => Some(gate),
             _ if assessment.provider_source && assessment.paused.is_none() => assessment.expires_at,

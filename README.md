@@ -249,6 +249,7 @@ codeg-cli extension dev dist
 - **[The Full Engineering Loop](https://docs.codeg.app/guide/workspace)** — a code editor, live diffs, [Git & worktrees](https://docs.codeg.app/guide/git), a three-pane merge editor, terminals, and split views
 - **[Repository Panel](https://docs.codeg.app/guide/repository)** — issues, pull requests, checks, and merges for GitHub, GitLab, Gitea, and Forgejo; any issue or PR can become a to-do
 - **[Automations](https://docs.codeg.app/guide/automations)** — save a configured composer and run it headlessly, on a cron schedule or on demand
+- **[Accounts](https://docs.codeg.app/guide/accounts)** — use one agent with several accounts, move a conversation from one to another, and, if you turn it on, switch by itself at a usage limit
 - **[Token Usage](https://docs.codeg.app/guide/token-usage)** — trends, cache hit rate, an activity heatmap, usage by folder, agent, model, and session, and what it would cost at API list prices
 - **[Fork & Steer](https://docs.codeg.app/guide/workspace#follow-along-%E2%80%94-the-conversation)** — fork a conversation from a finished reply, or send a message into a turn that is still running, on agents that support it
 - **[Skills](https://docs.codeg.app/guide/skills) & [MCP](https://docs.codeg.app/guide/mcp)** — skill packs per agent, a local MCP scan, and registry search and install
@@ -261,7 +262,7 @@ codeg-cli extension dev dist
 
 ## 🤖 Supported Agents
 
-Codeg talks to every agent over the [Agent Client Protocol](https://agentclientprotocol.com), so each one gets the same structured interface. Twenty come built in, and Codeg installs, pins, and updates most of them for you:
+Codeg runs Claude Code, Codex, and Pi through their own CLIs and every other agent over the [Agent Client Protocol](https://agentclientprotocol.com), so each one gets the same structured interface. Twenty come built in, and Codeg installs, pins, and updates most of them for you:
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="./docs/images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;
@@ -353,7 +354,7 @@ Issues and pull requests are welcome. To build Codeg yourself, start with [Devel
 
 ## 🙏 Acknowledgments
 
-- [Agent Client Protocol](https://agentclientprotocol.com) — the foundation that lets Codeg connect to every agent it supports
+- [Agent Client Protocol](https://agentclientprotocol.com) — the open standard Codeg uses to connect to most of its agents
 - [Superpowers](https://github.com/obra/superpowers) — powers Codeg's expert skills module
 - [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI) — powers Codeg's Office documents workflow
 - [scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) — powers Codeg's Scientific Research skills (MIT-licensed subset)

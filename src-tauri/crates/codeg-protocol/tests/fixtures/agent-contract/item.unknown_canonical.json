@@ -1,0 +1,7 @@
+{
+  "id": "seg0:tool:x",
+  "status": "completed",
+  "type": "tool_call",
+  "name": "Teleport",
+  "canonical": "teleport"
+}

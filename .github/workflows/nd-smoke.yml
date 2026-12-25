@@ -1,0 +1,56 @@
+# TEMPORARY, goes with nd-check.yml before the merge: a macOS server build to
+# run by hand against the real CLIs in throwaway homes.
+name: nd smoke build
+
+on:
+  push:
+    branches:
+      - nd/main
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  build:
+    name: smoke build
+    runs-on: macos-latest
+    concurrency:
+      group: nd-smoke
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: nd-smoke
+          cache-on-failure: true
+      - name: Web pages
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build > web.log 2>&1 &
+          echo $! > web.pid
+          cd src-tauri
+          cargo build -p codeg-mcp -p codeg-cli
+          cargo build --no-default-features --features server-bin --bin codeg-server
+          cd ..
+          while kill -0 "$(cat web.pid)" 2>/dev/null; do sleep 2; done
+          tail -20 web.log
+          test -f out/index.html
+      - name: Pack
+        run: |
+          mkdir smoke
+          cp src-tauri/target/debug/{codeg-server,codeg-mcp,codeg-cli} smoke/
+          cp -R out smoke/web
+          tar -czf smoke.tar.gz smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: smoke.tar.gz

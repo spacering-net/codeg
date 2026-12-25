@@ -1,0 +1,5 @@
+{
+  "class": "auth",
+  "message": "Your session expired. Sign in again.",
+  "native_code": "-32000"
+}

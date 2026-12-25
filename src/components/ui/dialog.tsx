@@ -208,7 +208,9 @@ function DialogContent({
   return (
     <DialogPortal>
       <DialogOverlay />
-      <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center p-4">
+      {/* Clear of a phone's status bar and home indicator (none elsewhere:
+          the usual 1rem), or a tall dialog's title and ✕ end up under them. */}
+      <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center px-4 pt-[max(1rem,var(--safe-top,0px))] pb-[max(1rem,var(--safe-bottom,0px))]">
         <DialogPrimitive.Content
           data-slot="dialog-content"
           ref={contentRef}
@@ -217,7 +219,7 @@ function DialogContent({
             guardOutsidePress(event)
           }}
           className={cn(
-            "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-background ring-border pointer-events-auto relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh-2rem)] w-full max-w-md gap-6 overflow-y-auto rounded-4xl p-6 shadow-2xl ring-1 duration-100 outline-none",
+            "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-background ring-border pointer-events-auto relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh_-_max(1rem,var(--safe-top,0px))_-_max(1rem,var(--safe-bottom,0px)))] w-full max-w-md gap-6 overflow-y-auto rounded-4xl p-6 shadow-2xl ring-1 duration-100 outline-none",
             showCloseButton && "[&_[data-slot=dialog-header]]:pr-10",
             className
           )}

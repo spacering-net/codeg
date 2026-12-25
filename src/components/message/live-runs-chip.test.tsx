@@ -5,11 +5,21 @@ import type { ReactElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
+  openRequests: new Map<number, unknown[]>(),
   openFilePreview: vi.fn(),
 }))
 
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({ openFilePreview: mocks.openFilePreview }),
+}))
+
+// A delegation's open requests, by child conversation.
+vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/conversation-runtime/selectors")
+  >()),
+  selectOpenRequests: (_state: unknown, conversationId: number) =>
+    mocks.openRequests.get(conversationId) ?? [],
 }))
 
 import enMessages from "@/i18n/messages/en.json"
@@ -95,6 +105,7 @@ function renderChip(ui: ReactElement, connectionStore = store()) {
 
 beforeEach(() => {
   mocks.openFilePreview.mockReset()
+  mocks.openRequests.clear()
 })
 
 describe("LiveRunsChip", () => {
@@ -190,17 +201,27 @@ describe("LiveRunsChip", () => {
   })
 
   it("marks the chip while a delegated sub-agent waits on the user", () => {
+    mocks.openRequests.set(7, [
+      { request_id: "r1", response_route: "live", type: "unknown" },
+    ])
     renderChip(
-      <LiveRunsChip runs={runs()} interactive />,
-      store({
-        "child-1": {
-          pendingPermission: {
-            request_id: "r1",
-          } as ConnectionState["pendingPermission"],
-          pendingAskQuestion: null,
-          pendingPlanApproval: null,
-        },
-      })
+      <LiveRunsChip
+        runs={runs({
+          delegations: [
+            {
+              childConnectionId: "child-1",
+              binding: {
+                parentToolUseId: "toolu_1",
+                childConnectionId: "child-1",
+                childConversationId: 7,
+                agentType: "claude_code",
+                status: "running",
+              } as never,
+            },
+          ],
+        })}
+        interactive
+      />
     )
     expect(
       screen.getByRole("button", {

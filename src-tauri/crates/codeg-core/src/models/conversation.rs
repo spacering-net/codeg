@@ -118,6 +118,11 @@ pub struct DbConversationSummary {
     /// `codeg-cli` run started. Absent on every other row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Mirror of `conversation.agent_instance`: the account the conversation
+    /// runs on. Absent on a row that names none of `agent_type`'s, which runs
+    /// on that agent's default account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
     /// Ids of the tags on this conversation, ascending. Not stored on the row —
     /// backfilled from `conversation_tag_link` by one query over the returned
     /// set (`fill_summary_extras`), the same way `child_count` is. Omitted from
@@ -199,11 +204,8 @@ pub struct DbConversationDetail {
     /// its send-time history baseline between global and window coordinates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant_turns_before_offset: Option<usize>,
-    /// User turns in `full[0..turns_offset)`. The message navigator counts
-    /// and numbers every message of the conversation, including the ones
-    /// above the loaded window; this is what it adds to the window's own.
-    /// Absent from servers that predate it (and from legacy full responses),
-    /// which also tells the client the outline endpoint isn't there.
+    /// User turns in `full[0..turns_offset)`: the messages above the window.
+    /// Absent from legacy full responses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_turns_before_offset: Option<usize>,
     /// Structural fingerprint of `full[0..turns_offset)` (see
@@ -217,46 +219,6 @@ pub struct DbConversationDetail {
     /// bound (i.e. its persisted twin is provably inside the window).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_prefix_max_ts: Option<DateTime<Utc>>,
-}
-
-/// One page of older history for the reverse-infinite-scroll path:
-/// `full[turns_offset .. turns_offset + turns.len())`, ending just before the
-/// `beforeIndex` the client asked for. Light-path response — no summary, no
-/// stats, no live correlation.
-#[derive(Debug, Clone, Serialize)]
-pub struct ConversationTurnsPage {
-    pub turns: Vec<MessageTurn>,
-    pub turns_offset: usize,
-    pub turns_total: usize,
-    pub assistant_turns_before_offset: usize,
-    /// User turns in `full[0..turns_offset)` — the window's new
-    /// `user_turns_before_offset` after a successful prepend.
-    pub user_turns_before_offset: usize,
-    /// Fingerprint of `full[0..turns_offset)` — adopted by the client as its
-    /// new window fingerprint after a successful prepend.
-    pub prefix_hash: String,
-    /// Fingerprint of `full[0..min(beforeIndex, total))` — the seam proof:
-    /// must equal the client's current window fingerprint or the page cannot
-    /// legally join the already-loaded window (the prefix was rewritten
-    /// between requests).
-    pub prefix_hash_before_index: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uncovered_prefix_max_ts: Option<DateTime<Utc>>,
-}
-
-/// The message navigator's view of the history ABOVE the loaded window:
-/// `full[0..min(beforeIndex, total))`, one entry per turn (so `turns[i]` is
-/// global turn `i`), each reduced to what the navigator reads — see
-/// `commands::turn_window::nav_outline_turns` for exactly what survives.
-/// Every turn keeps its id, role and timestamp, so the client can fingerprint
-/// any prefix of it and check it against its window before using it.
-#[derive(Debug, Clone, Serialize)]
-pub struct ConversationOutline {
-    pub turns: Vec<MessageTurn>,
-    pub turns_total: usize,
-    /// Fingerprint of `full[0..turns.len())` — equal to the client's window
-    /// fingerprint when the outline was cut at the window start.
-    pub prefix_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

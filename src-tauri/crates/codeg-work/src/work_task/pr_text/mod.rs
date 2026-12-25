@@ -27,6 +27,8 @@ pub mod prompt;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use codeg_protocol::agent::AgentInstanceId;
+use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::manager::ConnectionManager;
@@ -232,7 +234,8 @@ pub async fn generate(
     };
 
     let settings = effective_settings(&db.conn, Some(task.folder_id)).await;
-    let (agent_type, mode_id, config_values) = resolve_agent(&db.conn, &settings, &task).await?;
+    let (instance, mode_id, config_values) = resolve_agent(&db.conn, &settings, &task).await?;
+    let agent_type = instance.kind();
 
     let ctx = context::gather(context::Gather {
         conn: &db.conn,
@@ -268,7 +271,7 @@ pub async fn generate(
         db,
         data_dir,
         OneShotRequest {
-            agent_type,
+            instance,
             mode_id,
             config_values,
             prompt,
@@ -311,18 +314,20 @@ fn no_changes() -> AppCommandError {
     )
 }
 
-/// The agent to run, with the selections to start it with: the settings'
-/// own, else the task's (frozen at its launch, or layered from its folder's
-/// task settings for a task that never launched under the freeze), else the
-/// folder's default agent.
+/// The agent to run and the account it runs on, with the selections to
+/// start it with: the settings' own (on the account picked with it), else
+/// the task's (frozen at its launch, or layered from its folder's task
+/// settings for a task that never launched under the freeze) on the account
+/// the task's conversation ran on, else the one its pick names, else the
+/// folder's default agent on the account picked for it there.
 async fn resolve_agent(
     conn: &sea_orm::DatabaseConnection,
     settings: &PrTextSettings,
     task: &crate::db::entities::work_task::Model,
-) -> Result<(AgentType, Option<String>, BTreeMap<String, String>), AppCommandError> {
+) -> Result<(AgentInstanceId, Option<String>, BTreeMap<String, String>), AppCommandError> {
     if let Some(agent) = &settings.agent {
         return Ok((
-            agent.agent_type,
+            agent.instance(),
             agent.agent_options.mode_id.clone(),
             agent.agent_options.config_values.clone(),
         ));
@@ -348,16 +353,38 @@ async fn resolve_agent(
         work_task_service::layer_agent_config(
             &cfg,
             &folder_settings,
-            folder_default.map(|a| a.as_wire().into_owned()),
+            folder_default.as_ref().map(ToString::to_string),
         )
     };
-    if let Some(agent) = agent.as_deref().and_then(AgentType::from_wire) {
+    if let Some(picked) = agent
+        .as_deref()
+        .and_then(|raw| raw.parse::<AgentInstanceId>().ok())
+    {
+        // The account its session ran on: the task's conversation's, when
+        // it is one of this agent.
+        let instance = match task.conversation_id {
+            Some(conversation_id) => {
+                let kind = picked.kind();
+                let row = crate::db::entities::conversation::Entity::find_by_id(conversation_id)
+                    .one(conn)
+                    .await
+                    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+                match row.filter(|row| row.agent_type == kind.as_wire()) {
+                    Some(row) => crate::acp::delegation::instances::conversation_instance(
+                        kind,
+                        row.agent_instance.as_deref(),
+                    ),
+                    None => picked,
+                }
+            }
+            None => picked,
+        };
         // A mode can ride in the options too (Codex keeps its preset there).
         let config_values = config_values
             .into_iter()
             .filter(|(id, _)| id != "mode")
             .collect();
-        return Ok((agent, None, config_values));
+        return Ok((instance, None, config_values));
     }
     if let Some(agent) = folder_default {
         return Ok((agent, None, BTreeMap::new()));
@@ -492,7 +519,7 @@ mod tests {
         let (agent, mode, values) = resolve_agent(&db.conn, &PrTextSettings::default(), &frozen)
             .await
             .unwrap();
-        assert_eq!(agent, AgentType::Codex);
+        assert_eq!(agent, AgentInstanceId::default_for(AgentType::Codex));
         assert_eq!(mode, None, "never the task's own (unattended) mode");
         assert_eq!(values.get("model").map(String::as_str), Some("gpt-5"));
         assert_eq!(values.get("mode"), None, "nor a mode carried as an option");
@@ -502,5 +529,78 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.i18n_key.as_deref(), Some(ERR_NO_AGENT));
+    }
+
+    /// The task's agent runs on the account its conversation ran on, else on
+    /// the one its pick names; the settings' agent on the account picked
+    /// with it.
+    #[tokio::test]
+    async fn the_agent_runs_on_the_tasks_account_or_the_settings_one() {
+        use crate::db::entities::conversation;
+        use sea_orm::{ActiveModelTrait, Set};
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/pr-text-account").await;
+        let picked = task_row(
+            folder,
+            serde_json::json!({ "agent_type": "codex@work", "agent_config_frozen": true }),
+        );
+        let (agent, _, _) = resolve_agent(&db.conn, &PrTextSettings::default(), &picked)
+            .await
+            .unwrap();
+        assert_eq!(agent.to_string(), "codex@work");
+
+        let conversation_id =
+            crate::db::test_helpers::seed_conversation(&db, folder, AgentType::Codex).await;
+        let mut row: conversation::ActiveModel = conversation::Entity::find_by_id(conversation_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        row.agent_instance = Set(Some("codex@team".to_owned()));
+        row.update(&db.conn).await.unwrap();
+        let ran = crate::db::entities::work_task::Model {
+            conversation_id: Some(conversation_id),
+            ..picked.clone()
+        };
+        let (agent, _, _) = resolve_agent(&db.conn, &PrTextSettings::default(), &ran)
+            .await
+            .unwrap();
+        assert_eq!(agent.to_string(), "codex@team");
+
+        let settings = PrTextSettings {
+            agent: Some(AssistantAgentConfig {
+                agent_type: AgentType::ClaudeCode,
+                agent_instance: Some("claude_code@writer".parse().unwrap()),
+                agent_options: Default::default(),
+                label_snapshot: crate::models::AssistantLabelSnapshot {
+                    agent: "Claude Code".into(),
+                    mode: None,
+                    options: Vec::new(),
+                },
+            }),
+            ..Default::default()
+        };
+        let (agent, _, _) = resolve_agent(&db.conn, &settings, &ran).await.unwrap();
+        assert_eq!(agent.to_string(), "claude_code@writer");
+
+        // A task with no agent of its own, frozen or not: the folder's.
+        crate::db::service::folder_service::update_folder_default_agent_instance(
+            &db.conn,
+            folder,
+            Some("codex@home".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+        for config in [
+            serde_json::json!({ "agent_config_frozen": true }),
+            serde_json::json!({}),
+        ] {
+            let task = task_row(folder, config);
+            let (agent, _, _) = resolve_agent(&db.conn, &PrTextSettings::default(), &task)
+                .await
+                .unwrap();
+            assert_eq!(agent.to_string(), "codex@home");
+        }
     }
 }

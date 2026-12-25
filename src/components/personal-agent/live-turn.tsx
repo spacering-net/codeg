@@ -4,42 +4,34 @@
  * The personal agent's live connection, as its page uses it: attached
  * read-only (`attachDelegationChild`, an identity parent mapping, as the task
  * transcript viewer does — the page never spawns or disconnects it), for the
- * prompts the agent may be parked on: a permission request, a question, a
- * plan approval. They are answered through the personal agent's own
- * commands, so its timeline records the answers.
+ * requests the agent may be parked on: an approval, a question, a plan
+ * approval, a form. They are answered with `respondToRequest` on that
+ * connection, as every other surface answers them.
  *
  * The reply itself is not read from here: the engine builds it from the same
  * events and pushes the step it is on (`replyView`).
  */
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react"
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { AskQuestionCard } from "@/components/chat/ask-question-card"
-import { PermissionDialog } from "@/components/chat/permission-dialog"
-import { PlanApprovalCard } from "@/components/chat/plan-approval-card"
 import {
-  useAcpActions,
-  useConnectionStore,
-  type ConnectionState,
-} from "@/contexts/acp-connections-context"
-import { useBotId } from "@/contexts/personal-agent-context"
-import {
-  personalAgentAnswerPlan,
-  personalAgentAnswerQuestion,
-  personalAgentRespondPermission,
-} from "@/lib/api"
+  answerRequest,
+  RequestCard,
+} from "@/components/chat/connection-blocking-prompts"
+import { useAcpActions } from "@/contexts/acp-connections-context"
+import { usePersonalAgent } from "@/contexts/personal-agent-context"
+import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
 import { toErrorMessage } from "@/lib/app-error"
+import { blockingPrompts } from "@/lib/blocking-prompts"
 import { permissionRefusalOf } from "@/lib/extensions/acp-compat"
 import type { AgentType } from "@/lib/types"
+import {
+  selectConversationIdByConnection,
+  selectOpenRequests,
+} from "@/stores/conversation-runtime/selectors"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 
 import {
   CardIgnoreButton,
@@ -48,12 +40,24 @@ import {
 } from "./ignored-actions"
 import { usePageScope } from "./shared"
 
-/** Attach the page to the personal agent's live connection while it exists. */
+/** Attach the page to the personal agent's live connection while it exists,
+ *  its transcript shown in the conversation of the segment it runs. */
 export function usePersonalAgentAttachment(
   connectionId: string | null,
   agentType: AgentType | null
 ) {
-  const { attachDelegationChild, detachDelegationChild } = useAcpActions()
+  const { attachDelegationChild, detachDelegationChild, bindTranscriptView } =
+    useAcpActions()
+  const { snapshot } = usePersonalAgent()
+  const conversationId = snapshot?.status.segment?.conversation_id ?? null
+  // Bound under the connection's own key (an attached child lives under its
+  // connection id), so the snapshot — and the requests the agent was already
+  // parked on before the page opened — loads into its conversation with no
+  // view of it mounted.
+  useEffect(() => {
+    if (!connectionId || conversationId == null) return
+    return bindTranscriptView(connectionId, conversationId)
+  }, [connectionId, conversationId, bindTranscriptView])
   useEffect(() => {
     if (!connectionId || !agentType) return
     attachDelegationChild({
@@ -68,47 +72,26 @@ export function usePersonalAgentAttachment(
   }, [connectionId, agentType, attachDelegationChild, detachDelegationChild])
 }
 
-type Prompts = Pick<
-  ConnectionState,
-  "pendingPermission" | "pendingAskQuestion" | "pendingPlanApproval"
->
+const NO_REQUESTS: AgentRequest[] = []
 
-/** The prompts connection `connectionId` is parked on (`null`: no such
- *  connection), held as one object until one of them changes: its every
- *  event — each few words of a reply — changes the connection, and drew the
- *  prompts again each time. */
-function usePendingPrompts(connectionId: string): Prompts | null {
-  const store = useConnectionStore()
-  const held = useRef<Prompts | null>(null)
-  const subscribe = useCallback(
-    (onChange: () => void) => store.subscribeKey(connectionId, onChange),
-    [store, connectionId]
+/** The open requests of the conversation connection `connectionId` runs,
+ *  oldest first, and that conversation (`null`: none this window holds). */
+function useConnectionRequests(connectionId: string): {
+  conversationId: number | null
+  requests: AgentRequest[]
+} {
+  const conversationId = useConversationRuntimeStore((state) =>
+    selectConversationIdByConnection(state, connectionId)
   )
-  const read = useCallback((): Prompts | null => {
-    const conn = store.getConnection(connectionId)
-    if (!conn) return null
-    const last = held.current
-    if (
-      last &&
-      last.pendingPermission === conn.pendingPermission &&
-      last.pendingAskQuestion === conn.pendingAskQuestion &&
-      last.pendingPlanApproval === conn.pendingPlanApproval
-    ) {
-      return last
-    }
-    const next = {
-      pendingPermission: conn.pendingPermission,
-      pendingAskQuestion: conn.pendingAskQuestion,
-      pendingPlanApproval: conn.pendingPlanApproval,
-    }
-    held.current = next
-    return next
-  }, [store, connectionId])
-  return useSyncExternalStore(subscribe, read, read)
+  const requests = useConversationRuntimeStore((state) =>
+    conversationId != null
+      ? selectOpenRequests(state, conversationId)
+      : NO_REQUESTS
+  )
+  return { conversationId, requests }
 }
 
-/** The prompt the agent is parked on, answered through the personal agent so
- *  the timeline keeps the answer. */
+/** The requests the agent is parked on, answered on its own connection. */
 export function BlockingPrompts({
   connectionId,
   agentType,
@@ -119,11 +102,11 @@ export function BlockingPrompts({
 }: {
   connectionId: string
   agentType: AgentType
-  /** Questions the reply already shows as choice cards (by question id):
+  /** Questions the reply already shows as choice cards (by request id):
    *  only one the timeline has not recorded is drawn here. */
   questionsShown?: ReadonlySet<string>
-  /** Only these prompts (by request, question or approval id): the ones a
-   *  part of a turn laid out by step holds, where they came. */
+  /** Only these prompts (by request id): the ones a part of a turn laid out
+   *  by step holds, where they came. */
   only?: ReadonlySet<string>
   /** Not these: drawn where they came, in a part of their own turn. */
   except?: ReadonlySet<string>
@@ -131,8 +114,11 @@ export function BlockingPrompts({
    *  came: a jump to that row lands on the prompt itself. */
   anchor?: number
 }) {
-  const conn = usePendingPrompts(connectionId)
-  const botId = useBotId()
+  const { conversationId, requests } = useConnectionRequests(connectionId)
+  const prompts = useMemo(
+    () => blockingPrompts(requests, conversationId),
+    [requests, conversationId]
+  )
   const tExt = useTranslations("extensions.X3")
   const { rowsById } = usePageScope()
   // An answer the request did not take (plan deltas D52: an extension's
@@ -154,10 +140,25 @@ export function BlockingPrompts({
     }
     return out
   }, [rowsById])
-  if (!conn) return null
+  const onRespond = useCallback(
+    (request: AgentRequest, answer: RequestAnswer) => {
+      setRefusal(null)
+      return answerRequest(connectionId, request, answer).catch(
+        (e: unknown) => {
+          // Shown under the card (the card's own line says it didn't go):
+          // an extension's refusal names its reason, anything else toasts.
+          const reason = permissionRefusalOf(e)
+          if (reason === null) toast.error(toErrorMessage(e))
+          else setRefusal({ requestId: request.request_id, reason })
+          throw e
+        }
+      )
+    },
+    [connectionId]
+  )
+  if (!prompts) return null
   const drawn = (id: string) =>
     (only == null || only.has(id)) && !except?.has(id)
-  const fail = (error: unknown) => toast.error(toErrorMessage(error))
   const fold = (id: string, prompt: React.ReactNode) =>
     ignored.has(id) ? (
       anchor != null ? (
@@ -182,30 +183,34 @@ export function BlockingPrompts({
         </div>
       </div>
     )
+  const shown = [
+    prompts.permission,
+    prompts.question,
+    prompts.plan,
+    prompts.form,
+  ].filter(
+    (request): request is AgentRequest =>
+      request !== null &&
+      drawn(request.request_id) &&
+      // A question the reply already shows as a choice card is answered
+      // there.
+      !(request.type === "question" && questionsShown?.has(request.request_id))
+  )
   return (
     <>
-      {conn.pendingPermission && drawn(conn.pendingPermission.request_id)
-        ? fold(
-            conn.pendingPermission.request_id,
+      {shown.map((request) => (
+        <Fragment key={request.request_id}>
+          {fold(
+            request.request_id,
             <>
-              <PermissionDialog
-                permission={conn.pendingPermission}
+              <RequestCard
+                request={request}
+                conversationId={conversationId}
+                onRespond={onRespond}
                 agentType={agentType}
-                onRespond={(requestId, optionId) => {
-                  setRefusal(null)
-                  personalAgentRespondPermission(
-                    requestId,
-                    optionId,
-                    botId
-                  ).catch((e: unknown) => {
-                    const reason = permissionRefusalOf(e)
-                    if (reason === null) fail(e)
-                    else setRefusal({ requestId, reason })
-                  })
-                }}
+                queued={request === prompts.permission ? prompts.queued : 0}
               />
-              {refusal &&
-              refusal.requestId === conn.pendingPermission.request_id ? (
+              {refusal && refusal.requestId === request.request_id ? (
                 <p
                   role="alert"
                   className="text-xs break-words text-destructive"
@@ -214,32 +219,9 @@ export function BlockingPrompts({
                 </p>
               ) : null}
             </>
-          )
-        : null}
-      {conn.pendingAskQuestion &&
-      !questionsShown?.has(conn.pendingAskQuestion.question_id) &&
-      drawn(conn.pendingAskQuestion.question_id)
-        ? fold(
-            conn.pendingAskQuestion.question_id,
-            <AskQuestionCard
-              question={conn.pendingAskQuestion}
-              onAnswer={(questionId, answer) =>
-                personalAgentAnswerQuestion(questionId, answer, botId)
-              }
-            />
-          )
-        : null}
-      {conn.pendingPlanApproval && drawn(conn.pendingPlanApproval.approval_id)
-        ? fold(
-            conn.pendingPlanApproval.approval_id,
-            <PlanApprovalCard
-              approval={conn.pendingPlanApproval}
-              onAnswer={(approvalId, answer) =>
-                personalAgentAnswerPlan(approvalId, answer, botId)
-              }
-            />
-          )
-        : null}
+          )}
+        </Fragment>
+      ))}
     </>
   )
 }

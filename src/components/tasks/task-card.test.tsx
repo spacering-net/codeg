@@ -311,6 +311,21 @@ describe("TaskCard agent mark", () => {
     expect(screen.getByTitle("Claude Code")).toBeInTheDocument()
   })
 
+  it("names the agent of a pick with an account, not the account", () => {
+    renderCard(
+      task({
+        agent_type: null,
+        config: {
+          prompt_blocks: [],
+          display_text: "",
+          config_values: {},
+          agent_type: "claude_code@work",
+        },
+      })
+    )
+    expect(screen.getByTitle("Claude Code")).toBeInTheDocument()
+  })
+
   it("draws a placeholder when no agent is configured anywhere", () => {
     // The engine refuses to launch this state; the card still has to lay out
     // its title the way every other card does.

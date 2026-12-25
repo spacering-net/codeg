@@ -19,6 +19,13 @@ pub struct Model {
     pub model_provider_model: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
+    /// The default instance's "Use as a backup account" (DESIGN §5C); an
+    /// added instance has its own on `agent_instance`.
+    pub use_as_backup: bool,
+    /// The default instance's place in its kind's Accounts list (and backup
+    /// order), in one sequence with `agent_instance.backup_order`. Not
+    /// `sort_order`, which places the agent among the agents.
+    pub backup_order: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

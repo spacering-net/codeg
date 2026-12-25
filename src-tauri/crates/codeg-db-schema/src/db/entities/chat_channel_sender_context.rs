@@ -14,6 +14,9 @@ pub struct Model {
     pub auto_approve: bool,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
+    /// The instance of `current_agent_type` (`<agent_type>@<slug>`); `None`
+    /// = its default instance. See `m20261222_000001_agent_instances`.
+    pub current_agent_instance: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

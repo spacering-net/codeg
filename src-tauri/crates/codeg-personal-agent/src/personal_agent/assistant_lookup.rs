@@ -41,6 +41,7 @@ impl DbAssistantLookup {
                 ROSTER_DESCRIPTION_CAP,
             ),
             agent_type: work.agent_type,
+            agent_instance: Some(work.instance()).filter(|id| !id.is_default()),
             agent_options: work.agent_options,
             instructions: row.work_instructions.clone().unwrap_or_default(),
             avatar: BotAvatar::parse(&row.avatar),
@@ -193,5 +194,64 @@ impl AssistantLookup for DbAssistantLookup {
                 "[delegation] {uid}: log line not written: {e}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::service::personal_agent_service::{self as pa, AgentColumns, NewWorker};
+
+    fn codex(agent_instance: Option<&str>) -> AgentColumns {
+        AgentColumns {
+            agent_type: "codex".into(),
+            agent_instance: agent_instance.map(str::to_string),
+            agent_options_json: "{}".into(),
+            label_snapshot_json: r#"{"agent":"Codex CLI","mode":null,"options":[]}"#.into(),
+        }
+    }
+
+    /// An assistant is delegated to on the account its work runs on — the
+    /// broker refuses that account while it is switched off — and one on the
+    /// agent's default account carries none.
+    #[tokio::test]
+    async fn an_assistant_is_delegated_to_on_the_account_its_work_runs_on() {
+        let db = Arc::new(crate::db::test_helpers::fresh_in_memory_db().await);
+        let on_x = pa::create_worker(
+            &db.conn,
+            NewWorker::made(
+                "Dev".into(),
+                "{}".into(),
+                codex(None),
+                codex(Some("codex@x")),
+                "{}".into(),
+            ),
+        )
+        .await
+        .unwrap();
+        let plain = pa::create_worker(
+            &db.conn,
+            NewWorker::made("Ops".into(), "{}".into(), codex(None), codex(None), "{}".into()),
+        )
+        .await
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let lookup = DbAssistantLookup {
+            db: db.clone(),
+            data_dir: data.path().to_path_buf(),
+        };
+
+        let dev = lookup
+            .by_uid(on_x.uid.as_deref().unwrap())
+            .await
+            .expect("delegatable");
+        assert_eq!(dev.agent_type, crate::models::AgentType::Codex);
+        assert_eq!(dev.instance().to_string(), "codex@x");
+        let ops = lookup
+            .by_uid(plain.uid.as_deref().unwrap())
+            .await
+            .expect("delegatable");
+        assert_eq!(ops.agent_instance, None);
+        assert!(ops.instance().is_default());
     }
 }

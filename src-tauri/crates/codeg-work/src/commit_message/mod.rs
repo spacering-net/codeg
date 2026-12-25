@@ -19,6 +19,7 @@ pub mod scope;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::manager::ConnectionManager;
@@ -111,10 +112,10 @@ pub struct GenerateRequest {
     /// What the user had already typed, if anything: the run's hint.
     #[serde(default)]
     pub draft: Option<String>,
-    /// The agent of the session the user is looking at, used when the
-    /// settings name none.
+    /// The agent of the session the user is looking at, on its account
+    /// (`kind@slug`, or the bare kind), used when the settings name none.
     #[serde(default, deserialize_with = "textgen::lenient_agent")]
-    pub fallback_agent: Option<AgentType>,
+    pub fallback_agent: Option<AgentInstanceId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -145,8 +146,9 @@ pub async fn generate(
     let registration = Inflight::register(&request_id)?;
 
     let settings = effective_settings(&db.conn, folder_id).await;
-    let (agent_type, mode_id, config_values) =
+    let (instance, mode_id, config_values) =
         resolve_agent(&db.conn, &settings, fallback_agent, folder_id).await?;
+    let agent_type = instance.kind();
     let scope = scope::read(&path, &files).await?;
     if scope.files.is_empty() {
         return Err(localized(
@@ -168,7 +170,7 @@ pub async fn generate(
         db,
         data_dir,
         OneShotRequest {
-            agent_type,
+            instance,
             mode_id,
             config_values,
             prompt,
@@ -198,16 +200,18 @@ pub fn cancel(request_id: &str) {
     textgen::cancel(request_id);
 }
 
-/// The agent to run, with the selections to start it with.
+/// The agent to run and the account it runs on — each source's own — with
+/// the selections to start it with. An account that is gone is refused when
+/// the run starts, by its name; no other one stands in for it.
 async fn resolve_agent(
     conn: &sea_orm::DatabaseConnection,
     settings: &CommitMessageSettings,
-    fallback_agent: Option<AgentType>,
+    fallback_agent: Option<AgentInstanceId>,
     folder_id: Option<i32>,
-) -> Result<(AgentType, Option<String>, BTreeMap<String, String>), AppCommandError> {
+) -> Result<(AgentInstanceId, Option<String>, BTreeMap<String, String>), AppCommandError> {
     if let Some(agent) = &settings.agent {
         return Ok((
-            agent.agent_type,
+            agent.instance(),
             agent.agent_options.mode_id.clone(),
             agent.agent_options.config_values.clone(),
         ));
@@ -236,6 +240,7 @@ mod tests {
     fn claude_on_haiku() -> AssistantAgentConfig {
         AssistantAgentConfig {
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             agent_options: AgentDelegationDefaults {
                 mode_id: None,
                 config_values: BTreeMap::from([("model".to_string(), "haiku".to_string())]),
@@ -316,6 +321,67 @@ mod tests {
         delete_settings(&db.conn, repo).await.unwrap();
         assert_eq!(load_settings(&db.conn, Some(repo)).await, None);
         assert_eq!(effective_settings(&db.conn, Some(worktree)).await, global);
+    }
+
+    /// Each source of the agent brings its own account: the settings, the
+    /// session on screen, the folder's default (a worktree's repository's).
+    #[tokio::test]
+    async fn the_agent_runs_on_the_account_it_was_picked_with() {
+        let db = fresh_in_memory_db().await;
+        let repo = seed_folder(&db, "/tmp/cm-account").await;
+        let worktree =
+            folder_service::add_folder_with_parent(&db.conn, "/tmp/cm-account-wt", Some(repo))
+                .await
+                .unwrap()
+                .id;
+        folder_service::update_folder_default_agent_instance(
+            &db.conn,
+            repo,
+            Some("codex@work".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+        let mut agent = claude_on_haiku();
+        agent.agent_instance = Some("claude_code@writer".parse().unwrap());
+        let picked = CommitMessageSettings {
+            agent: Some(agent),
+            ..Default::default()
+        };
+        let none = CommitMessageSettings::default();
+        let session: AgentInstanceId = "gemini@team".parse().unwrap();
+
+        for (settings, fallback, expected) in [
+            (&picked, Some(session.clone()), "claude_code@writer"),
+            (&none, Some(session), "gemini@team"),
+            (&none, None, "codex@work"),
+        ] {
+            let (agent, _, _) = resolve_agent(&db.conn, settings, fallback, Some(worktree))
+                .await
+                .unwrap();
+            assert_eq!(agent.to_string(), expected);
+        }
+    }
+
+    /// The session's agent as clients send it: with its account, as the bare
+    /// kind (every client from before accounts), or one codeg does not know.
+    #[test]
+    fn the_fallback_agent_reads_with_or_without_an_account() {
+        let read = |agent: serde_json::Value| {
+            serde_json::from_value::<GenerateRequest>(serde_json::json!({
+                "requestId": "r",
+                "path": "/repo",
+                "folderId": null,
+                "files": [],
+                "fallbackAgent": agent,
+            }))
+            .unwrap()
+            .fallback_agent
+            .map(|id| id.to_string())
+        };
+        assert_eq!(read("codex@work".into()).as_deref(), Some("codex@work"));
+        assert_eq!(read("codex".into()).as_deref(), Some("codex"));
+        assert_eq!(read("no_such_agent".into()), None);
+        assert_eq!(read(serde_json::Value::Null), None);
     }
 
     #[tokio::test]

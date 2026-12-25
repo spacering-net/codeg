@@ -42,11 +42,12 @@ import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
 import { useMobileNavActions } from "../mobile-navigator"
 import type { ConversationRowData } from "./conversation-row"
 import { setConversationCompleted } from "./set-conversation-completed"
+import { useMoveToAccount } from "./use-move-to-account"
 
 /**
  * What a long press on a conversation row offers: open it, mark its unseen
- * end read, pin or unpin it, mark it completed or open it again, delete it
- * (after asking).
+ * end read, pin or unpin it, mark it completed or open it again, move it to
+ * another account, delete it (after asking).
  */
 export function ConversationRowMenu({
   row,
@@ -69,6 +70,7 @@ export function ConversationRowMenu({
   const [shown, setShown] = useState<ConversationRowData | null>(row)
   if (row !== null && row !== shown) setShown(row)
   const [deleting, setDeleting] = useState<ConversationRowData | null>(null)
+  const moveToAccount = useMoveToAccount(shown?.id ?? null)
 
   const markRead = async (target: ConversationRowData) => {
     const item = useInboxStore
@@ -145,6 +147,7 @@ export function ConversationRowMenu({
           icon: shown.completed ? RotateCcw : CircleCheckBig,
           onSelect: () => setConversationCompleted(shown.id, !shown.completed),
         },
+        ...(moveToAccount.action ? [moveToAccount.action] : []),
         {
           key: "delete",
           label: t("conversations.delete"),
@@ -169,6 +172,7 @@ export function ConversationRowMenu({
         }
         actions={actions}
       />
+      {moveToAccount.dialog}
       <AlertDialog
         open={deleting !== null}
         onOpenChange={(open) => {

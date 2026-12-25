@@ -4,8 +4,8 @@
 //! rule (`super::super` module docs); the routing is in `methods/mod.rs`.
 //!
 //! Reads go through the conversation service's read-only queries and the
-//! light history page (`get_folder_conversation_turns_core`'s parse and
-//! slice, with a short-lived cache of the parse for paging), never through
+//! light history parse, sliced into pages (with a short-lived cache of the
+//! parse for paging), never through
 //! the frontend command wrappers, which sync titles and edit IM messages
 //! (plan §6.2). Writes that must not stop half-way — creating a conversation
 //! with its origin row, starting a connection and sending a prompt, cancelling
@@ -46,7 +46,8 @@ use crate::acp::types::{
 };
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::commands::acp::{
-    build_session_runtime_env, spawn_with_conversation_selection, verify_agent_installed,
+    instance_of_conversation, resolve_for_spawn, spawn_with_conversation_selection,
+    verify_agent_installed,
 };
 use crate::commands::conversation_ops::get_folder_conversation_core;
 use crate::commands::conversation_ops::{create_conversation_core_from, emit_conversation_upsert};
@@ -206,7 +207,7 @@ pub async fn get(cx: &MethodContext<'_>, params: GetConversationParams) -> ExtRe
     Ok(to_conversation(&summary))
 }
 
-/// `conversations/messages`. Reads a conversation's messages through `get_folder_conversation_turns_core` (deltas D62), at most `limit`.
+/// `conversations/messages`. Reads a conversation's messages (deltas D62), at most `limit`.
 ///
 /// Without a cursor: the newest page. Within a page the messages are oldest
 /// first; `nextCursor` reaches further back. Tool inputs and outputs are cut
@@ -229,7 +230,6 @@ pub async fn messages(
     ensure_conversation(conn, id).await?;
     let older_page = params.cursor.is_some().then_some(before_index);
     let turns = history_turns(conn, id, older_page).await?;
-    // The same slice `get_folder_conversation_turns_core` takes.
     let (start, end) = resolve_page_bounds(&turns, before_index, limit);
     Ok(message_page(
         &turns[start..end],
@@ -303,7 +303,7 @@ pub async fn create(
     Ok(CreateConversationResult { id: id.to_string() })
 }
 
-/// `conversations/sendPrompt`. Sends a prompt: `build_session_runtime_env` → `verify_agent_installed` → `spawn_with_conversation_selection` (owner label `ext:<instance>`, no `note_owner_prompt`) → `send_prompt_linked_with_message_id` with the extension origin (plan deltas D3, D4). The prompt goes through every extension's `prompt.before`.
+/// `conversations/sendPrompt`. Sends a prompt: `resolve_for_spawn` on the conversation's instance → `verify_agent_installed` → `spawn_with_conversation_selection` (owner label `ext:<instance>`, no `note_owner_prompt`) → `send_prompt_linked_with_message_id` with the extension origin (plan deltas D3, D4). The prompt goes through every extension's `prompt.before`.
 ///
 /// A connection already bound to the conversation is reused. A refusal by a
 /// `prompt.before` hook is the result `denied`, not an error. Errors:
@@ -1019,14 +1019,18 @@ fn launch_error(error: AcpError) -> ExtError {
 }
 
 /// Starts a connection for `launch` the way the session page's connect does,
-/// minus its window (deltas D3): runtime env → installed check → spawn with
-/// the conversation's stored selection. `session.open.before` runs inside the
-/// spawn (`LaunchPurpose::Session`). `note_owner_prompt` is not called: no
+/// minus its window (deltas D3): the conversation's instance and its launch →
+/// installed check → spawn with the conversation's stored selection.
+/// `session.open.before` runs inside the spawn (`LaunchPurpose::Session`). `note_owner_prompt` is not called: no
 /// window owns this connection.
 async fn open_connection(services: &HostServices, launch: &LaunchRequest) -> ExtResult<String> {
-    let runtime_env = build_session_runtime_env(
+    let instance =
+        instance_of_conversation(&services.db.conn, launch.conversation_id, launch.agent)
+            .await
+            .map_err(launch_error)?;
+    let resolved = resolve_for_spawn(
         &services.db,
-        launch.agent,
+        &instance,
         launch.external_id.as_deref(),
         &services.data_dir,
     )
@@ -1045,10 +1049,10 @@ async fn open_connection(services: &HostServices, launch: &LaunchRequest) -> Ext
     spawn_with_conversation_selection(
         &services.connections,
         &services.db.conn,
-        launch.agent,
+        instance,
         Some(launch.working_dir.clone()),
         launch.external_id.clone(),
-        runtime_env,
+        resolved,
         launch.owner.clone(),
         services.emitter.clone(),
         Some(launch.conversation_id),

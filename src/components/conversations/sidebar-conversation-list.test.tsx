@@ -6,7 +6,14 @@ import {
   useImperativeHandle,
   useState,
 } from "react"
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -36,6 +43,11 @@ import {
   resetFolderTabsStore,
   useFolderTabsStore,
 } from "@/stores/folder-tabs-store"
+import {
+  refreshAgentInstances,
+  resetAgentInstancesForTest,
+} from "@/components/agents/instance-picker/use-agent-instances"
+import type { InstanceSummary } from "@/lib/agent-contract"
 
 // ── Probes ────────────────────────────────────────────────────────────────
 // AgentIcon renders once per card body → counts card re-renders. The Folder /
@@ -305,6 +317,24 @@ vi.mock("@/components/layout/workspace-folder-dialog", () => ({
 vi.mock("@/hooks/use-subsession-sync", () => ({ useSubsessionSync: () => {} }))
 vi.mock("@/components/shared/directory-browser-dialog", () => ({
   DirectoryBrowserDialog: () => null,
+}))
+
+// The agents' accounts: never read unless a test says (a list landing would
+// re-render every folder header under the render-count probes).
+const accounts = vi.hoisted(() => {
+  /** A read of the accounts that never answers. */
+  const unread = () => new Promise<InstanceSummary[]>(() => {})
+  return { unread, listAgentInstances: vi.fn(unread) }
+})
+vi.mock("@/lib/api/agent-instances", () => ({
+  listAgentInstances: accounts.listAgentInstances,
+}))
+const folderApi = vi.hoisted(() => ({
+  updateFolderDefaultAgent: vi.fn(async () => ({})),
+}))
+vi.mock("@/lib/api", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api")>()),
+  ...folderApi,
 }))
 
 const MINUTE = 60_000
@@ -2539,5 +2569,142 @@ describe("SidebarConversationList — Recent time grouping", () => {
       vi.advanceTimersByTime(60_000)
     })
     expect(groups()).toEqual(["yesterday"])
+  })
+})
+
+describe("SidebarConversationList — a folder's default agent's account", () => {
+  const CLAUDE_DEFAULT: InstanceSummary = {
+    id: "claude_code",
+    name: "Claude Code",
+    enabled: true,
+  }
+  const CLAUDE_WORK: InstanceSummary = {
+    id: "claude_code@work",
+    name: "Work",
+    color: "#2563eb",
+    enabled: true,
+    account_mode: "separate_folder",
+  }
+
+  function seed(over: Partial<FolderDetail>) {
+    const folders = [{ ...folder(1, "Folder 1"), ...over } as FolderDetail]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [conv(11, 1)],
+    })
+  }
+
+  async function openAgentMenu() {
+    render(tree())
+    // Read now, and waited for.
+    await act(() => refreshAgentInstances())
+    act(() => {
+      fireEvent.click(document.querySelector('[aria-label="More options"]')!)
+    })
+    act(() => {
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Set default agent" })
+      )
+    })
+  }
+
+  beforeEach(() => {
+    resetAgentInstancesForTest()
+    accounts.listAgentInstances.mockClear()
+    store.activeTabId = null
+    store.tabSpec = []
+    stableAgents.sortedTypes = ["claude_code"]
+  })
+
+  afterEach(() => {
+    resetAgentInstancesForTest()
+    accounts.listAgentInstances.mockImplementation(accounts.unread)
+    folderApi.updateFolderDefaultAgent.mockClear()
+  })
+
+  it("lists an agent with one account as before, and sets it by its kind", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT])
+    seed({ default_agent_type: null })
+    await openAgentMenu()
+    expect(
+      document.querySelector('[data-folder-default-agent="claude_code"]')
+    ).toBeNull()
+    act(() => {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Claude Code" }))
+    })
+    // Another agent than the folder's: its default account, by the bare kind.
+    await waitFor(() =>
+      expect(folderApi.updateFolderDefaultAgent).toHaveBeenCalledWith(
+        1,
+        "claude_code",
+        "claude_code"
+      )
+    )
+  })
+
+  it("offers the accounts of an agent with two in a submenu of its own, and sets the one picked", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
+    seed({ default_agent_type: "claude_code" })
+    await openAgentMenu()
+    act(() => {
+      fireEvent.click(
+        document.querySelector('[data-folder-default-agent="claude_code"]')!
+      )
+    })
+    const work = await waitFor(() => {
+      const item = document.querySelector<HTMLElement>(
+        '[data-folder-default-instance="claude_code@work"]'
+      )
+      expect(item).not.toBeNull()
+      return item!
+    })
+    // By name and colour, never `kind@slug`.
+    expect(work.textContent).toBe("Work")
+    act(() => {
+      fireEvent.click(work)
+    })
+    await waitFor(() =>
+      expect(folderApi.updateFolderDefaultAgent).toHaveBeenCalledWith(
+        1,
+        "claude_code",
+        "claude_code@work"
+      )
+    )
+  })
+
+  it("marks an account removed since as such, the default one there to pick", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT])
+    seed({
+      default_agent_type: "claude_code",
+      default_agent_instance: "claude_code@gone",
+    })
+    await openAgentMenu()
+    act(() => {
+      fireEvent.click(
+        document.querySelector('[data-folder-default-agent="claude_code"]')!
+      )
+    })
+    const gone = await waitFor(() => {
+      const item = document.querySelector<HTMLElement>(
+        '[data-folder-default-instance="claude_code@gone"]'
+      )
+      expect(item).not.toBeNull()
+      return item!
+    })
+    expect(gone.textContent).toBe("Removed account")
+    expect(gone).toHaveAttribute("data-disabled")
+    act(() => {
+      fireEvent.click(
+        document.querySelector('[data-folder-default-instance="claude_code"]')!
+      )
+    })
+    await waitFor(() =>
+      expect(folderApi.updateFolderDefaultAgent).toHaveBeenCalledWith(
+        1,
+        "claude_code",
+        "claude_code"
+      )
+    )
   })
 })

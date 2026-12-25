@@ -5,17 +5,31 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { InstanceSummary } from "@/lib/agent-contract"
 import type { PersonalAgentInfo } from "@/lib/types"
 
 const api = vi.hoisted(() => ({ personalAgentSave: vi.fn() }))
 vi.mock("@/lib/api", () => api)
 vi.mock("sonner", () => ({ toast: { message: vi.fn(), error: vi.fn() } }))
 vi.mock("@/contexts/personal-agent-context", () => ({ useBotId: () => null }))
+// The accounts the pickers offer: the default one alone unless a test says.
+const accounts = vi.hoisted(() => ({
+  listAgentInstances: vi.fn(),
+}))
+vi.mock("@/lib/api/agent-instances", () => accounts)
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: () => Promise.resolve(() => {}),
+  onTransportReconnect: () => null,
+}))
 // The tiles offer these.
 const acp = vi.hoisted(() => ({
   agents: [] as {
@@ -86,6 +100,7 @@ vi.mock("@/components/settings/assistant-agent-config", async (orig) => {
 
 import { toast } from "sonner"
 
+import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import { IdentityPage } from "./identity-page"
@@ -122,13 +137,29 @@ function page(a: PersonalAgentInfo) {
   )
 }
 
+const CLAUDE_DEFAULT: InstanceSummary = {
+  id: "claude_code",
+  name: "Claude Code",
+  enabled: true,
+}
+const CLAUDE_WORK: InstanceSummary = {
+  id: "claude_code@work",
+  name: "Work",
+  color: "#2563eb",
+  enabled: true,
+  account_mode: "separate_folder",
+}
+
 beforeEach(() => {
   acp.agents = [CLAUDE]
+  resetAgentInstancesForTest()
+  accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT])
 })
 
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  resetAgentInstancesForTest()
   brain.missing = false
   brain.pickModel = false
   brain.ready = false
@@ -478,5 +509,107 @@ describe("the first setup", () => {
     setup({ disabled: true })
     expect(start()).toBeDisabled()
     expect(screen.getByText(/read-only here/)).toBeInTheDocument()
+  })
+})
+
+describe("its agents' accounts", () => {
+  const card = (which: "brain" | "work") =>
+    document.querySelector<HTMLElement>(`[data-pa-identity-${which}]`)!
+  const accountOf = (which: "brain" | "work") =>
+    within(card(which)).queryByRole("combobox", { name: "Account" })
+  const read = () =>
+    waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+
+  it("offers no account while the agent has one, as before there were accounts", async () => {
+    render(page(agent("Nova")))
+    await read()
+    await act(async () => {})
+    expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull()
+  })
+
+  it("offers its accounts by name with two, and saves another one with its options as saved", async () => {
+    const user = userEvent.setup()
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
+    api.personalAgentSave.mockResolvedValue({})
+    render(page(agent("Nova")))
+    await waitFor(() => expect(accountOf("brain")).not.toBeNull())
+    expect(accountOf("work")).not.toBeNull()
+    // The default account named after its agent, never `kind@slug`.
+    expect(accountOf("brain")).toHaveTextContent("Claude Code")
+    await user.click(accountOf("brain")!)
+    await user.click(await screen.findByRole("option", { name: "Work" }))
+    save()
+    await waitFor(() => expect(api.personalAgentSave).toHaveBeenCalledTimes(1))
+    const draft = api.personalAgentSave.mock.calls[0][0]
+    expect(draft.agent_config).toEqual({
+      agent_type: "claude_code",
+      agent_instance: "claude_code@work",
+      agent_options: {},
+      label_snapshot: { agent: "Claude Code", mode: null, options: [] },
+    })
+    // Its work's account is its own: not changed with the brain's.
+    expect(draft).not.toHaveProperty("work")
+  })
+
+  it("starts another agent on its default account: the bare kind", async () => {
+    brain.ready = true
+    acp.agents = [CLAUDE, CODEX]
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
+    api.personalAgentSave.mockResolvedValue({})
+    render(
+      page(
+        agent("Nova", {
+          work: {
+            agent_type: "codex",
+            agent_instance: "codex@side",
+            agent_options: { config_values: {} },
+            label_snapshot: { agent: "Codex", mode: null, options: [] },
+          },
+        })
+      )
+    )
+    await read()
+    fireEvent.click(
+      card("work").querySelector<HTMLElement>('[data-testid="agent-select"]')!
+    )
+    await waitFor(() =>
+      expect(accountOf("work")).toHaveTextContent("Claude Code")
+    )
+    save()
+    await waitFor(() => expect(api.personalAgentSave).toHaveBeenCalledTimes(1))
+    expect(api.personalAgentSave.mock.calls[0][0].work).toMatchObject({
+      kind: "config",
+      config: { agent_type: "claude_code", agent_instance: "claude_code" },
+    })
+  })
+
+  it("shows an account removed since as such, and falls back to the default", async () => {
+    const user = userEvent.setup()
+    api.personalAgentSave.mockResolvedValue({})
+    render(page(agent("Nova", { agent_instance: "claude_code@gone" })))
+    await waitFor(() =>
+      expect(accountOf("brain")).toHaveTextContent("Removed account")
+    )
+    await user.click(accountOf("brain")!)
+    await user.click(await screen.findByRole("option", { name: /Claude Code/ }))
+    save()
+    await waitFor(() => expect(api.personalAgentSave).toHaveBeenCalledTimes(1))
+    expect(api.personalAgentSave.mock.calls[0][0].agent_config).toMatchObject({
+      agent_type: "claude_code",
+      agent_instance: "claude_code",
+    })
+  })
+
+  it("is the same row on the phone: the account under its title, at full width", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
+    render(
+      <MobileUiProvider>
+        {page(agent("Nova", { agent_instance: "claude_code@work" }))}
+      </MobileUiProvider>
+    )
+    await waitFor(() => expect(accountOf("brain")).toHaveTextContent("Work"))
+    // `SettingRow`'s phone layout stacks a combobox that is its control's
+    // own child.
+    expect(accountOf("brain")!.parentElement!.className).toContain("basis-full")
   })
 })

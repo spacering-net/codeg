@@ -17,6 +17,7 @@ pub fn translate(event: &AcpEvent) -> Option<EventBody> {
         AcpEvent::ContentDelta {
             text,
             parent_tool_use_id: None,
+            ..
         } if !text.is_empty() => Some(EventBody::MessageDelta { text: text.clone() }),
         AcpEvent::ToolCall {
             tool_call_id,
@@ -139,6 +140,7 @@ mod tests {
                 AcpEvent::ContentDelta {
                     text: "hel".into(),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
                 Some(serde_json::json!({"type": "message_delta", "text": "hel"})),
             ),
@@ -146,6 +148,7 @@ mod tests {
                 AcpEvent::ContentDelta {
                     text: "sub-agent text".into(),
                     parent_tool_use_id: Some("toolu_1".into()),
+                    message_id: None,
                 },
                 None,
             ),
@@ -242,6 +245,7 @@ mod tests {
                 AcpEvent::Thinking {
                     text: "hmm".into(),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
                 None,
             ),

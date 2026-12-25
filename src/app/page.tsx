@@ -3,7 +3,9 @@
 import { useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { AppBootLoading } from "@/components/layout/app-boot-loading"
-import { homeRoute, replaceInto } from "@/lib/mobile-ui"
+import { welcomeAddress } from "@/components/onboarding/onboarding-steps"
+import { getOnboardingState } from "@/lib/api/onboarding"
+import { homeRoute, isMobileUiPath, replaceInto } from "@/lib/mobile-ui"
 import { isDesktop } from "@/lib/platform"
 import {
   codegAuthHeaders,
@@ -26,9 +28,25 @@ export default function Page() {
   const router = useRouter()
   useEffect(() => {
     // Into the UI this visit gets, the address's query kept: a sign-in that
-    // came back lands here with `?srn=<result>` for the app to show.
-    const enter = () =>
-      replaceInto(homeRoute() + window.location.search, router.replace)
+    // came back lands here with `?srn=<result>` for the app to show. A first
+    // run goes to onboarding instead, never on the phone UI (it has none);
+    // when that state can't be read, the app opens as usual.
+    const enter = () => {
+      const home = homeRoute()
+      const goHome = () =>
+        replaceInto(home + window.location.search, router.replace)
+      if (isMobileUiPath(home)) {
+        goHome()
+        return
+      }
+      void getOnboardingState().then(
+        (state) =>
+          state.done
+            ? goHome()
+            : router.replace(welcomeAddress(window.location.search)),
+        () => goHome()
+      )
+    }
     if (isDesktop()) {
       enter()
       return

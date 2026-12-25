@@ -1,0 +1,741 @@
+//! Consistency tests over the compiled-in records. The comparisons with
+//! codeg-acp's tables (`agent_root_slots`, MCP delivery, provider binding)
+//! are in `crates/codeg-acp/tests/catalog_consistency.rs`.
+
+use std::collections::HashSet;
+
+use codeg_protocol::agent::SignInInteraction;
+use codeg_protocol::models::agent::BUILTIN_AGENT_TYPES;
+
+use super::*;
+use crate::acp::registry::{get_agent_meta, AgentDistribution};
+
+fn kind_record(kind: AgentType) -> &'static AgentRecord {
+    record(kind).unwrap_or_else(|| panic!("no catalog record for {kind:?}"))
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
+
+/// The ACP kinds whose static capabilities pass `check`, in record order.
+fn acp_kinds_where(check: impl Fn(&SessionCapabilities) -> bool) -> Vec<AgentType> {
+    all()
+        .iter()
+        .filter(|record| record.protocol == Protocol::Acp && check(&record.static_caps))
+        .map(|record| record.kind)
+        .collect()
+}
+
+#[test]
+fn every_builtin_kind_has_exactly_one_record() {
+    let records = all();
+    for &kind in BUILTIN_AGENT_TYPES {
+        let count = records.iter().filter(|record| record.kind == kind).count();
+        assert_eq!(count, 1, "{kind:?} has {count} records");
+    }
+    let kinds: Vec<AgentType> = records.iter().map(|record| record.kind).collect();
+    assert_eq!(kinds, BUILTIN_AGENT_TYPES);
+}
+
+#[test]
+fn custom_agents_have_no_record_and_get_the_generic_caps() {
+    let custom = AgentType::custom("goose").expect("a valid custom agent id");
+    assert!(record(custom).is_none());
+    assert_eq!(static_caps(custom), GENERIC_ACP_CAPS);
+    assert_eq!(
+        static_caps(AgentType::Pi),
+        kind_record(AgentType::Pi).static_caps
+    );
+}
+
+#[test]
+fn claude_codex_and_pi_are_native() {
+    for record in all() {
+        let expected = match record.kind {
+            AgentType::ClaudeCode => Protocol::NativeClaude,
+            AgentType::Codex => Protocol::NativeCodex,
+            AgentType::Pi => Protocol::NativePi,
+            _ => Protocol::Acp,
+        };
+        assert_eq!(record.protocol, expected, "{:?}", record.kind);
+    }
+}
+
+/// `SessionCapabilities` reads a missing or misspelled flag as its least
+/// capable value, so each file must write exactly the contract's flags.
+#[test]
+fn static_caps_files_write_every_flag() {
+    for &(file, json) in DATA {
+        let raw: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
+        let kind = AgentType::from_wire(file).expect("a built-in wire name");
+        let parsed = serde_json::to_value(kind_record(kind).static_caps).expect("serializable");
+        assert_eq!(parsed, raw["static_caps"], "{file}.json");
+    }
+}
+
+#[test]
+fn versions_parse_and_the_floor_is_at_most_the_tested_version() {
+    for record in all() {
+        let kind = record.kind;
+        let parse = |version: &Option<String>| {
+            version.as_deref().map(|text| {
+                Version::parse(text)
+                    .unwrap_or_else(|| panic!("{kind:?}: version {text:?} doesn't parse"))
+            })
+        };
+        let floor = parse(&record.floor_version);
+        let tested = parse(&record.tested_version);
+        if let (Some(floor), Some(tested)) = (&floor, &tested) {
+            assert!(floor <= tested, "{kind:?}: the floor is above the tested version");
+        }
+        if record.protocol.is_native() {
+            assert!(floor.is_some() && tested.is_some(), "{kind:?}");
+        } else {
+            assert!(floor.is_none(), "{kind:?}: ACP agents take any version");
+        }
+    }
+    let versions = |kind| {
+        let record = kind_record(kind);
+        (
+            record.floor_version.as_deref(),
+            record.tested_version.as_deref(),
+        )
+    };
+    assert_eq!(
+        versions(AgentType::ClaudeCode),
+        (Some("2.1.280"), Some("2.1.358"))
+    );
+    assert_eq!(
+        versions(AgentType::Codex),
+        (Some("0.166.0"), Some("0.180.0"))
+    );
+    assert_eq!(versions(AgentType::Pi), (Some("1.5.1"), Some("1.11.0")));
+}
+
+#[test]
+fn versions_order_like_semver() {
+    let v = |text: &str| Version::parse(text).unwrap_or_else(|| panic!("{text:?} doesn't parse"));
+    assert!(v("2.1.280") < v("2.1.352"));
+    assert!(v("1.5.1") < v("1.10.0"));
+    assert!(v("0.166.0") < v("0.179.0"));
+    assert!(v("1.0.0-rc.1") < v("1.0.0"));
+    assert!(v("1.0.0-alpha") < v("1.0.0-alpha.1"));
+    assert!(v("1.0.0-2") < v("1.0.0-10"));
+    assert!(v("1.0.0-10") < v("1.0.0-alpha"));
+    assert!(v("2026.12.15-99da7c2") < v("2026.12.15"));
+    assert_eq!(v("1.2.3+build.7"), v("1.2.3"));
+    assert_eq!(v("1.2.3-rc.1+exp.sha-5.001"), v("1.2.3-rc.1"));
+    for bad in [
+        "",
+        "1.2",
+        "1.2.3.4",
+        "v1.2.3",
+        " 1.2.3",
+        "01.2.3",
+        "1.02.3",
+        "1.2.x",
+        "1.2.3-",
+        "1.2.3-a..b",
+        "1.2.3-01",
+        "1.2.3+",
+        "1.2.3+a..b",
+        "1.2.3+a_b",
+        "1.2.3+a+b",
+    ] {
+        assert!(Version::parse(bad).is_none(), "{bad:?} parsed");
+    }
+}
+
+#[test]
+fn meets_floor_compares_with_the_floor() {
+    let claude = kind_record(AgentType::ClaudeCode);
+    assert_eq!(claude.meets_floor("2.1.280"), Some(true));
+    assert_eq!(claude.meets_floor("2.2.0"), Some(true));
+    assert_eq!(claude.meets_floor("2.1.279"), Some(false));
+    assert_eq!(claude.meets_floor("2.1.280-beta.1"), Some(false));
+    assert_eq!(claude.meets_floor("2.1.352 (Claude Code)"), None);
+    assert_eq!(kind_record(AgentType::Gemini).meets_floor("0.1.0"), None);
+}
+
+#[test]
+fn home_vars_are_variable_names() {
+    for record in all() {
+        for slot in &record.home_vars {
+            assert!(!slot.is_empty(), "{:?}: an empty root", record.kind);
+            for var in slot {
+                let valid = !var.is_empty()
+                    && var
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+                assert!(valid, "{:?}: {var:?}", record.kind);
+            }
+        }
+    }
+    for record in all() {
+        for var in &record.store_vars {
+            let valid = !var.is_empty()
+                && var
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            assert!(valid, "{:?}: {var:?}", record.kind);
+            assert!(
+                !record.home_vars.iter().flatten().any(|home| home == var),
+                "{:?}: {var} is a home variable, not a store's",
+                record.kind
+            );
+        }
+        // A store sits in a root: a kind without one has none to move.
+        assert!(
+            record.store_vars.is_empty() || !record.home_vars.is_empty(),
+            "{:?}",
+            record.kind
+        );
+    }
+    assert_eq!(kind_record(AgentType::Codex).store_vars, ["CODEX_SQLITE_HOME"]);
+    let home_var = |kind| kind_record(kind).instance_home_var();
+    assert_eq!(home_var(AgentType::Cursor), Some("CURSOR_CONFIG_DIR"));
+    assert_eq!(home_var(AgentType::Pi), Some("PI_CODING_AGENT_DIR"));
+    assert_eq!(home_var(AgentType::Trae), None);
+}
+
+#[test]
+fn account_modes_follow_the_home_vars() {
+    for record in all() {
+        let kind = record.kind;
+        let modes = &record.account_modes;
+        let unique: HashSet<&AccountMode> = modes.iter().collect();
+        assert_eq!(unique.len(), modes.len(), "{kind:?}: a mode is repeated");
+        assert!(modes.contains(&AccountMode::Preset), "{kind:?}");
+        if record.home_vars.is_empty() {
+            assert_eq!(*modes, [AccountMode::Preset], "{kind:?}: no home variable");
+        }
+        if modes.contains(&AccountMode::SeparateFolder) || modes.contains(&AccountMode::ShareHistory)
+        {
+            assert!(!record.home_vars.is_empty(), "{kind:?}");
+        }
+        if modes.contains(&AccountMode::ShareHistory) {
+            assert!(
+                matches!(record.protocol, Protocol::NativeCodex | Protocol::NativePi),
+                "{kind:?}: only Codex and Pi share history (§5A)"
+            );
+        }
+    }
+    // Machine-wide sign-in (CodeBuddy) and a variable every subprocess
+    // inherits (OpenCode's XDG_DATA_HOME) don't make a separate account (R4).
+    for kind in [AgentType::CodeBuddy, AgentType::OpenCode] {
+        assert_eq!(kind_record(kind).account_modes, [AccountMode::Preset]);
+    }
+    for kind in [AgentType::Codex, AgentType::Pi] {
+        assert_eq!(
+            kind_record(kind).account_modes,
+            [
+                AccountMode::SeparateFolder,
+                AccountMode::ShareHistory,
+                AccountMode::Preset
+            ]
+        );
+    }
+}
+
+fn contract_interaction(method: SignInMethod) -> SignInInteraction {
+    let url = "https://example.invalid/sign-in".to_string();
+    match method {
+        SignInMethod::Browser => SignInInteraction::Browser { url },
+        SignInMethod::DeviceCode => SignInInteraction::DeviceCode {
+            url,
+            user_code: "ABCD-EFGH".to_string(),
+        },
+        SignInMethod::PasteCode => SignInInteraction::PasteCode { url },
+        SignInMethod::Terminal => SignInInteraction::Terminal {
+            command: "agent login".to_string(),
+        },
+    }
+}
+
+#[test]
+fn sign_in_methods_are_contract_interactions() {
+    for method in [
+        SignInMethod::Browser,
+        SignInMethod::DeviceCode,
+        SignInMethod::PasteCode,
+        SignInMethod::Terminal,
+    ] {
+        let interaction = serde_json::to_value(contract_interaction(method)).expect("serializable");
+        let name = serde_json::to_value(method).expect("serializable");
+        assert_eq!(interaction["type"], name);
+    }
+    for record in all() {
+        let kind = record.kind;
+        let unique: HashSet<&SignInMethod> = record.sign_in.iter().collect();
+        assert_eq!(unique.len(), record.sign_in.len(), "{kind:?}: a method is repeated");
+        assert_eq!(
+            record.sign_in.contains(&SignInMethod::Terminal),
+            record.login.is_some(),
+            "{kind:?}: a terminal sign-in needs its command, and only it has one"
+        );
+        if let Some(login) = &record.login {
+            let takes_provider = login.args.iter().any(|arg| arg == PROVIDER_PLACEHOLDER);
+            assert_eq!(takes_provider, kind == AgentType::Pi, "{kind:?}");
+            assert_ne!(
+                login.program.as_deref(),
+                Some(record.command.as_str()),
+                "{kind:?}: a program equal to the command is left out"
+            );
+        }
+    }
+}
+
+/// The ACP agents whose docs name a terminal sign-in of their own.
+#[test]
+fn terminal_sign_ins_follow_the_agents_docs() {
+    let login = |kind| {
+        let record = kind_record(kind);
+        (record.login_program(), record.login_args(None, false))
+    };
+    assert_eq!(
+        login(AgentType::DeepSeek),
+        (Some("deepseek-acp"), Some(strings(&["--setup"])))
+    );
+    // `zcode-acp` ships in the same npm package as `zcode-acp-server`.
+    assert_eq!(
+        login(AgentType::ZCode),
+        (Some("zcode-acp"), Some(strings(&["setup"])))
+    );
+    assert_eq!(
+        login(AgentType::MiniMaxCode),
+        (Some("mcode"), Some(strings(&["login"])))
+    );
+    assert_eq!(
+        login(AgentType::OpenClaw),
+        (Some("openclaw"), Some(strings(&["onboard"])))
+    );
+    for kind in [
+        AgentType::DeepSeek,
+        AgentType::ZCode,
+        AgentType::MiniMaxCode,
+        AgentType::OpenClaw,
+    ] {
+        assert_eq!(kind_record(kind).sign_in, [SignInMethod::Terminal], "{kind:?}");
+    }
+    for record in all() {
+        let sibling = record.login.as_ref().and_then(|login| login.program.as_deref());
+        assert_eq!(
+            sibling.is_some(),
+            record.kind == AgentType::ZCode,
+            "{:?}: only ZCode signs in through a sibling executable",
+            record.kind
+        );
+    }
+}
+
+#[test]
+fn a_record_without_a_login_has_no_terminal_sign_in() {
+    let bare: AgentRecord = serde_json::from_str(
+        r#"{
+            "kind": "zcode",
+            "protocol": "acp",
+            "command": "zcode-acp-server",
+            "account_modes": ["preset"],
+            "static_caps": {},
+            "settings_sections": []
+        }"#,
+    )
+    .expect("a minimal record");
+    assert_eq!(bare.login_program(), None);
+    assert_eq!(bare.login_args(None, false), None);
+    assert!(bare.sign_in_methods(false).is_empty());
+}
+
+#[test]
+fn sign_in_offers_remote_clients_no_browser() {
+    use SignInMethod::{Browser, DeviceCode, PasteCode, Terminal};
+
+    let claude = kind_record(AgentType::ClaudeCode);
+    assert_eq!(claude.sign_in_methods(false), [Browser, PasteCode, Terminal]);
+    assert_eq!(claude.sign_in_methods(true), [PasteCode, Terminal]);
+
+    let codex = kind_record(AgentType::Codex);
+    assert_eq!(codex.sign_in_methods(false), [Browser, DeviceCode, Terminal]);
+    assert_eq!(codex.sign_in_methods(true), [DeviceCode, Terminal]);
+    assert_eq!(codex.login_args(None, false), Some(strings(&["login"])));
+    assert_eq!(
+        codex.login_args(None, true),
+        Some(strings(&["login", "--device-auth"]))
+    );
+
+    let pi = kind_record(AgentType::Pi);
+    assert_eq!(pi.sign_in_methods(true), [Terminal]);
+    assert_eq!(
+        pi.login_args(Some("anthropic"), false),
+        Some(strings(&["auth", "login", "anthropic"]))
+    );
+    assert_eq!(
+        pi.login_args(Some("anthropic"), true),
+        Some(strings(&["auth", "login", "anthropic", "--no-browser"]))
+    );
+    assert_eq!(pi.login_args(None, false), Some(strings(&["auth", "login"])));
+
+    assert_eq!(
+        kind_record(AgentType::Gemini).login_args(None, false),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn settings_sections_are_in_page_order_and_follow_the_record() {
+    for record in all() {
+        let kind = record.kind;
+        let sections = &record.settings_sections;
+        assert!(
+            sections.windows(2).all(|pair| pair[0] < pair[1]),
+            "{kind:?}: sections out of page order or repeated"
+        );
+        for required in [
+            SettingsSection::Overview,
+            SettingsSection::Accounts,
+            SettingsSection::Defaults,
+            SettingsSection::Advanced,
+        ] {
+            assert!(sections.contains(&required), "{kind:?}: no {required:?}");
+        }
+        assert_eq!(
+            sections.contains(&SettingsSection::Trust),
+            record.protocol.is_native(),
+            "{kind:?}: trust records belong to the native drivers (§6)"
+        );
+        let caps = &record.static_caps;
+        let servers_reach_it = caps.mcp_delivery != McpDelivery::None || caps.reads_own_mcp_config;
+        assert_eq!(
+            sections.contains(&SettingsSection::Mcp),
+            servers_reach_it,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn featured_rows_are_the_natives_then_opencode_and_gemini() {
+    let kinds: Vec<AgentType> = featured().iter().map(|record| record.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Pi,
+            AgentType::OpenCode,
+            AgentType::Gemini
+        ]
+    );
+    let places: HashSet<u8> = all().iter().filter_map(|record| record.featured).collect();
+    assert_eq!(places.len(), kinds.len(), "two rows share a place");
+}
+
+/// Static capabilities are upper bounds, so a kind without a record leaves
+/// every negotiated flag to the handshake.
+#[test]
+fn the_fallback_leaves_negotiated_flags_open() {
+    let caps = GENERIC_ACP_CAPS;
+    assert_eq!(caps.fork, ForkSupport::Checkpoint);
+    assert_eq!(caps.rewind, RewindSupport::Files);
+    assert_eq!(caps.steering, SteeringMode::Inject);
+    assert_eq!(
+        caps.prompt,
+        PromptCapabilities {
+            image: true,
+            audio: true,
+            embedded_context: true
+        }
+    );
+    // No session negotiates these.
+    assert!(!caps.reads_own_mcp_config);
+    assert!(!caps.resumes_after_background_work);
+    assert!(!caps.out_of_turn_activity);
+}
+
+#[test]
+fn acp_records_differ_from_the_generic_caps_only_in_kind_facts() {
+    for record in all().iter().filter(|record| record.protocol == Protocol::Acp) {
+        let mut caps = record.static_caps;
+        caps.fork = GENERIC_ACP_CAPS.fork;
+        caps.rewind = GENERIC_ACP_CAPS.rewind;
+        caps.mcp_delivery = GENERIC_ACP_CAPS.mcp_delivery;
+        caps.reads_own_mcp_config = GENERIC_ACP_CAPS.reads_own_mcp_config;
+        caps.resumes_after_background_work = GENERIC_ACP_CAPS.resumes_after_background_work;
+        caps.out_of_turn_activity = GENERIC_ACP_CAPS.out_of_turn_activity;
+        assert_eq!(caps, GENERIC_ACP_CAPS, "{:?}", record.kind);
+    }
+    // Fork points are honoured per kind (`acp::fork::resolve_fork_point`),
+    // and so is `_session/rewind` (the handshake gate in `acp::connection`).
+    assert_eq!(
+        acp_kinds_where(|caps| caps.fork == ForkSupport::Checkpoint),
+        [AgentType::DeepSeek, AgentType::Antigravity]
+    );
+    assert_eq!(
+        acp_kinds_where(|caps| caps.rewind != RewindSupport::None),
+        [AgentType::DeepSeek]
+    );
+    assert_eq!(
+        acp_kinds_where(|caps| caps.out_of_turn_activity),
+        [AgentType::Grok, AgentType::Antigravity]
+    );
+}
+
+#[test]
+fn native_caps_name_their_own_mcp_routes() {
+    for kind in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi] {
+        let caps = kind_record(kind).static_caps;
+        assert_eq!(caps.fork, ForkSupport::Checkpoint, "{kind:?}");
+        assert_eq!(caps.steering, SteeringMode::Inject, "{kind:?}");
+        assert!(caps.rewind >= RewindSupport::Conversation, "{kind:?}");
+        assert!(caps.reads_own_mcp_config, "{kind:?}");
+        assert!(caps.out_of_turn_activity, "{kind:?}");
+    }
+    let caps = |kind| kind_record(kind).static_caps;
+    assert_eq!(caps(AgentType::ClaudeCode).rewind, RewindSupport::Files);
+    assert_eq!(caps(AgentType::Codex).mcp_delivery, McpDelivery::Wire);
+    assert_eq!(caps(AgentType::Pi).mcp_delivery, McpDelivery::Extension);
+}
+
+/// The ACP records repeat what `acp::registry` pins; this keeps them in step.
+#[test]
+fn acp_records_follow_the_registry() {
+    for record in all().iter().filter(|record| record.protocol == Protocol::Acp) {
+        let kind = record.kind;
+        let meta = get_agent_meta(kind);
+        assert_eq!(
+            record.tested_version.as_deref(),
+            meta.registry_version(),
+            "{kind:?}: tested version"
+        );
+        match &meta.distribution {
+            AgentDistribution::Npx {
+                version,
+                package,
+                cmd,
+                node_required,
+                ..
+            } => {
+                assert_eq!(record.command, *cmd, "{kind:?}");
+                let unversioned = package
+                    .strip_suffix(format!("@{version}").as_str())
+                    .unwrap_or_else(|| panic!("{kind:?}: {package} isn't pinned at {version}"));
+                let expected = InstallRoute::Npm {
+                    package: unversioned.to_string(),
+                    min_node: node_required.map(str::to_owned),
+                    musl_only: false,
+                };
+                assert_eq!(record.install, [expected], "{kind:?}");
+                assert_eq!(record.update_command, None, "{kind:?}: Codeg updates it");
+            }
+            AgentDistribution::Binary { cmd, platforms, .. } => {
+                assert_eq!(record.command, *cmd, "{kind:?}");
+                let [InstallRoute::BinaryRelease { source }] = record.install.as_slice() else {
+                    panic!("{kind:?}: expected one binary release route");
+                };
+                assert!(!platforms.is_empty(), "{kind:?}");
+                for platform in platforms.iter() {
+                    assert!(
+                        platform.url.starts_with(source.as_str()),
+                        "{kind:?}: {} is not under {source}",
+                        platform.url
+                    );
+                }
+            }
+            AgentDistribution::System {
+                cmd,
+                install_url,
+                update_args,
+                ..
+            } => {
+                assert_eq!(record.command, *cmd, "{kind:?}");
+                let expected = InstallRoute::Vendor {
+                    url: install_url.to_string(),
+                };
+                assert_eq!(record.install, [expected], "{kind:?}");
+                assert_eq!(
+                    record.update_command,
+                    update_args.map(|args| format!("{cmd} {}", args.join(" "))),
+                    "{kind:?}: the vendor's updater"
+                );
+            }
+            AgentDistribution::Uvx { .. } => {
+                panic!("{kind:?}: the catalog has no uvx route")
+            }
+            AgentDistribution::Native { .. } => {
+                panic!("{kind:?}: a native agent is no ACP record")
+            }
+        }
+    }
+}
+
+#[test]
+fn claude_code_entrypoints() {
+    let claude = kind_record(AgentType::ClaudeCode);
+    let own = claude.own_entrypoints.as_ref().expect("Claude Code's list");
+    assert_eq!(own.names.len(), 29);
+    let unique: HashSet<&String> = own.names.iter().collect();
+    assert_eq!(unique.len(), 29, "a name is repeated");
+    for value in [
+        "cli",
+        "bench",
+        "local_agent",
+        "claude_in_slack",
+        "ssh-remote",
+        "remote_mobile",
+        "sdk-py",
+        "sdk-anything",
+        "remote-next",
+        "claude-next",
+        "claude_next",
+        "local-next",
+    ] {
+        assert!(claude.is_own_entrypoint(value), "{value:?}");
+    }
+    for value in ["codeg", "", "my-cli", "acme_remote", "CLI", "bench2"] {
+        assert!(!claude.is_own_entrypoint(value), "{value:?}");
+    }
+    for record in all().iter().filter(|record| record.kind != AgentType::ClaudeCode) {
+        assert!(record.own_entrypoints.is_none(), "{:?}", record.kind);
+    }
+}
+
+#[test]
+fn codex_config_overrides_take_only_the_five_keys() {
+    let codex = kind_record(AgentType::Codex);
+    assert_eq!(codex.config_override_keys.len(), 5);
+    for key in [
+        "thread_unload_delay_secs",
+        "cli_auth_credentials_store",
+        "model_provider",
+        "model_providers.acme",
+        "model_providers.acme.base_url",
+        "marketplaces.local",
+    ] {
+        assert!(codex.allows_config_override(key), "{key:?}");
+    }
+    for key in [
+        "model",
+        "sandbox_mode",
+        "model_providers",
+        "model_providers.",
+        "model_providersx.acme",
+        "model_provider.acme",
+        "marketplaces",
+    ] {
+        assert!(!codex.allows_config_override(key), "{key:?}");
+    }
+    for record in all().iter().filter(|record| record.kind != AgentType::Codex) {
+        assert!(record.config_override_keys.is_empty(), "{:?}", record.kind);
+    }
+}
+
+/// §5A: the shadow layout is exactly the design's lists, `auth.json` is
+/// never shared, and patterns appear only where §5A has one.
+#[test]
+fn the_codex_shadow_layout_never_shares_the_login() {
+    use crate::agents::shadow_home::is_shared;
+
+    let layout = kind_record(AgentType::Codex)
+        .shadow_layout
+        .as_ref()
+        .expect("Codex has a shadow layout");
+    assert_eq!(
+        layout.shared_dirs,
+        strings(&[
+            "sessions",
+            "archived_sessions",
+            "rollout-migrations",
+            "thread-writer-locks",
+            "shell_snapshots",
+            "worktrees",
+            "skills",
+            "plugins",
+            "prompts",
+            "rules",
+            "hooks",
+            "themes",
+            "automations",
+            "mcp-oauth-locks",
+            // X10: inside the private `.tmp`.
+            ".tmp/bundled-marketplaces",
+        ])
+    );
+    assert_eq!(
+        layout.shared_files,
+        strings(&[
+            "config.toml",
+            "AGENTS*.md",
+            "history.jsonl",
+            "session_index.jsonl",
+            "session_index.jsonl.lock",
+            ".credentials.json",
+        ])
+    );
+    assert_eq!(
+        layout.lock_dirs,
+        strings(&["thread-writer-locks", "mcp-oauth-locks"])
+    );
+    let globs: Vec<&String> = layout
+        .shared_files
+        .iter()
+        .chain(&layout.shared_dirs)
+        .filter(|entry| entry.contains('*'))
+        .collect();
+    assert_eq!(globs, ["AGENTS*.md"]);
+    for login in ["auth.json", "auth.lock", "./auth.json", "AGENTS.json"] {
+        assert!(!is_shared(layout, login), "{login}");
+    }
+    for record in all().iter().filter(|record| record.kind != AgentType::Codex) {
+        assert!(record.shadow_layout.is_none(), "{:?}", record.kind);
+    }
+    // Deleting an account takes its login with it, and only that: a plain
+    // name at the top of the home, never one that is shared.
+    for (kind, login) in [
+        (AgentType::ClaudeCode, ".credentials.json"),
+        (AgentType::Codex, "auth.json"),
+        (AgentType::Pi, "auth.json"),
+    ] {
+        assert_eq!(kind_record(kind).login_files, strings(&[login]), "{kind:?}");
+    }
+    for record in all() {
+        for file in &record.login_files {
+            assert!(
+                !file.is_empty() && !file.contains(['/', '\\']) && file != "..",
+                "{:?}: {file}",
+                record.kind
+            );
+            if let Some(layout) = &record.shadow_layout {
+                assert!(!is_shared(layout, file), "{file} is shared");
+            }
+        }
+    }
+}
+
+#[test]
+fn pi_quota_patterns_compile_and_classify() {
+    let pi = kind_record(AgentType::Pi);
+    assert_eq!(pi.limit_patterns.len(), 14);
+    assert_eq!(pi.limit_matchers.len(), 14);
+    let classify = |message: &str| {
+        pi.limit_pattern_for(message)
+            .map(|pattern| (pattern.kind, pattern.model_scoped))
+    };
+    let window = Some((LimitKind::Window, false));
+    let credits = Some((LimitKind::Credits, false));
+    assert_eq!(classify(r#"429 {"error":{"type":"GoUsageLimitError"}}"#), window);
+    assert_eq!(classify("OpenAI API error (429): insufficient_quota"), credits);
+    assert_eq!(classify("QUOTA EXCEEDED for this key"), window);
+    assert_eq!(classify(r#"429 {"error":{"code": "1308","msg":"x"}}"#), window);
+    assert_eq!(classify(r#"429 {"error":{"code":1308}}"#), window);
+    assert_eq!(classify(r#"429 {"error":{"code":13080}}"#), None);
+    assert_eq!(classify("You have reached your monthly allowance."), window);
+    assert_eq!(
+        classify("429 rate limit exceeded: gemini-3-pro is not available on the Google AI Ultra plan"),
+        Some((LimitKind::NotEntitled, true))
+    );
+    assert_eq!(classify("429 Too Many Requests: rate limit, retry in 2s"), None);
+    for record in all().iter().filter(|record| record.kind != AgentType::Pi) {
+        assert!(record.limit_patterns.is_empty(), "{:?}", record.kind);
+    }
+}

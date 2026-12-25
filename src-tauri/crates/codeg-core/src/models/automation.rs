@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 
 pub use crate::db::entities::automation::{IsolationMode, TriggerKind};
@@ -17,6 +18,10 @@ pub struct AutomationInfo {
     pub timezone: String,
     pub next_run_at: Option<DateTime<Utc>>,
     pub agent_type: String,
+    /// The instance of `agent_type` it runs on: `agent_type` itself (its
+    /// default instance) unless an added one was picked; `None` when
+    /// `agent_type` names no agent codeg knows.
+    pub agent_instance: Option<AgentInstanceId>,
     pub root_folder_id: Option<i32>,
     pub isolation: IsolationMode,
     pub branch: Option<String>,
@@ -61,6 +66,12 @@ pub struct AutomationDraft {
     pub cron: Option<String>,
     pub timezone: String,
     pub agent_type: String,
+    /// The instance of `agent_type` to run on (`<agent_type>@<slug>`, or the
+    /// bare `<agent_type>` for its default one). Absent: an update keeps the
+    /// instance the automation has while `agent_type` stays the same; a new
+    /// automation, or one moved to another agent, is on the default.
+    #[serde(default)]
+    pub agent_instance: Option<AgentInstanceId>,
     pub root_folder_id: Option<i32>,
     pub isolation: IsolationMode,
     pub branch: Option<String>,

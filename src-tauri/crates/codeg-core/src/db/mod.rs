@@ -104,6 +104,12 @@ pub async fn init_database_with(
 
     service::app_metadata_service::update_app_version(&conn, app_version).await?;
 
+    // Classify the install for onboarding (DESIGN §8A) before any window asks:
+    // a database from before onboarding is marked done. Never blocks startup.
+    if let Err(e) = service::onboarding_service::load_or_init(&conn).await {
+        tracing::warn!(target: "codeg_lib::db", "[onboarding] failed to classify the install: {e}");
+    }
+
     // Publish user-registered ACP agents into the process-global launch
     // registry before anything can ask for agent metadata. This is the single
     // chokepoint every runtime (desktop, server) goes through, so custom agents

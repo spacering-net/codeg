@@ -1,0 +1,7 @@
+{
+  "id": "seg0:msg:1",
+  "turn_id": "turn-1",
+  "status": "completed",
+  "type": "assistant_text",
+  "text": "The fixture path is wrong."
+}

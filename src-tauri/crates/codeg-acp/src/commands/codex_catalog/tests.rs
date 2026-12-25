@@ -544,3 +544,60 @@ async fn a_preferences_write_never_touches_the_binding() {
         assert_eq!(now.env_json.as_deref(), Some("{}"));
     }
 }
+
+/// A live Codex shadow shares the default account's home: a bound
+/// provider's save writes neither its endpoint nor its key there (each
+/// member's launch carries its own), fetches nothing, and the status doesn't
+/// count that as lagging behind.
+#[tokio::test]
+async fn a_shadow_groups_base_gets_neither_the_bound_endpoint_nor_its_key() {
+    use crate::db::service::agent_instance_service::NewInstance;
+    use codeg_protocol::agent::AccountMode;
+
+    let env = Env::new();
+    let db = codex_db().await;
+    let (base, hits) = serve(vec![(200, native_body(&["r1"]))]).await;
+    env.write(
+        CONFIG_REL,
+        &format!(
+            "# mine\nmodel_provider = \"codeg\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"{base}/old\"\nwire_api = \"responses\"\n"
+        ),
+    );
+    env.write(AUTH_REL, AUTH);
+    let id = add_provider(&db, &base, "sk-p", Some(NATIVE_INTENT)).await;
+    bind(&db, Some(id)).await;
+    agent_instance_service::create(
+        &db.conn,
+        NewInstance {
+            kind: AgentType::Codex,
+            slug: "work".into(),
+            name: "Work".into(),
+            color: None,
+            account_mode: AccountMode::ShareHistory,
+            home_dir: None,
+            share_with: None,
+            env: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+
+    commit_user_change_at(
+        &db,
+        &env.home(),
+        &env.cache,
+        &CodexUserChange::reapply(FetchPolicy::IfNeeded),
+    )
+    .await
+    .unwrap();
+    let config = env.read(CONFIG_REL).unwrap();
+    assert!(config.starts_with("# mine\n"), "{config}");
+    assert!(commit::codeg_provider_parts(&config).is_none(), "{config}");
+    assert!(!config.contains(&base), "{config}");
+    assert_eq!(env.read(AUTH_REL).as_deref(), Some(AUTH));
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!status_at(&db, &env.home())
+        .await
+        .unwrap()
+        .pending_local_changes);
+}

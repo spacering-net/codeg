@@ -1,0 +1,75 @@
+// Stand-in for the Codeg `-e` extension used in the Pi live checks.
+// Imports only host-provided modules (runtime values, so a compiled binary
+// must resolve them through its virtual modules), no npm dependencies.
+import {
+  type ExtensionAPI,
+  isToolCallEventType,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool({
+    name: "codeg_ping",
+    label: "Codeg ping",
+    description: "Return pong. Only call this when explicitly asked to.",
+    parameters: Type.Object({}),
+    async execute() {
+      return { content: [{ type: "text", text: "pong" }], details: {} };
+    },
+  });
+  const runtimeImportsOk = typeof isToolCallEventType === "function";
+
+  const mcpScript = process.env.CODEG_LIVE_MCP_SCRIPT;
+  const python = process.env.CODEG_LIVE_PYTHON || "python3";
+  if (mcpScript) {
+    pi.registerMcpServer("codeg", {
+      command: python,
+      args: ["-I", mcpScript],
+      exposure: "direct",
+    });
+  }
+
+  pi.on("session_start", async (event, ctx) => {
+    ctx.ui.notify(
+      `codeg-ext session_start reason=${event.reason} runtimeImports=${runtimeImportsOk}`,
+      "info"
+    );
+  });
+
+  if (process.env.CODEG_LIVE_PERMISSION === "1") {
+    pi.on("tool_call", async (event, ctx) => {
+      const nonce = Math.random().toString(36).slice(2, 10);
+      const payload = JSON.stringify({
+        nonce,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        input: event.input,
+      });
+      const ok = await ctx.ui.confirm("__codeg_permission__", payload);
+      if (!ok) return { block: true, reason: "Denied in Codeg" };
+      return undefined;
+    });
+  }
+
+  pi.registerCommand("codeg-tools", {
+    description: "Report the active tool names",
+    handler: async (_args, ctx) => {
+      const active = pi.getActiveTools();
+      const all = pi.getAllTools().map((t) => ({ name: t.name, exposure: t.exposure }));
+      const mcp = (pi.getMcpServers() ?? []).map((s: any) => s?.name ?? s);
+      ctx.ui.notify(JSON.stringify({ active, all, mcp }), "info");
+    },
+  });
+
+  pi.registerCommand("codeg-ui", {
+    description: "Exercise the dialog methods",
+    handler: async (_args, ctx) => {
+      const pick = await ctx.ui.select("Pick one", ["alpha", "beta"]);
+      const text = await ctx.ui.input("Your text", "placeholder");
+      const edited = await ctx.ui.editor("Edit", "prefill");
+      const ok = await ctx.ui.confirm("Confirm?", "Proceed?");
+      ctx.ui.setStatus("codeg", "ready");
+      ctx.ui.notify(JSON.stringify({ pick, text, edited, ok }), "warning");
+    },
+  });
+}

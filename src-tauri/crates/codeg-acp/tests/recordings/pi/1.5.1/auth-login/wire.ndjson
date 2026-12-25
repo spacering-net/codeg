@@ -1,0 +1,30 @@
+{"seq":0,"ts_ms":207,"dir":"a2c","line":"Usage:"}
+{"seq":1,"ts_ms":207,"dir":"a2c","line":"  pi auth login <provider> [--api-key] [--no-browser]"}
+{"seq":2,"ts_ms":208,"dir":"a2c","line":"  pi auth logout <provider>"}
+{"seq":3,"ts_ms":208,"dir":"a2c","line":"  pi auth print-api-key [--provider <provider>] [--model <model>]"}
+{"seq":4,"ts_ms":208,"dir":"a2c","line":"  pi auth print-bearer-token [--provider <provider>] [--model <model>] [--min-expiry <duration>]"}
+{"seq":5,"ts_ms":208,"dir":"a2c","line":"  pi auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh]"}
+{"seq":6,"ts_ms":208,"dir":"a2c","line":""}
+{"seq":7,"ts_ms":208,"dir":"a2c","line":"Log in to and out of model providers, print their credentials for external clients, or check that they are ready."}
+{"seq":8,"ts_ms":208,"dir":"a2c","line":"Credentials are stored in ~/.pi/agent/auth.json."}
+{"seq":9,"ts_ms":208,"dir":"a2c","line":""}
+{"seq":10,"ts_ms":208,"dir":"a2c","line":"Commands:"}
+{"seq":11,"ts_ms":208,"dir":"a2c","line":"  login <provider>        Sign in with an account in the browser, or save an API key, then exit"}
+{"seq":12,"ts_ms":208,"dir":"a2c","line":"  logout <provider>       Remove the stored credentials; environment variables and models.json stay"}
+{"seq":13,"ts_ms":208,"dir":"a2c","line":"  print-api-key           Print the resolved API key"}
+{"seq":14,"ts_ms":208,"dir":"a2c","line":"  print-bearer-token      Print a resolved OAuth bearer token (refreshes if expired)"}
+{"seq":15,"ts_ms":208,"dir":"a2c","line":"  check                   Print ready, not_ready, or invalid; exit with 0, 1, or 2"}
+{"seq":16,"ts_ms":208,"dir":"a2c","line":""}
+{"seq":17,"ts_ms":208,"dir":"a2c","line":"Options for print-api-key, print-bearer-token, and check (at least one is required):"}
+{"seq":18,"ts_ms":208,"dir":"a2c","line":"  --provider <provider>   Resolve credentials for a provider"}
+{"seq":19,"ts_ms":208,"dir":"a2c","line":"  --model <model>         Resolve credentials from a model"}
+{"seq":20,"ts_ms":208,"dir":"a2c","line":""}
+{"seq":21,"ts_ms":208,"dir":"a2c","line":"Options for login:"}
+{"seq":22,"ts_ms":208,"dir":"a2c","line":"  --api-key               Save an API key instead of signing in with an account"}
+{"seq":23,"ts_ms":208,"dir":"a2c","line":"  --no-browser            Do not open a browser; use another sign-in method, e.g. device code"}
+{"seq":24,"ts_ms":208,"dir":"a2c","line":""}
+{"seq":25,"ts_ms":208,"dir":"a2c","line":"Other options:"}
+{"seq":26,"ts_ms":208,"dir":"a2c","line":"  --min-expiry <duration> Minimum remaining token lifetime for print-bearer-token, e.g. 30m or 1h"}
+{"seq":27,"ts_ms":208,"dir":"a2c","line":"  --json                  Print the check result as JSON"}
+{"seq":28,"ts_ms":208,"dir":"a2c","line":"  --credentials           Emit the credential from check, or include it in JSON output"}
+{"seq":29,"ts_ms":208,"dir":"a2c","line":"  --no-refresh            Do not refresh expired OAuth credentials during check"}

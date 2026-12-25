@@ -50,8 +50,6 @@ vi.mock("@/contexts/acp-connections-context", () => {
     setMode: () => {},
     setConfigOption: () => {},
     cancel: () => {},
-    respondPermission: () => {},
-    answerQuestion: () => {},
     reapplyConfig: () => {},
     dismissConfigStale: () => {},
   }
@@ -65,24 +63,24 @@ vi.mock("@/contexts/acp-connections-context", () => {
 import { connRenderEqual, useConnection } from "./use-connection"
 
 // A consistent-shaped connection snapshot (same key set across calls, so the
-// key-count fast path in connRenderEqual stays stable). Includes the two
-// internal streaming fields (liveMessage, lastAppliedSeq) it must ignore.
+// key-count fast path in connRenderEqual stays stable). Includes the internal
+// fields it must ignore (lastAppliedSeq, hasPrompted).
 function makeConn(over: Partial<ConnectionState>): ConnectionState {
   return {
     connectionId: "c1",
     contextKey: "k",
     agentType: "claude_code",
     status: "prompting",
-    liveMessage: { id: "m1", role: "assistant", content: [], startedAt: 0 },
     lastAppliedSeq: 0,
+    hasPrompted: false,
     ...over,
   } as unknown as ConnectionState
 }
 
 describe("connRenderEqual", () => {
-  it("treats snapshots that differ only in liveMessage as equal", () => {
+  it("treats snapshots that differ only in hasPrompted as equal", () => {
     const a = makeConn({})
-    const b = makeConn({ liveMessage: { ...a.liveMessage!, content: [] } })
+    const b = makeConn({ hasPrompted: true })
     expect(a).not.toBe(b)
     expect(connRenderEqual(a, b)).toBe(true)
   })
@@ -95,12 +93,9 @@ describe("connRenderEqual", () => {
     )
   })
 
-  it("treats a combined liveMessage + lastAppliedSeq change (real stream) as equal", () => {
+  it("treats a combined hasPrompted + lastAppliedSeq change as equal", () => {
     const a = makeConn({ lastAppliedSeq: 1 })
-    const b = makeConn({
-      liveMessage: { id: "m1", role: "assistant", content: [], startedAt: 0 },
-      lastAppliedSeq: 2,
-    })
+    const b = makeConn({ hasPrompted: true, lastAppliedSeq: 2 })
     expect(connRenderEqual(a, b)).toBe(true)
   })
 
@@ -142,27 +137,18 @@ describe("useConnection snapshot stability", () => {
     }
   }
 
-  it("does NOT re-render on a real streaming token (liveMessage + lastAppliedSeq)", () => {
+  it("does NOT re-render on a real streaming token (lastAppliedSeq)", () => {
     fake.reset()
     fake.setConn(makeConn({ lastAppliedSeq: 1 }))
     const probe = renderProbe()
     const mounted = probe.renders
     const first = probe.result.current
 
-    // A real streaming token mutates liveMessage AND advances lastAppliedSeq
-    // (EVENT_APPLIED). Neither is rendered → NO additional render, stable return.
+    // A real streaming token advances lastAppliedSeq (EVENT_APPLIED) and
+    // writes the runtime store, not the connection. Not rendered → NO
+    // additional render, stable return.
     act(() => {
-      fake.setConn(
-        makeConn({
-          liveMessage: {
-            id: "m1",
-            role: "assistant",
-            content: [{ type: "text", text: "hi" } as never],
-            startedAt: 0,
-          },
-          lastAppliedSeq: 2,
-        })
-      )
+      fake.setConn(makeConn({ lastAppliedSeq: 2 }))
     })
     expect(probe.renders).toBe(mounted) // zero extra renders
     expect(probe.result.current).toBe(first)

@@ -120,7 +120,10 @@ impl PersonalAgentEngine {
                 (json!(super::team::persona_paragraph(&soul)), json!(to), None)
             }
             "work_agent" => {
-                let from = self.work_agent_of(&bot).await;
+                let from = self
+                    .work_agent_of(&bot)
+                    .await
+                    .map(super::engine::named_instance);
                 let from_json = from
                     .as_ref()
                     .map(|f| serde_json::to_value(f).unwrap_or(Value::Null))
@@ -131,6 +134,12 @@ impl PersonalAgentEngine {
                     (from_json, Value::Null, None)
                 } else {
                     let (to, picked) = self.plan_work_agent(&bot, from.as_ref(), value).await?;
+                    // On the instance it comes to in effect (an option edit
+                    // stays on the work's account), as `from` is recorded.
+                    let to = super::engine::named_instance(super::engine::keep_instance(
+                        to,
+                        from.as_ref(),
+                    ));
                     (
                         from_json,
                         serde_json::to_value(&to).map_err(|e| e.to_string())?,
@@ -155,6 +164,11 @@ impl PersonalAgentEngine {
             "brain" => {
                 let from = brain_of(&bot).ok_or("its brain is not set up")?;
                 let (to, picked) = self.plan_brain(&from, value).await?;
+                let to = super::engine::named_instance(super::engine::keep_instance(
+                    to,
+                    Some(&from),
+                ));
+                let from = super::engine::named_instance(from);
                 (
                     serde_json::to_value(&from).map_err(|e| e.to_string())?,
                     serde_json::to_value(&to).map_err(|e| e.to_string())?,
@@ -341,8 +355,8 @@ impl PersonalAgentEngine {
                     }
                 };
                 match engine {
-                    Some(e) => e.save(draft).await?,
-                    None => self.save(draft).await?,
+                    Some(e) => Box::pin(e.save(draft)).await?,
+                    None => Box::pin(self.save(draft)).await?,
                 };
             }
             if roster.notify.is_some() || roster.muted.is_some() || roster.hidden.is_some() {

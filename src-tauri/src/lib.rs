@@ -16,6 +16,16 @@
 pub use codeg_acp::acp;
 pub use codeg_history::acp_transcript;
 pub use codeg_acp::agent_turn_files;
+pub use codeg_acp::agent_auth;
+pub use codeg_acp::agents;
+pub use codeg_acp::driver;
+pub use codeg_acp::drivers;
+pub use codeg_acp::limit_relay;
+pub use codeg_acp::moves;
+pub use codeg_acp::native_cutover;
+pub use codeg_acp::readiness;
+pub use codeg_acp::runtime_store;
+pub use codeg_acp::trust;
 pub use acp::{
     idle_sweep_task, idle_timeout_from_env, lifecycle_subscriber_task, SWEEP_INTERVAL_SECS,
 };
@@ -957,6 +967,7 @@ mod tauri_app {
                         return Ok(());
                     }
                 };
+                tauri::async_runtime::block_on(crate::native_cutover::run(&database.conn));
                 app.manage(database);
 
                 // Broadcast every turn's end, so each client sees the
@@ -1005,6 +1016,17 @@ mod tauri_app {
                 ));
                 app.manage(extension_host.clone());
 
+                // Agent sign-in flows (task B8), shared by the webview's
+                // commands and the web service (`web::runtime`).
+                app.manage(std::sync::Arc::new(crate::agent_auth::SignInService::new(
+                    db::AppDatabase {
+                        conn: app.state::<db::AppDatabase>().conn.clone(),
+                    },
+                    effective_data_dir.clone(),
+                    app.state::<TerminalManager>().clone_ref(),
+                    web::event_bridge::EventEmitter::from_app(app.handle()),
+                )));
+
                 // The `codeg-cli` startup put first on PATH (`cli_run::shim`),
                 // written off the way of the window.
                 if let Some(layout) = crate::cli_run::shim::layout() {
@@ -1020,6 +1042,43 @@ mod tauri_app {
                 tauri::async_runtime::block_on(network::proxy::init_proxy_from_db(&db.conn));
                 // The usage-limit switches hold from the first session on.
                 tauri::async_runtime::block_on(crate::usage_limits::service::init(&db.conn));
+
+                // Agent readiness (mirrored in `bin/codeg_server.rs`): the
+                // compatibility manifest is read from its cache once and
+                // fetched again in the background; the first readiness pass
+                // runs in the background too. Inside the runtime: both spawn.
+                let compat_manifest = crate::readiness::load_compat_manifest(&effective_data_dir);
+                let runtime_store = crate::drivers::runtime::open_store(&effective_data_dir);
+                let readiness = crate::readiness::ReadinessService::production(
+                    &db,
+                    &effective_data_dir,
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<TerminalManager>().clone_ref(),
+                    &compat_manifest,
+                    runtime_store.clone(),
+                );
+                tauri::async_runtime::block_on(async {
+                    // Claude, Codex and Pi run on their native drivers.
+                    crate::drivers::startup::install(crate::drivers::startup::Startup {
+                        db: &db,
+                        data_dir: effective_data_dir.clone(),
+                        emitter: crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                        store: runtime_store,
+                        manifest: &compat_manifest,
+                        readiness: &readiness,
+                        sign_in: &app.state::<std::sync::Arc<crate::agent_auth::SignInService>>(),
+                        manager: app.state::<ConnectionManager>().clone_ref(),
+                    });
+                    crate::readiness::start(
+                        &readiness,
+                        &compat_manifest,
+                        crate::update::version::manifest_client()
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                });
+                app.manage(readiness);
+                app.manage(compat_manifest);
 
                 // Logging phase 2/3: override the default level from the
                 // persisted `logging.level` now that the DB is open, then wire
@@ -1143,6 +1202,9 @@ mod tauri_app {
                 // `bin/codeg_server.rs`.
                 if let Some(scheduler) = crate::acp::codex_catalog_refresh::build(
                     web::event_bridge::EventEmitter::from_app(app.handle()),
+                    db::AppDatabase {
+                        conn: app.state::<db::AppDatabase>().conn.clone(),
+                    },
                 ) {
                     tauri::async_runtime::spawn(crate::acp::codex_catalog_refresh::run(scheduler));
                 }
@@ -1924,9 +1986,9 @@ mod tauri_app {
                     }
                 }
 
-                // Stash, push, project boot and the session importer share one
-                // owner map, so this arm matches on the map instead of a list
-                // of label prefixes: a window that never registered an owner
+                // Stash, push, project boot, the session importer and welcome
+                // share one owner map, so this arm matches on the map instead of
+                // a list of label prefixes: a window that never registered an owner
                 // has none to hand back, and `main` never registers one at all.
                 if matches!(
                     event,

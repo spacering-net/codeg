@@ -7,6 +7,7 @@ import { GripVertical, Loader2, RefreshCw } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import type { AcpAgentInfo, AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -107,6 +108,7 @@ export function AgentSettingsSplitLayout({
     selected,
     select,
     recheck,
+    fix,
     reorder,
     detail,
     dialogs,
@@ -154,72 +156,107 @@ export function AgentSettingsSplitLayout({
                   onSelect={select}
                 >
                   {(startDrag) => (
-                    <div className="flex items-center justify-between gap-2 overflow-hidden">
-                      <div className="min-w-0 flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="text-muted-foreground cursor-grab active:cursor-grabbing rounded p-0.5 hover:bg-muted"
-                          title={t("actions.dragSort")}
-                          aria-label={t("actions.dragSortAgent", {
-                            name: agent.name,
-                          })}
-                          onPointerDown={startDrag}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                          }}
-                          disabled={reorder.busy}
-                        >
-                          <GripVertical className="h-3.5 w-3.5" />
-                        </button>
-                        <AgentIcon
-                          agentType={agent.agent_type}
-                          className="h-4 w-4"
-                        />
-                        <span className="text-sm font-medium truncate">
-                          {agent.name}
-                        </span>
-                        {item.enabled && (
-                          <span
-                            className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
-                            aria-label={t("status.agentEnabledAria", {
+                    <>
+                      <div className="flex items-center justify-between gap-2 overflow-hidden">
+                        <div className="min-w-0 flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="text-muted-foreground cursor-grab active:cursor-grabbing rounded p-0.5 hover:bg-muted"
+                            title={t("actions.dragSort")}
+                            aria-label={t("actions.dragSortAgent", {
                               name: agent.name,
                             })}
-                            title={t("status.enabled")}
+                            onPointerDown={startDrag}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                            }}
+                            disabled={reorder.busy}
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </button>
+                          <AgentIcon
+                            agentType={agent.agent_type}
+                            className="h-4 w-4"
                           />
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "h-6 px-2 inline-flex items-center gap-1 text-xs leading-none",
-                            item.toneClass
-                          )}
-                        >
-                          <span>{item.statusLabel}</span>
-                          {item.status === "checking" && (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                          )}
-                          {!item.checking && (
-                            <button
-                              type="button"
-                              className="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10"
-                              title={t("actions.refreshCheck")}
-                              aria-label={t("actions.refreshCheckAgent", {
+                          <span className="text-sm font-medium truncate">
+                            {agent.name}
+                          </span>
+                          {item.enabled && (
+                            <span
+                              className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
+                              aria-label={t("status.agentEnabledAria", {
                                 name: agent.name,
                               })}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                recheck(agent.agent_type)
-                              }}
-                            >
-                              <RefreshCw className="h-3 w-3 shrink-0" />
-                            </button>
+                              title={t("status.enabled")}
+                            />
                           )}
-                        </Badge>
+                          {item.dirty && (
+                            <span
+                              role="img"
+                              className="h-2 w-2 rounded-full bg-amber-500 shrink-0"
+                              aria-label={t("saveBar.unsavedAgent", {
+                                name: agent.name,
+                              })}
+                              title={t("saveBar.unsaved")}
+                            />
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "h-6 px-2 inline-flex items-center gap-1 text-xs leading-none",
+                              item.toneClass
+                            )}
+                          >
+                            <span>{item.statusLabel}</span>
+                            {(item.status === "checking" || item.checking) && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                            )}
+                            {!item.checking && (
+                              <button
+                                type="button"
+                                className="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10"
+                                title={t("actions.refreshCheck")}
+                                aria-label={t("actions.refreshCheckAgent", {
+                                  name: agent.name,
+                                })}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  recheck(agent.agent_type)
+                                }}
+                              >
+                                <RefreshCw className="h-3 w-3 shrink-0" />
+                              </button>
+                            )}
+                          </Badge>
+                        </div>
                       </div>
-                    </div>
+                      {item.fix && (
+                        <div className="mt-2 flex justify-end">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={item.fixBusy}
+                            aria-label={t("readiness.fixAria", {
+                              fix: item.fix.label,
+                              name: agent.name,
+                            })}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              fix(agent.agent_type)
+                            }}
+                          >
+                            {item.fixBusy && (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            )}
+                            {item.fix.label}
+                          </Button>
+                        </div>
+                      )}
+                    </>
                   )}
                 </AgentReorderItem>
               )

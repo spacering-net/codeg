@@ -1,0 +1,3 @@
+{"seq":0,"ts_ms":1460,"dir":"c2a","line":{"id":"codeg-1","type":"get_state"}}
+{"seq":1,"ts_ms":1876,"dir":"stderr","line":"Error: Failed to load extension \"/NDLIVE/tools/ext/does-not-exist.ts\": Extension path does not exist: /NDLIVE/tools/ext/does-not-exist.ts"}
+{"seq":2,"ts_ms":1876,"dir":"stderr","line":"Hint: Start without extensions using \"pi -ne\"."}

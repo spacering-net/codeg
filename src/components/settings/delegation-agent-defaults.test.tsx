@@ -12,9 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
   AcpAgentInfo,
-  AgentDelegationDefaults,
   AgentOptionsSnapshot,
   AgentType,
+  DelegationAgentDefaults,
   SessionConfigSelectGroupInfo,
   SessionConfigSelectOptionInfo,
 } from "@/lib/types"
@@ -23,6 +23,14 @@ const describeAgentOptions = vi.hoisted(() => vi.fn())
 const agents = vi.hoisted(() => ({ list: [] as unknown[] }))
 
 vi.mock("@/lib/api", () => ({ describeAgentOptions }))
+// The accounts the pickers offer: the default ones alone unless a test says.
+const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
+vi.mock("@/lib/api/agent-instances", () => accounts)
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: () => Promise.resolve(() => {}),
+  onTransportReconnect: () => null,
+}))
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({ agents: agents.list, fresh: true, refresh: () => {} }),
 }))
@@ -31,9 +39,11 @@ import {
   DelegationAgentDefaultsPanel,
   type DelegationAgentDefaultsPanelProps,
 } from "./delegation-agent-defaults"
+import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
 
-type Defaults = Partial<Record<AgentType, AgentDelegationDefaults>>
+type Defaults = Partial<Record<AgentType, DelegationAgentDefaults>>
 
 function agent(
   agentType: AgentType,
@@ -60,6 +70,8 @@ const REGISTRY = [
 
 beforeEach(() => {
   agents.list = REGISTRY
+  resetAgentInstancesForTest()
+  accounts.listAgentInstances.mockReset().mockResolvedValue([])
 })
 
 /** A probe answer whose effort default is named after `tag`, so the
@@ -876,5 +888,158 @@ describe("DelegationAgentDefaultsPanel agent picker and notices", () => {
     expect(screen.queryByText(/Multi-Agent Collaboration is off/)).toBeNull()
     rerender(panel({}, () => {}, { delegationEnabled: true }))
     expect(screen.queryByText(/Multi-Agent Collaboration is off/)).toBeNull()
+  })
+})
+
+describe("DelegationAgentDefaultsPanel accounts", () => {
+  const account = () => screen.queryByRole("combobox", { name: "Account" })
+  async function pickAccount(name: string | RegExp) {
+    const user = userEvent.setup()
+    await waitFor(() => expect(account()).not.toBeNull())
+    await user.click(account()!)
+    await user.click(await screen.findByRole("option", { name }))
+  }
+
+  beforeEach(() => {
+    describeAgentOptions.mockReset()
+    describeAgentOptions.mockReturnValue(new Promise(() => {}))
+    accounts.listAgentInstances.mockResolvedValue([
+      { id: "claude_code", name: "Claude Code", enabled: true },
+      { id: "claude_code@work", name: "Work", enabled: true },
+    ])
+  })
+
+  it("offers none while the agent has one account", async () => {
+    accounts.listAgentInstances.mockResolvedValue([
+      { id: "claude_code", name: "Claude Code", enabled: true },
+    ])
+    render(panel({}))
+    await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+    await act(async () => {})
+    expect(account()).toBeNull()
+  })
+
+  it("keeps an entry that only holds an account", async () => {
+    const onChange = vi.fn()
+    render(panel({}, onChange))
+    await pickAccount("Work")
+    expect(onChange).toHaveBeenLastCalledWith({
+      claude_code: { agent_instance: "claude_code@work", config_values: {} },
+    })
+  })
+
+  it("keeps the account when the last option goes back to the default", async () => {
+    // An agent of this test's own: the snapshot cache outlives a test.
+    const kind = `custom:${unique()}`
+    agents.list = [agent(kind)]
+    accounts.listAgentInstances.mockResolvedValue([
+      { id: kind, name: "Mine", enabled: true },
+      { id: `${kind}@work`, name: "Work", enabled: true },
+    ])
+    describeAgentOptions.mockResolvedValue(
+      selectAnswer("speed", "other", "fast", [
+        choice("fast", "Fast"),
+        choice("slow", "Slow"),
+      ])
+    )
+    const onChange = vi.fn()
+    render(
+      panel(
+        {
+          [kind]: {
+            agent_instance: `${kind}@work`,
+            config_values: { speed: "slow" },
+          },
+        },
+        onChange
+      )
+    )
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole("combobox", { name: "speed" }, PROBED)
+    )
+    await user.click(
+      await screen.findByRole("option", { name: "Default (Fast)" })
+    )
+    expect(onChange).toHaveBeenLastCalledWith({
+      [kind]: { agent_instance: `${kind}@work`, config_values: {} },
+    })
+  })
+
+  it("probes the options as the account picked", async () => {
+    const kind = `custom:${unique()}`
+    agents.list = [agent(kind)]
+    accounts.listAgentInstances.mockResolvedValue([
+      { id: kind, name: "Mine", enabled: true },
+      { id: `${kind}@work`, name: "Work", enabled: true },
+    ])
+    describeAgentOptions.mockResolvedValue(
+      selectAnswer("speed", "other", "fast", [choice("fast", "Fast")])
+    )
+    const work = {
+      [kind]: { agent_instance: `${kind}@work`, config_values: {} },
+    }
+    const { rerender } = render(panel(work))
+    await waitFor(
+      () =>
+        expect(describeAgentOptions).toHaveBeenLastCalledWith(
+          kind,
+          null,
+          null,
+          `${kind}@work`
+        ),
+      PROBED
+    )
+    // The default account's answer is its own, not the one just cached.
+    rerender(panel({}))
+    await waitFor(
+      () =>
+        expect(describeAgentOptions).toHaveBeenLastCalledWith(kind, null, null),
+      PROBED
+    )
+    expect(describeAgentOptions).toHaveBeenCalledTimes(2)
+  })
+
+  it("names the default account when it is picked, so the saved one is reset", async () => {
+    const onChange = vi.fn()
+    render(
+      panel(
+        {
+          claude_code: {
+            agent_instance: "claude_code@work",
+            config_values: {},
+          },
+        },
+        onChange
+      )
+    )
+    await pickAccount(/Claude Code/)
+    expect(onChange).toHaveBeenLastCalledWith({
+      claude_code: { agent_instance: "claude_code", config_values: {} },
+    })
+  })
+
+  it("shows an account removed since as such", async () => {
+    render(
+      panel({
+        claude_code: { agent_instance: "claude_code@gone", config_values: {} },
+      })
+    )
+    await waitFor(() => expect(account()).toHaveTextContent("Removed account"))
+  })
+
+  it("is the same row on the phone: the account under its title, at full width", async () => {
+    render(
+      <MobileUiProvider>
+        {panel({
+          claude_code: {
+            agent_instance: "claude_code@work",
+            config_values: {},
+          },
+        })}
+      </MobileUiProvider>
+    )
+    await waitFor(() => expect(account()).toHaveTextContent("Work"))
+    expect(account()!.parentElement!.className).toContain("basis-full")
   })
 })

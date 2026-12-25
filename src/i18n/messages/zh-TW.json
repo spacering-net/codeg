@@ -814,8 +814,53 @@
     "selectLeftMcp": "請選擇左側 MCP。"
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK管理",
-    "description": "管理各 Agent 的 SDK 連接、啟用狀態、環境變數、配置與版本預檢。",
+    "title": "智能體",
+    "description": "設定各個智能體：狀態、帳號、模型供應商、預設值與設定檔。",
+    "setUpAgents": "設定智能體",
+    "sections": {
+      "overview": "概覽",
+      "accounts": "帳號",
+      "provider": "模型供應商",
+      "defaults": "新工作階段的預設值",
+      "instructions": "指令",
+      "tools": "MCP 與工具",
+      "trust": "信任記錄",
+      "advanced": "進階"
+    },
+    "providerSection": {
+      "cannotBind": "{name} 無法使用在 Codeg 中設定的模型供應商。"
+    },
+    "defaultsSection": {
+      "hint": "新的工作階段會以這些設定開始，執行中的工作階段不受影響。"
+    },
+    "saveBar": {
+      "save": "儲存變更",
+      "discard": "捨棄變更",
+      "unsaved": "有未儲存的變更",
+      "unsavedAgent": "{name} 有未儲存的變更",
+      "leaveTitle": "要儲存對 {name} 的變更嗎？",
+      "leaveDescription": "這些變更尚未儲存。你可以儲存、捨棄，或留在這個智能體。",
+      "leaveCancel": "留下",
+      "leaveDiscard": "捨棄",
+      "leaveSave": "儲存並繼續"
+    },
+    "readiness": {
+      "status": {
+        "ready": "就緒",
+        "checking": "檢查中",
+        "installing": "安裝中",
+        "installFailed": "安裝失敗",
+        "needsSignIn": "需要登入",
+        "tooOld": "版本過舊",
+        "needsRuntime": "需要 Node.js",
+        "notInstalled": "未安裝",
+        "disabled": "已停用",
+        "broken": "無法使用",
+        "unknown": "無法啟動",
+        "unchecked": "尚未檢查"
+      },
+      "fixAria": "{fix}：{name}"
+    },
     "loadingAgents": "載入 Agent 列表中...",
     "agentList": "Agent 列表",
     "emptyNoAgent": "暫無可用 Agent。",
@@ -826,19 +871,16 @@
       "hint": "此 Agent 的全域指令，儲存至其全域指令檔案。",
       "placeholder": "輸入全域系統提示詞（Markdown 格式，例如角色定義、行為準則、程式碼規範等）...",
       "filePath": "檔案路徑",
-      "unsaved": "有未儲存的變更",
-      "discard": "捨棄變更",
       "copyPath": "複製檔案路徑",
       "pathCopied": "已複製檔案路徑"
     },
     "hostTools": {
       "label": "由 Agent 自行處理檔案與指令",
-      "description": "檔案與終端機操作使用 Agent 自身的權限。codeg 不提供沙箱，並會關閉委派。請僅在 Agent 已設定沙箱時開啟。"
+      "description": "檔案與終端機操作使用 Agent 自身的權限。codeg 不提供沙箱，並會關閉委派。請僅在 Agent 已設定沙箱時開啟。",
+      "nativeDescription": "{agent} 一律自行處理檔案與指令。開啟後，Codeg 也不再提供委派工具和擴充功能工具給它，因為這些工具會在它的沙箱之外執行。"
     },
     "nativeJsonConfig": "原生 JSON 配置",
     "modelHintDefault": "留空則使用系統預設模型。",
-    "generalConfigDescriptionClaude": "快捷配置 API URL、API Key 與 Claude 模型，與原生 JSON 配置同步。",
-    "generalConfigDescriptionDefault": "配置 API URL、API Key、Model，並管理原生 JSON 配置。",
     "multiAgent": {
       "title": "多智慧體協同",
       "description": "允許活躍的智慧體將子任務委派給其他智慧體。",
@@ -958,7 +1000,6 @@
       "assistantsMovedOpen": "開啟"
     },
     "actions": {
-      "saveSystemInstructions": "儲存系統級提示詞",
       "dragSort": "拖拽排序",
       "dragSortAgent": "拖拽排序 {name}",
       "refreshCheck": "重新檢查",
@@ -970,15 +1011,7 @@
       "uninstall": "解除安裝",
       "installGuide": "安裝指南",
       "uninstalling": "解除安裝中...",
-      "saveEnvVars": "儲存環境變數",
       "saving": "儲存中...",
-      "saveGrokConfig": "儲存 Grok 設定",
-      "saveCodexConfig": "儲存 Codex 配置",
-      "saveGeminiConfig": "儲存 Gemini 配置",
-      "saveOpenCodeConfig": "儲存 OpenCode 配置",
-      "saveOpenClawConfig": "儲存 OpenClaw 配置",
-      "saveConfigManagement": "儲存配置管理",
-      "saveCurrentProvider": "儲存目前 Provider",
       "showApiKey": "顯示 API Key",
       "hideApiKey": "隱藏 API Key",
       "showKey": "顯示 Key",
@@ -990,8 +1023,6 @@
       "deleting": "刪除中...",
       "confirmDelete": "確認刪除",
       "confirmUninstall": "確認解除安裝",
-      "saveClineConfig": "儲存 Cline 配置",
-      "saveHermesConfig": "儲存 Hermes 配置",
       "saveCodeBuddyConfig": "儲存 CodeBuddy 設定",
       "saveKimiCodeConfig": "儲存 Kimi Code 設定",
       "customInstall": "自訂安裝",
@@ -1003,7 +1034,6 @@
     "status": {
       "enabled": "啟用",
       "disabled": "停用",
-      "unchecked": "未檢測",
       "agentEnabledAria": "{name} 已啟用",
       "agentEnabledSwitch": "{name} 啟用"
     },
@@ -1012,7 +1042,6 @@
       "notRun": "尚未執行檢測。"
     },
     "grok": {
-      "configDescription": "合併寫入 ~/.grok/config.toml，保留其他鍵與註解。登入用 XAI_API_KEY 或 `grok login`。",
       "permissionModeLabel": "權限模式",
       "permissionDefault": "每次詢問",
       "permissionAcceptEdits": "自動批准編輯",
@@ -1258,7 +1287,6 @@
       "sourceLabel": "連線方式"
     },
     "codex": {
-      "configDescription": "快速設定 API URL、API Key 與模型，並與 `auth.json` / `config.toml` 雙向同步。",
       "authMode": "認證方式",
       "chatgptSubscription": "官網訂閱",
       "chatgptSubscriptionHint": "使用 ChatGPT 官網訂閱登入，無需配置 API Key",
@@ -1275,7 +1303,7 @@
       "suppressUnstableFeaturesWarningAria": "隱藏 Codex 開發中功能警告",
       "suppressUnstableFeaturesWarningHint": "隱藏 codex 連線時的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱與審批",
-      "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。一般對話使用輸入框的預設，codex-acp 2.17.0 起 /goal 也是；2.16.1 起其中「Workspace access」與「Auto review」會沿用這裡設的額外可寫目錄和網路存取。重開工作階段生效。",
+      "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。輸入框裡選的模式優先於這裡；其中「Default」與「Auto-review」會沿用這裡設的額外可寫目錄和網路存取。重開工作階段生效。",
       "sandboxShadowedWarning": "config.toml 設定了 default_permissions，codex 會改用該權限設定檔並忽略 sandbox_mode。刪除 default_permissions 後，下方選項才會生效。",
       "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 設定檔卻沒有 default_permissions，codex 無法啟動。請在下方原始編輯器設定 default_permissions。",
       "approvalPolicyLabel": "審批策略",
@@ -1296,9 +1324,8 @@
       "sandboxMode_read-only": "唯讀",
       "sandboxMode_workspace-write": "可寫工作區",
       "sandboxMode_danger-full-access": "完全開放（無沙箱）",
-      "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 沒有唯讀沙箱：codeg 工作階段以可寫工作區執行，每一次越權仍交你審批。請升級至 codex-acp 2.0+。codex CLI 與 IDE 始終遵守唯讀。",
       "sandboxModeHint": "在 Windows 上，未開啟 codex 的實驗性 Windows 沙箱時，可寫工作區會被降級為唯讀。",
-      "sandboxModeSeedsPresetHint": "同時決定工作階段的初始審批預設，因此也影響一般對話：唯讀 →「Read-only」。審批策略為 never 時：完全存取 →「Full access」，可寫工作區 →「Auto review」（由模型篩選，只轉給你它判定不安全的越權）。其他策略下兩者 →「Workspace access」（每次越權都交你審批；codex-acp 2.0 之前為「Auto review」）。未設定 sandbox_mode →「Auto review」；codex-acp 2.16.1 起改為 codex 為工作區解析出的權限（專案的 .codex/config.toml 也可設定），都沒設則「Auto review」。輸入框的預設始終優先。",
+      "sandboxModeSeedsPresetHint": "同時決定工作階段的初始模式，因此也影響一般對話：唯讀 →「Read Only」，可寫工作區 →「Default」（approvals_reviewer 為 auto_review 時是「Auto-review」），完全存取 →「Full Access」。未設定時使用 codex 為工作區解析出的權限。輸入框裡選的模式始終優先。",
       "writableRootsLabel": "額外可寫目錄",
       "writableRootsHint": "每行一個絕對路徑，作為工作目錄之外的額外可寫位置。",
       "sandboxRootsRelativeError": "必須是絕對路徑 — codex 會把相對路徑解析到 ~/.codex 底下：{path}",
@@ -1346,8 +1373,6 @@
       }
     },
     "openCode": {
-      "configManagement": "OpenCode 配置管理",
-      "configDescription": "管理 OpenCode 2 的設定與憑證庫，與下方原生 JSON 雙向同步。",
       "providerManagement": "Provider 管理",
       "providerCount": "共 {count} 個",
       "emptyProvider": "還沒有自訂 Provider。點擊「新增自訂 Provider」建立。",
@@ -1513,8 +1538,6 @@
       "sessionKeyHint": "可選。指定 Gateway Session Key，留空則自動分配隔離會話。"
     },
     "hermes": {
-      "configManagement": "Hermes 配置",
-      "configDescription": "選擇供應商，再設定 API 金鑰與模型；codeg 會寫入 ~/.hermes/.env 與 config.yaml。",
       "providerLabel": "供應商",
       "providerHint": "決定 Hermes 使用的 API 金鑰變數與 model.provider。OAuth 供應商請用下方終端機設定。",
       "groupApiKey": "API 金鑰供應商",
@@ -1533,8 +1556,7 @@
       "copyCommand": "複製指令",
       "commandCopied": "指令已複製到剪貼簿",
       "advancedTitle": "進階：編輯 config.yaml",
-      "rawConfigHint": "直接編輯 ~/.hermes/config.yaml。在此儲存將原樣覆寫該檔案。",
-      "saveRawConfig": "儲存 config.yaml"
+      "rawConfigHint": "直接編輯 ~/.hermes/config.yaml。在此儲存將原樣覆寫該檔案。"
     },
     "codebuddy": {
       "configManagement": "CodeBuddy 設定",
@@ -1664,7 +1686,7 @@
       "gatewayDiscoveryAria": "讓 Claude Code 列出閘道的 Claude 模型",
       "gatewayDiscoveryHint": "Claude 向 API 位址查詢，保留含「claude」或「anthropic」的模型 ID。",
       "thinkingSummaries": "顯示 Claude 的思考摘要",
-      "thinkingSummariesHint": "不額外消耗 token，需要 claude-agent-acp 0.99.0 或更新版本。"
+      "thinkingSummariesHint": "不額外消耗 token。"
     },
     "dialogs": {
       "confirmDeleteProvider": "確認刪除 Provider {providerId}？",
@@ -1719,8 +1741,6 @@
       "saveGeminiFailed": "儲存 Gemini 配置失敗",
       "providerDeleted": "Provider {providerId} 已刪除",
       "providerDeleteFailed": "刪除 Provider {providerId} 失敗",
-      "providerSaved": "Provider {providerId} 儲存成功",
-      "saveProviderFailed": "儲存 Provider {providerId} 失敗",
       "openCodeConfigSynced": "OpenCode 配置與認證 JSON 已同步儲存。",
       "openCodeSaved": "OpenCode 配置已儲存",
       "saveOpenCodeFailed": "儲存 OpenCode 配置失敗",
@@ -1751,11 +1771,6 @@
       "savePiFailed": "儲存 Pi 設定失敗",
       "piRuntimeSaved": "Pi 執行環境已儲存",
       "savePiRuntimeFailed": "儲存 Pi 執行環境失敗",
-      "piBinaryInstalled": "pi 已安裝",
-      "piBinaryInstallFailed": "pi 安裝失敗",
-      "piBinaryUninstalled": "pi 已解除安裝",
-      "piBinaryUninstallFailed": "pi 解除安裝失敗",
-      "savePiTrustFailed": "儲存工作區信任失敗",
       "qoderSaved": "Qoder 設定已儲存",
       "saveQoderConfigFailed": "儲存 Qoder 設定失敗",
       "antigravitySaved": "Antigravity 設定已儲存",
@@ -1768,9 +1783,6 @@
       "saveCommandCodeFailed": "儲存 Command Code 設定失敗",
       "systemAgentAlreadyLatest": "{name} 已是最新版本（{version}）"
     },
-    "distribution": {
-      "system": "官方安裝"
-    },
     "version": {
       "statusLabel": "版本狀態",
       "notInstalled": "未安裝",
@@ -1780,6 +1792,7 @@
       "localInstalled": "{versionText}。已安裝。",
       "systemInstalled": "{versionText}。由官方安裝程式管理，Codeg 直接啟動。",
       "systemInstalledUpdatable": "{versionText}。官方安裝；「升級」會執行其內建更新程式。",
+      "ownInstall": "{versionText}。這是你自行安裝的版本，位於 {path}；Codeg 會直接啟動它。",
       "systemMissing": "本機未找到。請用官方安裝程式安裝後再重新整理。",
       "platformUnsupported": "{versionText}。目前平台不支援該 Agent。",
       "uvxNotReady": "{versionText}。未安裝 uv，請在下方 uv 預檢項中安裝。",
@@ -1792,14 +1805,8 @@
       "unreviewedAvailable": "{versionText}。有未經審查的較新版本。"
     },
     "adapter": {
-      "label": "ACP 轉接器",
-      "badge": "ACP 轉接器",
-      "badgeHint": "Codeg 安裝的是 ACP 轉接器套件，不是廠商 CLI；兩者獨立，設定共用。",
-      "learnMore": "了解詳情",
-      "missingWithNative": "已偵測到 {nativeLabel}：{nativePath}，但它不支援 ACP，Codeg 需要轉接器 {adapterPackage}。它不會改動 {nativeCmd}，並共用 {configDir} 的登入與設定。點擊下方安裝。",
-      "missing": "{nativeLabel} 不支援 ACP，Codeg 需要轉接器 {adapterPackage}。它自帶執行環境，無需 {nativeCmd}；已安裝則兩者使用 {configDir} 中相同的登入與設定。點擊下方安裝。",
-      "readyWithNative": "轉接器 {adapterCmd} 已安裝；Codeg 啟動的是它，而非你的 {nativeCmd}（{nativePath}）。兩者使用 {configDir} 中相同的登入與設定。",
-      "ready": "轉接器 {adapterCmd} 已安裝，Codeg 啟動的就是它。無需 {nativeLabel}；若安裝，兩者共用 {configDir}。"
+      "label": "轉接器",
+      "learnMore": "了解詳情"
     },
     "cline": {
       "configDescription": "Cline API 提供商和憑證，儲存到 ~/.cline/data/。",
@@ -1835,7 +1842,7 @@
     },
     "pi": {
       "configManagement": "Pi 設定",
-      "configDescription": "Pi 使用模型提供方的 API Key 驗證，Key 存於 ~/.pi/agent/auth.json。",
+      "configDescription": "在終端機執行 pi auth login 登入，或在此儲存模型提供方的 API Key。兩者都存於 ~/.pi/agent/auth.json。",
       "providerLabel": "提供方",
       "modelLabel": "模型",
       "thinkingLabel": "思考",
@@ -1854,22 +1861,10 @@
       "saveConfig": "儲存 Pi 設定",
       "providerModelRequired": "提供方與模型為必填",
       "runtimeTitle": "執行環境",
-      "runtimeDescription": "選擇執行哪個 pi。使用預設，或指向你自己的 pi 建置。",
-      "modeDefault": "預設 pi",
-      "modeDefaultHint": "內建 pi-acp + PATH 上的 pi。安裝：npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "自訂 pi",
-      "modeCustomHint": "執行你自己的 pi 建置、安裝或包裝腳本。",
-      "commandLabel": "pi 命令或路徑",
-      "commandHint": "請使用絕對路徑或 PATH 中的命令名稱。",
-      "relativeCommandPath": "請使用 Pi 命令的絕對路徑或 PATH 中的命令名稱。",
+      "runtimeDescription": "pi 存放設定和工作階段的位置。留空則使用 pi 自己的預設目錄。",
       "relativeAgentDir": "請使用 Pi agent 目錄的絕對路徑或 ~/...；相對目錄會隨工作區變動。",
-      "commandNotFound": "找不到命令",
-      "validate": "驗證",
-      "advanced": "進階",
       "configDirLabel": "設定目錄 (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "工作階段目錄 (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "pi-acp 不轉發自訂 pi 參數（--approve、-e 等）——請將命令指向包裝腳本。",
-      "customIncomplete": "請輸入 pi 命令以儲存",
       "saveRuntime": "儲存執行環境",
       "providerPlaceholder": "選擇供應方",
       "customProvider": "自訂供應方…",
@@ -1878,23 +1873,8 @@
       "baseUrlLabel": "介接位址（Base URL）",
       "customProviderHint": "在 models.json 中為你的介接位址新增供應方。多數自架或代理服務用 openai-completions。",
       "baseUrlRequired": "介接位址（Base URL）為必填",
-      "binaryTitle": "pi 二進位 (pi-coding-agent)",
-      "binaryDescription": "pi-acp 執行的 pi 二進位。可在此安裝，或在下方使用你自己的組建。",
-      "binaryInstalled": "已安裝",
-      "binaryMissing": "未安裝",
-      "binaryChecking": "偵測中…",
-      "installBinary": "安裝 pi",
-      "installing": "安裝中…",
-      "recheck": "重新偵測",
       "configDirSkillsNote": "使用自訂組態目錄時，駕馭工程中的技能、專家與辦公工具不會套用；請在該目錄中管理技能。",
       "dirHistoryNote": "這兩個目錄只對 pi 生效；寫入自訂目錄的工作階段不會出現在 codeg 歷史對話中。",
-      "projectTrustTitle": "專案信任",
-      "projectTrustDescription": "允許 pi 載入專案檔案的目錄。信任後，該儲存庫的 .pi/extensions 會在 pi 啟動時執行程式碼——含子目錄及終端機中執行的 pi。",
-      "projectTrustLoading": "載入中…",
-      "projectTrustEmpty": "尚未對任何目錄做出決定。",
-      "projectTrustTrusted": "已信任",
-      "projectTrustDenied": "不信任",
-      "projectTrustRevoke": "撤銷",
       "reasoningTitle": "推理",
       "reasoningEnableLabel": "啟用",
       "reasoningDescription": "只有模型宣告了推理能力，pi 才傳送推理強度；否則所有等級都被壓回 Off。",
@@ -1909,8 +1889,7 @@
       "levelClamped": "{model} 不提供「{level}」，Pi 會以「{effective}」執行它；提供「{level}」的模型仍依「{level}」執行。",
       "modelNotListed": "Pi 沒有在該提供方下列出此模型。請檢查模型 ID——Pi 只會列出已設定 API 金鑰或已登入的提供方。",
       "catalogUnavailable": "無法向 Pi 查詢此模型提供哪些思考等級。",
-      "configLoadFailed": "無法讀取 Pi 的設定：{message}",
-      "runtimeTooOld": "此 Pi 版本過舊：Codeg 需要 Pi {min} 或更新版本。請先更新 Pi。"
+      "configLoadFailed": "無法讀取 Pi 的設定：{message}"
     },
     "addCustomAgent": "新增自訂智慧體",
     "addCustomAgentHint": "從公開 ACP 註冊表選擇相容 ACP 的智慧體，或貼上其註冊表資訊。",
@@ -1927,17 +1906,17 @@
     "customAgentIdLabel": "註冊表 ID",
     "customAgentNameLabel": "顯示名稱",
     "customAgentVersionLabel": "版本",
-    "customAgentSpecLabel": "散發資訊（JSON）",
-    "customAgentSpecHint": "ACP 註冊表 distribution 格式（npx、uvx、binary），也可整筆貼上註冊表條目。npx/uvx 的執行檔若與依套件名稱推導的預設值不同，請設定 cmd；binary 按平台鍵區分（本機 {platform}），cmd 為壓縮檔內路徑，sha256 可選。",
+    "customAgentSpecLabel": "啟動設定（JSON）",
+    "customAgentSpecHint": "Codeg 啟動此智慧體的方式：npx、uvx 或 binary，採用 ACP 註冊表的格式，也可整筆貼上註冊表條目。npx/uvx 的執行檔若與依套件名稱推導的預設值不同，請設定 cmd；binary 按平台鍵區分（本機 {platform}），cmd 為壓縮檔內路徑，sha256 可選。",
     "customAgentTemplateLabel": "範本",
     "customAgentKindLabel": "啟動方式",
     "customAgentInvalidJson": "不是合法的 JSON",
-    "customAgentNoDistribution": "找不到 npx、uvx 或 binary 散發方式",
+    "customAgentNoDistribution": "找不到 npx、uvx 或 binary 啟動方式",
     "customAgentCancel": "取消",
     "customAgentSave": "新增智慧體",
     "customAgentSaveChanges": "儲存變更",
     "customAgentEdit": "編輯智慧體",
-    "customAgentEditHint": "修改名稱、圖示、分發與技能；智慧體 ID 不可改。",
+    "customAgentEditHint": "修改名稱、圖示、啟動設定與技能；智慧體 ID 不可改。",
     "customAgentEditNotFound": "找不到自訂智慧體 {id}",
     "customAgentSaved": "已儲存 {name}",
     "customAgentVersionProbeLabel": "版本查詢命令（可選）",
@@ -2704,7 +2683,8 @@
         "title": "快捷操作",
         "openProject": "開啟專案",
         "browserTab": "開啟瀏覽器",
-        "showPet": "顯示寵物"
+        "showPet": "顯示寵物",
+        "welcome": "歡迎與初始設定"
       },
       "mcp": {
         "title": "codeg-mcp 服務",
@@ -3642,7 +3622,7 @@
           "missingConfig": "無法讀取目前 Agent 設定。",
           "disabled": "{agent} 已在 Agents 管理中停用，請先啟用後再連線。",
           "unavailable": "{agent} 目前平台不可用。",
-          "sdkMissing": "{agent} SDK 尚未安裝",
+          "sdkMissing": "{agent} 尚未安裝",
           "adapterMissing": "{agent} 的 ACP 轉接器尚未安裝"
         },
         "backendErrors": {
@@ -3665,6 +3645,7 @@
           "turnFailedAuthRequired": "{agent} 需要你重新登入後才能執行本輪回覆。請在設定中登入，然後重新傳送這則訊息。",
           "agentAuthRequired": "{agent} 無法建立工作階段：沒有可用的登入憑證。請在 設定 → 智能體 → {agent} 中重新登入，然後重新開啟此對話。",
           "agentRuntimeOutdated": "{agent} 版本過舊，無法搭配目前版本的 Codeg 使用。請更新後重新開啟此對話。",
+          "workspaceTrustDeclined": "{agent} 未啟動：你選擇了不信任此資料夾（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} 不會開啟未受信任的資料夾，請先信任：{path}",
           "cursorWorkspaceTrustRequiredDetail": "信任後，{agent} 會載入該資料夾自帶的 .cursor 設定（規則、MCP 伺服器、CLI 設定），請只信任內容可靠的資料夾。在「全部放行 Run Everything」模式下，{agent} 會略過此檢查。",
           "grokModelSwitchIncompatibleAgent": "{agent} 無法在既有對話中切換到該模型，請新建工作階段以使用它。",
@@ -3675,8 +3656,7 @@
           "sessionLoadFallback": "{agent} 無法還原先前的會話，已改為開始新會話，先前的上下文不再可用。",
           "turnFailedEmpty": "{agent} 此輪沒有產生任何回覆就結束了。",
           "turnFailedEmptyProtocol": "{agent} 此輪的輸出 codeg 無法解析，可能是代理版本與協定不相符。",
-          "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。",
-          "turnFailedEmptyHook": "{agent} 在回覆前被 hook 攔下了。"
+          "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。"
         },
         "cursorTrust": {
           "trusted": "{agent} 已信任 {path}",
@@ -3686,7 +3666,6 @@
         },
         "unableReadAgentConfig": "無法讀取 Agent 設定：{message}",
         "connectFailedTitle": "{agent} 連線失敗",
-        "toolFallbackTitle": "工具",
         "notificationTurnComplete": "{agent} 已完成回應",
         "notificationError": "{agent} 錯誤：{message}",
         "notificationQuestion": "{agent} 正在等你回答",
@@ -3705,8 +3684,7 @@
           "httpStatus": "（HTTP {status}）"
         },
         "configOptionAdjusted": "{agent} 把{option}設成了 {actual}，而不是 {requested}",
-        "noticeTitle": "{agent}：{title}",
-        "pluginLoadFailedTitle": "{agent} 有 {count} 個外掛載入失敗"
+        "noticeTitle": "{agent}：{title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3815,6 +3793,26 @@
         "mentionManageAssistants": "管理助手…",
         "promptSuggestionHint": "空白鍵填入",
         "writeWhileOffline": "可以先寫，連上後再傳送"
+      },
+      "composerNotices": {
+        "agentStatus": "{agent}：{status}",
+        "setUp": "前往設定",
+        "trustAskAgain": "重新詢問",
+        "signInForModels": "登入後即可查看模型",
+        "accountOff": "這個帳號已停用。請啟用它，或改選其他帳號再傳送。",
+        "accountRemoved": "所選的帳號已移除。請改選其他帳號再傳送。",
+        "lock": {
+          "afterTurn": "這一回合結束後即可變更",
+          "modelsLoading": "正在載入模型…",
+          "sessionStart": "在會話開始時決定",
+          "other": "目前無法變更"
+        },
+        "notSentList": "未傳送的訊息",
+        "notSent": "未傳送",
+        "maybeNotArrived": "這則訊息可能沒有送達。重新傳送前，請先查看會話內容。",
+        "sendAgain": "重新傳送",
+        "sendAgainLater": "智能體就緒後即可使用",
+        "dismiss": "忽略"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",
@@ -3930,26 +3928,13 @@
       },
       "permissionDialog": {
         "subtitle": "Agent 請求繼續目前輪次的權限。",
-        "networkRequest": "沙箱外的網路請求",
-        "networkQuestion": "允許這個連線嗎？",
-        "networkHost": "主機",
         "queuedCount": "還有 {count} 項待審批",
         "kindFallbackTool": "工具",
-        "kindNetwork": "網路",
         "command": "命令",
         "cwd": "工作目錄：{cwd}",
         "filesSummary": "檔案：{count}",
         "moreFiles": "+{count} 個更多檔案",
         "plan": "計畫",
-        "allowedActions": "允許的操作",
-        "targetMode": "目標模式：{mode}",
-        "optionGrants": "各選項將授予的權限",
-        "changeScopeSession": "本次工作階段",
-        "changeScopeProcess": "本次執行",
-        "changeScopeUser": "儲存至使用者設定",
-        "changeScopeProject": "儲存至專案設定",
-        "changeScopeProjectLocal": "儲存至本機專案設定",
-        "changeScopePersistent": "永久儲存",
         "respondFailed": "沒有回應成功，請重試。"
       },
       "questionDialog": {
@@ -4007,7 +3992,6 @@
       },
       "messageList": {
         "loading": "載入中...",
-        "loadBackgroundActivity": "載入背景活動",
         "loadEarlier": "載入更早的訊息",
         "loadingEarlier": "正在載入更早的訊息…",
         "errorTitle": "會話載入失敗",
@@ -4206,10 +4190,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "等待 {server} 授權",
-          "reconnecting": "正在重新連線 {server}…",
-          "open": "在系統瀏覽器中開啟授權",
-          "verify": "重新連線後，請用實際 MCP 工具呼叫驗證存取。開啟瀏覽器不代表授權成功。",
           "openFailed": "無法開啟瀏覽器，請透過授權連結重試。"
         },
         "header": {
@@ -4467,35 +4447,6 @@
         "reconnectDisabledDuringTurn": "目前回合結束後可重新連線",
         "dismiss": "忽略",
         "applied": "已套用新設定"
-      },
-      "piProjectTrust": {
-        "title": "此專案自帶 pi 資源",
-        "description": "pi 未載入儲存庫自帶的 .pi 檔案。請檢視後決定。",
-        "descriptionExecutable": "儲存庫自帶 pi 擴充功能，擴充功能會在啟動時執行程式碼。pi 尚未載入它們，請先檢視再決定。",
-        "review": "檢視…",
-        "dismiss": "忽略",
-        "dialogTitle": "信任此專案的 pi 資源？",
-        "dialogDescription": "只有在你信任該目錄後，pi 才會載入儲存庫自帶的 .pi 檔案。請僅在你信任此儲存庫內容時才信任。",
-        "executionWarning": "擴充功能就是程式碼。信任該目錄後，儲存庫中的擴充功能會在 pi 啟動時以你的權限執行——早於你送出任何訊息。",
-        "scopeNote": "此決定儲存在 pi 的 trust.json 中，對該目錄下的所有子目錄同樣生效，你在終端機自行執行 pi 時也會沿用。之後可在「設定 → 智慧代理 → Pi」中修改。",
-        "trust": "信任專案",
-        "decline": "保持不載入",
-        "disabledDuringTurn": "目前回合結束後可用",
-        "trustedToast": "已信任專案——已重新連線以便 pi 載入其資源",
-        "declinedToast": "專案資源保持不載入",
-        "saveFailed": "儲存專案信任決定失敗",
-        "grantTitle": "此專案已被信任",
-        "grantDescription": "pi 會載入此儲存庫自帶的 .pi 檔案。請檢視這代表什麼。",
-        "grantInheritedDescription": "某個上層目錄已被信任，因此 pi 會載入此儲存庫自帶的 .pi 檔案。請檢視這代表什麼。",
-        "grantDialogTitle": "此專案的 pi 資源已被信任",
-        "grantDialogDescription": "pi 被允許載入此儲存庫自帶的 .pi 檔案。舊版 codeg 會在你開啟目錄時自動授予此權限，因此你可能從未被詢問過。",
-        "grantExecutionWarning": "擴充功能就是程式碼。儲存庫中的擴充功能會在 pi 啟動時以你的權限執行——早於你送出任何訊息。",
-        "inheritedFrom": "信任來自",
-        "revoke": "撤銷信任",
-        "keepTrusted": "保持信任",
-        "revokedToast": "已撤銷信任——已重新連線，pi 不再載入此專案的資源",
-        "trustedNoReconnect": "已信任專案——將在 pi 下次啟動時生效",
-        "revokedNoReconnect": "已撤銷信任——將在 pi 下次啟動時生效"
       },
       "collabAgent": {
         "title": "子智能體",
@@ -5951,7 +5902,7 @@
     "export": {
       "description": "把這台裝置的 codeg 資料（資料庫與上傳檔案）打包成一個封存檔。",
       "includeExternal": "包含對話內容",
-      "includeExternalHint": "一併打包各 CLI 的對話記錄（Claude、Codex、Gemini 等），體積更大。",
+      "includeExternalHint": "一併打包各 CLI 的對話記錄（Claude、Codex、Gemini 等），體積更大。不包含使用獨立資料夾的帳號。",
       "passphrase": "通行碼（選填）",
       "passphrasePlaceholder": "留空則產生未加密的封存檔",
       "passphraseConfirm": "確認通行碼",
@@ -7542,7 +7493,7 @@
       "degradedReason": {
         "no_provider_list": "介面尚未回應"
       },
-      "conflict": "~/.codex 被兩個不相容的 Codex 版本共用（{versions}），請將 codex-acp 升到同一版本；自動重新整理已暫停。",
+      "conflict": "~/.codex 被兩個不相容的 Codex 版本共用（{versions}），請統一為同一個 Codex 版本；自動重新整理已暫停。",
       "refreshFailed": "重新整理失敗：{reason}",
       "refreshFailedAt": "自動重新整理失敗（{time}）：{reason}",
       "stillUsing": "仍在使用 {time} 檢查的清單。",
@@ -7566,7 +7517,7 @@
         "duplicate_slugs": "供應商的目錄裡有重複的 {slugs}。",
         "no_usable_models": "沒有可用模型：項目都被隱藏，或都只限 ChatGPT 登入。請至少保留一個。",
         "codex_rejected": "Codex 拒絕了這份目錄：{reason}",
-        "codex_not_installed": "尚未安裝 Codex，無法驗證這份目錄。請先安裝 codex-acp。",
+        "codex_not_installed": "尚未安裝 Codex，無法驗證這份目錄。請先安裝 Codex。",
         "lock_busy": "另一個 codeg 程序正在寫入 Codex 設定，請重試。",
         "lock_held": "Codex 設定被鎖定了（{path}）。確認沒有其他 codeg 在執行後，刪除這個檔案即可。",
         "repair_needed": "Codex 設定需要修復：一次中途中斷的儲存在 {path} 處既無法補完、也無法撤回。{fix, select, copy_back {它在那次儲存之前的版本存放在 {backup}，把它複製回去覆蓋這個檔案後再試一次。} remove {這個檔案是那次儲存新建的：刪除它後再試一次。} other {codeg 自己無法補完或撤回那次儲存：檢查一下 Codex 的設定檔，刪除 {journal}，再重新儲存一次 Codex 設定。}}",
@@ -14350,9 +14301,6 @@
         },
         "saveFailed": "設定沒有儲存"
       },
-      "permission": {
-        "answerRefused": "這次應答沒有生效"
-      },
       "panel": {
         "unavailable": "這個面板現在無法使用。",
         "needsNewerCodeg": "這個面板需要較新版本的 Codeg。"
@@ -15274,6 +15222,607 @@
     "editOrder": "編輯順序",
     "done": "完成",
     "chooseAgent": "選擇一個智能體查看詳情。"
+  },
+  "Onboarding": {
+    "pageTitle": "歡迎",
+    "loading": "載入中…",
+    "loadFailed": "無法讀取設定進度：{message}",
+    "saveFailed": "無法儲存進度：{message}",
+    "footerHint": "這些之後都可以在「設定」中變更。",
+    "startWithoutAgent": "不設定智能體，直接開始",
+    "welcome": {
+      "title": "歡迎使用 Codeg",
+      "tagline": "一個工作區，匯集你所有的程式開發智能體。",
+      "languageLabel": "語言",
+      "languageSaveFailed": "無法變更語言：{message}",
+      "getStarted": "開始設定"
+    },
+    "agents": {
+      "headingNoneReady": "設定你的智能體",
+      "headingReady": "{count, plural, other {# 個智能體已就緒}}",
+      "description": "每個智能體都會列出使用前還需要完成的事項。",
+      "locked": "完成上一步後即可繼續。",
+      "setUpAll": "全部設定",
+      "stop": "停止",
+      "settingUp": "正在設定你的智能體…",
+      "redetect": "重新偵測",
+      "loading": "正在尋找智能體…",
+      "loadFailed": "無法檢查智能體：{message}",
+      "featuredLabel": "精選智能體",
+      "detectedLabel": "找到的其他智能體",
+      "moreLabel": "更多智能體",
+      "moreAgents": "更多智能體（{count}）",
+      "addAgent": "新增智能體…",
+      "continueHint": "有智能體就緒後即可繼續。",
+      "continue": "繼續"
+    },
+    "history": {
+      "heading": "匯入歷史記錄（選填）",
+      "description": "Codeg 可以讀取 {sources} 的歷史記錄，匯入你使用過的資料夾和會話。",
+      "descriptionNoSources": "Codeg 可以讀取智能體的歷史記錄，匯入你使用過的資料夾和會話。",
+      "locked": "完成上一步後即可繼續。",
+      "lockedNoAgent": "有智能體就緒後即可使用。",
+      "findProjects": "尋找我的專案",
+      "skip": "略過"
+    },
+    "done": {
+      "heading": "一切就緒",
+      "locked": "完成上一步後即可繼續。",
+      "defaultAgent": "新會話預設使用 {agent}。",
+      "changeDefault": "在設定中變更",
+      "noAgent": "目前還沒有就緒的智能體。你隨時可以在「設定 → 智能體」中設定。",
+      "folderLabel": "專案資料夾（選填）",
+      "folderPlaceholder": "專案資料夾的路徑",
+      "browseFolder": "選擇資料夾",
+      "recentLabel": "最近的資料夾",
+      "folderHint": "按下「開始使用」後，會在這個資料夾中開啟新會話；留空則直接進入工作區。",
+      "openFailed": "無法開啟 {path}：{message}",
+      "start": "開始使用"
+    }
+  },
+  "AgentAccounts": {
+    "title": "帳號",
+    "description": "讓 {agent} 使用多個帳號。每個帳號各自登入，會話會留在開始時使用的帳號上。",
+    "addAccount": "新增帳號",
+    "listLabel": "帳號",
+    "loading": "正在載入帳號…",
+    "loadFailed": "無法載入帳號：{error}",
+    "modesFailed": "無法載入新增帳號的方式：{error}",
+    "badge": {
+      "default": "預設",
+      "off": "已停用"
+    },
+    "mode": {
+      "default": "智能體自己的資料夾",
+      "separateFolder": "獨立資料夾",
+      "shareHistory": "共用歷史記錄",
+      "preset": "變數組合"
+    },
+    "status": {
+      "checking": "正在檢查…",
+      "signedIn": "已登入",
+      "signedOut": "未登入",
+      "signInUnknown": "登入狀態不明",
+      "disabled": "已停用",
+      "needsRepair": "共用資料夾需要修復",
+      "broken": "無法啟動",
+      "unavailable": "{agent} 尚未就緒",
+      "unknown": "狀態不明"
+    },
+    "color": {
+      "none": "無顏色"
+    },
+    "fields": {
+      "name": "名稱",
+      "slug": "ID",
+      "color": "顏色",
+      "enabled": "啟用",
+      "enabledHint": "停用的帳號不會出現在新會話的選項中，也不會作為備用帳號。",
+      "backup": "作為備用帳號",
+      "backupHint": "其他帳號達到用量上限時，會話可以改用這個帳號繼續。",
+      "env": "環境變數",
+      "envHint": "每行一個 KEY=VALUE，會加到智能體自己的變數之上。儲存後會取代這個帳號的所有變數。",
+      "envBadLines": "這幾行不是 KEY=VALUE 格式：{lines}",
+      "envLoading": "正在讀取變數…",
+      "envLoadFailed": "無法讀取這個帳號的變數：{error}"
+    },
+    "detail": {
+      "defaultNote": "這是 {agent} 自己的帳號。它的資料夾、變數和啟用狀態，就是本頁上這個智能體的設定；這裡只決定是否把它當作備用帳號。"
+    },
+    "actions": {
+      "save": "儲存",
+      "saveEnv": "儲存變數",
+      "signIn": "登入",
+      "signInAgain": "重新登入",
+      "repair": "修復共用資料夾",
+      "delete": "刪除帳號",
+      "cancel": "取消"
+    },
+    "add": {
+      "title": "新增 {agent} 帳號",
+      "description": "取個名稱，選擇登入資訊和歷史記錄的保存方式，然後登入。",
+      "namePlaceholder": "工作",
+      "slugHint": "它的 ID 將是 {id}，之後無法變更。",
+      "slugEmpty": "請輸入 ID：小寫字母、數字和 -。",
+      "slugInvalid": "只能使用小寫字母、數字和 -（不能以 - 開頭），最多 40 個字元。",
+      "slugTaken": "這個 ID 已經用過了。即使帳號已刪除，ID 也不會重複使用。",
+      "mode": "登入與歷史記錄",
+      "modeHint": {
+        "separateFolder": "擁有自己的登入、設定和歷史記錄，存放在獨立的資料夾中。",
+        "shareHistory": "獨立登入。歷史記錄和設定與另一個 {agent} 帳號共用，因此會話可以在兩者之間移動。",
+        "preset": "與另一個帳號使用相同的資料夾和登入，只有變數不同（例如改用另一個模型供應商）。"
+      },
+      "shareWith": "共用對象",
+      "presetOf": "沿用資料夾",
+      "folder": "資料夾（選填）",
+      "folderPlaceholder": "留空則建立新資料夾",
+      "folderHint": "執行 Codeg 的電腦上的絕對路徑，會依輸入內容原樣使用。既有資料夾的內容會保留。",
+      "envHint": "選填。每行一個 KEY=VALUE，會加到 {agent} 自己的變數之上。",
+      "saveAndSignIn": "儲存並登入",
+      "save": "儲存"
+    },
+    "autoSwitch": {
+      "title": "達到用量上限時自動切換帳號",
+      "description": "適用於所有智能體：帳號達到用量上限時，會話會改用同一智能體的下一個備用帳號繼續。"
+    },
+    "backups": {
+      "title": "備用順序",
+      "description": "會依此順序嘗試備用帳號。拖曳即可調整。",
+      "drag": "拖曳以重新排序",
+      "dragAccount": "拖曳 {name} 以重新排序"
+    },
+    "delete": {
+      "title": "要刪除 {name} 嗎？",
+      "body": "它的會話會移到預設帳號；無法移動的會話仍可開啟。如果資料夾是 Codeg 為它建立的，其中的登入資訊會被移除；沒有會話用過的資料夾會移到 Codeg 的垃圾桶。你自己選擇的資料夾維持不變。",
+      "confirm": "刪除"
+    },
+    "toasts": {
+      "added": "已新增 {name}",
+      "deleted": "帳號已刪除",
+      "saveFailed": "無法儲存變更",
+      "repairFailed": "無法修復共用資料夾",
+      "repaired": "共用資料夾已修復。原本擋住位置的內容都已保留，並在名稱後加上 .codeg-conflict。",
+      "orderFailed": "無法儲存備用順序"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "就緒",
+      "checking": "正在檢查…",
+      "installing": "正在安裝…",
+      "installingProgress": "正在安裝… {progress}%",
+      "installFailed": "安裝失敗",
+      "needsSignIn": "需要登入",
+      "tooOldNeeds": "版本 {version} 過舊（需要 {min} 以上版本）",
+      "tooOld": "版本 {version} 過舊",
+      "tooOldNoVersion": "此版本過舊",
+      "needsRuntime": "需要 Node.js",
+      "notInstalled": "未安裝",
+      "disabled": "已停用",
+      "broken": "已知此版本無法運作",
+      "unknown": "無法啟動"
+    },
+    "auth": {
+      "signedIn": "已登入",
+      "signedOut": "未登入",
+      "unknown": "登入狀態不明"
+    },
+    "source": {
+      "mine": "我的",
+      "codeg": "Codeg 的"
+    },
+    "fix": {
+      "enable": "啟用",
+      "install": "安裝",
+      "installRuntime": "安裝 Node.js",
+      "useManaged": "使用 Codeg 的版本",
+      "updateMine": "更新我的版本",
+      "signIn": "登入",
+      "repairSharedFolder": "修復共用資料夾",
+      "chooseBinary": "選擇已安裝的執行檔…",
+      "useAutomatic": "自動偵測"
+    },
+    "advisory": {
+      "updateAvailable": "有可用的更新：{version}",
+      "heldBack": "暫緩更新到 {version}",
+      "rolledBack": "已從 {from} 復原到 {to}",
+      "credentialExpiring": "登入將於 {at} 到期"
+    },
+    "retry": "重試",
+    "copyLog": "複製日誌",
+    "copyCommand": "複製指令",
+    "copied": "已複製",
+    "guide": {
+      "title": "先設定一個智能體",
+      "description": "目前還沒有就緒的智能體。請從下方選一個來設定。",
+      "loading": "正在尋找智能體…",
+      "loadFailed": "無法檢查智能體：{message}",
+      "listLabel": "智能體",
+      "redetect": "重新偵測",
+      "addAgent": "新增智能體…"
+    },
+    "attention": {
+      "text": "有智能體需要處理",
+      "view": "查看",
+      "dismiss": "忽略"
+    }
+  },
+  "AgentAuth": {
+    "title": "登入 {agent}",
+    "description": "登入後，Codeg 就能以你的帳號執行 {agent}。",
+    "starting": "正在開始登入…",
+    "waiting": "正在等待登入…",
+    "verifying": "正在檢查登入狀態…",
+    "browser": {
+      "title": "在瀏覽器中繼續",
+      "body": "Codeg 已開啟你的瀏覽器。請在瀏覽器中完成登入，這個視窗會自動更新。",
+      "fallback": "瀏覽器沒有開啟？請使用此連結："
+    },
+    "deviceCode": {
+      "title": "輸入此代碼",
+      "body": "在任何裝置上開啟下方頁面並登入，出現提示時輸入此代碼。",
+      "copy": "複製代碼",
+      "copied": "已複製代碼"
+    },
+    "pasteCode": {
+      "title": "貼上代碼",
+      "body": "在任何裝置上開啟下方頁面並登入，然後把頁面顯示的代碼貼到這裡。",
+      "label": "登入代碼",
+      "placeholder": "貼上代碼",
+      "submit": "繼續"
+    },
+    "terminal": {
+      "title": "在終端機中登入",
+      "body": "請依照下方終端機中的步驟操作，完成後 Codeg 會檢查登入狀態。",
+      "done": "我完成了",
+      "checking": "正在檢查登入狀態…",
+      "notYet": "Codeg 還沒有偵測到登入。請先在終端機中完成步驟，再試一次。",
+      "cantTell": "Codeg 無法檢查這個智能體的登入狀態。如果你已完成步驟，可以關閉這個視窗。",
+      "checkFailed": "無法檢查登入狀態：{error}"
+    },
+    "unknown": {
+      "title": "無法在這裡顯示這種登入方式",
+      "body": "這個版本的 Codeg 不認得這種登入方式。你可以關閉這個視窗，改用智能體自己的工具登入。"
+    },
+    "useTerminal": "改用終端機",
+    "succeeded": {
+      "title": "已登入",
+      "body": "{agent} 已登入，你可以關閉這個視窗。"
+    },
+    "failed": {
+      "title": "登入未完成",
+      "noDetail": "智能體沒有說明原因，請再試一次。"
+    },
+    "cancelled": {
+      "title": "已取消登入",
+      "body": "登入在完成前就停止了。"
+    },
+    "done": "完成",
+    "close": "關閉",
+    "cancel": "取消",
+    "tryAgain": "再試一次"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "如果智能體會記住你的回答，回答會存在 {agent} 自己的設定中，與它的終端機版本共用。",
+      "keptUnnamed": "如果智能體會記住你的回答，回答會存在它自己的設定中，與它的終端機版本共用。",
+      "title": {
+        "workspace_trust": "要信任此資料夾嗎？",
+        "hooks": "要信任這些鉤子嗎？",
+        "mcp_servers": "要信任這些 MCP 伺服器嗎？",
+        "external_imports": "要允許讀取資料夾以外的這些檔案嗎？"
+      },
+      "entries": {
+        "workspace_trust": "此資料夾會執行或變更的項目：",
+        "hooks": "會執行的鉤子：",
+        "mcp_servers": "會啟動的 MCP 伺服器：",
+        "external_imports": "會讀取的檔案："
+      }
+    },
+    "records": {
+      "loading": "正在讀取已儲存的信任記錄…",
+      "loadFailed": "無法讀取帳號：{message}",
+      "accountLoadFailed": "無法讀取這個帳號的信任記錄：{message}",
+      "retry": "再試一次",
+      "empty": "還沒有已儲存的信任記錄。{agent} 第一次開啟需要信任的資料夾時會詢問你，並把回答存在自己的設定中。",
+      "noNativeStore": "{agent} 本身不會保存信任記錄。",
+      "accountEmpty": "沒有已儲存的信任記錄。",
+      "subjects": {
+        "workspace_trust": "資料夾",
+        "hooks": "鉤子",
+        "mcp_servers": "MCP 伺服器",
+        "external_imports": "外部匯入",
+        "tool": "工具",
+        "plan": "計畫",
+        "unknown": "其他"
+      },
+      "revoke": "撤銷",
+      "revokeLabel": "撤銷 {path}（{subject}）",
+      "confirm": {
+        "title": "要撤銷這項信任嗎？",
+        "description": "{agent} 會忘記你對 {path} 的回答，下次需要時會再詢問。",
+        "cancel": "取消",
+        "confirm": "撤銷",
+        "failed": "無法撤銷：{message}"
+      }
+    }
+  },
+  "ConversationMove": {
+    "menuLabel": "移到其他帳號…",
+    "title": "移到其他帳號",
+    "intro": "選擇「{title}」接下來要使用的帳號。",
+    "untitled": "未命名會話",
+    "current": "目前使用 {account}。",
+    "accounts": "帳號",
+    "noAccounts": "沒有其他已啟用的帳號。",
+    "checkAgain": "重新檢查",
+    "cancel": "取消",
+    "move": "移動",
+    "stopAndMove": "停止背景工作並移動",
+    "withdraws": "{count, plural, other {移動會撤回 # 個尚未回應的請求。}}",
+    "pickAgain": "{account} 已無法接手這個會話，請改選其他帳號。",
+    "background": {
+      "stops": "仍在背景執行的工作會被停止：{tasks}"
+    },
+    "plan": {
+      "gone": "這個帳號已無法使用。",
+      "checking": "正在檢查…",
+      "resume_in_group": "完整的歷史記錄會一併帶過去。",
+      "transplant": "完整的歷史記錄會複製一份帶過去。",
+      "unknown": "無法確認能帶過去多少歷史記錄。"
+    },
+    "handoff": {
+      "provider_mismatch": "會開始新的工作階段，並附上這個會話的摘要：這個帳號使用不同的供應商。",
+      "destination_differs": "會開始新的工作階段，並附上這個會話的摘要：這個帳號已有一份不同的歷史記錄。",
+      "history_unreadable": "會開始新的工作階段，並附上這個會話的摘要：這個帳號無法讀取歷史記錄。",
+      "other": "會開始新的工作階段，並附上這個會話的摘要。"
+    },
+    "refusal": {
+      "target_not_ready": "這個帳號尚未就緒，請到智能體設定中檢查。",
+      "different_kind": "這個帳號屬於另一個智能體。",
+      "codeg_transcript": "這個智能體的會話無法在帳號之間移動。",
+      "same_instance": "會話已經在這個帳號上。",
+      "other": "會話無法移到這個帳號。"
+    },
+    "ineligible": {
+      "turn_running": "智能體仍在工作，請先停止它或等它完成。",
+      "pending_requests": "智能體正在等你回答，請先回答。",
+      "background_work": "仍有工作在背景執行：{tasks}",
+      "delegated_child": "這個會話是由另一個會話發起的，因此會留在原本的帳號上。",
+      "pinned": "這個會話已設為留在原本的帳號上。",
+      "archived": "這個會話已刪除。",
+      "other": "這個會話目前無法移動。"
+    },
+    "stay": {
+      "hint": "{account} 達到用量上限時，這個會話不會切換到其他帳號。手動移動會話會關閉此項。",
+      "failed": "無法讀取或變更此設定：{message}"
+    },
+    "error": {
+      "stale": "會話在這段期間有了新進展，請再試一次。",
+      "failed": "移動失敗：{message}"
+    },
+    "toast": {
+      "moved": "會話現在使用 {account}",
+      "pending": "你的下一則訊息會在 {account} 上繼續",
+      "stopped": "已停止：{tasks}",
+      "withdrawn": "{count, plural, other {已撤回 # 個請求}}"
+    }
+  },
+  "UsageLimitRelay": {
+    "cardLabel": "用量上限",
+    "hit": {
+      "five_hour": "{account} 已達 5 小時上限",
+      "weekly": "{account} 已達每週上限",
+      "monthly": "{account} 已達每月上限",
+      "other": "{account} 已達用量上限",
+      "credits": "{account} 的點數已用完",
+      "not_entitled": "{account} 的方案不包含此項目"
+    },
+    "hitModel": {
+      "five_hour": "{account} 的 {model} 已達 5 小時上限",
+      "weekly": "{account} 的 {model} 已達每週上限",
+      "monthly": "{account} 的 {model} 已達每月上限",
+      "other": "{account} 的 {model} 已達用量上限",
+      "credits": "{account} 的 {model} 點數已用完",
+      "not_entitled": "{account} 的方案不包含 {model}"
+    },
+    "hitResets": "{hit}（{time} 重置）",
+    "switchAndContinue": "切換到 {account} 並繼續",
+    "continuing": "正在切換帳號…",
+    "otherAccounts": "其他帳號…",
+    "stay": "留在這個帳號",
+    "noneReady": "目前沒有其他帳號可以接手這個會話。",
+    "gone": "會話之後已有新進展，無法再從這裡繼續這一回合。",
+    "pending": "你的下一則訊息會在 {account} 上繼續，並附上這個會話的摘要。",
+    "switched": "{hit}。這個會話改在 {to} 上繼續。",
+    "switchedModel": "{hit}。這個會話改在 {to} 上使用 {model} 繼續。",
+    "notSwitched": {
+      "allExhaustedReset": "未切換帳號：所有帳號都已達用量上限，最早於 {time} 重置。",
+      "noModelNamed": "未切換帳號：沒有其他帳號提供 {model}。",
+      "maxTriesCount": "未再切換帳號：嘗試 {tries} 次後已停止。",
+      "moveFailedError": "未切換帳號：移動失敗：{error}",
+      "reason": {
+        "no_backup": "未切換帳號：沒有設定其他備用帳號。",
+        "all_exhausted": "未切換帳號：所有帳號都已達用量上限。",
+        "sign_in_needed": "未切換帳號：另一個帳號需要登入。",
+        "no_model": "未切換帳號：沒有其他帳號提供這個模型。",
+        "max_tries": "未再切換帳號：嘗試次數過多。",
+        "move_failed": "未切換帳號：無法移到另一個帳號。",
+        "pinned": "未切換帳號：這個會話已設為留在原本的帳號上。",
+        "archived": "未切換帳號：這個會話已刪除。",
+        "unconfirmed": "未切換帳號：無法確定智能體是否收到你的上一則訊息，而同一則訊息絕不會傳送兩次。",
+        "other": "未切換帳號：發生問題。"
+      }
+    },
+    "moving": "正在將這個會話移到 {to}…",
+    "parked": "{hit}。正在等待重置。",
+    "parkedUntil": "{hit}。正在等待重置，直到 {time}。",
+    "historyUnreadable": {
+      "text": "{account} 無法讀取這個會話的歷史記錄。你可以在該帳號上開始新的工作階段並附上摘要，或將會話移到其他帳號。",
+      "freshReady": "{account} 無法讀取這個會話的歷史記錄。該帳號上已準備好新的工作階段：重新傳送你的訊息即可開始，並會附上這個會話的摘要。",
+      "startFresh": "在此開始新的工作階段",
+      "starting": "正在開始新的工作階段…",
+      "ready": "新的工作階段已準備好，會從你的下一則訊息開始，並附上這個會話的摘要。",
+      "gone": "會話之後已有新進展，無法再從這裡開始新的工作階段。"
+    }
+  },
+  "AgentRequests": {
+    "decline": "拒絕",
+    "submitFailed": "回答沒有送出，請再試一次。",
+    "unknown": {
+      "title": "智能體提出了 Codeg 無法顯示的請求",
+      "description": "這個版本的 Codeg 不認得這類請求。你可以拒絕它，讓智能體繼續。"
+    },
+    "form": {
+      "title": "智能體需要你提供一些資訊",
+      "titleServer": "{server} 需要你提供一些資訊",
+      "submit": "提交",
+      "errors": {
+        "required": "必填",
+        "number": "請輸入數字",
+        "integer": "請輸入整數",
+        "tooSmall": "不得小於 {min}",
+        "tooLarge": "不得大於 {max}",
+        "tooShort": "至少 {min} 個字元",
+        "tooLong": "最多 {max} 個字元",
+        "tooFew": "至少選擇 {min} 項",
+        "tooMany": "最多選擇 {max} 項"
+      }
+    },
+    "fileOp": {
+      "add": "建立",
+      "update": "修改",
+      "delete": "刪除",
+      "move": "移動",
+      "moveFrom": "從 {from} 移動"
+    },
+    "url": {
+      "title": "智能體請你開啟一個連結",
+      "titleServer": "{server} 請你開啟一個連結",
+      "open": "開啟連結",
+      "done": "完成",
+      "cancel": "取消",
+      "unsafe": "無法從這裡開啟這個連結。"
+    }
+  },
+  "AgentInstall": {
+    "copied": "已複製",
+    "copyCommand": "複製指令",
+    "copyLog": "複製日誌",
+    "install": {
+      "title": "安裝 {agent}",
+      "description": "Codeg 會安裝自己專用的 {agent}，絕不會更動你自行安裝的版本。",
+      "loading": "正在確認要安裝的內容…",
+      "loadFailed": "無法確認要安裝的內容：{message}",
+      "reload": "再試一次",
+      "detailsLabel": "安裝內容",
+      "route": "方式",
+      "routes": {
+        "managed_download": "從官方下載",
+        "npm": "npm 套件",
+        "binary_release": "發行版執行檔",
+        "unknown": "其他"
+      },
+      "version": "版本",
+      "source": "來源",
+      "directory": "安裝位置",
+      "size": "大小",
+      "prerequisites": "需先具備",
+      "prerequisiteMet": "{name}：已找到",
+      "prerequisiteMissing": "{name}：缺少",
+      "installYourself": "請先安裝 {name}，再重新檢查。",
+      "blocked": "補齊缺少的項目後才能開始安裝。",
+      "checkAgain": "重新檢查",
+      "fixFailed": "無法修復：{message}",
+      "command": "或自行執行：",
+      "cancel": "取消",
+      "start": "安裝",
+      "installing": "正在安裝…",
+      "installingProgress": "正在安裝… {progress}%",
+      "continuesInBackground": "你可以關閉這個視窗：安裝會繼續進行，進度會顯示在該智能體的那一列。",
+      "close": "關閉",
+      "succeeded": "{agent} 已安裝。",
+      "done": "完成",
+      "failed": "安裝未完成",
+      "requestFailed": "無法開始安裝：{message}",
+      "chooseBinary": "選擇已安裝的執行檔…",
+      "retry": "重試"
+    },
+    "choose": {
+      "title": "選擇已安裝的執行檔",
+      "description": "指定一個已安裝好的 {agent}，Codeg 會直接使用它，不再另外安裝。",
+      "label": "{agent} 執行檔的路徑",
+      "placeholder": "程式的完整路徑",
+      "browse": "選擇檔案",
+      "use": "使用此執行檔",
+      "cancel": "取消",
+      "done": "完成",
+      "used": "Codeg 將使用此執行檔。",
+      "usedVersion": "Codeg 將使用此路徑的 {agent} {version}。",
+      "tooOldNeeds": "這是 {version} 版，版本過舊：Codeg 需要 {min} 以上版本。",
+      "tooOld": "此版本對 Codeg 來說過舊。",
+      "broken": "已知此版本無法與 Codeg 搭配使用，請選擇其他版本。",
+      "notFound": "Codeg 無法從此路徑執行 {agent}。",
+      "refused": "Codeg 不接受此路徑。"
+    },
+    "diagnostics": {
+      "title": "找到的 {agent} 執行檔",
+      "description": "依 Codeg 尋找的順序列出，並說明各個執行檔為何被採用或略過。",
+      "loading": "正在尋找執行檔…",
+      "loadFailed": "無法列出執行檔：{message}",
+      "empty": "Codeg 在會尋找的位置都沒有找到 {agent}。",
+      "listLabel": "找到的執行檔",
+      "noVersion": "版本不明",
+      "origin": {
+        "explicit": "你設定的路徑",
+        "path": "PATH",
+        "login_shell": "登入 shell 的 PATH",
+        "vendor_dir": "官方安裝程式的資料夾",
+        "version_manager": "版本管理工具",
+        "managed": "Codeg 的版本",
+        "unknown": "其他位置"
+      },
+      "verdict": {
+        "used": "使用中",
+        "superseded": "已略過：採用了順序較前的執行檔",
+        "duplicate": "已略過：與上方的某個執行檔相同",
+        "too_old": "已略過：版本過舊",
+        "broken": "已略過：已知此版本無法運作",
+        "unreadable_version": "已略過：無法讀取版本",
+        "not_executable": "已略過：無法執行",
+        "excluded_by_source": "已略過：依來源設定排除",
+        "unknown": "已略過"
+      },
+      "updateMine": {
+        "title": "更新我的版本",
+        "description": "Codeg 絕不會更動你自行安裝的版本。以下指令會依原本的安裝方式更新它：",
+        "run": "在終端機中執行",
+        "rechecking": "更新已完成，正在重新檢查 {agent}…",
+        "startFailed": "無法開啟終端機：{message}"
+      },
+      "lastInstallLog": "上次的安裝日誌"
+    }
+  },
+  "AgentInstancePicker": {
+    "label": "帳號",
+    "hint": "要用這個智能體的哪個帳號執行。",
+    "removed": "已移除的帳號"
+  },
+  "ChatTranscript": {
+    "instance": "{agent}（{slug}）",
+    "segmentBoundary": {
+      "manual": "已從 {from} 移到 {to}",
+      "usageLimit": "{from} 已達用量上限，已在 {to} 上繼續",
+      "instanceRemoved": "{from} 已移除，已在 {to} 上繼續",
+      "fresh": "已在 {to} 上開始新的工作階段，並附上到目前為止的會話摘要"
+    },
+    "continuation": "從中斷處繼續",
+    "notice": {
+      "requests_withdrawn": "{count, plural, other {已撤回 # 個請求}}",
+      "background_work_stopped": "已停止背景工作：{tasks}",
+      "folder_config_skipped": "已略過資料夾設定：{path}",
+      "shared_folder_repaired": "已修復共用資料夾：{moved}"
+    }
   },
   "Voice": {
     "button": {

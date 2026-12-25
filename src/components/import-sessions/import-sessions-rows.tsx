@@ -36,6 +36,27 @@ export function isSessionSelectable(
   )
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** The keys of the `new` sessions last active within `days` before `now`:
+ *  what onboarding checks by default ("the last 30 days"). */
+export function recentSessionKeys(
+  folders: readonly ScanFolder[],
+  days: number,
+  now: number = Date.now()
+): Set<string> {
+  const cutoff = now - days * DAY_MS
+  const keys = new Set<string>()
+  for (const folder of folders) {
+    for (const session of folder.sessions) {
+      if (session.status !== "new") continue
+      const at = Date.parse(session.ended_at ?? session.started_at)
+      if (Number.isFinite(at) && at >= cutoff) keys.add(sessionKey(session))
+    }
+  }
+  return keys
+}
+
 function formatRelative(iso: string): string {
   const ts = Date.parse(iso)
   if (Number.isNaN(ts) || !ts) return ""

@@ -765,7 +765,7 @@ impl PersonalAgentEngine {
             NoticeKind::Loop => return self.act_on_loop(&notice, action).await,
             NoticeKind::Stopped => return self.act_on_stopped(&notice, action).await,
             // A settings change answers its own way (13.3).
-            NoticeKind::Changed => return self.act_on_changed(&notice, action).await,
+            NoticeKind::Changed => return Box::pin(self.act_on_changed(&notice, action)).await,
             NoticeKind::Choice => {
                 return Err("a choice card is answered with its choices".into());
             }

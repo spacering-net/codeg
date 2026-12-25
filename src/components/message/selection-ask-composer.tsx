@@ -5,12 +5,22 @@ import { useTranslations } from "next-intl"
 import { X } from "lucide-react"
 
 import { useAgentOptions } from "@/components/automations/use-agent-options"
+import {
+  AgentInstanceSelect,
+  useAgentInstances,
+} from "@/components/agents/instance-picker"
 import { AgentSelector } from "@/components/chat/agent-selector"
+import {
+  accountHoldOf,
+  ComposerAccountHoldLine,
+  draftAccountOf,
+} from "@/components/chat/composer/composer-account"
 import {
   MessageInput,
   type ComposerInjectContent,
 } from "@/components/chat/message-input"
 import { referenceToMarkdown } from "@/components/chat/composer/reference-text"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { buildQuotedMarkdown } from "@/lib/message-quote"
 import {
   getSavedModeId,
@@ -73,6 +83,8 @@ export interface SelectionAskLiveSelectors {
 /** Who answers the ask, and how it starts. */
 export interface SelectionAskPick {
   agentType: AgentType
+  /** Which of its accounts; the bare agent for the default one. */
+  agentInstance: AgentInstanceId
   /** The standalone mode pick (an agent with modes but no config options). */
   modeId: string | null
   /** Every config option as the composer showed it, plus any pick it could
@@ -139,6 +151,8 @@ interface SelectionAskComposerProps {
   mention: SelectionAskMention
   /** The agent the ask starts on: the conversation's own. */
   defaultAgentType: AgentType
+  /** The conversation's own account, which the ask starts on too. */
+  defaultAgentInstance?: AgentInstanceId
   /** The conversation's own selectors for `defaultAgentType`, when it has
    *  them. */
   live?: SelectionAskLiveSelectors | null
@@ -174,6 +188,7 @@ export function SelectionAskComposer({
   selection,
   mention,
   defaultAgentType,
+  defaultAgentInstance,
   live,
   defaultPath,
   placeholder,
@@ -192,6 +207,11 @@ export function SelectionAskComposer({
   const [modeId, setModeId] = useState<string | null>(() =>
     getSavedModeId(defaultAgentType)
   )
+  const [accountPick, setAccountPick] = useState<AgentInstanceId | null>(null)
+  const { instances } = useAgentInstances()
+  const account = draftAccountOf(agentType, accountPick, defaultAgentInstance)
+  // Gone or off: the question waits for another account to be picked.
+  const accountHold = accountHoldOf(agentType, account, instances)
   // The config picks made in this composer. Never written to the saved
   // default: they shape this one ask only.
   const [picks, setPicks] = useState<Record<string, string>>({})
@@ -272,6 +292,7 @@ export function SelectionAskComposer({
       }
       const pick: SelectionAskPick = {
         agentType,
+        agentInstance: account,
         modeId: selectedModeId ?? null,
         configValues,
       }
@@ -279,7 +300,7 @@ export function SelectionAskComposer({
         setInject({ handBack: draft.blocks })
       }
     },
-    [agentType, configOptions, onSubmit, picks]
+    [account, agentType, configOptions, onSubmit, picks]
   )
 
   return (
@@ -289,6 +310,13 @@ export function SelectionAskComposer({
           defaultAgentType={agentType}
           onSelect={switchAgent}
           onFallback={switchAgent}
+        />
+        {/* Only for an agent with two accounts or more. */}
+        <AgentInstanceSelect
+          kind={agentType}
+          value={account}
+          onChange={setAccountPick}
+          className="w-auto max-w-40 min-w-0 shrink sm:w-auto"
         />
         {/* Closing sits at the end of the agent row, a circle as tall as the
             selector's frame: its two hairlines, its padding and a pill's
@@ -304,8 +332,12 @@ export function SelectionAskComposer({
           <X className="size-4" />
         </button>
       </div>
+      {accountHold !== null ? (
+        <ComposerAccountHoldLine hold={accountHold} />
+      ) : null}
       <MessageInput
         onSend={handleSend}
+        disabled={accountHold !== null}
         placeholder={placeholder ?? t("selectionAskPlaceholder")}
         defaultPath={defaultPath}
         agentType={agentType}

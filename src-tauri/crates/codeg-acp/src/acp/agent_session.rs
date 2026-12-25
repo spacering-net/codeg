@@ -2,7 +2,7 @@
 //!
 //! codeg sends `session/new`, `session/load` and `session/resume` itself —
 //! partly untyped, so it can read fields the typed responses drop (see
-//! `send_new_session_capturing_models`) — and then needs the session's updates
+//! `send_capturing_models`) — and then needs the session's updates
 //! routed to it. The official runtime only routes updates for sessions it
 //! started itself: `ConnectionTo::attach_session` is crate-private since
 //! `agent-client-protocol` 2.0. This is the same routing that method installs —
@@ -165,7 +165,7 @@ mod tests {
     }
 
     /// The whole contract, against the real runtime over an in-memory pipe:
-    /// codeg creates the session UNTYPED (as `send_new_session_capturing_models`
+    /// codeg creates the session UNTYPED (as `send_capturing_models`
     /// does), attaches afterwards, and still receives the update the agent sent
     /// BEFORE its `session/new` response — parked by the runtime because it
     /// carries a `sessionId`, and replayed into the router the moment it is

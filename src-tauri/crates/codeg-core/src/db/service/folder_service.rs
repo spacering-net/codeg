@@ -12,6 +12,7 @@ use crate::db::entities::folder_group;
 use crate::db::error::DbError;
 use crate::models::agent::AgentType;
 use crate::models::{FolderDetail, FolderHistoryEntry};
+use codeg_protocol::agent::AgentInstanceId;
 
 /// Theme color sentinel stored in the DB. The frontend leaves the folder group
 /// unscoped so it inherits the app-wide appearance theme color.
@@ -61,14 +62,34 @@ fn parse_agent_type(s: &Option<String>) -> Option<AgentType> {
         .and_then(|v| serde_json::from_value(serde_json::Value::String(v.to_string())).ok())
 }
 
+/// The instance a folder's default agent runs on: its
+/// `default_agent_instance` column when that names an instance of
+/// `default_agent_type`, else that kind's default instance (NULL, and every
+/// row from before instances); `None` with no default agent.
+fn default_instance(
+    default_agent_type: Option<AgentType>,
+    column: Option<&str>,
+) -> Option<AgentInstanceId> {
+    let kind = default_agent_type?;
+    Some(
+        column
+            .and_then(|raw| raw.parse::<AgentInstanceId>().ok())
+            .filter(|id| id.kind() == kind)
+            .unwrap_or_else(|| AgentInstanceId::default_for(kind)),
+    )
+}
+
 fn to_detail(m: folder::Model) -> FolderDetail {
     let default_agent_type = parse_agent_type(&m.default_agent_type);
+    let default_agent_instance =
+        default_instance(default_agent_type, m.default_agent_instance.as_deref());
     FolderDetail {
         id: m.id,
         name: m.name,
         path: m.path,
         git_branch: m.git_branch,
         default_agent_type,
+        default_agent_instance,
         last_opened_at: m.last_opened_at,
         sort_order: m.sort_order,
         color: m.color,
@@ -192,6 +213,7 @@ async fn add_folder_inner(
             // A newly opened folder always lands at the top level; the user
             // moves it into a group afterwards.
             group_id: Set(None),
+            default_agent_instance: Set(None),
         };
         active.insert(conn).await?
     };
@@ -300,6 +322,7 @@ async fn ensure_folder_inner(
             kind: Set(FolderKind::Regular),
             alias: Set(None),
             group_id: Set(None),
+            default_agent_instance: Set(None),
         };
         match active.insert(conn).await {
             Ok(model) => model,
@@ -353,6 +376,7 @@ pub async fn add_chat_folder(
         // Hidden chat folders never appear in the sidebar's folder list, so
         // they are never in a group.
         group_id: Set(None),
+        default_agent_instance: Set(None),
     };
     let model = active.insert(conn).await?;
     Ok(to_detail(model))
@@ -428,6 +452,7 @@ pub async fn ensure_personal_folder(
         kind: Set(FolderKind::Personal),
         alias: Set(None),
         group_id: Set(None),
+        default_agent_instance: Set(None),
     };
     let model = active.insert(conn).await?;
     Ok(to_detail(model))
@@ -564,11 +589,33 @@ pub async fn get_open_folder_by_id(
     Ok(row.map(to_detail))
 }
 
+/// Set (or clear) a folder's default agent, on its default instance.
 pub async fn update_folder_default_agent(
     conn: &DatabaseConnection,
     folder_id: i32,
     default_agent_type: Option<AgentType>,
 ) -> Result<Option<FolderDetail>, DbError> {
+    update_folder_default_agent_instance(
+        conn,
+        folder_id,
+        default_agent_type.map(AgentInstanceId::default_for),
+    )
+    .await
+}
+
+/// Set (or clear) a folder's default agent as an instance: `default_agent_type`
+/// is its kind, `default_agent_instance` the instance — NULL for the kind's
+/// default one.
+pub async fn update_folder_default_agent_instance(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    default_agent: Option<AgentInstanceId>,
+) -> Result<Option<FolderDetail>, DbError> {
+    let default_agent_type = default_agent.as_ref().map(AgentInstanceId::kind);
+    let instance_column = default_agent
+        .as_ref()
+        .filter(|id| !id.is_default())
+        .map(ToString::to_string);
     let row = folder::Entity::find_by_id(folder_id)
         .filter(folder::Column::DeletedAt.is_null())
         .one(conn)
@@ -586,6 +633,7 @@ pub async fn update_folder_default_agent(
 
     let mut active = row.into_active_model();
     active.default_agent_type = Set(serialized);
+    active.default_agent_instance = Set(instance_column);
     active.updated_at = Set(Utc::now());
     let updated = active.update(conn).await?;
     Ok(Some(to_detail(updated)))

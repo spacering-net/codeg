@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      # TEMPORARY, goes with nd-check.yml before the merge.
+      - nd/main
   pull_request:
 
 env:
@@ -26,7 +28,7 @@ env:
 # blocks nothing. It also takes a group of its own, so it cancels no run still
 # checking the commits before it.
 concurrency:
-  group: test-${{ github.ref }}${{ startsWith(github.event.head_commit.message, '# Release version') && '-release' || '' }}
+  group: test-${{ github.ref }}-${{ github.sha }}${{ startsWith(github.event.head_commit.message, '# Release version') && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -230,7 +232,7 @@ jobs:
         # compile coverage here; Linux/macOS desktop and Windows server cells
         # run the executable test suites.
         working-directory: src-tauri
-        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
+        run: cargo test --no-fail-fast ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
 
       - name: cargo clippy
         # Clippy on each (os, mode) cell — desktop covers tauri-only code

@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use tokio::sync::Mutex;
 
@@ -496,8 +497,13 @@ pub async fn handle_task(
         }
     };
 
-    let runtime_env = match build_chat_session_runtime_env(db, agent_type, None, data_dir).await {
-        Ok(env) => env,
+    let instance = chat_session_instance(
+        sender_context_service::current_agent_instance(&ctx),
+        folder.default_agent_instance.as_ref(),
+        agent_type,
+    );
+    let launch = match resolve_chat_launch(db, &instance, None, data_dir).await {
+        Ok(launch) => launch,
         Err(e) => {
             return CommandMessageResult::current_target(
                 RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang))),
@@ -525,11 +531,13 @@ pub async fn handle_task(
     }
 
     // 4. Create conversation record (extensions hear of it as a new
-    // conversation from this chat channel)
+    // conversation from this chat channel), on the account it runs on: it is
+    // resumed there.
     let conv = match crate::commands::conversation_ops::create_chat_channel_conversation_core(
         db,
         folder_id,
         agent_type,
+        Some(&instance),
         Some(truncate_title(task_description)),
         folder.git_branch.clone(),
     )
@@ -552,10 +560,10 @@ pub async fn handle_task(
     let connection_id = match conn_mgr
         .spawn_agent(
             crate::acp::ext_launch::LaunchPurpose::Session,
-            agent_type,
+            instance,
             Some(folder.path.clone()),
             None,
-            runtime_env,
+            launch,
             owner_label,
             emitter.clone(),
             None,
@@ -928,19 +936,27 @@ pub async fn handle_resume(
         }
     };
 
-    let runtime_env = match build_chat_session_runtime_env(
-        db,
-        conv.agent_type,
-        conv.external_id.as_deref(),
-        data_dir,
-    )
-    .await
-    {
-        Ok(env) => env,
-        Err(e) => {
-            return RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang)));
-        }
-    };
+    // Its session lives in the account it ran on.
+    let instance =
+        match crate::commands::acp::instance_of_conversation(db, conv.id, conv.agent_type).await {
+            Ok(instance) => instance,
+            Err(e) => {
+                return RichMessage::error(format!(
+                    "{}{e}",
+                    i18n::failed_to_start_agent_label(lang)
+                ));
+            }
+        };
+    let launch =
+        match resolve_chat_launch(db, &instance, conv.external_id.as_deref(), data_dir).await {
+            Ok(launch) => launch,
+            Err(e) => {
+                return RichMessage::error(format!(
+                    "{}{e}",
+                    i18n::failed_to_start_agent_label(lang)
+                ));
+            }
+        };
 
     // Spawn agent with session_id for resume
     let owner_label = owner_label_for(channel_id, sender_id, target);
@@ -948,10 +964,10 @@ pub async fn handle_resume(
     let connection_id = match crate::commands::acp::spawn_with_conversation_selection(
         conn_mgr,
         db,
-        conv.agent_type,
+        instance,
         Some(folder.path.clone()),
         conv.external_id.clone(),
-        runtime_env,
+        launch,
         owner_label,
         emitter.clone(),
         Some(conv.id),
@@ -1709,19 +1725,37 @@ fn truncate_topic_title(task_description: &str) -> String {
     format!("Codeg: {title}").chars().take(128).collect()
 }
 
-async fn build_chat_session_runtime_env(
+async fn resolve_chat_launch(
     db: &DatabaseConnection,
-    agent_type: AgentType,
+    instance: &AgentInstanceId,
     session_id: Option<&str>,
     data_dir: &Path,
-) -> Result<BTreeMap<String, String>, crate::acp::error::AcpError> {
-    crate::commands::acp::build_session_runtime_env(
+) -> Result<ResolvedLaunch, crate::acp::error::AcpError> {
+    crate::commands::acp::resolve_for_spawn(
         &AppDatabase { conn: db.clone() },
-        agent_type,
+        instance,
         session_id,
         data_dir,
     )
     .await
+}
+
+/// The instance a `/task` session of `agent_type` starts on: the sender's
+/// pick when it is one of `agent_type` (the sender picked that agent), else
+/// the folder's default instance when it is one, else `agent_type`'s default.
+fn chat_session_instance(
+    sender_pick: Option<AgentInstanceId>,
+    folder_default: Option<&AgentInstanceId>,
+    agent_type: AgentType,
+) -> AgentInstanceId {
+    sender_pick
+        .filter(|instance| instance.kind() == agent_type)
+        .or_else(|| {
+            folder_default
+                .filter(|instance| instance.kind() == agent_type)
+                .cloned()
+        })
+        .unwrap_or_else(|| AgentInstanceId::default_for(agent_type))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1739,19 +1773,21 @@ async fn spawn_chat_connection_for_conversation(
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| i18n::folder_not_found(Lang::En).to_string())?;
-    let runtime_env =
-        build_chat_session_runtime_env(db, conv.agent_type, conv.external_id.as_deref(), data_dir)
-            .await
-            .map_err(|e| e.to_string())?;
+    let instance = crate::commands::acp::instance_of_conversation(db, conv.id, conv.agent_type)
+        .await
+        .map_err(|e| e.to_string())?;
+    let launch = resolve_chat_launch(db, &instance, conv.external_id.as_deref(), data_dir)
+        .await
+        .map_err(|e| e.to_string())?;
     let owner_label = owner_label_for(channel_id, sender_id, target);
     // The conversation's own stored selection is replayed (codeg#1179).
     let connection_id = crate::commands::acp::spawn_with_conversation_selection(
         conn_mgr,
         db,
-        conv.agent_type,
+        instance,
         Some(folder.path.clone()),
         conv.external_id.clone(),
-        runtime_env,
+        launch,
         owner_label,
         emitter.clone(),
         Some(conv.id),
@@ -1978,6 +2014,36 @@ mod tests {
     use crate::chat_channel::session_bridge::PendingPermission;
     use crate::db::service::{agent_setting_service, chat_channel_service, sender_context_service};
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+    /// A `/task` session starts on the sender's pick, else the folder's
+    /// default account, as long as it is one of the agent the session runs.
+    #[test]
+    fn a_task_session_starts_on_the_picked_instance() {
+        let sender: AgentInstanceId = "codex@mine".parse().unwrap();
+        let folder: AgentInstanceId = "codex@team".parse().unwrap();
+        let codex_default = AgentInstanceId::default_for(AgentType::Codex);
+        assert_eq!(
+            chat_session_instance(Some(sender.clone()), Some(&folder), AgentType::Codex),
+            sender
+        );
+        assert_eq!(
+            chat_session_instance(None, Some(&folder), AgentType::Codex),
+            folder
+        );
+        assert_eq!(
+            chat_session_instance(None, None, AgentType::Codex),
+            codex_default
+        );
+        // The folder's default is another agent's: the agent's own default.
+        assert_eq!(
+            chat_session_instance(None, Some(&folder), AgentType::ClaudeCode),
+            AgentInstanceId::default_for(AgentType::ClaudeCode)
+        );
+        assert_eq!(
+            chat_session_instance(Some(sender), None, AgentType::ClaudeCode),
+            AgentInstanceId::default_for(AgentType::ClaudeCode)
+        );
+    }
 
     async fn seed_chat_channel(db: &crate::db::AppDatabase) -> i32 {
         chat_channel_service::create(

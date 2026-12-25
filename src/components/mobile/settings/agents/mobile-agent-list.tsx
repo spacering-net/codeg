@@ -17,6 +17,7 @@ import type {
   AgentSettingsParts,
 } from "@/components/settings/agents/agent-settings-parts"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -29,10 +30,10 @@ const HEADER_TEXT_BUTTON =
   "inline-flex h-10 shrink-0 items-center rounded-4xl px-3 text-sm font-medium text-primary hover:bg-muted active:bg-muted disabled:pointer-events-none disabled:opacity-40"
 
 /**
- * The agents on the phone: one row each — its icon, name and checks'
- * badge — that opens its details, with a button to check it again. Their
- * order is changed in a mode of its own ("Edit order"), where each row
- * shows a handle to drag it by and a tap no longer opens it.
+ * The agents on the phone: one row each — its icon, name, readiness and the
+ * one fix that asks for — that opens its details, with a button to check it
+ * again. Their order is changed in a mode of its own ("Edit order"), where
+ * each row shows a handle to drag it by and a tap no longer opens it.
  */
 export function MobileAgentList({
   parts,
@@ -198,7 +199,7 @@ function MobileAgentRow({
         >
           {item.name}
         </button>
-        <div className="mt-1 flex min-w-0 items-center gap-1.5">
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
           <Badge
             variant="outline"
             className={cn(
@@ -216,6 +217,26 @@ function MobileAgentRow({
               {t("status.disabled")}
             </span>
           )}
+          {item.fix && !editing ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              // Above the row's own button; the taller hit area is for touch.
+              className="relative z-10 ms-auto shrink-0 after:absolute after:-inset-x-2 after:-inset-y-1.5"
+              disabled={item.fixBusy}
+              aria-label={t("readiness.fixAria", {
+                fix: item.fix.label,
+                name: item.name,
+              })}
+              onClick={() => parts.fix(agentType)}
+            >
+              {item.fixBusy ? (
+                <Loader2 className="size-3 animate-spin" aria-hidden />
+              ) : null}
+              {item.fix.label}
+            </Button>
+          ) : null}
         </div>
       </div>
       {editing ? null : (

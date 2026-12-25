@@ -2,7 +2,9 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { InstanceSummary } from "@/lib/agent-contract"
 import type { WorkTaskFolderSettings } from "@/lib/types"
 
 const getMock = vi.fn()
@@ -10,6 +12,15 @@ const getOwnMock = vi.fn()
 const setMock = vi.fn().mockResolvedValue(undefined)
 const deleteMock = vi.fn().mockResolvedValue(undefined)
 const commandsMock = vi.fn()
+
+// The accounts the pickers offer: the default ones alone unless a test says.
+const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
+vi.mock("@/lib/api/agent-instances", () => accounts)
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: () => Promise.resolve(() => {}),
+  onTransportReconnect: () => null,
+}))
 
 vi.mock("@/lib/api", () => ({
   workTaskGet: vi.fn().mockRejectedValue(new Error("not in this test")),
@@ -22,7 +33,11 @@ vi.mock("@/lib/api", () => ({
 
 // The agent surface probes a live CLI; none of it is under test here.
 vi.mock("@/components/chat/agent-selector", () => ({
-  AgentSelector: () => <div data-testid="agent-selector" />,
+  AgentSelector: ({ onSelect }: { onSelect: (agent: string) => void }) => (
+    <button type="button" onClick={() => onSelect("codex")}>
+      pick codex
+    </button>
+  ),
 }))
 vi.mock("@/components/automations/agent-config-section", () => ({
   AgentConfigSection: () => <div data-testid="agent-config" />,
@@ -46,6 +61,7 @@ vi.mock("@/components/automations/use-agent-options", () => ({
 vi.mock("@/lib/custom-agents", () => ({
   getAgentLabel: (agent: string) => agent,
 }))
+const folderDefault = vi.hoisted(() => ({ instance: null as string | null }))
 vi.mock("@/stores/app-workspace-store", () => {
   const state = {
     folders: [
@@ -57,6 +73,9 @@ vi.mock("@/stores/app-workspace-store", () => {
         kind: "regular",
         path: "/tmp/proj",
         default_agent_type: "claude_code",
+        get default_agent_instance() {
+          return folderDefault.instance
+        },
       },
     ],
   }
@@ -65,7 +84,20 @@ vi.mock("@/stores/app-workspace-store", () => {
   return { useAppWorkspaceStore: useStore }
 })
 
+import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
 import { TaskSettingsDialog, TaskSettingsPage } from "./task-settings-dialog"
+
+const CLAUDE: InstanceSummary = {
+  id: "claude_code",
+  name: "Claude Code",
+  enabled: true,
+}
+const CLAUDE_WORK: InstanceSummary = {
+  id: "claude_code@work",
+  name: "Work",
+  enabled: true,
+  account_mode: "separate_folder",
+}
 
 function settings(
   overrides?: Partial<WorkTaskFolderSettings>
@@ -135,6 +167,9 @@ beforeEach(() => {
   setMock.mockClear()
   deleteMock.mockClear()
   commandsMock.mockReset().mockResolvedValue([])
+  folderDefault.instance = null
+  resetAgentInstancesForTest()
+  accounts.listAgentInstances.mockReset().mockResolvedValue([CLAUDE])
 })
 
 describe("TaskSettingsDialog stage prompts", () => {
@@ -504,5 +539,76 @@ describe("TaskSettingsPage", () => {
       expect(setMock).toHaveBeenCalledWith(0, expect.anything())
     )
     await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+})
+
+describe("TaskSettingsDialog account", () => {
+  const account = () => screen.queryByRole("combobox", { name: "Account" })
+  const savedAgent = async () => {
+    await waitFor(() => expect(setMock).toHaveBeenCalled())
+    const [, saved] = setMock.mock.calls[0] as [number, WorkTaskFolderSettings]
+    return saved.default_agent_type
+  }
+
+  it("offers none while the agent has one account", async () => {
+    const user = userEvent.setup()
+    renderDialog(1)
+    const save = await saveButton()
+    await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+    await user.click(save)
+    expect(await savedAgent()).toBe("claude_code")
+    expect(account()).toBeNull()
+  })
+
+  it("saves the account picked with the default agent", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CLAUDE_WORK])
+    const user = userEvent.setup()
+    renderDialog(1)
+    const save = await saveButton()
+    await waitFor(() => expect(account()).not.toBeNull())
+    await user.click(account()!)
+    await user.click(await screen.findByRole("option", { name: "Work" }))
+    await user.click(save)
+    expect(await savedAgent()).toBe("claude_code@work")
+  })
+
+  it("starts from the folder's default account, and another agent from its own", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CLAUDE_WORK])
+    folderDefault.instance = "claude_code@work"
+    const user = userEvent.setup()
+    renderDialog(1)
+    const save = await saveButton()
+    await waitFor(() => expect(account()).toHaveTextContent("Work"))
+    await user.click(screen.getByRole("button", { name: "pick codex" }))
+    await user.click(save)
+    expect(await savedAgent()).toBe("codex")
+  })
+
+  it("shows an account removed since as such", async () => {
+    getOwnMock.mockResolvedValue(
+      settings({ default_agent_type: "claude_code@gone" })
+    )
+    renderDialog(1)
+    await saveButton()
+    await waitFor(() => expect(account()).toHaveTextContent("Removed account"))
+  })
+
+  it("offers the same on the phone's page", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CLAUDE_WORK])
+    getMock.mockResolvedValue(
+      settings({ default_agent_type: "claude_code@work" })
+    )
+    const user = userEvent.setup()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MobileUiProvider>
+          <TaskSettingsPage folderId={null} onClose={() => {}} />
+        </MobileUiProvider>
+      </NextIntlClientProvider>
+    )
+    const save = await saveButton()
+    await waitFor(() => expect(account()).toHaveTextContent("Work"))
+    await user.click(save)
+    expect(await savedAgent()).toBe("claude_code@work")
   })
 })

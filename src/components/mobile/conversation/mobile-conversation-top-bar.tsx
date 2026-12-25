@@ -58,6 +58,7 @@ import { MOBILE_ICON_BUTTON } from "../mobile-metrics"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
 import { setConversationCompleted } from "../rows/set-conversation-completed"
+import { useMoveToAccount } from "../rows/use-move-to-account"
 import { MobileFilesDrawer } from "./mobile-files-drawer"
 
 /** The header's buttons: the back button's (`mobile-metrics`). */
@@ -65,12 +66,13 @@ const ICON_BUTTON = MOBILE_ICON_BUTTON
 
 /**
  * A conversation's header on the phone: back, its title (where it is — the
- * project and branch — is the input box's to show), "files & changes" (a drawer from the side, its terminal
- * one of its tabs), and "⋯" — new conversation here, rename, pin, mark
- * completed, export, delete (the desktop header's menu and the panel's export, which a phone
- * cannot right-click for; the session details are the first tab of "files &
- * changes"). A draft has the same buttons, its "⋯" off until its first
- * message makes it a conversation.
+ * project and branch — is the input box's to show), "files & changes" (a
+ * drawer from the side, its terminal one of its tabs), and "⋯" — new
+ * conversation here, rename, pin, mark completed, move to another account,
+ * export, delete (the desktop header's menu and the panel's export, which a
+ * phone cannot right-click for; the session details are the first tab of
+ * "files & changes"). A draft has the same buttons, its "⋯" off until its
+ * first message makes it a conversation.
  */
 export function MobileConversationTopBar({
   tab,
@@ -124,6 +126,7 @@ export function MobileConversationTopBar({
   )
 
   const [sheetOpen, setSheetOpen] = useState(false)
+  const moveToAccount = useMoveToAccount(id)
   // Mounted from the first time it is asked for: until then nothing here
   // reads the panel or the terminals.
   const [filesMounted, setFilesMounted] = useState(false)
@@ -190,6 +193,7 @@ export function MobileConversationTopBar({
                 },
               ]
             : []),
+          ...(moveToAccount.action ? [moveToAccount.action] : []),
           ...(canExport
             ? [
                 {
@@ -296,6 +300,7 @@ export function MobileConversationTopBar({
         title={title}
         actions={actions}
       />
+      {moveToAccount.dialog}
       {filesMounted ? (
         <MobileFilesDrawer
           open={filesOpen}

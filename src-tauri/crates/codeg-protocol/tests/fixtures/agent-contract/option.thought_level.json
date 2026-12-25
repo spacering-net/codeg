@@ -1,0 +1,17 @@
+{
+  "id": "effort",
+  "name": "Reasoning effort",
+  "category": "thought_level",
+  "type": "select",
+  "choices": [
+    { "value": "low", "name": "Low" },
+    { "value": "high", "name": "High" }
+  ],
+  "apply": "live",
+  "value_source": "unknown",
+  "disabled_reason": "sign_in_for_models",
+  "model_levels": {
+    "gpt-5.3-codex": ["low", "high"],
+    "fast": ["low"]
+  }
+}

@@ -43,6 +43,7 @@ import { fitSummaryParts } from "@/lib/fit-summary-parts"
 import { flattenModelGroups } from "@/lib/model-config-groups"
 import {
   isBriefSetting,
+  type OptionLock,
   type SessionChoiceSetting,
   type SessionSetting,
   type SessionSettingTarget,
@@ -428,10 +429,21 @@ function SettingsChip({
   const expanded =
     expandedKey !== null &&
     settings.some(
-      (setting) => setting.key === expandedKey && setting.kind !== "switch"
+      (setting) =>
+        setting.key === expandedKey &&
+        setting.kind !== "switch" &&
+        !setting.lock
     )
       ? expandedKey
       : null
+  // Locked while its options were out: they close, and stay closed once it
+  // can be changed again.
+  if (
+    expandedKey !== null &&
+    settings.some((setting) => setting.key === expandedKey && setting.lock)
+  ) {
+    setExpandedKey(null)
+  }
   const expandedSetting =
     expanded === null
       ? null
@@ -472,7 +484,16 @@ function SettingsChip({
   // Nothing to pick from and nothing to set: the way to enable one instead.
   const empty = noneEnabled && error !== null
   const noAgent = empty && !agentType
-  const loading = settings.length === 0 && !error ? loadingLabel : null
+  // Signed out, an agent lists no models: the sign-in stands in their place,
+  // rather than a list that will not come.
+  const signIn = agentPicker?.signInForModels
+  const signInInstead = settings.length === 0 && !empty && signIn !== undefined
+  const loading =
+    settings.length === 0 && !error && !signInInstead ? loadingLabel : null
+  const openSignIn = () => {
+    handleOpenChange(false)
+    signIn?.()
+  }
 
   const chip = (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -670,7 +691,9 @@ function SettingsChip({
                   />
                 ) : null}
                 {loading ? <SettingsLoading label={loading} /> : null}
-                {settings.length === 0 && !loading && !error ? (
+                {signInInstead ? (
+                  <SignInForModels onSignIn={openSignIn} />
+                ) : settings.length === 0 && !loading && !error ? (
                   <p className="px-2 py-1 text-xs text-muted-foreground">
                     {t("noAgentSettings")}
                   </p>
@@ -692,7 +715,11 @@ function SettingsChip({
                           className="mx-2 my-1 h-px shrink-0 bg-border"
                         />
                       ) : null}
-                      {setting.kind === "switch" ? (
+                      {signIn && isModelList(setting) && !hasModels(setting) ? (
+                        <SignInForModels onSignIn={openSignIn} />
+                      ) : setting.lock ? (
+                        <LockedSetting setting={setting} lock={setting.lock} />
+                      ) : setting.kind === "switch" ? (
                         <SwitchSetting setting={setting} onChange={onChange} />
                       ) : setting.isModel ? (
                         <ModelSetting setting={setting} onChange={onChange} />
@@ -942,6 +969,81 @@ function AgentError({
 
 function isModelList(setting: SessionSetting): boolean {
   return setting.kind !== "switch" && setting.isModel
+}
+
+/** Whether a model setting has models to pick from now. */
+function hasModels(setting: SessionSetting): boolean {
+  return (
+    setting.lock !== "sign_in" &&
+    setting.kind !== "switch" &&
+    setting.groups.some((group) => group.options.length > 0)
+  )
+}
+
+/** In place of the models of an agent that is signed out. */
+function SignInForModels({ onSignIn }: { onSignIn: () => void }) {
+  const t = useTranslations("Folder.chat.composerNotices")
+  const tReadiness = useTranslations("AgentReadiness")
+  return (
+    <div
+      data-slot="settings-sign-in"
+      className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs"
+    >
+      <p className="min-w-0 flex-1 basis-32 text-muted-foreground">
+        {t("signInForModels")}
+      </p>
+      <Button type="button" size="xs" onClick={onSignIn}>
+        {tReadiness("fix.signIn")}
+      </Button>
+    </div>
+  )
+}
+
+const LOCK_TEXT = {
+  after_turn: "lock.afterTurn",
+  models_loading: "lock.modelsLoading",
+  sign_in: "signInForModels",
+  session_start: "lock.sessionStart",
+  other: "lock.other",
+} as const satisfies Record<OptionLock, string>
+
+/** A setting that can't be changed now: its value, and why. The reason is
+ *  also written out, as a touch screen shows no tooltip (and a Radix one in
+ *  here would lose the selection on WebKit, see `SessionSettingsPicker`). */
+function LockedSetting({
+  setting,
+  lock,
+}: {
+  setting: SessionSetting
+  lock: OptionLock
+}) {
+  const t = useTranslations("Folder.chat.messageInput")
+  const tNotices = useTranslations("Folder.chat.composerNotices")
+  const reason = tNotices(LOCK_TEXT[lock])
+  const value =
+    setting.kind === "switch"
+      ? setting.checked
+        ? t("toggleOn")
+        : t("toggleOff")
+      : setting.currentLabel
+  return (
+    <div
+      role="group"
+      aria-disabled
+      aria-label={`${setting.title}, ${value}, ${reason}`}
+      title={reason}
+      data-slot="settings-locked"
+      className="flex shrink-0 cursor-not-allowed flex-col px-2 py-1.5 text-sm opacity-60"
+    >
+      <span className="flex min-w-0 items-center gap-3">
+        <span className="max-w-1/2 shrink-0 truncate">{setting.title}</span>
+        <span className="min-w-0 flex-1 truncate text-end text-muted-foreground">
+          {value}
+        </span>
+      </span>
+      <span className="text-xs text-muted-foreground">{reason}</span>
+    </div>
+  )
 }
 
 function SettingHeader({

@@ -1,0 +1,9 @@
+{
+  "instance": "codex@backup",
+  "phase": "waiting",
+  "interaction": {
+    "type": "device_code",
+    "url": "https://auth.openai.com/codex/device",
+    "user_code": "ABCD-1234"
+  }
+}

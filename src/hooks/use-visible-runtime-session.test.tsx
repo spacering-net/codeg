@@ -1,56 +1,42 @@
 import { act, cleanup, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import type { LiveMessage } from "@/contexts/acp-connections-context"
+import type { Item } from "@/lib/agent-contract"
 import {
   resetConversationRuntimeStore,
+  transcriptFromSnapshot,
   useConversationRuntimeStore,
   type ConversationRuntimeSession,
 } from "@/stores/conversation-runtime-store"
 import { useVisibleRuntimeSession } from "./use-visible-runtime-session"
 
-function seedSession(cid: number): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: cid,
-    externalId: `ext-${cid}`,
-    dbConversationId: cid,
-    detail: null,
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
+/** Show `text` as the reply of conversation `cid`'s running turn: a new
+ *  transcript, as every streamed delta makes one. */
+function stream(cid: number, text: string): void {
+  const reply: Item = {
+    id: "a1",
+    turn_id: "t1",
+    type: "assistant_text",
+    status: "in_progress",
+    text,
   }
-  useConversationRuntimeStore.setState((prev) => {
-    const next = new Map(prev.byConversationId)
-    next.set(cid, session)
-    return { byConversationId: next }
-  })
+  useConversationRuntimeStore.getState().actions.setTranscript(
+    cid,
+    transcriptFromSnapshot(
+      {
+        seq: 1,
+        turns: [{ turn_id: "t1", attempt: 1 }],
+        items: [reply],
+        session: {},
+      },
+      `conn-${cid}`
+    )
+  )
 }
 
-function liveMsg(id: string, text: string): LiveMessage {
-  return {
-    id,
-    role: "assistant",
-    content: [{ type: "text", text }],
-    startedAt: 1_700_000_000_000,
-  }
+/** The reply text the snapshot's session shows. */
+function replyOf(session: ConversationRuntimeSession | null): string | null {
+  const item = session?.transcript?.items[0]
+  return item?.type === "assistant_text" ? item.text : null
 }
 
 describe("useVisibleRuntimeSession", () => {
@@ -63,8 +49,6 @@ describe("useVisibleRuntimeSession", () => {
   })
 
   it("ignores streaming updates while hidden and catches up synchronously on reveal", () => {
-    seedSession(10)
-    const actions = useConversationRuntimeStore.getState().actions
     let renders = 0
 
     const { result, rerender } = renderHook(
@@ -75,10 +59,8 @@ describe("useVisibleRuntimeSession", () => {
       { initialProps: { cid: 10, live: true } }
     )
 
-    act(() => actions.setLiveMessage(10, liveMsg("m1", "chunk-1"), true))
-    expect(result.current.session?.liveMessage?.content).toEqual([
-      { type: "text", text: "chunk-1" },
-    ])
+    act(() => stream(10, "chunk-1"))
+    expect(replyOf(result.current.session)).toBe("chunk-1")
 
     // Hide the tab.
     rerender({ cid: 10, live: false })
@@ -86,29 +68,24 @@ describe("useVisibleRuntimeSession", () => {
 
     // Stream 20 updates while hidden: zero re-renders.
     act(() => {
-      for (let i = 2; i <= 21; i++) {
-        actions.setLiveMessage(10, liveMsg("m1", `chunk-${i}`), true)
-      }
+      for (let i = 2; i <= 21; i++) stream(10, `chunk-${i}`)
     })
     expect(renders).toBe(rendersWhenHidden)
-    expect(result.current.session?.liveMessage?.content).toEqual([
-      { type: "text", text: "chunk-1" },
-    ])
+    expect(replyOf(result.current.session)).toBe("chunk-1")
 
     // Reveal the tab: catches up on that exact render with no stale frame.
     rerender({ cid: 10, live: true })
     expect(renders).toBe(rendersWhenHidden + 1)
-    expect(result.current.session?.liveMessage?.content).toEqual([
-      { type: "text", text: "chunk-21" },
-    ])
-    expect(result.current.timelineTurns).toHaveLength(1)
+    expect(replyOf(result.current.session)).toBe("chunk-21")
+    expect(result.current.timeline).toHaveLength(1)
+    expect(result.current.timeline[0]!.live).toBe(true)
   })
 
   it("refreshes once if conversationId changes while hidden, then stays paused", () => {
-    seedSession(1)
-    seedSession(2)
-    const actions = useConversationRuntimeStore.getState().actions
-    act(() => actions.setLiveMessage(2, liveMsg("m2", "on-two"), true))
+    act(() => {
+      stream(1, "on-one")
+      stream(2, "on-two")
+    })
 
     let renders = 0
     const { result, rerender } = renderHook(
@@ -120,12 +97,10 @@ describe("useVisibleRuntimeSession", () => {
     )
 
     rerender({ cid: 2, live: false })
-    expect(result.current.session?.liveMessage?.content).toEqual([
-      { type: "text", text: "on-two" },
-    ])
+    expect(replyOf(result.current.session)).toBe("on-two")
 
     const afterSwitch = renders
-    act(() => actions.setLiveMessage(2, liveMsg("m2", "later-on-two"), true))
+    act(() => stream(2, "later-on-two"))
     expect(renders).toBe(afterSwitch)
   })
 })

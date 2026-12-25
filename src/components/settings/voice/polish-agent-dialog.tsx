@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Bot } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { AgentInstanceRow } from "@/components/agents/instance-picker"
 import { useAgentConfig } from "@/components/personal-agent/settings/use-agent-config"
 import { AgentSelect } from "@/components/settings/agent-options-editor"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
@@ -54,8 +55,17 @@ export function PolishAgentDialog({
       setError(picked.error)
       return
     }
-    if (picked.config) onPick(picked.config)
-    else onClose()
+    const { config } = picked
+    if (config === null) {
+      onClose()
+      return
+    }
+    // The settings keep no account of their own accord, as an assistant's
+    // save does: an edit of the options alone says which one it is.
+    onPick({
+      ...config,
+      agent_instance: config.agent_instance ?? editor.instance,
+    })
   }
 
   return (
@@ -95,6 +105,11 @@ export function PolishAgentDialog({
                   fallbackLabel={editor.saved?.label_snapshot.agent}
                 />
               }
+            />
+            <AgentInstanceRow
+              kind={editor.agentType}
+              value={editor.instance}
+              onChange={editor.pickInstance}
             />
             {editor.options}
           </SettingCard>

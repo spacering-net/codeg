@@ -37,6 +37,7 @@ const insightsProps = vi.hoisted(
     [] as Array<{
       conversationId: number | null
       dbConversationId?: number | null
+      askTarget?: { agentInstance: string } | null
       active: boolean
     }>
 )
@@ -127,6 +128,8 @@ function setupScene(opts: {
   /** A new conversation's tab, before its first message: folderless when
    *  `"chat"`. */
   draft?: "folder" | "chat"
+  /** The account the live session says it runs on. */
+  sessionAccount?: string
   /** The active conversation's summary hasn't come through anywhere yet. */
   unresolved?: boolean
 }) {
@@ -162,11 +165,13 @@ function setupScene(opts: {
   }
   mockTabs.mockImplementation((sel: (s: TabSlice) => unknown) => sel(tabState))
   const sessions = new Map<number, unknown>()
-  if (opts.loadedSummary) {
+  if (opts.loadedSummary || opts.sessionAccount) {
     sessions.set(opts.runtimeConversationId ?? 7, {
-      detail: { summary: opts.loadedSummary, turns: [] },
+      detail: opts.loadedSummary
+        ? { summary: opts.loadedSummary, turns: [] }
+        : null,
       sessionStats: null,
-      localTurns: [],
+      transcript: { session: { instance: opts.sessionAccount } },
     })
   }
   mockRuntime.mockImplementation((sel: (s: RuntimeSlice) => unknown) =>
@@ -453,11 +458,53 @@ describe("SessionDetailsTab", () => {
       // in its folder.
       askTarget: {
         agentType: "claude_code",
+        agentInstance: "claude_code",
         folderId: 1,
         workingDir: "/work/codeg",
         title: "Fix the login flow",
       },
       active: true,
+    })
+  })
+
+  describe("the account a question asked from the panel starts on", () => {
+    const WORK = "claude_code@work"
+    const account = () => lastInsightsProps()?.askTarget?.agentInstance
+
+    it("is the loaded summary's while the workspace list is still empty", () => {
+      setupScene({
+        hasActiveConversation: true,
+        unresolved: true,
+        loadedSummary: summary({ agent_instance: WORK }),
+      })
+      renderTab()
+      expect(account()).toBe(WORK)
+    })
+
+    it("is the listed row's when that is newer than the loaded summary", () => {
+      setupScene({
+        hasActiveConversation: true,
+        conversation: { agent_instance: WORK },
+        loadedSummary: summary({ agent_instance: "claude_code@old" }),
+      })
+      renderTab()
+      expect(account()).toBe(WORK)
+    })
+
+    it("is the live session's before either", () => {
+      setupScene({
+        hasActiveConversation: true,
+        conversation: { agent_instance: "claude_code@old" },
+        sessionAccount: WORK,
+      })
+      renderTab()
+      expect(account()).toBe(WORK)
+    })
+
+    it("isn't taken for the default one while nothing says it", () => {
+      setupScene({ hasActiveConversation: true, unresolved: true })
+      renderTab()
+      expect(lastInsightsProps()?.askTarget ?? null).toBeNull()
     })
   })
 

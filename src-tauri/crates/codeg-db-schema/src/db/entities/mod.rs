@@ -1,3 +1,4 @@
+pub mod agent_instance;
 pub mod agent_setting;
 pub mod app_metadata;
 pub mod assistant;
@@ -10,6 +11,7 @@ pub mod chat_channel_message_log;
 pub mod chat_channel_sender_context;
 pub mod chat_channel_thread_binding;
 pub mod conversation;
+pub mod conversation_instance_move;
 pub mod conversation_tag;
 pub mod conversation_tag_link;
 pub mod custom_agent;

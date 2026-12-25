@@ -321,14 +321,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::conversations::get_folder_conversation),
         )
         .route(
-            "/get_folder_conversation_turns",
-            post(handlers::conversations::get_folder_conversation_turns),
-        )
-        .route(
-            "/get_folder_conversation_outline",
-            post(handlers::conversations::get_folder_conversation_outline),
-        )
-        .route(
             "/list_opened_tabs",
             post(handlers::conversations::list_opened_tabs),
         )
@@ -1728,10 +1720,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_update_deepseek_provider_routes),
         )
         .route(
-            "/acp_validate_pi_command",
-            post(handlers::acp::acp_validate_pi_command),
-        )
-        .route(
             "/acp_antigravity_login_start",
             post(handlers::acp::acp_antigravity_login_start),
         )
@@ -1748,32 +1736,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_antigravity_sign_out),
         )
         .route(
-            "/acp_pi_project_trust_state",
-            post(handlers::acp::acp_pi_project_trust_state),
-        )
-        .route(
-            "/acp_pi_set_project_trust",
-            post(handlers::acp::acp_pi_set_project_trust),
-        )
-        .route(
-            "/acp_pi_acknowledge_project_trust",
-            post(handlers::acp::acp_pi_acknowledge_project_trust),
-        )
-        .route(
             "/acp_cursor_trust_workspace",
             post(handlers::acp::acp_cursor_trust_workspace),
-        )
-        .route(
-            "/acp_pi_list_trust_entries",
-            post(handlers::acp::acp_pi_list_trust_entries),
-        )
-        .route(
-            "/acp_install_pi_binary",
-            post(handlers::acp::acp_install_pi_binary),
-        )
-        .route(
-            "/acp_uninstall_pi_binary",
-            post(handlers::acp::acp_uninstall_pi_binary),
         )
         .route(
             "/acp_download_agent_binary",
@@ -2972,6 +2936,16 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/extensions_timeline_items",
             post(handlers::extensions::extensions_timeline_items),
         )
+        // Agent management (native drivers): each module brings its routes.
+        // None of them is relay-forbidden (DESIGN §8A "Phone and relay").
+        .merge(handlers::agent_instances::routes())
+        .merge(handlers::agent_readiness::routes())
+        .merge(handlers::agent_auth::routes())
+        .merge(handlers::agent_trust::routes())
+        .merge(handlers::conversation_move::routes())
+        .merge(handlers::history_transcript::routes())
+        .merge(handlers::onboarding::routes())
+        .merge(handlers::transcript::routes())
         // `codeg-cli` against this runtime with the main token (how CI reaches
         // a remote server); the loopback listener serves the same handlers.
         .merge(crate::cli_run::http::routes(state.cli_runs.clone()))

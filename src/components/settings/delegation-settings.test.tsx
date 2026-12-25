@@ -22,9 +22,16 @@ vi.mock("@/lib/api", () => ({
   assistantReorder: vi.fn(),
   describeAgentOptions: vi.fn(() => new Promise(() => {})),
 }))
+const registry = vi.hoisted(() => ({ agents: [] as unknown[] }))
 vi.mock("@/hooks/use-acp-agents", () => ({
-  useAcpAgents: () => ({ agents: [], fresh: true, refresh: () => {} }),
+  useAcpAgents: () => ({
+    agents: registry.agents,
+    fresh: true,
+    refresh: () => {},
+  }),
 }))
+const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
+vi.mock("@/lib/api/agent-instances", () => accounts)
 
 vi.mock("sonner", () => ({
   toast: {
@@ -43,6 +50,7 @@ vi.mock("@/lib/platform", () => ({
   onTransportReconnect: vi.fn(() => () => {}),
 }))
 
+import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
 import { DelegationSettingsSection } from "./delegation-settings"
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -108,6 +116,9 @@ function settings(
 
 beforeEach(() => {
   delegationHandler = undefined
+  registry.agents = []
+  resetAgentInstancesForTest()
+  accounts.listAgentInstances.mockReset().mockResolvedValue([])
   mockGetDelegationSettings.mockReset()
   mockSetDelegationSettings.mockReset()
   mockAcpListAgents.mockReset()
@@ -470,5 +481,50 @@ describe("DelegationSettingsSection — tabs and the saved record", () => {
       "unchecked"
     )
     expect(dotOn(/^General/)).toBeNull()
+  })
+
+  it("saves the account a sub-agent runs on, the default one by its bare agent", async () => {
+    registry.agents = [{ agent_type: "codex", enabled: true, available: true }]
+    accounts.listAgentInstances.mockResolvedValue([
+      { id: "codex", name: "Codex", enabled: true },
+      { id: "codex@work", name: "Work", enabled: true },
+    ])
+    mockGetDelegationSettings.mockResolvedValue(
+      settings({
+        enabled: true,
+        agent_defaults: {
+          codex: {
+            agent_instance: "codex@work",
+            config_values: { effort: "high" },
+          },
+        },
+      })
+    )
+    mockSetDelegationSettings.mockImplementation(async (v) => v)
+    const user = userEvent.setup()
+    renderWithIntl()
+    await loaded()
+    await user.click(screen.getByRole("tab", { name: /^Agent defaults/ }))
+    const account = await screen.findByRole("combobox", { name: "Account" })
+    expect(account).toHaveTextContent("Work")
+    expect(dotOn(/^Agent defaults/)).toBeNull()
+
+    await user.click(account)
+    await user.click(await screen.findByRole("option", { name: /Codex/ }))
+    // The account alone is a change to save.
+    expect(dotOn(/^Agent defaults/)).not.toBeNull()
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(mockSetDelegationSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agent_defaults: {
+            codex: {
+              agent_instance: "codex",
+              config_values: { effort: "high" },
+            },
+          },
+        })
+      )
+    )
   })
 })

@@ -7,6 +7,11 @@ import { useTranslations } from "next-intl"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import {
+  AgentInstanceSelect,
+  instanceOf,
+  reconcileInstancePick,
+} from "@/components/agents/instance-picker"
+import {
   RichComposer,
   type RichComposerHandle,
 } from "@/components/chat/composer/rich-composer"
@@ -94,6 +99,18 @@ export function AutomationEditor({
   )
   const [agentType, setAgentType] = useState<AgentType>(
     automation?.agent_type ?? "claude_code"
+  )
+  // The account picked here — another agent's default once the agent is
+  // changed — or `null` for the one stored. Sent only once picked: an edit
+  // of anything else leaves it out, and the backend keeps the account.
+  const [instancePick, setInstancePick] = useState<string | null>(null)
+  // Read against the agent shown: a pick of another agent's account (the
+  // shown one swapped for one that can run) is that agent's default account.
+  const pendingInstance = reconcileInstancePick(agentType, instancePick)
+  const instance = instanceOf(
+    agentType,
+    pendingInstance ??
+      (automation?.agent_type === agentType ? automation.agent_instance : null)
   )
   // Mirrors the composer's plain text for live validation; the authoritative
   // value is read from the editor ref at submit (so a prefilled edit validates
@@ -296,6 +313,10 @@ export function AutomationEditor({
       const persistedAgentType = fellBackToSubstitute
         ? automation.agent_type
         : agentType
+      const sendInstance =
+        pendingInstance !== null &&
+        !fellBackToSubstitute &&
+        instanceOf(persistedAgentType, pendingInstance) === pendingInstance
       const label_snapshot = {
         agent_label: getAgentLabel(agentType) ?? agentType,
         ...(folderName ? { folder_label: folderName } : {}),
@@ -314,6 +335,7 @@ export function AutomationEditor({
         cron: trigger === "schedule" ? cron.trim() : null,
         timezone,
         agent_type: persistedAgentType,
+        ...(sendInstance ? { agent_instance: pendingInstance } : {}),
         root_folder_id: folderId,
         isolation: enqueue ? "worktree_per_run" : isolation,
         branch:
@@ -376,19 +398,40 @@ export function AutomationEditor({
       />
 
       {/* Agent pill — above the composer box, as on the new-conversation screen */}
-      <div className="flex">
+      <div className="flex flex-wrap items-center gap-2">
         <AgentSelector
           defaultAgentType={agentType}
           onSelect={(a) => {
             // Switching agents changes the option universe — reset overrides.
             userChoseAgentRef.current = true
             setAgentType(a)
+            // Another agent starts on its default account.
+            if (a !== agentType) setInstancePick(a)
             setModeId(null)
             setConfigValues({})
           }}
           // A system substitution (saved agent unavailable) updates the type but
           // must NOT be treated as a user choice that wipes the saved config.
           onFallback={setAgentType}
+        />
+        <AgentInstanceSelect
+          kind={agentType}
+          value={instance}
+          onChange={(next) => {
+            // An account of the substitute shown picks that agent, as the
+            // agent list would have.
+            if (
+              !userChoseAgentRef.current &&
+              automation &&
+              automation.agent_type !== agentType
+            ) {
+              userChoseAgentRef.current = true
+              setModeId(null)
+              setConfigValues({})
+            }
+            setInstancePick(next)
+          }}
+          className="w-auto max-w-56"
         />
       </div>
 

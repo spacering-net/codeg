@@ -12,18 +12,19 @@ import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { LiveMessage } from "@/contexts/acp-connections-context"
 import enMessages from "@/i18n/messages/en.json"
-import type {
-  AsyncTaskRecord,
-  DbConversationDetail,
-  MessageTurn,
-} from "@/lib/types"
+import type { Item } from "@/lib/agent-contract"
+import type { AsyncTaskRecord } from "@/lib/types"
+import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import {
-  resetConversationRuntimeStore,
-  useConversationRuntimeStore,
-  type ConversationRuntimeSession,
-} from "@/stores/conversation-runtime-store"
+  applyFixtureEvents,
+  completeTurnEvents,
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "./__fixtures__/runtime-session"
 import type { ThreadRenderItem } from "./message-list-view"
 
 const { rendered } = vi.hoisted(() => ({
@@ -42,8 +43,6 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(() => new Promise(() => {})),
-  getFolderConversationTurns: vi.fn(),
-  getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
 }))
@@ -106,83 +105,35 @@ vi.mock("@/lib/browser/use-page-handoff-name", () => ({
 import { MessageListView, type LiveRunsSource } from "./message-list-view"
 
 const CID = 41
+const TURN = "turn-1"
 const at = (n: number) => new Date(1_700_000_000_000 + n * 1000).toISOString()
 
-const TURNS: MessageTurn[] = [
-  {
-    id: "u1",
-    role: "user",
-    blocks: [{ type: "text", text: "Run the tests" }],
-    timestamp: at(1),
-  },
-]
+const REPLY = replyItem("a1", TURN, "Running them now. All 48 pass.")
 
-function detail(): DbConversationDetail {
-  return {
-    summary: {
-      id: CID,
-      folder_id: 1,
-      agent_type: "claude_code",
-      title: "t",
-      title_locked: false,
-      status: "in_progress",
-      kind: "regular",
-      model: null,
-      git_branch: null,
-      external_id: "ext-41",
-      message_count: TURNS.length,
-      child_count: 0,
-      created_at: at(0),
-      updated_at: at(1),
-      pinned_at: null,
-    },
-    turns: TURNS,
-    session_stats: null,
-  }
+/**
+ * The conversation with its one prompt. `reply` makes its turn the running
+ * one, with that much of the reply in; without, the turn has ended. `empty`
+ * leaves the history unloaded.
+ */
+function seed(opts: { empty?: boolean; reply?: Item[] } = {}): void {
+  const user = { ...userItem("u1", TURN, "Run the tests"), at: at(1) }
+  seedRuntimeSessions(
+    runtimeSession(CID, {
+      externalId: "ext-41",
+      transcript: opts.empty
+        ? null
+        : opts.reply
+          ? fixtureTranscript(
+              [{ turn_id: TURN, attempt: 1 }],
+              [user, ...opts.reply.map((item) => ({ ...item, at: at(2) }))]
+            )
+          : fixtureTranscript(
+              [{ turn_id: TURN, attempt: 1, stop_reason: "end_turn" }],
+              [user]
+            ),
+    })
+  )
 }
-
-const LIVE: LiveMessage = {
-  id: "live-7",
-  role: "assistant",
-  content: [{ type: "text", text: "Running them now. All 48 pass." }],
-  startedAt: Date.parse(at(2)),
-}
-
-function seed(opts: { empty?: boolean } = {}): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: CID,
-    externalId: "ext-41",
-    dbConversationId: CID,
-    detail: opts.empty ? null : detail(),
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([[CID, session]]),
-  })
-}
-
-const actions = () => useConversationRuntimeStore.getState().actions
 
 const NO_RUNS: LiveRunsSource = {
   connectionId: "conn-1",
@@ -240,20 +191,14 @@ afterEach(() => {
 
 describe("MessageListView: the live activity row", () => {
   it("shows the running turn's figures, with no chip while nothing else runs", () => {
-    seed()
-    act(() => {
-      actions().setLiveMessage(CID, LIVE, true)
-    })
+    seed({ reply: [REPLY] })
     render(view({ connStatus: "prompting", liveRuns: NO_RUNS }))
     expect(timer()).not.toBeNull()
     expect(screen.queryByRole("button", { name: /running/ })).toBeNull()
   })
 
   it("stays after the turn ends while work it left still runs, the chip alone on it", () => {
-    seed()
-    act(() => {
-      actions().setLiveMessage(CID, LIVE, true)
-    })
+    seed({ reply: [REPLY] })
     const running = { ...NO_RUNS, asyncTasks: [SHELL] }
     const { rerender } = render(
       view({ connStatus: "prompting", liveRuns: running })
@@ -262,7 +207,7 @@ describe("MessageListView: the live activity row", () => {
     expect(chip(1)).not.toBeNull()
 
     act(() => {
-      actions().completeTurn(CID)
+      applyFixtureEvents(CID, ...completeTurnEvents(TURN, "a1"))
     })
     rerender(view({ connStatus: "connected", liveRuns: running }))
     expect(chip(1)).not.toBeNull()
@@ -295,17 +240,14 @@ describe("MessageListView: the live activity row", () => {
             } as CSSStyleDeclaration)
           : computed(element, pseudo)
     )
-    seed()
-    act(() => {
-      actions().setLiveMessage(CID, LIVE, true)
-    })
+    seed({ reply: [REPLY] })
     const { rerender } = render(
       view({ connStatus: "prompting", liveRuns: NO_RUNS })
     )
     expect(timer()).not.toBeNull()
 
-    // The status flips first; the panel promotes the reply (`completeTurn`)
-    // from an effect after, so the live message is still in the store here.
+    // The status flips first; the turn's own end arrives after, so the
+    // transcript still holds it running here.
     rerender(view({ connStatus: "connected", liveRuns: NO_RUNS }))
     expect(timer()).toBeNull()
     expect(document.querySelector(".slide-slot")).toBeNull()
@@ -351,37 +293,24 @@ describe("MessageListView: the live activity row", () => {
   )
 
   it("counts the streaming reply's sub-agents still at work", () => {
-    seed()
-    act(() => {
-      actions().setLiveMessage(
-        CID,
+    seed({
+      reply: [
         {
-          ...LIVE,
-          content: [
-            {
-              type: "tool_call",
-              info: {
-                tool_call_id: "agent-1",
-                title: "Agent",
-                kind: "other",
-                status: "in_progress",
-                content: null,
-                raw_input: JSON.stringify({
-                  subagent_type: "Explore",
-                  description: "Find the flaky test",
-                  prompt: "…",
-                }),
-                raw_output_chunks: [],
-                raw_output_total_bytes: 0,
-                locations: null,
-                meta: null,
-                images: [],
-              },
-            },
-          ],
+          id: "agent-1",
+          turn_id: TURN,
+          status: "in_progress",
+          type: "tool_call",
+          name: "Agent",
+          canonical: "subagent",
+          title: "Agent",
+          kind: "other",
+          input: {
+            subagent_type: "Explore",
+            description: "Find the flaky test",
+            prompt: "…",
+          },
         },
-        true
-      )
+      ],
     })
     render(view({ connStatus: "prompting", liveRuns: NO_RUNS }))
     expect(timer()).not.toBeNull()

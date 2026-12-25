@@ -1,0 +1,40 @@
+{
+  "kind": "deepseek",
+  "protocol": "acp",
+  "command": "deepseek-acp",
+  "install": [
+    { "type": "npm", "package": "deepseek-acp", "min_node": "22.19.0" }
+  ],
+  "tested_version": "0.15.0",
+  "home_vars": [["DSH_HOME"], ["DEEPSEEK_ACP_SESSIONS_ROOT", "DSH_HOME"]],
+  "account_modes": ["separate_folder", "preset"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["--setup"] },
+  "static_caps": {
+    "fork": "checkpoint",
+    "rewind": "conversation",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": false,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "overview",
+    "accounts",
+    "model_provider",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

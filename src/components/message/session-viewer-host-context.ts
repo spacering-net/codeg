@@ -30,6 +30,9 @@ export interface AgentSessionRequest {
   kind: "agentSession"
   sessionId: string
   agentType: AgentType
+  /** The child's conversation, when it has a row of its own: its transcript
+   *  is read by it. Absent, it is read by `sessionId`. */
+  conversationId?: number | null
   subagentType?: string | null
   description?: string | null
   /**
