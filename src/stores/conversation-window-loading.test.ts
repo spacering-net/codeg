@@ -199,6 +199,56 @@ afterEach(() => {
 })
 
 describe("windowed fetch/refetch", () => {
+  it.each(["caught up", "edit", "rewound", "new load"])(
+    "checks a manual read that missed the completed send (%s)",
+    async (mode) => {
+      const history = windowedDetail(0, {
+        turns: FULL.slice(0, 4),
+        turns_total: 4,
+      })
+      seed({ detail: history })
+      actions().appendOptimisticTurn(CID, turn("q", "user", 4), "q")
+      // The first read parsed the history before the prompt was persisted.
+      // The reply finishes before that read returns.
+      let finish: (detail: DbConversationDetail) => void = () => {}
+      const read =
+        mode === "edit"
+          ? {
+              ...history,
+              turns: [...FULL.slice(0, 3), turn("edit", "assistant", 3)],
+            }
+          : history
+      mockGet.mockResolvedValueOnce(read).mockImplementationOnce(
+        () =>
+          new Promise<DbConversationDetail>((resolve) => {
+            finish = resolve
+          })
+      )
+      const load = actions().refetchDetail(CID, { manualReload: true })
+      actions().completeTurn(CID, {
+        id: "r",
+        role: "assistant",
+        content: [{ type: "text", text: "turn-5" }],
+        startedAt: Date.parse(ts(5)),
+      })
+      await load
+      expect(session()?.detailLoading).toBe(false)
+      if (mode === "new load") {
+        expect(mockGet).toHaveBeenCalledTimes(2)
+        mockGet.mockResolvedValueOnce(history)
+        await actions().refetchDetail(CID)
+      }
+      finish(
+        mode === "rewound" || mode === "edit" ? history : windowedDetail(0)
+      )
+      await flush()
+      expect(session()?.detail?.turns).toEqual(
+        mode === "caught up" ? FULL : read.turns
+      )
+      expect(session()?.localTurns).toEqual([])
+      expect(mockGet).toHaveBeenCalledTimes(mode === "new load" ? 3 : 2)
+    }
+  )
   it.each([true, false])(
     "checks the draft stream when the reload lands (finished: %s)",
     async (finished) => {
