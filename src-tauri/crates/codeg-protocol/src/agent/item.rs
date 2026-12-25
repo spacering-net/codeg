@@ -496,6 +496,9 @@ pub enum NoticeCode {
     /// use too: the turn stays open until it ends, and what is sent meanwhile
     /// waits for it. Params: `instance`.
     StopWaiting,
+    /// The agent asked for something this version of Codeg doesn't know, and
+    /// Codeg declined it. Params: `instance`; `name`, what the agent calls it.
+    RequestDeclined,
     #[serde(other)]
     Other,
 }

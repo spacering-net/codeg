@@ -28,11 +28,15 @@ impl From<ReadinessError> for AppCommandError {
             ReadinessError::UnknownInstance(id) => {
                 AppCommandError::not_found(format!("there is no agent instance {id}"))
             }
-            ReadinessError::RuntimeInstallUnsupported { .. } => {
-                AppCommandError::dependency_missing(err.to_string())
+            // The page opens `url`, its detail.
+            ReadinessError::RuntimeInstallUnsupported { ref url, .. } => {
+                AppCommandError::dependency_missing(err.to_string()).with_detail(url)
             }
             ReadinessError::Unsupported(_) | ReadinessError::NotExecutable(_) => {
                 AppCommandError::invalid_input(err.to_string())
+            }
+            ReadinessError::Cancelled => {
+                AppCommandError::task_execution_failed(err.to_string())
             }
             ReadinessError::Failed(message) => AppCommandError::task_execution_failed(message),
             ReadinessError::Db(db) => AppCommandError::db(db),
@@ -64,6 +68,15 @@ pub async fn agent_readiness_apply_fix_core(
     fix: ReadinessFix,
 ) -> Result<ReadinessSnapshot, AppCommandError> {
     Ok(service.apply_fix(&instance, fix).await?)
+}
+
+/// Stop the agent's running install, whichever window started it.
+#[codeg_macros::boxed_async]
+pub async fn agent_readiness_cancel_install_core(
+    service: &ReadinessService,
+    instance: AgentInstanceId,
+) -> Result<ReadinessSnapshot, AppCommandError> {
+    Ok(service.cancel_install(&instance).await?)
 }
 
 #[codeg_macros::boxed_async]
@@ -125,6 +138,15 @@ pub async fn agent_readiness_apply_fix(
     fix: ReadinessFix,
 ) -> Result<ReadinessSnapshot, AppCommandError> {
     agent_readiness_apply_fix_core(&service, instance, fix).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn agent_readiness_cancel_install(
+    service: tauri::State<'_, std::sync::Arc<ReadinessService>>,
+    instance: AgentInstanceId,
+) -> Result<ReadinessSnapshot, AppCommandError> {
+    agent_readiness_cancel_install_core(&service, instance).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -257,6 +279,17 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error.code, AppErrorCode::InvalidInput));
         assert_eq!(error.message, "relative/claude is not an executable file");
+    }
+
+    #[test]
+    fn a_runtime_to_install_yourself_names_its_page() {
+        let error = AppCommandError::from(ReadinessError::RuntimeInstallUnsupported {
+            runtime: "Node.js".to_owned(),
+            url: "https://nodejs.org/en/download".to_owned(),
+        });
+        assert!(matches!(error.code, AppErrorCode::DependencyMissing));
+        assert_eq!(error.detail.as_deref(), Some("https://nodejs.org/en/download"));
+        assert!(error.message.contains("Node.js"));
     }
 
     #[test]

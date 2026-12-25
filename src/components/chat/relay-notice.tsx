@@ -13,6 +13,9 @@ import { ArrowRightLeft, Clock } from "lucide-react"
 import { HistoryUnreadableText } from "@/components/chat/history-unreadable"
 import { useAccountName } from "@/components/chat/move-accounts"
 import { useModelLabel } from "@/components/message/model-label-context"
+import { useOwnConnection } from "@/components/message/own-connection-context"
+import { Button } from "@/components/ui/button"
+import { useAcpActions } from "@/contexts/acp-connections-context"
 import type { AdaptedNoticePart } from "@/lib/adapters/ai-elements-adapter"
 import type {
   AgentInstanceId,
@@ -224,6 +227,8 @@ function ParkedLine({
   const locale = useLocale()
   const limitText = useLimitText()
   const now = useNow(60_000)
+  // Only who drives the conversation may stop its turn.
+  const own = useOwnConnection()
   const limit = retry.limit
   const hit = limitText(
     {
@@ -241,6 +246,28 @@ function ParkedLine({
       <span className="min-w-0 wrap-break-word">
         {time ? t("parkedUntil", { hit, time }) : t("parked", { hit })}
       </span>
+      {own ? <StopWaitingButton contextKey={own.contextKey} /> : null}
     </div>
+  )
+}
+
+/** Ends the waiting turn: the composer's Stop, where the wait is said. */
+function StopWaitingButton({ contextKey }: { contextKey: string }) {
+  const t = useTranslations("UsageLimitRelay")
+  const { cancel } = useAcpActions()
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="-my-1 ms-auto"
+      onClick={() => {
+        cancel(contextKey).catch((error: unknown) =>
+          console.error("[RelayStatusLine] cancel:", error)
+        )
+      }}
+    >
+      {t("dontWait")}
+    </Button>
   )
 }

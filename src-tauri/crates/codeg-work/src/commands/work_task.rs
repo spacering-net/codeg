@@ -70,6 +70,9 @@ pub async fn work_task_list_core(
     };
     annotate_worktree_missing(db, &mut infos).await?;
     annotate_agent_type(db, &mut infos).await?;
+    if let Some(engine) = crate::work_task::engine() {
+        engine.stamp_limit_waits(&mut infos).await;
+    }
     Ok(infos)
 }
 

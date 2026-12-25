@@ -17,9 +17,10 @@
 //!
 //! **Which Codex.** The `codex` a session of the agent's default account
 //! runs (the user's copy or Codeg's own, as its settings pick), so the
-//! version judged here is the one that loads the plugin. It is asked with
-//! `--version`. The accounts that share the default account's home (Codex
-//! shadow homes link its `config.toml` and `plugins`) have the plugin too.
+//! version judged here is the one that loads the plugin. It is the one
+//! detection read from it, else it is asked with `--version`. The accounts
+//! that share the default account's home (Codex shadow homes link its
+//! `config.toml` and `plugins`) have the plugin too.
 //!
 //! **Commands and files** (P3 step 5, measured with codex 0.166.0 and
 //! 0.149.1; every one safe to repeat):
@@ -82,7 +83,7 @@ use super::shared::{
 use super::{
     codes, failure, os_args, printed_version, trimmed, Answered, Detect, Exchange, HookStatus,
     HookTrust, HookTrustState, HostAdapter, HostCli, HostCx, HostEnv, HostId, HostPlugin,
-    HostRunner, HostVerify, ProcessRunner, RunError, COMMAND_TIMEOUT,
+    HostRunner, HostVerify, ProcessRunner, RunError, COMMAND_TIMEOUT, VERSION_TIMEOUT,
 };
 
 const LAYOUT: Layout = Layout::Codex;
@@ -134,10 +135,19 @@ impl CodexAdapter {
     pub fn sandboxed(runner: Arc<dyn HostRunner>, program: Option<PathBuf>) -> Self {
         Self {
             runner,
-            locate: Locate::Fixed(program),
+            locate: Locate::Fixed(program, None),
             timeout: Duration::from_secs(20),
             trust_timeout: Duration::from_secs(20),
         }
+    }
+
+    /// As if detection had read `version` from the program.
+    #[cfg(all(test, unix))]
+    pub fn knowing(mut self, version: &str) -> Self {
+        if let Locate::Fixed(_, known) = &mut self.locate {
+            *known = Version::parse(version).ok();
+        }
+        self
     }
 
     #[cfg(all(test, unix))]
@@ -155,6 +165,7 @@ impl CodexAdapter {
         } else {
             std::env::temp_dir()
         };
+        let timeout = self.timeout.min(VERSION_TIMEOUT);
         let outcome = self
             .runner
             .run(
@@ -162,10 +173,10 @@ impl CodexAdapter {
                 &os_args(&["--version"]),
                 env,
                 &cwd,
-                self.timeout,
+                timeout,
             )
             .await;
-        if let Some(reason) = failure("--version", self.timeout, &outcome) {
+        if let Some(reason) = failure("--version", timeout, &outcome) {
             return Err(reason.detail.unwrap_or(reason.code));
         }
         outcome
@@ -229,10 +240,13 @@ impl HostAdapter for CodexAdapter {
     }
 
     async fn detect(&self, env: &HostEnv, switches: &AdapterSwitches) -> Detect {
-        let cli = self.locate.cli().await;
-        let version = match &cli {
-            Some(cli) => self.version_of(cli, env).await,
-            None => Err("not installed".to_string()),
+        let (cli, version) = match self.locate.find().await {
+            Some((cli, Some(version))) => (Some(cli), Ok(version)),
+            Some((cli, None)) => {
+                let version = self.version_of(&cli, env).await;
+                (Some(cli), version)
+            }
+            None => (None, Err("not installed".to_string())),
         };
         let mut detect = Detect::judge(HostId::Codex, cli, version, switches);
         if let (true, Err(reason)) = (detect.supported, codex_home_of(env)) {

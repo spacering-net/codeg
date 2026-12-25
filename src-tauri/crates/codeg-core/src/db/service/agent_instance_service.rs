@@ -15,9 +15,10 @@ use codeg_protocol::agent::{AccountMode, AgentInstanceId, InstanceSummary};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, Set, TransactionTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, Set,
 };
 
+use crate::db::begin_write;
 use crate::db::entities::{agent_instance, agent_setting};
 use crate::db::error::DbError;
 use crate::db::service::agent_setting_service::{self, ProviderBindingColumns};
@@ -440,7 +441,7 @@ pub async fn create(
     let env_json = env_map_json(&new.env, "env")?;
     let kind = kind_wire(new.kind);
 
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     if agent_instance::Entity::find_by_id(id.to_string())
         .one(&txn)
         .await?
@@ -542,7 +543,7 @@ pub async fn update(
         .map(favorite_models_json)
         .transpose()?;
 
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     let mut active = live_row(&txn, id).await?.into_active_model();
     if let Some(name) = name {
         active.name = Set(name);
@@ -660,7 +661,7 @@ pub async fn set_backup_order(
         }
     }
 
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     let setting = setting_row(&txn, kind).await?;
     let rows = list_rows(&txn, Some(kind), false).await?;
     let live: HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();

@@ -45,7 +45,7 @@ use chrono::Utc;
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
     ActiveValue::NotSet, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    QueryFilter, QuerySelect, Set, TransactionTrait,
+    QueryFilter, QuerySelect, Set,
 };
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,7 @@ use codeg_protocol::agent::{
     AuthState, LaunchState, OnboardingState, OnboardingStep, ReadinessSnapshot,
 };
 
+use crate::db::begin_write;
 use crate::db::entities::{agent_setting, app_metadata, conversation, folder};
 use crate::db::error::DbError;
 use crate::db::service::app_metadata_service;
@@ -257,7 +258,7 @@ async fn update_record(
     change: impl FnOnce(&mut OnboardingRecord),
 ) -> Result<OnboardingRecord, DbError> {
     let _serial = RECORD_LOCK.lock().await;
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     let mut record = load_or_init_in(&txn).await?;
     change(&mut record);
     store(&txn, &record).await?;
@@ -460,7 +461,7 @@ pub async fn settle_agents(
         return Ok(None);
     }
     let _serial = RECORD_LOCK.lock().await;
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     let mut record = load_or_init_in(&txn).await?;
     if record.agents_settled {
         // Nothing written: dropping the transaction rolls it back.

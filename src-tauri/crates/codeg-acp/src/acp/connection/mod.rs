@@ -767,6 +767,8 @@ pub async fn spawn_agent_connection(
     prepend_own_cli_path(&mut terminal_base_env);
 
     shell.register();
+    // The diagnostics report shows it, also while the agent hangs.
+    crate::drivers::error_output::share(&shell.event_sink(&emitter), &stderr_tail);
     // A conversation that was opened before: its transcript starts with what
     // is saved of it (`run_conversation_loop` waits for it).
     if session_id.is_some() || history_at.conversation_id.is_some() {

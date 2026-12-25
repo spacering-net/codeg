@@ -28,6 +28,7 @@ use crate::driver::{
     BrokerHandle, DispatchUpdate, EventSink, McpServer, OneShot, TrustDecision, TurnEnd,
     TurnHandle, TurnHold, TurnRef,
 };
+use crate::drivers::unknown::testing::Heard;
 
 const FENCE: Fence = Fence(7);
 /// The transcript segment the tests open sessions in: not the default, so
@@ -2239,6 +2240,55 @@ async fn each_extension_dialog_is_a_request_answered_in_pi_s_frame() {
 }
 
 #[tokio::test]
+async fn a_declined_request_leaves_a_notice() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    let t1 = turn("t1");
+    let pi = start_run(&rig, &t1, "ask me a colour").await;
+    for id in ["u1", "u2"] {
+        pi.send(&dialog(id, "pickColour", json!({"title": "Colour?"})));
+        until_written(&pi, &requests::cancelled(id)).await;
+    }
+    let told: Vec<Item> = rig
+        .host
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            AgentEvent::ItemUpsert { item } => Some(item),
+            _ => None,
+        })
+        .filter(|item| {
+            matches!(&item.body, ItemBody::Notice { code, params, .. }
+                if *code == Some(NoticeCode::RequestDeclined) && params["name"] == "pickColour")
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{:#?}", rig.host.log());
+    assert_eq!(told[0].turn_id.as_ref(), Some(&t1.turn_id));
+    rig.close().await;
+}
+
+/// What a newer Pi sends is named once in the log; what Codeg knows and has
+/// nothing to show for isn't.
+#[tokio::test]
+async fn an_unknown_frame_is_logged_once() {
+    let heard = Heard::start();
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    let t1 = turn("t1");
+    let pi = start_run(&rig, &t1, "say something new").await;
+    for _ in 0..2 {
+        pi.send(&json!({"type": "turn_start"}));
+        pi.send(&json!({"type": "hologram", "text": "private"}));
+        pi.send(&json!({"type": "summarization_retry_finished"}));
+        pi.send(&json!({"type": "turn_end"}));
+    }
+    pi.send(&json!({"type": "agent_settled"}));
+    rig.host.until_ended(&t1).await;
+    assert_eq!(heard.names(), ["hologram"]);
+    rig.close().await;
+}
+
+#[tokio::test]
 async fn a_declined_dialog_is_cancelled_and_its_turn_s_end_takes_the_rest() {
     let rig = Rig::scripted(|_| Script::new()).await;
     rig.new_session().await;
@@ -2769,6 +2819,25 @@ async fn until_exited(rig: &Rig) -> Failure {
     tokio::time::timeout(PATIENCE, rig.driver.exited(FENCE))
         .await
         .expect("the exit is reported")
+}
+
+#[tokio::test]
+async fn its_error_output_can_be_read_while_it_runs() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    rig.pi(0).stderr("Error: slow disk");
+    let output = error_output::of(&rig.host.context().events).expect("it is shared");
+    let lines = || output.tail_since(0, 20, 1024).lines;
+    let written = async {
+        while lines().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, written)
+        .await
+        .expect("the line is kept");
+    assert_eq!(lines(), ["Error: slow disk"]);
+    rig.close().await;
 }
 
 #[tokio::test]

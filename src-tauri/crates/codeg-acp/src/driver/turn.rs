@@ -36,6 +36,9 @@
 //!   which one usage read may prove to be a usage limit
 //!   ([`TurnController::reclassify_deferred`]), and a continued attempt that
 //!   can't go on from the native history ([`LimitPhase::HistoryRefused`]).
+//! - A deferred turn may wait for the limit to reset
+//!   ([`TurnController::wait_for_reset`]): the session shows it, and stops
+//!   showing it in the step that ends the turn or begins its next attempt.
 //! - A continued attempt remembers the end it carries the turn on from. When
 //!   the move it was sent in fails, that end goes out instead of its own
 //!   ([`TurnController::abandon_relay`]).
@@ -80,8 +83,8 @@ use std::thread::ThreadId;
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
-    AgentEvent, DispatchOutcome, Failure, FailureClass, SteerOutcome, StopReason, TurnId,
-    TurnOrigin,
+    AgentEvent, DispatchOutcome, Failure, FailureClass, RetryStatus, SessionPatch, SteerOutcome,
+    StopReason, TurnId, TurnOrigin,
 };
 
 use super::{DispatchUpdate, EventSink, Fence, TurnEnd, TurnHandle, TurnHold, TurnRef};
@@ -158,11 +161,16 @@ pub struct OpenTurn {
     /// it gives up ([`TurnController::release_deferred`]). Reports of the old
     /// session are dropped meanwhile.
     pub deferred: Option<TurnOutcome>,
+    /// The deferred turn waits for a usage limit to reset, and the session
+    /// shows it ([`TurnController::wait_for_reset`]).
+    pub awaits_reset: bool,
     /// The end this attempt carries the turn on from
     /// ([`TurnController::begin_attempt`]); `None` for a first attempt.
     pub relayed: Option<TurnOutcome>,
     /// Someone asked to stop it: no hold, no relay, no next attempt.
     pub cancel_requested: bool,
+    /// When the logical turn began, its first attempt that is.
+    pub started_at: DateTime<Utc>,
 }
 
 impl OpenTurn {
@@ -178,8 +186,10 @@ impl OpenTurn {
             hold: None,
             ended: None,
             deferred: None,
+            awaits_reset: false,
             relayed: None,
             cancel_requested: false,
+            started_at: Utc::now(),
         }
     }
 
@@ -198,6 +208,11 @@ pub struct TerminalRecord {
     /// lands here.
     pub dispatch: Option<DispatchRecord>,
     pub cancel_requested: bool,
+    /// It ended as it waited for a usage limit to reset: its agent had
+    /// nothing left to stop.
+    pub awaited_reset: bool,
+    /// [`OpenTurn::started_at`].
+    pub started_at: DateTime<Utc>,
     /// When it was published.
     pub at: DateTime<Utc>,
 }
@@ -649,6 +664,23 @@ impl TurnController {
         true
     }
 
+    /// The relay keeps `turn`, deferred to it, until the limit resets:
+    /// `status` is the session's `retry` for as long, and goes with the turn's
+    /// end or its next attempt. `false` when it isn't open and deferred.
+    pub fn wait_for_reset(&self, turn: &TurnRef, status: RetryStatus) -> bool {
+        let mut txn = self.begin();
+        let deferred = txn
+            .state
+            .open_turn(turn)
+            .filter(|open| open.deferred.is_some());
+        let waits = deferred.is_some();
+        if let Some(open) = deferred {
+            open.awaits_reset = true;
+            txn.show_retry(Some(status));
+        }
+        self.finish(txn, waits)
+    }
+
     /// The relay or continuation that took `turn` failed: publish how `turn`
     /// ended, once, whether or not a next attempt began meanwhile (a fresh
     /// session's first message that didn't take; that attempt then ends with
@@ -860,6 +892,16 @@ impl Txn<'_> {
         });
     }
 
+    /// Queue the session's `retry` (`None`: it goes away).
+    fn show_retry(&mut self, retry: Option<RetryStatus>) {
+        self.publish(AgentEvent::SessionPatch {
+            patch: Box::new(SessionPatch {
+                retry: Some(retry),
+                ..SessionPatch::default()
+            }),
+        });
+    }
+
     /// Open `turn` and publish its `turn.started`.
     fn start(&mut self, turn: TurnRef, origin: TurnOrigin, op_id: Option<&str>) {
         self.publish(AgentEvent::TurnStarted {
@@ -875,6 +917,9 @@ impl Txn<'_> {
         let Some(open) = self.state.open.take() else {
             return;
         };
+        if open.awaits_reset {
+            self.show_retry(None);
+        }
         self.publish(AgentEvent::TurnCompleted {
             turn_id: open.turn.turn_id.clone(),
             attempt: open.turn.attempt,
@@ -888,6 +933,8 @@ impl Txn<'_> {
             outcome,
             dispatch: open.dispatch,
             cancel_requested: open.cancel_requested,
+            awaited_reset: open.awaits_reset,
+            started_at: open.started_at,
             at: Utc::now(),
         };
         self.state.completed = self.state.completed.saturating_add(1);
@@ -1132,10 +1179,16 @@ impl Txn<'_> {
         };
         // A deferred attempt folds into the logical turn: no terminal of its
         // own.
-        self.state.open = None;
+        let deferred = self.state.open.take();
+        if deferred.as_ref().is_some_and(|open| open.awaits_reset) {
+            self.show_retry(None);
+        }
         self.start(next.clone(), origin, op_id);
         if let Some(open) = self.state.open.as_mut() {
             open.relayed = Some(carried_from);
+            if let Some(deferred) = deferred {
+                open.started_at = deferred.started_at;
+            }
         }
         Some(next)
     }
@@ -1668,6 +1721,7 @@ mod tests {
         assert_eq!(relay.calls(), vec![(turn.clone(), limit(), LimitPhase::Ended)]);
         assert_eq!(events(&host), vec![started(&turn, TurnOrigin::Prompt)]);
         let open = turns.status().open.expect("deferred");
+        let began = open.started_at;
         assert_eq!(
             open.deferred,
             Some(outcome(StopReason::Error, Some(limit())))
@@ -1709,6 +1763,9 @@ mod tests {
         );
         assert_eq!(turns.begin_attempt(&turn, None), None);
         assert_eq!(relay.calls().len(), 1);
+        // It took as long as both.
+        let last = turns.status().last_terminal.expect("settled");
+        assert_eq!(last.started_at, began);
     }
 
     #[test]
@@ -1912,6 +1969,72 @@ mod tests {
             ]
         );
         assert!(turns.current().is_none());
+    }
+
+    #[test]
+    fn a_wait_for_the_reset_shows_until_the_turn_goes_on_or_ends() {
+        let shows = |retry| AgentEvent::SessionPatch {
+            patch: Box::new(SessionPatch {
+                retry: Some(retry),
+                ..SessionPatch::default()
+            }),
+        };
+        let status = RetryStatus {
+            attempt: None,
+            max_attempts: None,
+            next_at: Some(Utc::now()),
+            message: Some("waiting".to_string()),
+            limit: None,
+        };
+        let goes_on = |turns: &TurnController, turn: &TurnRef| {
+            let next = turns.begin_relayed_attempt(turn, None).expect("held");
+            started(&next, TurnOrigin::Prompt)
+        };
+        let released = |turns: &TurnController, turn: &TurnRef| {
+            assert!(turns.release_deferred(turn));
+            completed(turn, TurnOrigin::Prompt, StopReason::Error, Some(limit()))
+        };
+        let stopped = |turns: &TurnController, turn: &TurnRef| {
+            assert_eq!(turns.request_cancel(None), Some(turn.clone()));
+            completed(turn, TurnOrigin::Prompt, StopReason::Cancelled, None)
+        };
+        let closed = |turns: &TurnController, turn: &TurnRef| {
+            turns.session_ended(SessionEnd::Closed { failure: None });
+            completed(turn, TurnOrigin::Prompt, StopReason::Error, Some(limit()))
+        };
+        type Step<'a> = &'a dyn Fn(&TurnController, &TurnRef) -> AgentEvent;
+        let steps: [Step<'_>; 4] = [&goes_on, &released, &stopped, &closed];
+        for step in steps {
+            let host = FakeHost::new(Fence(1));
+            let turns = TurnController::new(host.clone(), Fence(1));
+            let _relay = with_relay(&turns);
+            let turn = turns.begin_prompt("op1").expect("idle");
+            // It runs: there is nothing to wait for.
+            assert!(!turns.wait_for_reset(&turn, status.clone()));
+            turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
+            assert!(turns.wait_for_reset(&turn, status.clone()));
+            assert!(turns.status().waiting_on_limit());
+
+            let last = step(&turns, &turn);
+            assert_eq!(
+                events(&host),
+                vec![
+                    started(&turn, TurnOrigin::Prompt),
+                    shows(Some(status.clone())),
+                    shows(None),
+                    last,
+                ]
+            );
+            // Whatever comes after it takes nothing away.
+            turns.request_cancel(None);
+            turns.session_ended(SessionEnd::Closed { failure: None });
+            assert!(!turns.wait_for_reset(&turn, status.clone()));
+            let patches = events(&host)
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::SessionPatch { .. }))
+                .count();
+            assert_eq!(patches, 2);
+        }
     }
 
     #[test]

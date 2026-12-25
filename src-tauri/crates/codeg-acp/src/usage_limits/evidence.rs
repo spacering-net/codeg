@@ -292,6 +292,12 @@ impl EvidenceBook {
         self.accounts.get(binding)
     }
 
+    /// The last account that could be told, also after a probe that couldn't:
+    /// only another login takes it away ([`Self::forget`]).
+    pub fn last_account(&self, binding: &CredentialBinding) -> Option<&AccountIdentity> {
+        self.last_known.get(binding)
+    }
+
     /// Another login at the location `binding` names: nothing known of the
     /// old one holds for it.
     pub fn forget(&mut self, binding: &str) {
@@ -1487,10 +1493,12 @@ mod tests {
         assert_eq!(book.account(&a), Some(&AccountIdentity("acct-1".into())));
         book.forget("claude:a");
         assert!(book.account(&a).is_none());
+        assert!(book.last_account(&a).is_none());
         assert!(book.get(&a, ANTHROPIC).is_none());
         book.note_account(&a, Some(AccountIdentity("acct-1".into())));
         book.note_account(&a, None);
         assert!(book.account(&a).is_none());
+        assert_eq!(book.last_account(&a), Some(&AccountIdentity("acct-1".into())));
     }
 
     #[test]

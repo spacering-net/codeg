@@ -222,15 +222,19 @@ export function OnboardingPage({
       </main>
       <footer className="flex shrink-0 items-center justify-between gap-3 border-t px-6 py-3">
         <p className="text-xs text-muted-foreground">{t("footerHint")}</p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={exiting}
-          onClick={() => void exit()}
-        >
-          {t("startWithoutAgent")}
-        </Button>
+        {/* One ready agent is enough to start with, whatever is left above.
+            Once the last section is open, its own Start knows the folder. */}
+        {!(anyReady && reached >= stepRank("done")) && (
+          <Button
+            type="button"
+            variant={anyReady ? "default" : "ghost"}
+            size="sm"
+            disabled={exiting}
+            onClick={() => void exit()}
+          >
+            {anyReady ? t("done.start") : t("startWithoutAgent")}
+          </Button>
+        )}
       </footer>
       {setup.dialogs}
     </div>

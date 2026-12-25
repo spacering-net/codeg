@@ -14,6 +14,7 @@ use codeg_protocol::agent::{
     CredentialBinding, InstallState, LaunchState, ReadinessFix, ReadinessSnapshot, ResolvedLaunch,
 };
 use tokio::sync::{broadcast, watch, Notify};
+use tokio_util::sync::CancellationToken;
 
 use super::classify::{classify, Known, CREDENTIAL_EXPIRY_WARNING_DAYS};
 use super::production::{acp_detected, missing_runtime, native_detected, AcpParts, NativeParts};
@@ -188,6 +189,8 @@ struct FakeNatives {
     /// What detection finds once an install succeeded.
     after_install: Mutex<Option<Detected>>,
     installs: AtomicUsize,
+    /// What an install reports before the gate; empty: 40 % of the whole.
+    phases: Mutex<Vec<InstallPhase>>,
     /// The versions the installs were asked for.
     versions: Mutex<Vec<Option<String>>>,
     /// Whether Codeg's copy is there, for an uninstall.
@@ -232,17 +235,31 @@ impl NativeRuntime for FakeNatives {
         cli: Cli,
         version: Option<&str>,
         progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        cancel: CancellationToken,
     ) -> Result<String, InstallFailure> {
         self.versions
             .lock()
             .unwrap()
             .push(version.map(str::to_owned));
-        // 40 % of the whole install.
-        progress(InstallPhase::Downloading {
-            done: 7,
-            total: Some(16),
-        });
-        self.gate.pass().await;
+        let mut phases = std::mem::take(&mut *self.phases.lock().unwrap());
+        if phases.is_empty() {
+            phases.push(InstallPhase::Downloading {
+                done: 7,
+                total: Some(16),
+            });
+        }
+        for phase in phases {
+            progress(phase);
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(InstallFailure {
+                    reason: "stopped".to_owned(),
+                    log: "stopped".to_owned(),
+                });
+            }
+            _ = self.gate.pass() => {}
+        }
         self.installs.fetch_add(1, Ordering::SeqCst);
         let result = self.install_result.lock().unwrap().clone().unwrap_or(Ok(()));
         if result.is_ok() {
@@ -268,6 +285,7 @@ impl NativeRuntime for FakeNatives {
         &self,
         cli: Cli,
         progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        _cancel: CancellationToken,
     ) -> Result<Option<String>, String> {
         // 40 % of the whole install.
         progress(InstallPhase::Downloading {
@@ -432,6 +450,36 @@ impl AuthProbe for GatedProbe {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         self.calls.fetch_add(1, Ordering::SeqCst);
         report(AuthState::SignedIn)
+    }
+}
+
+/// Answers each call with its own state, once its gate opens.
+struct ScriptedProbe {
+    answers: Vec<(Gate, AuthState)>,
+    started: AtomicUsize,
+}
+
+impl ScriptedProbe {
+    fn answering(states: [AuthState; 2]) -> Self {
+        let closed = |state| {
+            let gate = Gate::default();
+            gate.close();
+            (gate, state)
+        };
+        Self {
+            answers: states.into_iter().map(closed).collect(),
+            started: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl AuthProbe for ScriptedProbe {
+    async fn probe(&self, _launch: &ResolvedLaunch) -> AuthReport {
+        let call = self.started.fetch_add(1, Ordering::SeqCst);
+        let (gate, state) = &self.answers[call];
+        gate.pass().await;
+        report(*state)
     }
 }
 
@@ -714,7 +762,32 @@ fn precedence_table() {
             auth: Some(AuthState::SignedOut),
             want: Some(BlockReason::Disabled),
             want_fix: Some(ReadinessFix::Enable),
-            ..case("disabled wins over everything", None)
+            ..case("off wins over everything found", Some(claude_installed()))
+        },
+        Case {
+            enabled: false,
+            want: Some(BlockReason::Disabled),
+            want_fix: Some(ReadinessFix::Enable),
+            ..case("off and never detected", None)
+        },
+        Case {
+            enabled: false,
+            want: Some(BlockReason::Disabled),
+            want_fix: Some(ReadinessFix::Enable),
+            ..case("off with a copy that can't be used", Some(too_old()))
+        },
+        Case {
+            enabled: false,
+            want: Some(BlockReason::NotInstalled),
+            want_fix: Some(ReadinessFix::Install),
+            ..case("off and not there", Some(Detected::default()))
+        },
+        Case {
+            enabled: false,
+            checking: true,
+            want: Some(BlockReason::NotInstalled),
+            want_fix: Some(ReadinessFix::Install),
+            ..case("off, not there, looked at again", Some(Detected::default()))
         },
         Case {
             want_checking: true,
@@ -1414,6 +1487,10 @@ async fn install_reads_installing_at_once_then_detects_and_probes() {
             s.install
                 == InstallState::Installing {
                     progress: Some(40),
+                    done: Some(7),
+                    total: Some(16),
+                    retrying: false,
+                    cancellable: true,
                 }
         })
     })
@@ -1435,6 +1512,120 @@ async fn install_reads_installing_at_once_then_detects_and_probes() {
     let snapshot = h.service.snapshot(&claude()).unwrap();
     assert_eq!(snapshot.install, InstallState::Idle);
     assert_eq!(h.probe.calls(), probes + 1, "probed after the install");
+}
+
+async fn switch_off(h: &Harness, kind: AgentType) {
+    agent_setting_service::update_preferences(&h.db.conn, kind, false, None)
+        .await
+        .unwrap();
+}
+
+async fn is_on(h: &Harness, kind: AgentType) -> bool {
+    agent_setting_service::get_by_agent_type(&h.db.conn, kind)
+        .await
+        .unwrap()
+        .unwrap()
+        .enabled
+}
+
+/// On a new computer the agents that aren't there are off: they offer their
+/// install all the same. One that is there and was switched off stays off.
+#[tokio::test]
+async fn a_missing_agent_offers_install() {
+    let h = harness().await;
+    switch_off(&h, CLAUDE).await;
+    switch_off(&h, GEMINI).await;
+    h.acp.set(GEMINI, gemini_installed());
+
+    let missing = h.snapshot(&claude()).await;
+    assert_eq!(blocked_on(&missing), Some(BlockReason::NotInstalled));
+    assert_eq!(missing.fix, Some(ReadinessFix::Install));
+    let off = h.snapshot(&gemini()).await;
+    assert_eq!(blocked_on(&off), Some(BlockReason::Disabled));
+    assert_eq!(off.fix, Some(ReadinessFix::Enable));
+}
+
+/// In the install itself, from its row and from the settings page: a page
+/// closed meanwhile doesn't leave the agent installed and off.
+#[tokio::test]
+async fn installing_turns_the_agent_on() {
+    for from_row in [true, false] {
+        let h = harness().await;
+        switch_off(&h, CLAUDE).await;
+        h.snapshot(&claude()).await;
+
+        // One that fails changes nothing.
+        *h.natives.install_result.lock().unwrap() = Some(Err("no network".to_owned()));
+        let failed = h.service.install_cli(Cli::Claude, None, no_phases()).await;
+        assert!(failed.is_err());
+        assert!(!is_on(&h, CLAUDE).await);
+
+        *h.natives.install_result.lock().unwrap() = None;
+        *h.natives.after_install.lock().unwrap() = Some(claude_installed());
+        if from_row {
+            h.service
+                .apply_fix(&claude(), ReadinessFix::Install)
+                .await
+                .unwrap();
+        } else {
+            h.service
+                .install_cli(Cli::Claude, None, no_phases())
+                .await
+                .unwrap();
+        }
+        let service = h.service.clone();
+        wait_until("installed and on", || {
+            service
+                .snapshot(&claude())
+                .is_some_and(|s| s.launch == LaunchState::Ready)
+        })
+        .await;
+        assert!(is_on(&h, CLAUDE).await);
+    }
+}
+
+#[tokio::test]
+async fn updating_an_agent_that_is_off_leaves_it_off() {
+    let h = harness().await;
+    switch_off(&h, CLAUDE).await;
+    h.natives.set(Cli::Claude, claude_installed());
+    h.snapshot(&claude()).await;
+    h.service
+        .install_cli(Cli::Claude, None, no_phases())
+        .await
+        .unwrap();
+    assert!(!is_on(&h, CLAUDE).await);
+    let snapshot = h.service.snapshot(&claude()).unwrap();
+    assert_eq!(blocked_on(&snapshot), Some(BlockReason::Disabled));
+}
+
+/// The version that is there may be cleared away first: found gone just then,
+/// the agent is no new one.
+#[tokio::test]
+async fn replacing_an_agent_that_is_off_leaves_it_off() {
+    let h = harness().await;
+    switch_off(&h, GEMINI).await;
+    h.acp.set(GEMINI, gemini_installed());
+    h.snapshot(&gemini()).await;
+
+    h.service.replacing(GEMINI);
+    h.acp.set(GEMINI, Detected::default());
+    let gone = h.snapshot(&gemini()).await;
+    assert_eq!(blocked_on(&gone), Some(BlockReason::NotInstalled));
+    h.service.turn_on_new(&gemini()).await;
+    assert!(!is_on(&h, GEMINI).await);
+
+    // Installed again later, it is.
+    h.service.turn_on_new(&gemini()).await;
+    assert!(is_on(&h, GEMINI).await);
+
+    // Right after the start nobody has looked for it yet.
+    let h = harness().await;
+    switch_off(&h, GEMINI).await;
+    h.service.replacing(GEMINI);
+    h.snapshot(&gemini()).await;
+    h.service.turn_on_new(&gemini()).await;
+    assert!(!is_on(&h, GEMINI).await);
 }
 
 #[tokio::test]
@@ -1466,6 +1657,145 @@ async fn a_failed_install_keeps_its_log_and_can_be_retried() {
         diagnostics.diagnostics.last_install_log.as_deref(),
         Some("download failed: 404")
     );
+}
+
+const MB: u64 = 1024 * 1024;
+
+#[tokio::test]
+async fn download_progress_never_goes_back() {
+    let mut h = harness().await;
+    h.natives.gate.close();
+    let downloading = |done| InstallPhase::Downloading {
+        done: done * MB,
+        total: Some(16 * MB),
+    };
+    *h.natives.phases.lock().unwrap() = vec![
+        InstallPhase::Resolving,
+        downloading(8),
+        InstallPhase::Retrying {
+            done: 8 * MB,
+            total: Some(16 * MB),
+        },
+        // From the start again.
+        downloading(0),
+        downloading(4),
+        downloading(12),
+        InstallPhase::Verifying,
+    ];
+    h.snapshot(&claude()).await;
+    h.published();
+    h.service
+        .apply_fix(&claude(), ReadinessFix::Install)
+        .await
+        .unwrap();
+    let service = h.service.clone();
+    wait_until("verifying", || {
+        service.snapshot(&claude()).is_some_and(|s| {
+            matches!(s.install, InstallState::Installing { progress: Some(86), .. })
+        })
+    })
+    .await;
+    let shown: Vec<_> = h
+        .published()
+        .into_iter()
+        .filter_map(|snapshot| match snapshot.install {
+            InstallState::Installing {
+                progress,
+                done,
+                retrying,
+                ..
+            } => Some((progress, done.map(|done| done / MB), retrying)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (None, None, false),
+            (Some(0), None, false),
+            (Some(45), Some(8), false),
+            (Some(45), Some(8), true),
+            (Some(45), Some(8), false),
+            (Some(65), Some(12), false),
+            (Some(86), Some(12), false),
+        ]
+    );
+    h.natives.gate.open();
+}
+
+#[tokio::test]
+async fn a_cancelled_install_is_no_failure() {
+    let h = harness().await;
+    h.natives.gate.close();
+    let before = h.snapshot(&claude()).await;
+    let service = h.service.clone();
+    let idle = || {
+        service
+            .snapshot(&claude())
+            .is_some_and(|s| s.install == InstallState::Idle)
+    };
+
+    // Started here, or by a command another window is waiting on.
+    h.service
+        .apply_fix(&claude(), ReadinessFix::Install)
+        .await
+        .unwrap();
+    let snapshot = h.service.cancel_install(&claude()).await.unwrap();
+    // Asked once: the button is gone while it cleans up.
+    assert!(!matches!(
+        snapshot.install,
+        InstallState::Installing { cancellable: true, .. }
+    ));
+    wait_until("cancelled", idle).await;
+    assert_eq!(h.service.snapshot(&claude()).unwrap(), before);
+
+    let waiting = {
+        let service = h.service.clone();
+        tokio::spawn(async move { service.install_cli(Cli::Claude, None, no_phases()).await })
+    };
+    let natives = h.natives.clone();
+    wait_until("the second install", || natives.versions.lock().unwrap().len() == 2).await;
+    h.service.cancel_install(&claude()).await.unwrap();
+    let answer = waiting.await.unwrap();
+    assert!(matches!(answer, Err(ReadinessError::Cancelled)));
+    wait_until("cancelled again", idle).await;
+    let diagnostics = h.service.diagnostics(&claude()).await.unwrap();
+    assert_eq!(diagnostics.diagnostics.last_install_log, None);
+    assert_eq!(h.natives.installs.load(Ordering::SeqCst), 0);
+
+    // With nothing running there is nothing to stop.
+    assert_eq!(h.service.cancel_install(&claude()).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn an_install_being_put_in_place_is_too_late_to_cancel() {
+    let h = harness().await;
+    h.natives.gate.close();
+    *h.natives.phases.lock().unwrap() = vec![InstallPhase::Activating];
+    *h.natives.after_install.lock().unwrap() = Some(claude_installed());
+    h.snapshot(&claude()).await;
+    h.service
+        .apply_fix(&claude(), ReadinessFix::Install)
+        .await
+        .unwrap();
+    let service = h.service.clone();
+    wait_until("activating", || {
+        service.snapshot(&claude()).is_some_and(|s| {
+            matches!(
+                s.install,
+                InstallState::Installing { progress: Some(99), cancellable: false, .. }
+            )
+        })
+    })
+    .await;
+    h.service.cancel_install(&claude()).await.unwrap();
+    h.natives.gate.open();
+    wait_until("installed", || {
+        service
+            .snapshot(&claude())
+            .is_some_and(|s| s.launch == LaunchState::Ready)
+    })
+    .await;
 }
 
 fn no_phases() -> Arc<dyn Fn(InstallPhase) + Send + Sync> {
@@ -1613,33 +1943,131 @@ async fn install_runtime_installs_uv_and_refuses_node() {
     assert!(matches!(error, ReadinessError::RuntimeInstallUnsupported { .. }));
 }
 
+/// An instance that runs the user's own program `version`, by its path.
+async fn runs_its_own(h: &Harness, version: &str) -> BinarySettings {
+    let program = "/opt/fake/bin/claude";
+    let own = BinarySettings {
+        source: SourceSetting::Auto,
+        explicit_path: Some(program.to_owned()),
+    };
+    settings::update(&h.db.conn, &claude(), |settings| *settings = own.clone())
+        .await
+        .unwrap();
+    h.natives
+        .set(Cli::Claude, installed(program, version, mine(program)));
+    own
+}
+
 #[tokio::test]
-async fn use_managed_switches_the_source_then_installs() {
+async fn use_managed_installs_then_switches_the_source() {
     let h = harness().await;
-    settings::update(&h.db.conn, &claude(), |s| {
-        s.explicit_path = Some("/opt/fake/bin/claude".to_owned());
-    })
-    .await
-    .unwrap();
-    h.natives.set(
-        Cli::Claude,
-        installed("/opt/fake/bin/claude", "0.0.1", mine("/opt/fake/bin/claude")),
-    );
+    let own = runs_its_own(&h, "0.0.1").await;
     let snapshot = h.snapshot(&claude()).await;
     assert_eq!(blocked_on(&snapshot), Some(BlockReason::TooOld));
     assert_eq!(snapshot.fix, Some(ReadinessFix::UseManaged));
 
+    h.natives.gate.close();
+    let copy = installed("/opt/codeg/claude", &good_version(CLAUDE), codegs());
+    *h.natives.after_install.lock().unwrap() = Some(copy);
     h.service
         .apply_fix(&claude(), ReadinessFix::UseManaged)
         .await
         .unwrap();
-    let stored = settings::load(&h.db.conn, &claude()).await;
-    assert_eq!(stored.source, SourceSetting::Codeg);
-    assert_eq!(stored.explicit_path, None);
-    let seen = h.natives.settings_seen.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(seen.source, SourceSetting::Codeg);
-    let natives = h.natives.clone();
-    wait_until("Codeg's copy installed", || natives.installs.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(settings::load(&h.db.conn, &claude()).await, own);
+    h.natives.gate.open();
+    let service = h.service.clone();
+    wait_until("Codeg's copy in use", || {
+        service
+            .snapshot(&claude())
+            .is_some_and(|s| s.launch == LaunchState::Ready)
+    })
+    .await;
+    let managed = BinarySettings {
+        source: SourceSetting::Codeg,
+        explicit_path: None,
+    };
+    assert_eq!(settings::load(&h.db.conn, &claude()).await, managed);
+    assert_eq!(h.natives.settings_seen.lock().unwrap().last(), Some(&managed));
+    assert_eq!(h.natives.installs.load(Ordering::SeqCst), 1);
+
+    // There already, it is only chosen.
+    settings::update(&h.db.conn, &claude(), |settings| *settings = own.clone())
+        .await
+        .unwrap();
+    h.service
+        .apply_fix(&claude(), ReadinessFix::UseManaged)
+        .await
+        .unwrap();
+    assert_eq!(settings::load(&h.db.conn, &claude()).await, managed);
+    assert_eq!(h.natives.installs.load(Ordering::SeqCst), 1);
+}
+
+/// Also when the download was going on already, started by somebody else.
+#[tokio::test]
+async fn use_managed_without_a_copy_leaves_what_was_used() {
+    for (joined, cancelled) in [(false, true), (true, true), (false, false)] {
+        let h = harness().await;
+        let own = runs_its_own(&h, &good_version(CLAUDE)).await;
+        let before = h.snapshot(&claude()).await;
+        assert_eq!(before.launch, LaunchState::Ready);
+
+        h.natives.gate.close();
+        if joined {
+            let service = h.service.clone();
+            tokio::spawn(async move { service.install_cli(Cli::Claude, None, no_phases()).await });
+            let natives = h.natives.clone();
+            wait_until("a download", || natives.versions.lock().unwrap().len() == 1).await;
+        }
+        h.service
+            .apply_fix(&claude(), ReadinessFix::UseManaged)
+            .await
+            .unwrap();
+        if cancelled {
+            h.service.cancel_install(&claude()).await.unwrap();
+        } else {
+            *h.natives.install_result.lock().unwrap() = Some(Err("no network".to_owned()));
+            h.natives.gate.open();
+        }
+        let service = h.service.clone();
+        wait_until("the end", || {
+            service
+                .snapshot(&claude())
+                .is_some_and(|s| !matches!(s.install, InstallState::Installing { .. }))
+        })
+        .await;
+        let after = h.service.snapshot(&claude()).unwrap();
+        assert_eq!(after.launch, LaunchState::Ready);
+        assert_eq!(after.install == InstallState::Idle, cancelled);
+        assert_eq!(settings::load(&h.db.conn, &claude()).await, own);
+    }
+}
+
+#[tokio::test]
+async fn use_managed_gives_way_to_what_is_chosen_meanwhile() {
+    let h = harness().await;
+    runs_its_own(&h, &good_version(CLAUDE)).await;
+    h.snapshot(&claude()).await;
+    h.natives.gate.close();
+    h.service
+        .apply_fix(&claude(), ReadinessFix::UseManaged)
+        .await
+        .unwrap();
+    h.service
+        .apply_fix(&claude(), ReadinessFix::UseAutomatic)
+        .await
+        .unwrap();
+    h.natives.gate.open();
+    let service = h.service.clone();
+    wait_until("the end", || {
+        service
+            .snapshot(&claude())
+            .is_some_and(|s| s.install == InstallState::Idle)
+    })
+    .await;
+    assert_eq!(
+        settings::load(&h.db.conn, &claude()).await,
+        BinarySettings::default()
+    );
 }
 
 #[tokio::test]
@@ -2141,7 +2569,8 @@ fn the_terminal_line_carries_no_env_values() {
 
 #[tokio::test]
 async fn evaluations_are_bounded_across_every_entry_path() {
-    use super::MAX_CONCURRENT_EVALUATIONS;
+    use super::{MAX_ASKED_EVALUATIONS, MAX_CONCURRENT_EVALUATIONS};
+    const LIMIT: usize = MAX_CONCURRENT_EVALUATIONS + MAX_ASKED_EVALUATIONS;
 
     let kinds = vec![
         AgentType::Gemini,
@@ -2183,14 +2612,11 @@ async fn evaluations_are_bounded_across_every_entry_path() {
 
     let gated = probe.clone();
     wait_until("the limit reached", || {
-        gated.in_flight.load(Ordering::SeqCst) == MAX_CONCURRENT_EVALUATIONS
+        gated.in_flight.load(Ordering::SeqCst) == LIMIT
     })
     .await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(
-        probe.max_in_flight.load(Ordering::SeqCst),
-        MAX_CONCURRENT_EVALUATIONS
-    );
+    assert_eq!(probe.max_in_flight.load(Ordering::SeqCst), LIMIT);
 
     probe.gate.open();
     // The user's refreshes finish: queued in turn, never starved.
@@ -2210,7 +2636,93 @@ async fn evaluations_are_bounded_across_every_entry_path() {
     wait_until("every probe done", || gated.in_flight.load(Ordering::SeqCst) == 0).await;
     // First pass and the refresh of all probe every instance.
     assert!(probe.calls.load(Ordering::SeqCst) >= 2 * kinds.len());
-    assert!(probe.max_in_flight.load(Ordering::SeqCst) <= MAX_CONCURRENT_EVALUATIONS);
+    assert!(probe.max_in_flight.load(Ordering::SeqCst) <= LIMIT);
+}
+
+/// At startup every agent is being checked, four at a time: one the user
+/// looks at again doesn't queue behind them.
+#[tokio::test]
+async fn an_asked_check_does_not_wait_for_the_first_pass() {
+    use super::MAX_CONCURRENT_EVALUATIONS;
+
+    let slow = [
+        AgentType::Gemini,
+        AgentType::OpenClaw,
+        AgentType::OpenCode,
+        AgentType::Cline,
+        AgentType::Hermes,
+    ];
+    let mut kinds = slow.to_vec();
+    kinds.push(CLAUDE);
+    let h = harness_with(kinds).await;
+    h.natives.set(Cli::Claude, claude_installed());
+    let probe = Arc::new(GatedProbe::default());
+    probe.gate.close();
+    for kind in slow {
+        h.acp.set(kind, gemini_installed());
+        h.probes.register(kind, probe.clone());
+    }
+    h.service.start(None);
+    let gated = probe.clone();
+    wait_until("the first pass busy", || {
+        gated.in_flight.load(Ordering::SeqCst) == MAX_CONCURRENT_EVALUATIONS
+    })
+    .await;
+
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), h.snapshot(&claude()))
+        .await
+        .expect("checked before the first pass is through");
+    assert_eq!(snapshot.launch, LaunchState::Ready);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+    probe.gate.open();
+}
+
+/// Signed in between two checks that overlap: the older one still answers
+/// "signed out", whichever is through first.
+#[tokio::test]
+async fn an_older_check_never_overwrites_a_newer_one() {
+    for older_first in [true, false] {
+        let mut h = harness().await;
+        h.natives.set(Cli::Claude, claude_installed());
+        let probe = Arc::new(ScriptedProbe::answering([
+            AuthState::SignedOut,
+            AuthState::SignedIn,
+        ]));
+        h.probes.register(CLAUDE, probe.clone());
+        let mut checks = Vec::new();
+        for started in 1..=2 {
+            let service = h.service.clone();
+            checks.push(tokio::spawn(async move {
+                service.refresh(Some(&claude())).await.unwrap().remove(0)
+            }));
+            let probe = probe.clone();
+            wait_until("the probe", || {
+                probe.started.load(Ordering::SeqCst) == started
+            })
+            .await;
+        }
+        h.published();
+
+        let newer = checks.pop().unwrap();
+        let older = checks.pop().unwrap();
+        if older_first {
+            probe.answers[0].0.open();
+            assert_eq!(older.await.unwrap().launch, LaunchState::Checking);
+            probe.answers[1].0.open();
+            assert_eq!(newer.await.unwrap().launch, LaunchState::Ready);
+        } else {
+            probe.answers[1].0.open();
+            assert_eq!(newer.await.unwrap().launch, LaunchState::Ready);
+            probe.answers[0].0.open();
+            assert_eq!(older.await.unwrap().launch, LaunchState::Ready);
+        }
+        // No page ever read "needs sign-in" in between.
+        assert!(h.published().iter().all(|s| blocked_on(s).is_none()));
+        assert_eq!(
+            h.service.snapshot(&claude()).unwrap().auth,
+            AuthState::SignedIn
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

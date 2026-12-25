@@ -93,23 +93,27 @@ fn blocked(reason: BlockReason, fix: ReadinessFix) -> (LaunchState, Option<Readi
     (LaunchState::Blocked { reason }, Some(fix))
 }
 
-/// The first state that applies, in order: disabled, checking, not
-/// installed, needs a runtime, too old, broken, needs sign-in, ready.
+/// The first state that applies, in order: disabled (with something
+/// installed), checking, not installed, needs a runtime, too old, broken,
+/// needs sign-in, ready.
 fn launch_state(
     known: &Known<'_>,
     auth: AuthState,
     compat: &dyn CompatView,
 ) -> (LaunchState, Option<ReadinessFix>) {
-    if !known.enabled {
+    // One that isn't there offers its install, whoever switched it off; what
+    // it said last stands while it is looked at again.
+    let missing = known.detected.is_some_and(|detected| !detected.installed());
+    if !known.enabled && !missing {
         return blocked(BlockReason::Disabled, ReadinessFix::Enable);
     }
-    let Some(detected) = known.detected.filter(|_| !known.checking) else {
+    let checking = known.checking && known.enabled;
+    let Some(detected) = known.detected.filter(|_| !checking) else {
         return (LaunchState::Checking, None);
     };
     let kind = known.instance.kind();
     let used = detected.used.as_ref();
-    let installed = used.is_some() || detected.too_old.is_some() || detected.broken.is_some();
-    if !installed {
+    if missing {
         // After a failed install this retries it; the row offers choosing a
         // binary beside it.
         let fix = if detected.explicit && is_native(kind) {

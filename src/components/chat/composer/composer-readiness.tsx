@@ -8,12 +8,13 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { Check, Copy, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { useAgentSetup } from "@/components/agents/agent-guide"
 import {
+  installProgressText,
   isReady,
   readinessStatus,
   type ReadinessStatus,
@@ -35,12 +36,14 @@ import type { AgentType } from "@/lib/types"
 import { copyTextToClipboard } from "@/lib/utils"
 
 type ReadinessT = ReturnType<typeof useTranslations<"AgentReadiness">>
+type Format = ReturnType<typeof useFormatter>
 
 const COPIED_RESET_MS = 2000
 
 /** An account's state in the words its readiness row uses. */
 function statusLabel(
   t: ReadinessT,
+  format: Format,
   status: ReadinessStatus,
   snapshot: ReadinessSnapshot
 ): string {
@@ -50,11 +53,8 @@ function statusLabel(
     case "checking":
       return t("status.checking")
     case "installing":
-      return snapshot.install.type === "installing" &&
-        snapshot.install.progress !== undefined
-        ? t("status.installingProgress", {
-            progress: Math.round(snapshot.install.progress),
-          })
+      return snapshot.install.type === "installing"
+        ? installProgressText(t, format, snapshot.install)
         : t("status.installing")
     case "install_failed":
       return t("status.installFailed")
@@ -126,6 +126,7 @@ export function ComposerReadinessLine({
 }) {
   const t = useTranslations("AgentReadiness")
   const tn = useTranslations("Folder.chat.composerNotices")
+  const format = useFormatter()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -144,7 +145,7 @@ export function ComposerReadinessLine({
       moving={moving}
       text={tn("agentStatus", {
         agent: name,
-        status: statusLabel(t, status, snapshot),
+        status: statusLabel(t, format, status, snapshot),
       })}
       error={error}
     >

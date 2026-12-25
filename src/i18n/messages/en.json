@@ -3814,7 +3814,9 @@
         "maybeNotArrived": "This message may not have arrived. Check the conversation before you send it again.",
         "sendAgain": "Send again",
         "sendAgainLater": "Available once the agent is ready",
-        "dismiss": "Dismiss"
+        "dismiss": "Dismiss",
+        "putBack": "Put back in the message box",
+        "attachmentLost": "An attachment was too large to keep. Attach it again if the message needs it."
       },
       "messageQueue": {
         "addToQueue": "Queue message",
@@ -4539,6 +4541,11 @@
       "blockingCard": {
         "expand": "Expand",
         "collapse": "Collapse"
+      },
+      "cutOffTurn": {
+        "text": "Codeg closed before this turn was finished.",
+        "continue": "Continue",
+        "message": "Codeg was restarted and the last turn was cut off. Before repeating anything, check what has already taken effect, then finish the rest. If you were waiting for an answer or an approval, ask again."
       }
     },
     "diffPreview": {
@@ -7312,7 +7319,9 @@
     "conversationSelectionReplaced": "This task's agent differs from its conversation's: its next run starts a new conversation with the settings below.",
     "settingsAgentFrozenHint": "Tasks keep the agent and options they were created with — a change here applies to tasks created afterwards.",
     "actionEditTaskConfig": "Edit task config",
-    "selectorOnlyHint": "In review only the agent options can change; the brief and title stay as they are."
+    "selectorOnlyHint": "In review only the agent options can change; the brief and title stay as they are.",
+    "limitWaitNote": "Waiting for the usage limit, continues {time}",
+    "limitWaitNoteUntimed": "Waiting for the usage limit to reset"
   },
   "CustomSkillsSettings": {
     "loading": "Loading custom skills…",
@@ -15403,7 +15412,10 @@
       "notInstalled": "Not installed",
       "disabled": "Turned off",
       "broken": "This version is known not to work",
-      "unknown": "Can't start"
+      "unknown": "Can't start",
+      "downloading": "Downloading… {done} / {total} MB",
+      "downloadingSoFar": "Downloading… {done} MB",
+      "retrying": "Connection lost. Trying again…"
     },
     "auth": {
       "signedIn": "Signed in",
@@ -15448,7 +15460,8 @@
       "text": "Some agents need attention",
       "view": "View",
       "dismiss": "Dismiss"
-    }
+    },
+    "cancelInstall": "Cancel install"
   },
   "AgentAuth": {
     "title": "Sign in to {agent}",
@@ -15465,7 +15478,8 @@
       "title": "Enter this code",
       "body": "Open the page below on any device, sign in, and enter this code when it asks.",
       "copy": "Copy code",
-      "copied": "Code copied"
+      "copied": "Code copied",
+      "codexHint": "The first time, turn on device code sign-in in ChatGPT's security settings."
     },
     "pasteCode": {
       "title": "Paste the code",
@@ -15503,7 +15517,8 @@
     "done": "Done",
     "close": "Close",
     "cancel": "Cancel",
-    "tryAgain": "Try again"
+    "tryAgain": "Try again",
+    "useCode": "Use a code instead"
   },
   "WorkspaceTrust": {
     "card": {
@@ -15667,7 +15682,8 @@
       "starting": "Starting a new session…",
       "ready": "A new session is set up here. It starts with your next message and a summary of this conversation.",
       "gone": "The conversation has gone on since, so a new session can't be started from here any more."
-    }
+    },
+    "dontWait": "Don't wait"
   },
   "AgentRequests": {
     "decline": "Decline",
@@ -15740,8 +15756,6 @@
       "command": "Or run it yourself:",
       "cancel": "Cancel",
       "start": "Install",
-      "installing": "Installing…",
-      "installingProgress": "Installing… {progress}%",
       "continuesInBackground": "You can close this window: the install keeps going, and the agent's row shows its progress.",
       "close": "Close",
       "succeeded": "{agent} is installed.",
@@ -15826,7 +15840,8 @@
       "stop_waiting": "{agent} is still finishing this turn. Your next message goes out once it ends.",
       "background_work_stopped": "Stopped background work: {tasks}",
       "folder_config_skipped": "Skipped the folder's configuration at {path}",
-      "shared_folder_repaired": "Repaired the shared folder: {moved}"
+      "shared_folder_repaired": "Repaired the shared folder: {moved}",
+      "request_declined": "{agent} asked for something this version of Codeg doesn't support ({name}), so it was declined. Updating Codeg may help."
     }
   },
   "Voice": {

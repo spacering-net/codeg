@@ -98,6 +98,18 @@ export interface AgentListItem {
   dirty: boolean
 }
 
+/** Whether the snapshot is of an agent that is on: one that is off reads
+ *  turned off or not installed, whatever else is known of it. */
+export function readsTurnedOn(snapshot: ReadinessSnapshot): boolean {
+  const { launch } = snapshot
+  if (launch.type !== "blocked") return true
+  return (
+    launch.reason !== "disabled" &&
+    launch.reason !== "not_installed" &&
+    launch.reason !== "unknown"
+  )
+}
+
 /** The badge colours of each state. */
 export function readinessToneClass(
   status: AgentListStatus,

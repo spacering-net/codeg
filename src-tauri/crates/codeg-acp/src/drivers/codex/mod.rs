@@ -56,6 +56,12 @@
 //! still run some), and every [`LOOK_UP_AGAIN`] while one runs. A sub-agent's
 //! are not shown.
 //!
+//! **A turn whose end went missing.** The thread goes idle as a turn ends. One
+//! still open [`turn::IDLE_GRACE`] later may have ended in a frame Codeg
+//! couldn't read, so Codex is asked about that turn ([`Inner::look_up_end`]).
+//! Only its own word that the turn is over ends it: not a failed read, and
+//! nothing about any other turn.
+//!
 //! **Fork.** On success the root thread is the fork, opened with what the
 //! parent ran with; items, turns and requests start over, as on a resume.
 //! The parent's tasks end before the switch, so nothing of it is read as the
@@ -121,18 +127,19 @@ use self::session::{Settings, SplitLaunch, ThreadDefaults};
 use self::transport::{
     CodexTransport, EventKind, InboundRequest, RequestError, ThreadSubscription, TransportClosed,
 };
-use self::turn::{Dispatching, Echo, Owner, Turns};
+use self::turn::{Dispatching, Echo, NativeTurn, Owner, Turns};
 use self::types::{
     AgentMessageItem, CollabAgentTool, CollaborationModeList, ConfigOverrides, ConfigRead,
-    ConfigReadParams, ConfigRequirementsRead, Empty, McpServerStartupState, Model, ModelList,
-    ModelListParams, PlanItem, RequestId as RpcId, ServerNotification, ThreadCompactStart,
-    ThreadFork, ThreadForkParams, ThreadGoal, ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet,
-    ThreadGoalSet, ThreadGoalSetParams, ThreadGoalStatus, ThreadIdParams, ThreadItem, ThreadRead,
-    ThreadReadParams, ThreadResume, ThreadResumeParams, ThreadRevert, ThreadRevertParams,
-    ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate, ThreadSettingsUpdateParams,
-    ThreadStart, ThreadStartParams, ThreadStatus, ThreadTokenUsage, ThreadUnsubscribe,
-    ThreadUnsubscribeStatus, TurnError, TurnInterrupt, TurnInterruptParams, TurnStart,
-    TurnStartParams, TurnStatus, TurnSteer, TurnSteerParams, UserInput, UserMessageItem,
+    ConfigReadParams, ConfigRequirementsRead, Empty, GetAccountRateLimitsResponse,
+    McpServerStartupState, Model, ModelList, ModelListParams, PlanItem, RequestId as RpcId,
+    ServerNotification, ThreadCompactStart, ThreadFork, ThreadForkParams, ThreadGoal,
+    ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet, ThreadGoalSet, ThreadGoalSetParams,
+    ThreadGoalStatus, ThreadIdParams, ThreadItem, ThreadRead, ThreadReadParams, ThreadResume,
+    ThreadResumeParams, ThreadRevert, ThreadRevertParams, ThreadSetName, ThreadSetNameParams,
+    ThreadSettingsUpdate, ThreadSettingsUpdateParams, ThreadStart, ThreadStartParams, ThreadStatus,
+    ThreadTokenUsage, ThreadUnsubscribe, ThreadUnsubscribeStatus, TurnError, TurnInterrupt,
+    TurnInterruptParams, TurnStart, TurnStartParams, TurnStatus, TurnSteer, TurnSteerParams,
+    UserInput, UserMessageItem,
 };
 use crate::agents::catalog;
 use crate::driver::{
@@ -140,6 +147,8 @@ use crate::driver::{
     Fence, Forked, Forking, Goals, Initialized, OpenSession, ResumeSession, Rewinding,
     SessionOpened, Steering, StopVerdict, TaskControl, TrustDecision, TurnEnd,
 };
+use crate::drivers::error_output;
+use crate::drivers::unknown::Unknowns;
 
 /// How long `close` waits for `thread/unsubscribe`'s answer, then for the
 /// root's `thread/closed`. Both are bounded: close must return promptly.
@@ -455,6 +464,12 @@ impl State {
         self.out.extend(self.goal.news().map(Out::GoalRuns));
     }
 
+    /// The contract turn that runs now.
+    fn active_turn_id(&self) -> Option<TurnId> {
+        let turn = self.turns.active()?.turn.as_ref()?;
+        Some(turn.turn_id.clone())
+    }
+
     /// Where a frame of `thread`'s turn `native` belongs.
     fn cx<'a>(&self, thread: &'a str, native: &'a str) -> ItemCx<'a> {
         let mut cx = ItemCx::new(thread, native, None);
@@ -647,6 +662,7 @@ struct Inner {
     split: SplitLaunch,
     /// The launch's provider (D3's `limits::provider_of`).
     provider: String,
+    unknown: Unknowns,
     connection_env: BTreeMap<String, String>,
     state: Mutex<State>,
     /// Held while delivering, so deliveries keep their order and `close`
@@ -674,12 +690,14 @@ impl CodexDriver {
         split: SplitLaunch,
     ) -> Self {
         let transport = lease.transport().clone();
+        error_output::share(&ctx.events, transport.stderr());
         let generation = lease.generation().id;
         let version = lease.handshake().version.as_ref().map(ToString::to_string);
         let disable_implicit_trust =
             trust::disable_implicit_trust(lease.handshake().version.as_ref());
         let connection_env = lease.connection_env().clone();
         let provider = limits::provider_of(&split.launch).to_owned();
+        let unknown = Unknowns::new(&split.launch.instance);
         let state = State {
             closed: false,
             closing: false,
@@ -716,6 +734,7 @@ impl CodexDriver {
                 disable_implicit_trust,
                 split,
                 provider,
+                unknown,
                 connection_env,
                 state: Mutex::new(state),
                 delivery: Mutex::new(()),
@@ -774,13 +793,18 @@ impl Inner {
             .ok_or_else(|| requests::invalid_input("no Codex thread is open"))
     }
 
-    /// What D3's `limits` classify a failure against.
-    fn limit_cx<'a>(&'a self, model: Option<&'a str>) -> LimitCx<'a> {
+    /// What D3's `limits` classify a failure against: `rate_limits` are the
+    /// transport's.
+    fn limit_cx<'a>(
+        &'a self,
+        model: Option<&'a str>,
+        rate_limits: Option<&'a GetAccountRateLimitsResponse>,
+    ) -> LimitCx<'a> {
         LimitCx {
             binding: &self.split.launch.credential_binding,
             provider: &self.provider,
             model,
-            rate_limits: None,
+            rate_limits,
             now: Utc::now(),
         }
     }
@@ -794,8 +818,9 @@ impl Inner {
     ) -> Option<Failure> {
         let error = error?;
         let model = state.model_of(Some(native));
+        let rate_limits = self.transport.rate_limits();
         Some(limits::classify_turn_error(
-            &self.limit_cx(model.as_deref()),
+            &self.limit_cx(model.as_deref(), rate_limits.as_ref()),
             error,
         ))
     }
@@ -1068,6 +1093,9 @@ impl Inner {
 
     fn on_notification(self: &Arc<Self>, thread: &str, notification: ServerNotification) {
         use ServerNotification as N;
+        if notification.is_news() {
+            self.unknown.frame(notification.method());
+        }
         let root = self.state().is_root(thread);
         if root {
             if let Some((native, starts)) = turn_of(&notification) {
@@ -1105,7 +1133,8 @@ impl Inner {
                     return;
                 }
                 let model = state.model_of(Some(&native));
-                let cx = self.limit_cx(model.as_deref());
+                let rate_limits = self.transport.rate_limits();
+                let cx = self.limit_cx(model.as_deref(), rate_limits.as_ref());
                 if let Some(failure) = limits::classify_error_notification(&cx, &error) {
                     if let Some(turn) = state.turns.get_mut(&native) {
                         turn.failure = Some(failure.clone());
@@ -1192,21 +1221,12 @@ impl Inner {
             }
             N::TurnCompleted(completed) => {
                 let mut state = self.state();
-                let native = &completed.turn.id;
-                let status = &completed.turn.status;
-                let failure = self.classify_turn(&state, native, completed.turn.error.as_ref());
                 if root {
-                    let message = completed.turn.error.as_ref().map(|error| error.message.as_str());
-                    if state.turns.take_review_error(native, message) {
-                        state.complete_turn(native, &TurnStatus::Completed, None);
-                    } else {
-                        if *status == TurnStatus::Completed {
-                            self.review_plan(&mut state, thread, native);
-                        }
-                        state.complete_turn(native, status, failure);
-                    }
+                    self.root_turn_over(&mut state, thread, &completed.turn);
                 } else {
-                    state.complete_child_turn(thread, native, status, failure);
+                    let turn = &completed.turn;
+                    let failure = self.classify_turn(&state, &turn.id, turn.error.as_ref());
+                    state.complete_child_turn(thread, &turn.id, &turn.status, failure);
                 }
             }
             N::TurnPlanUpdated(plan) => self.with_items(thread, &plan.turn_id, |items, cx| {
@@ -1315,17 +1335,36 @@ impl Inner {
                     self.notice(thread, severity, text, detail);
                 }
             }
+            // Nothing to show: a sub-agent's, or one that changes nothing here.
             _ => {}
         }
     }
 
+    /// Codex says the root's `turn` is over.
+    fn root_turn_over(&self, state: &mut State, thread: &str, turn: &types::Turn) {
+        let native = &turn.id;
+        let message = turn.error.as_ref().map(|error| error.message.as_str());
+        let failure = self.classify_turn(state, native, turn.error.as_ref());
+        if state.turns.take_review_error(native, message) {
+            state.complete_turn(native, &TurnStatus::Completed, None);
+            return;
+        }
+        if turn.status == TurnStatus::Completed {
+            if failure.is_none() {
+                crate::usage_limits::clear_on_success(
+                    &self.split.launch.credential_binding,
+                    &self.provider,
+                    state.model_of(Some(native)).as_deref(),
+                );
+            }
+            self.review_plan(state, thread, native);
+        }
+        state.complete_turn(native, &turn.status, failure);
+    }
+
     fn notice(&self, thread: &str, severity: NoticeSeverity, text: String, detail: Option<String>) {
         let mut state = self.state();
-        let turn_id = state
-            .turns
-            .active()
-            .and_then(|turn| turn.turn.as_ref())
-            .map(|turn| turn.turn_id.clone());
+        let turn_id = state.active_turn_id();
         let event = state.items.notice(thread, turn_id, severity, text, detail);
         state.emit(event);
     }
@@ -1355,6 +1394,10 @@ impl Inner {
         completed: bool,
         at_ms: Option<i64>,
     ) {
+        if item.is_news() {
+            let tag = item.tag().unwrap_or("without a type");
+            self.unknown.frame(&format!("item {tag}"));
+        }
         let at = at_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single());
         let (children, turn_id, list, stopped) = {
             let mut guard = self.state();
@@ -1639,8 +1682,75 @@ impl Inner {
                 FailureClass::Transport,
                 "codex app-server unloaded the thread",
             )),
+            ThreadStatus::Idle => {
+                let Some(thread) = state.root.clone() else {
+                    return;
+                };
+                // Not only the newest: another turn may have begun after one
+                // whose end got lost.
+                let open = state.turns.awaiting_end();
+                drop(state);
+                if open.is_empty() {
+                    return;
+                }
+                let weak = Arc::downgrade(self);
+                tokio::spawn(async move {
+                    tokio::time::sleep(turn::IDLE_GRACE).await;
+                    for native in open {
+                        let Some(inner) = weak.upgrade() else {
+                            return;
+                        };
+                        inner.look_up_end(&thread, &native).await;
+                    }
+                });
+            }
             _ => {}
         }
+    }
+
+    /// The root `thread` went idle a while ago. Ask about its turn `native`,
+    /// if that is still open, and end it when Codex says it is over (module
+    /// docs, "A turn whose end went missing").
+    async fn look_up_end(self: &Arc<Self>, thread: &str, native: &str) {
+        let waits = |state: &State| {
+            !state.closing
+                && state.is_root(thread)
+                && state.turns.get(native).is_some_and(NativeTurn::awaits_end)
+        };
+        if !waits(&self.state()) {
+            return;
+        }
+        let found = self
+            .guarded(session::find_turn(&self.transport, thread, native))
+            .await;
+        let turn = match found {
+            Some(Ok(Some(turn))) => turn,
+            Some(Err(error)) => {
+                tracing::debug!(
+                    target: "codeg_lib::drivers::codex",
+                    "[codex] the end of turn {native}: {error}"
+                );
+                return;
+            }
+            Some(Ok(None)) | None => return,
+        };
+        let over = matches!(
+            turn.status,
+            TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed
+        );
+        {
+            let mut state = self.state();
+            // It may have ended, or been stopped, meanwhile.
+            if !over || !waits(&state) {
+                return;
+            }
+            tracing::warn!(
+                target: "codeg_lib::drivers::codex",
+                "[codex] turn {native} is over, but its end never came"
+            );
+            self.root_turn_over(&mut state, thread, &turn);
+        }
+        self.flush_end();
     }
 
     fn on_request(self: &Arc<Self>, thread: &str, inbound: InboundRequest) {
@@ -1674,8 +1784,13 @@ impl Inner {
             pending,
         }) = requests::open(&request_cx, &method, &params)
         else {
-            drop(state);
             // Not one Codeg shows: the method's own decline, else an error.
+            if !state.closing {
+                let turn_id = request_cx.turn_id.or_else(|| state.active_turn_id());
+                let told = self.unknown.declined(&method, turn_id);
+                state.emit_all(told.into_iter().collect());
+            }
+            drop(state);
             self.send_refusal(&inbound.id, requests::refusal_for(&method, &params));
             return;
         };
@@ -2711,10 +2826,11 @@ impl AgentDriver for CodexDriver {
             Some(Ok(started)) => started.turn.id,
             Some(Err(error)) => {
                 inner.end_dispatch(&dispatch.op_id);
+                let rate_limits = inner.transport.rate_limits();
                 return match &error {
                     RequestError::Rpc { error, .. } => DispatchOutcome::Rejected {
                         failure: limits::classify_rpc_error(
-                            &inner.limit_cx(model.as_deref()),
+                            &inner.limit_cx(model.as_deref(), rate_limits.as_ref()),
                             error,
                         ),
                     },

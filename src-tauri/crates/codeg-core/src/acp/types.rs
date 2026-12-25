@@ -2460,6 +2460,10 @@ pub enum PromptSendOutcome {
     Rerouted(PromptReroute),
     /// Refused by an extension before anything changed.
     Denied(PromptDenial),
+    /// A message that continues a cut-off turn (`acp_prompt` with
+    /// `continuesCutOff`), when the turn is no longer there to continue:
+    /// another client did, or the conversation went on since. Nothing was sent.
+    AlreadyContinued,
 }
 
 impl PromptSendOutcome {
@@ -2471,13 +2475,15 @@ impl PromptSendOutcome {
     /// The outcome in the shape a caller that cannot queue a handle has always
     /// read: the bound conversation row for an admitted prompt; for a rerouted
     /// one the `TurnInProgress` it stands in for (its handle is dropped and
-    /// expires with the host's store); for a refused one `PromptDenied`.
+    /// expires with the host's store); for a refused one `PromptDenied`; else
+    /// `AlreadyContinued`.
     pub fn into_result(self) -> Result<Option<i32>, crate::acp::error::AcpError> {
         use crate::acp::error::AcpError;
         match self {
             Self::Admitted { conversation_id } => Ok(conversation_id),
             Self::Rerouted(_) => Err(AcpError::TurnInProgress),
             Self::Denied(denial) => Err(AcpError::PromptDenied(denial.reason)),
+            Self::AlreadyContinued => Err(AcpError::AlreadyContinued),
         }
     }
 }
@@ -2637,6 +2643,23 @@ mod prompt_outcome_tests {
             denied.into_result(),
             Err(AcpError::PromptDenied(reason)) if reason == "secrets"
         ));
+        assert!(matches!(
+            PromptSendOutcome::AlreadyContinued.into_result(),
+            Err(AcpError::AlreadyContinued)
+        ));
+    }
+
+    #[test]
+    fn a_turn_already_continued_is_its_kind_alone() {
+        let wire = json!({ "kind": "alreadyContinued" });
+        assert_eq!(
+            serde_json::to_value(PromptSendOutcome::AlreadyContinued).unwrap(),
+            wire
+        );
+        assert_eq!(
+            serde_json::from_value::<PromptSendOutcome>(wire).unwrap(),
+            PromptSendOutcome::AlreadyContinued
+        );
     }
 
     #[test]

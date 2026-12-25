@@ -68,8 +68,8 @@ pub struct LimitCx<'a> {
     /// The model the turn asked for, when known: a model-scoped limit names
     /// it.
     pub model: Option<&'a str>,
-    /// The account's last rate-limit snapshot, when read: a spent bucket
-    /// turns throttling into a usage limit and gives the reset.
+    /// What Codex last told of the account's rate limits, if anything: a
+    /// spent bucket turns throttling into a usage limit and gives the reset.
     pub rate_limits: Option<&'a GetAccountRateLimitsResponse>,
     pub now: DateTime<Utc>,
 }

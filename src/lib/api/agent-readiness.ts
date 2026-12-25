@@ -5,6 +5,8 @@ import type {
   ReadinessFix,
   ReadinessSnapshot,
 } from "@/lib/agent-contract"
+import { extractAppCommandError } from "@/lib/app-error"
+import { openUrl } from "@/lib/platform"
 import { getTransport } from "@/lib/transport"
 
 /** The event every changed snapshot is published on. */
@@ -92,13 +94,40 @@ export function refreshAgentReadiness(
 /**
  * Apply the snapshot's fix. "Install" answers `installing` at once; sign-in,
  * "update mine" and "choose a binary" happen in their dialogs and answer the
- * snapshot unchanged.
+ * snapshot unchanged. A runtime Codeg doesn't install (Node.js) opens the page
+ * to get it from, and answers `null`: nothing changed yet.
  */
-export function applyReadinessFix(
+export async function applyReadinessFix(
   instance: AgentInstanceId,
   fix: ReadinessFix
+): Promise<ReadinessSnapshot | null> {
+  try {
+    return await getTransport().call<ReadinessSnapshot>(
+      "agent_readiness_apply_fix",
+      { instance, fix }
+    )
+  } catch (err) {
+    const missing =
+      fix === "install_runtime" ? extractAppCommandError(err) : null
+    if (missing?.code !== "dependency_missing" || !missing.detail) throw err
+    try {
+      await openUrl(missing.detail)
+    } catch {
+      // The message names the page too.
+      throw new Error(missing.message)
+    }
+    return null
+  }
+}
+
+/**
+ * Stop the running install of the instance's agent, whichever window started
+ * it. It cleans up first; the readiness event then says it is over.
+ */
+export function cancelAgentInstall(
+  instance: AgentInstanceId
 ): Promise<ReadinessSnapshot> {
-  return getTransport().call("agent_readiness_apply_fix", { instance, fix })
+  return getTransport().call("agent_readiness_cancel_install", { instance })
 }
 
 /**

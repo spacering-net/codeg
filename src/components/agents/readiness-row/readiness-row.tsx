@@ -1,10 +1,11 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { Check, Copy, Loader2 } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
+import { failureReason } from "@/components/settings/agents/install/install-model"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import type {
@@ -14,6 +15,7 @@ import type {
 } from "@/lib/agent-contract"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 
+import { installProgressText } from "./install-progress"
 import {
   instanceKind,
   readinessRowId,
@@ -35,6 +37,8 @@ export interface ReadinessRowProps {
   error?: string | null
   /** The fix the user picked. Without it the row shows no actions. */
   onFix?: (fix: ReadinessFix) => void
+  /** Stops the row's install. Without it a running install offers none. */
+  onCancelInstall?: () => void
   /** Draws attention to the row, e.g. when a deep link lands on it. */
   highlighted?: boolean
   className?: string
@@ -80,6 +84,7 @@ function sourceText(t: ReadinessT, snapshot: ReadinessSnapshot): string {
 
 function statusText(
   t: ReadinessT,
+  format: ReturnType<typeof useFormatter>,
   status: ReadinessStatus,
   snapshot: ReadinessSnapshot
 ): string {
@@ -88,14 +93,10 @@ function statusText(
       return sourceText(t, snapshot)
     case "checking":
       return t("status.checking")
-    case "installing": {
-      const install = snapshot.install
-      return install.type === "installing" && install.progress !== undefined
-        ? t("status.installingProgress", {
-            progress: Math.round(install.progress),
-          })
+    case "installing":
+      return snapshot.install.type === "installing"
+        ? installProgressText(t, format, snapshot.install)
         : t("status.installing")
-    }
     case "install_failed":
       return t("status.installFailed")
     case "needs_sign_in":
@@ -178,10 +179,12 @@ export function ReadinessRow({
   busy = false,
   error,
   onFix,
+  onCancelInstall,
   highlighted = false,
   className,
 }: ReadinessRowProps) {
   const t = useTranslations("AgentReadiness")
+  const format = useFormatter()
   const [copied, setCopied] = useState<"log" | "command" | null>(null)
 
   useEffect(() => {
@@ -195,10 +198,10 @@ export function ReadinessRow({
   const primaryLabel = moving ? null : fixLabel(t, snapshot.fix)
   const failedLog =
     snapshot.install.type === "failed" ? snapshot.install.log : null
-  const progress =
-    snapshot.install.type === "installing"
-      ? snapshot.install.progress
-      : undefined
+  const installing =
+    snapshot.install.type === "installing" ? snapshot.install : null
+  const failure = status === "install_failed" ? failureReason(failedLog) : null
+  const stateText = statusText(t, format, status, snapshot)
   const updateCommand =
     status === "too_old" ? (snapshot.update_command ?? null) : null
   const showAuth = status === "ready"
@@ -212,58 +215,73 @@ export function ReadinessRow({
     })
   }
 
-  const actions = onFix ? (
-    // Under the text, at the end, where both don't fit (a phone).
-    <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
-      {updateCommand && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => copy("command", updateCommand)}
-        >
-          {copied === "command" ? <Check /> : <Copy />}
-          {copied === "command" ? t("copied") : t("copyCommand")}
-        </Button>
-      )}
-      {failedLog !== null && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => copy("log", failedLog)}
-        >
-          {copied === "log" ? <Check /> : <Copy />}
-          {copied === "log" ? t("copied") : t("copyLog")}
-        </Button>
-      )}
-      {failedLog !== null && snapshot.fix !== "choose_binary" && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => onFix("choose_binary")}
-        >
-          {t("fix.chooseBinary")}
-        </Button>
-      )}
-      {primaryLabel && snapshot.fix && (
-        <Button
-          type="button"
-          variant={status === "ready" ? "outline" : "default"}
-          size="sm"
-          disabled={busy}
-          onClick={() => {
-            if (snapshot.fix) onFix(snapshot.fix)
-          }}
-        >
-          {busy && <Loader2 className="animate-spin" aria-hidden />}
-          {status === "install_failed" ? t("retry") : primaryLabel}
-        </Button>
-      )}
-    </div>
-  ) : null
+  let actions: ReactNode = null
+  if (installing?.cancellable && onCancelInstall) {
+    actions = (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="ms-auto"
+        onClick={onCancelInstall}
+      >
+        {t("cancelInstall")}
+      </Button>
+    )
+  } else if (onFix) {
+    actions = (
+      // Under the text, at the end, where both don't fit (a phone).
+      <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+        {updateCommand && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => copy("command", updateCommand)}
+          >
+            {copied === "command" ? <Check /> : <Copy />}
+            {copied === "command" ? t("copied") : t("copyCommand")}
+          </Button>
+        )}
+        {failedLog !== null && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => copy("log", failedLog)}
+          >
+            {copied === "log" ? <Check /> : <Copy />}
+            {copied === "log" ? t("copied") : t("copyLog")}
+          </Button>
+        )}
+        {failedLog !== null && snapshot.fix !== "choose_binary" && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => onFix("choose_binary")}
+          >
+            {t("fix.chooseBinary")}
+          </Button>
+        )}
+        {primaryLabel && snapshot.fix && (
+          <Button
+            type="button"
+            variant={status === "ready" ? "outline" : "default"}
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              if (snapshot.fix) onFix(snapshot.fix)
+            }}
+          >
+            {busy && <Loader2 className="animate-spin" aria-hidden />}
+            {status === "install_failed" ? t("retry") : primaryLabel}
+          </Button>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -299,7 +317,7 @@ export function ReadinessRow({
                 aria-hidden
               />
             )}
-            <span className="truncate">{statusText(t, status, snapshot)}</span>
+            <span className="truncate">{stateText}</span>
           </p>
           {showAuth && (
             <p className="text-xs text-muted-foreground">
@@ -318,10 +336,15 @@ export function ReadinessRow({
       </div>
       {status === "installing" && (
         <Progress
-          value={progress ?? 0}
+          value={installing?.progress ?? 0}
           className="h-1"
-          aria-label={statusText(t, status, snapshot)}
+          aria-label={stateText}
         />
+      )}
+      {failure && (
+        <p className="line-clamp-3 text-xs break-words text-destructive">
+          {failure}
+        </p>
       )}
       {error && (
         <p role="alert" className="text-xs text-destructive">

@@ -15,6 +15,7 @@ use codeg_protocol::agent::{
 use futures_util::future::join_all;
 use serde::Serialize;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::acp::codex_catalog_refresh::{self, Kick};
 use crate::acp::registry;
@@ -57,9 +58,13 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 const UPDATE_EXIT_POLL: Duration = Duration::from_secs(1);
 
 /// At most this many instances are checked (detection, preflight, sign-in
-/// probe) at once, whatever started the check: a cold start lists every
-/// agent, and each check starts version and preflight processes.
+/// probe) at once in a pass over all of them: a cold start lists every agent,
+/// and each check starts version and preflight processes.
 pub const MAX_CONCURRENT_EVALUATIONS: usize = 4;
+
+/// The slots of the checks somebody waits for (one agent looked at again, a
+/// fix, an install that ended), so that none queues behind a pass.
+pub const MAX_ASKED_EVALUATIONS: usize = 2;
 
 /// What the service works with. [`ReadinessService::production`] fills it
 /// for the app; tests fill it with fakes.
@@ -105,6 +110,12 @@ struct Entry {
     enabled: bool,
     detected: Option<Detected>,
     checking: bool,
+    /// The number of the last check asked for: the one that ends `checking`.
+    newest_check: u64,
+    /// The checks the detection and the sign-in state come from: an older
+    /// one that takes longer never overwrites them.
+    detected_by: u64,
+    auth_by: u64,
     auth: Option<AuthReport>,
     auth_failed: bool,
     shared_conflict: bool,
@@ -120,6 +131,9 @@ impl Entry {
             enabled,
             detected: None,
             checking: false,
+            newest_check: 0,
+            detected_by: 0,
+            auth_by: 0,
             auth: None,
             auth_failed: false,
             shared_conflict: false,
@@ -136,6 +150,28 @@ struct State {
     entries: HashMap<AgentInstanceId, Entry>,
     /// Install jobs by kind: every instance of a kind runs the same binary.
     installs: HashMap<AgentType, InstallState>,
+    /// The running installs that can still be cancelled.
+    cancels: HashMap<AgentType, CancellationToken>,
+    /// The agents that were there when an installer began to put another
+    /// version in their place ([`ReadinessService::replacing`]).
+    replaced: HashSet<AgentType>,
+    /// The instances that use Codeg's copy as soon as it is installed, with
+    /// the settings they had when that was asked
+    /// ([`ReadinessService::settle_use_managed`]).
+    want_managed: HashMap<AgentInstanceId, BinarySettings>,
+    /// How many checks were asked for: each one's number.
+    checks: u64,
+}
+
+impl State {
+    /// The number of a check of `id` that is asked for now.
+    fn next_check(&mut self, id: &AgentInstanceId) -> u64 {
+        self.checks += 1;
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.newest_check = self.checks;
+        }
+        self.checks
+    }
 }
 
 /// What an install job installs.
@@ -145,6 +181,24 @@ enum Job {
     Agent,
     /// `uv`, the runtime a `uvx` agent needs.
     Uv,
+}
+
+/// How an install ended.
+enum Ended {
+    Installed,
+    /// With its log.
+    Failed(String),
+    /// The user stopped it: nothing changed, and nothing failed.
+    Cancelled,
+}
+
+impl From<Result<(), String>> for Ended {
+    fn from(result: Result<(), String>) -> Self {
+        match result {
+            Ok(()) => Ended::Installed,
+            Err(log) => Ended::Failed(log),
+        }
+    }
 }
 
 /// The service that was started last: the app's, once it runs.
@@ -165,6 +219,15 @@ pub(crate) fn report_auth(instance: &AgentInstanceId, auth: AuthState) {
     }
 }
 
+/// The copy of `kind`'s CLI its default account launches, with the version
+/// detection read from it: a program unchanged since isn't started for it
+/// again. For what runs the CLI outside a session. `None` without one, before
+/// the service started, and for the agents that aren't native.
+pub async fn default_copy(kind: AgentType) -> Option<UsedCopy> {
+    let cli = Cli::from_agent_type(kind)?;
+    running()?.located(cli).await
+}
+
 /// The settings `kind` launches with were saved (its provider, env or config
 /// files): what they sign it in with may be another. Asks again in the
 /// background; nothing before the service started.
@@ -177,6 +240,34 @@ pub(crate) fn settings_changed(kind: AgentType) {
     }
 }
 
+/// `kind` was installed by a command that runs outside the service (the
+/// settings page's own installer of an ACP agent): turn it on if it wasn't
+/// there before. Nothing before the service started.
+pub(crate) async fn agent_installed(kind: AgentType) {
+    if let Some(service) = running() {
+        service
+            .turn_on_new(&AgentInstanceId::default_for(kind))
+            .await;
+    }
+}
+
+/// Such a command is about to put `kind` in place, and may clear away the
+/// version that is there first. Nothing before the service started.
+pub(crate) fn agent_replacing(kind: AgentType) {
+    if let Some(service) = running() {
+        service.replacing(kind);
+    }
+}
+
+/// The settings that choose Codeg's copy: an explicit program would win over
+/// it.
+fn managed_settings() -> BinarySettings {
+    BinarySettings {
+        source: SourceSetting::Codeg,
+        explicit_path: None,
+    }
+}
+
 /// Computes and publishes one [`ReadinessSnapshot`] per agent instance (see
 /// the module docs of `readiness`).
 pub struct ReadinessService {
@@ -186,10 +277,11 @@ pub struct ReadinessService {
     /// Onboarding's agent pass ran (or found nothing to do).
     settled: AtomicBool,
     settling: tokio::sync::Mutex<()>,
-    /// Bounds [`ReadinessService::evaluate`], the one function every check
-    /// goes through. Tokio's semaphore is first come, first served, so a
-    /// refresh the user asked for waits its turn and is never starved.
+    /// Bound [`ReadinessService::check`], the one function every check goes
+    /// through: the passes over all instances, and the checks somebody waits
+    /// for. Tokio's semaphore is first come, first served.
     evaluations: tokio::sync::Semaphore,
+    asked_evaluations: tokio::sync::Semaphore,
     /// Update terminals whose exit is being watched.
     watched: Mutex<HashSet<String>>,
 }
@@ -203,6 +295,7 @@ impl ReadinessService {
             settled: AtomicBool::new(false),
             settling: tokio::sync::Mutex::new(()),
             evaluations: tokio::sync::Semaphore::new(MAX_CONCURRENT_EVALUATIONS),
+            asked_evaluations: tokio::sync::Semaphore::new(MAX_ASKED_EVALUATIONS),
             watched: Mutex::new(HashSet::new()),
         })
     }
@@ -318,10 +411,7 @@ impl ReadinessService {
         if let Some(service) = self.me.upgrade() {
             for id in pending {
                 let service = Arc::clone(&service);
-                tokio::spawn(async move {
-                    service.evaluate(&id, false).await;
-                    service.maybe_settle().await;
-                });
+                tokio::spawn(async move { service.evaluate_in_pass(&id).await });
             }
         }
         Ok(self.snapshots_of(&ids))
@@ -340,20 +430,21 @@ impl ReadinessService {
             Some(id) => return Err(ReadinessError::UnknownInstance(id.clone())),
             None => ids,
         };
+        // The user may have installed something meanwhile, on a new PATH.
+        crate::runtime_store::forget_login_shell_path().await;
         {
             let mut state = self.lock();
             for id in &targets {
                 if let Some(entry) = state.entries.get_mut(id) {
-                    entry.checking = true;
                     entry.auth_failed = false;
                 }
             }
         }
+        self.mark_checking(&targets);
         self.publish(&targets);
-        // The user may have installed something meanwhile, on a new PATH.
-        crate::runtime_store::forget_login_shell_path().await;
-        join_all(targets.iter().map(|id| self.evaluate(id, true))).await;
-        self.maybe_settle().await;
+        // One is somebody's to wait for; all of them are a pass.
+        let asked = instance.is_some();
+        join_all(targets.iter().map(|id| self.run_check(id, true, asked))).await;
         Ok(self.snapshots_of(&targets))
     }
 
@@ -408,6 +499,8 @@ impl ReadinessService {
     pub fn report_auth(&self, instance: &AgentInstanceId, auth: AuthState) {
         {
             let mut state = self.lock();
+            // A probe asked for before this knows less.
+            let now = state.checks;
             let Some(entry) = state.entries.get_mut(instance) else {
                 return;
             };
@@ -418,6 +511,7 @@ impl ReadinessService {
                 state: auth,
                 ..AuthReport::default()
             });
+            entry.auth_by = now;
         }
         self.publish(std::slice::from_ref(instance));
     }
@@ -450,7 +544,7 @@ impl ReadinessService {
         self.known_instance(instance).await?;
         match fix {
             ReadinessFix::Enable => self.enable(instance).await?,
-            ReadinessFix::Install => self.start_job(instance.kind(), Job::Agent),
+            ReadinessFix::Install => self.start_job(instance, Job::Agent),
             ReadinessFix::InstallRuntime => self.install_runtime(instance)?,
             ReadinessFix::UseManaged => self.use_managed(instance).await?,
             ReadinessFix::UseAutomatic => self.use_automatic(instance).await?,
@@ -471,6 +565,51 @@ impl ReadinessService {
     }
 
     async fn enable(&self, instance: &AgentInstanceId) -> Result<(), ReadinessError> {
+        self.switch_on(instance).await?;
+        // A newly enabled instance gets its first sign-in probe.
+        self.evaluate(instance, false).await;
+        Ok(())
+    }
+
+    /// Turn `instance` on after its agent was installed, when nothing of the
+    /// agent was there before: whoever installs an agent wants to use it. One
+    /// that was there and switched off stays off through an update.
+    pub(super) async fn turn_on_new(&self, instance: &AgentInstanceId) {
+        let new = {
+            let mut state = self.lock();
+            // A check in between may have found it gone.
+            let was_there = state.replaced.remove(&instance.kind());
+            !was_there
+                && state.entries.get(instance).is_some_and(|entry| {
+                    let detected = entry.detected.as_ref();
+                    !entry.enabled && detected.is_some_and(|detected| !detected.installed())
+                })
+        };
+        if !new {
+            return;
+        }
+        if let Err(error) = self.switch_on(instance).await {
+            tracing::warn!(target: "codeg_lib::readiness::service",
+                %instance, %error, "an installed agent was not turned on");
+        }
+    }
+
+    /// Remember whether `kind` is there before another version takes its
+    /// place, for [`Self::turn_on_new`]. One nobody looked for yet may be.
+    pub(super) fn replacing(&self, kind: AgentType) {
+        let mut state = self.lock();
+        let there = state
+            .entries
+            .get(&AgentInstanceId::default_for(kind))
+            .and_then(|entry| entry.detected.as_ref())
+            .is_none_or(|detected| detected.installed());
+        if there {
+            state.replaced.insert(kind);
+        }
+    }
+
+    /// Turn `instance` and its agent on.
+    async fn switch_on(&self, instance: &AgentInstanceId) -> Result<(), ReadinessError> {
         let conn = &self.deps.db.conn;
         let kind = instance.kind();
         if let Some(row) = agent_setting_service::get_by_agent_type(conn, kind).await? {
@@ -494,8 +633,6 @@ impl ReadinessService {
         let of_kind: Vec<AgentInstanceId> =
             ids.into_iter().filter(|id| id.kind() == kind).collect();
         self.publish(&of_kind);
-        // A newly enabled instance gets its first sign-in probe.
-        self.evaluate(instance, false).await;
         Ok(())
     }
 
@@ -508,7 +645,7 @@ impl ReadinessService {
             .and_then(|detected| detected.missing_runtime);
         match missing {
             Some(MissingRuntime::Uv) => {
-                self.start_job(instance.kind(), Job::Uv);
+                self.start_job(instance, Job::Uv);
                 Ok(())
             }
             // Codeg doesn't install Node.js (Pi's npm route asks for it too).
@@ -519,33 +656,52 @@ impl ReadinessService {
         }
     }
 
-    /// Use Codeg's copy: the source setting becomes Codeg's (an explicit
-    /// program would win over it, so it goes), then install it if it isn't.
+    /// Use Codeg's copy. One that isn't there is installed first, and until it
+    /// is the instance goes on with what it uses: a download that fails or is
+    /// cancelled takes nothing away.
     /// For an ACP agent Codeg's copy is what its install pipeline installs.
     async fn use_managed(&self, instance: &AgentInstanceId) -> Result<(), ReadinessError> {
-        let kind = instance.kind();
-        if Cli::from_agent_type(kind).is_none() {
-            self.start_job(kind, Job::Agent);
-            return Ok(());
+        let conn = &self.deps.db.conn;
+        if let Some(cli) = Cli::from_agent_type(instance.kind()) {
+            let copy = self.deps.natives.locate(cli, &managed_settings()).await;
+            if copy.is_some_and(|used| used.source.origin == BinaryOrigin::Codeg) {
+                settings::update(conn, instance, |settings| *settings = managed_settings()).await?;
+                self.mark_checking(std::slice::from_ref(instance));
+                self.evaluate(instance, false).await;
+                return Ok(());
+            }
+            let now = settings::load(conn, instance).await;
+            self.lock().want_managed.insert(instance.clone(), now);
         }
-        settings::update(&self.deps.db.conn, instance, |settings| {
-            settings.source = SourceSetting::Codeg;
-            settings.explicit_path = None;
-        })
-        .await?;
-        self.mark_checking(std::slice::from_ref(instance));
-        self.evaluate(instance, false).await;
-        let managed = self
-            .lock()
-            .entries
-            .get(instance)
-            .and_then(|entry| entry.detected.as_ref())
-            .and_then(|detected| detected.used.as_ref())
-            .is_some_and(|used| used.source.origin == BinaryOrigin::Codeg);
-        if !managed {
-            self.start_job(kind, Job::Agent);
-        }
+        self.start_job(instance, Job::Agent);
         Ok(())
+    }
+
+    /// An install of `kind` ended, whoever started it: the instances that
+    /// want Codeg's copy use it now, unless something else was chosen for
+    /// them meanwhile. Without one, the wish is over.
+    async fn settle_use_managed(&self, kind: AgentType, ended: &Ended) {
+        let mut wanting = Vec::new();
+        for id in self.ids_of_kind(kind) {
+            if let Some(asked_with) = self.lock().want_managed.remove(&id) {
+                wanting.push((id, asked_with));
+            }
+        }
+        if !matches!(ended, Ended::Installed) {
+            return;
+        }
+        for (instance, asked_with) in wanting {
+            let switched = settings::update(&self.deps.db.conn, &instance, |settings| {
+                if *settings == asked_with {
+                    *settings = managed_settings();
+                }
+            })
+            .await;
+            if let Err(error) = switched {
+                tracing::warn!(target: "codeg_lib::readiness::service",
+                    %instance, %error, "Codeg's copy is installed, but was not chosen");
+            }
+        }
     }
 
     /// Undo "Use Codeg's copy" and a chosen program: detection picks the copy
@@ -565,117 +721,179 @@ impl ReadinessService {
     }
 
     /// Mark an install of `kind` as running (every instance of it reads
-    /// `installing`); `false` when one runs already.
-    fn claim_install(&self, kind: AgentType) -> bool {
+    /// `installing`) and answer what cancels it; `None` when one runs
+    /// already. Only the installs into the runtime store can be cancelled:
+    /// npm and the other installers of the ACP agents can't be stopped
+    /// halfway without leaving something broken.
+    fn claim_install(&self, kind: AgentType) -> Option<CancellationToken> {
+        let cancel = CancellationToken::new();
+        let cancellable = Cli::from_agent_type(kind).is_some();
         {
             let mut state = self.lock();
             if matches!(state.installs.get(&kind), Some(InstallState::Installing { .. })) {
-                return false;
+                return None;
             }
-            state
-                .installs
-                .insert(kind, InstallState::Installing { progress: None });
+            state.installs.insert(
+                kind,
+                InstallState::Installing {
+                    progress: None,
+                    done: None,
+                    total: None,
+                    retrying: false,
+                    cancellable,
+                },
+            );
+            if cancellable {
+                state.cancels.insert(kind, cancel.clone());
+            }
         }
         self.publish(&self.ids_of_kind(kind));
-        true
+        Some(cancel)
     }
 
-    /// Start an install of `kind` unless one runs already.
-    fn start_job(&self, kind: AgentType, job: Job) {
+    /// Stop the running install of `instance`'s agent, whichever window
+    /// started it. It cleans up after itself first and then reads as if it
+    /// had never been started. Once the new version is being put in place it
+    /// is too late: the install finishes.
+    pub async fn cancel_install(
+        &self,
+        instance: &AgentInstanceId,
+    ) -> Result<ReadinessSnapshot, ReadinessError> {
+        self.known_instance(instance).await?;
+        let kind = instance.kind();
+        let cancel = {
+            let mut state = self.lock();
+            if let Some(InstallState::Installing { cancellable, .. }) =
+                state.installs.get_mut(&kind)
+            {
+                *cancellable = false;
+            }
+            state.cancels.remove(&kind)
+        };
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+            self.publish(&self.ids_of_kind(kind));
+        }
+        self.snapshot(instance)
+            .ok_or_else(|| ReadinessError::UnknownInstance(instance.clone()))
+    }
+
+    /// Start an install of `instance`'s agent unless one runs already.
+    fn start_job(&self, instance: &AgentInstanceId, job: Job) {
+        let kind = instance.kind();
         let Some(service) = self.me.upgrade() else {
             return;
         };
-        if !self.claim_install(kind) {
+        let Some(cancel) = self.claim_install(kind) else {
             return;
-        }
+        };
+        let instance = instance.clone();
         tokio::spawn(async move {
-            let result = match (job, Cli::from_agent_type(kind)) {
-                (Job::Uv, _) => service.deps.acp.install_uv().await,
+            let ended = match (job, Cli::from_agent_type(kind)) {
+                (Job::Uv, _) => service.deps.acp.install_uv().await.into(),
                 (Job::Agent, Some(cli)) => {
-                    let installed = service.run_cli_install(cli, None, Arc::new(|_| {})).await;
-                    if installed.is_ok() {
-                        emit_acp_agents_updated(
-                            &service.deps.emitter,
-                            "runtime_installed",
-                            Some(kind),
-                        );
+                    let installed = service
+                        .run_cli_install(cli, None, Arc::new(|_| {}), &cancel)
+                        .await;
+                    match installed {
+                        Ok(_) => {
+                            emit_acp_agents_updated(
+                                &service.deps.emitter,
+                                "runtime_installed",
+                                Some(kind),
+                            );
+                            Ended::Installed
+                        }
+                        Err(_) if cancel.is_cancelled() => Ended::Cancelled,
+                        Err(failure) => Ended::Failed(failure.log),
                     }
-                    installed.map(|_| ()).map_err(|failure| failure.log)
                 }
-                (Job::Agent, None) => service.deps.acp.install(kind).await,
+                (Job::Agent, None) => service.deps.acp.install(kind).await.into(),
             };
-            service.finish_job(kind, result).await;
+            if matches!((job, &ended), (Job::Agent, Ended::Installed)) {
+                service.turn_on_new(&instance).await;
+            }
+            service.settle_use_managed(kind, &ended).await;
+            service.finish_job(kind, ended).await;
         });
     }
 
-    /// Install Codeg's copy of `cli`, reporting the percentage on the
+    /// Install Codeg's copy of `cli`, reporting how far it is on the
     /// snapshots and every phase to `on_phase`. The caller holds the claim
-    /// ([`Self::claim_install`]).
+    /// ([`Self::claim_install`]), whose token cancels it.
     async fn run_cli_install(
         self: &Arc<Self>,
         cli: Cli,
         version: Option<&str>,
         on_phase: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        cancel: &CancellationToken,
     ) -> Result<String, InstallFailure> {
         let kind = cli.agent_type();
         let reporter = Arc::clone(self);
         let progress: Arc<dyn Fn(InstallPhase) + Send + Sync> = Arc::new(move |phase| {
-            reporter.install_progress(kind, phase.percent());
+            reporter.install_progress(kind, phase);
             on_phase(phase);
         });
-        let result = self.deps.natives.install(cli, version, progress).await;
+        let result = self
+            .deps
+            .natives
+            .install(cli, version, progress, cancel.clone())
+            .await;
         if result.is_ok() && cli == Cli::Codex {
             codex_catalog_refresh::kick(Kick::CodexChanged);
         }
         result
     }
 
-    fn install_progress(&self, kind: AgentType, percent: Option<u8>) {
-        if percent.is_none() {
-            return;
-        }
+    fn install_progress(&self, kind: AgentType, phase: InstallPhase) {
         {
             let mut state = self.lock();
-            match state.installs.get_mut(&kind) {
-                Some(InstallState::Installing { progress }) if *progress != percent => {
-                    *progress = percent;
-                }
-                _ => return,
+            if phase == InstallPhase::Activating {
+                state.cancels.remove(&kind);
+            }
+            let cancellable = state.cancels.contains_key(&kind);
+            let Some(shown) = state.installs.get_mut(&kind) else {
+                return;
+            };
+            match advanced(shown, phase, cancellable) {
+                Some(next) => *shown = next,
+                None => return,
             }
         }
         self.publish(&self.ids_of_kind(kind));
     }
 
-    async fn finish_job(&self, kind: AgentType, result: Result<(), String>) {
-        let ids = self.record_install(kind, result);
+    async fn finish_job(&self, kind: AgentType, ended: Ended) {
+        let ids = self.record_install(kind, ended);
         // After an install: detect again and probe sign-in.
         join_all(ids.iter().map(|id| self.evaluate(id, true))).await;
     }
 
     /// Record how the install of `kind` ended. Answers the instances to
-    /// check again: every one of the kind, none after a failure.
-    fn record_install(
-        &self,
-        kind: AgentType,
-        result: Result<(), String>,
-    ) -> Vec<AgentInstanceId> {
+    /// check again: every one of the kind, none when nothing was installed.
+    fn record_install(&self, kind: AgentType, ended: Ended) -> Vec<AgentInstanceId> {
         let ids = self.ids_of_kind(kind);
-        match result {
-            Ok(()) => {
-                self.lock().installs.remove(&kind);
-                self.mark_checking(&ids);
-                self.publish(&ids);
-                ids
-            }
-            Err(log) => {
-                tracing::warn!(target: "codeg_lib::readiness::service",
-                    %kind, "agent install failed");
-                self.lock()
-                    .installs
-                    .insert(kind, InstallState::Failed { log });
-                self.publish(&ids);
-                Vec::new()
-            }
+        let installed = matches!(ended, Ended::Installed);
+        {
+            let mut state = self.lock();
+            state.cancels.remove(&kind);
+            match ended {
+                Ended::Installed | Ended::Cancelled => state.installs.remove(&kind),
+                Ended::Failed(log) => {
+                    tracing::warn!(target: "codeg_lib::readiness::service",
+                        %kind, "agent install failed");
+                    state.installs.insert(kind, InstallState::Failed { log })
+                }
+            };
+        }
+        if installed {
+            self.mark_checking(&ids);
+        }
+        self.publish(&ids);
+        if installed {
+            ids
+        } else {
+            Vec::new()
         }
     }
 
@@ -716,23 +934,26 @@ impl ReadinessService {
         let kind = cli.agent_type();
         // Asked before the claim: a check that finds nothing never reads as
         // an install. While an install runs, the claim is refused.
-        if !self.deps.natives.upgrade_due(cli).await? || !self.claim_install(kind) {
+        if !self.deps.natives.upgrade_due(cli).await? {
             return Ok(());
         }
+        let Some(cancel) = self.claim_install(kind) else {
+            return Ok(());
+        };
         let reporter = Arc::clone(self);
         let progress: Arc<dyn Fn(InstallPhase) + Send + Sync> =
-            Arc::new(move |phase| reporter.install_progress(kind, phase.percent()));
-        let upgraded = self.deps.natives.upgrade(cli, progress).await;
+            Arc::new(move |phase| reporter.install_progress(kind, phase));
+        let upgraded = self.deps.natives.upgrade(cli, progress, cancel).await;
         if !matches!(upgraded, Ok(Some(_))) {
-            self.lock().installs.remove(&kind);
-            self.publish(&self.ids_of_kind(kind));
+            // Failed or cancelled, it leaves the copy in place as it was.
+            self.record_install(kind, Ended::Cancelled);
             return upgraded.map(|_| ());
         }
         if cli == Cli::Codex {
             codex_catalog_refresh::kick(Kick::CodexChanged);
         }
         emit_acp_agents_updated(&self.deps.emitter, "runtime_installed", Some(kind));
-        self.finish_job(kind, Ok(())).await;
+        self.finish_job(kind, Ended::Installed).await;
         Ok(())
     }
 
@@ -764,8 +985,10 @@ impl ReadinessService {
     }
 
     /// Install Codeg's copy of `cli` (`version`, by default the tested one)
-    /// and answer its version once it is active. The instances are checked
-    /// again behind the answer. Refused while another install of it runs.
+    /// and answer its version once it is active. An agent that wasn't there
+    /// is on then, and the instances are checked again behind the answer.
+    /// Refused while another install of it runs; [`ReadinessError::Cancelled`]
+    /// when the user stopped it.
     pub async fn install_cli(
         &self,
         cli: Cli,
@@ -778,22 +1001,31 @@ impl ReadinessService {
         let Some(service) = self.me.upgrade() else {
             return Err(ReadinessError::Failed("Codeg is shutting down".to_owned()));
         };
-        if !self.claim_install(kind) {
+        let Some(cancel) = self.claim_install(kind) else {
             return Err(being_installed(cli));
-        }
+        };
         // A task of its own: a caller that goes away (a closed page) neither
         // stops the install half way nor leaves it reading `installing`.
         let install = tokio::spawn(async move {
             let installed = service
-                .run_cli_install(cli, version.as_deref(), on_phase)
+                .run_cli_install(cli, version.as_deref(), on_phase, &cancel)
                 .await;
-            let (answer, outcome) = match installed {
-                Ok(version) => (Ok(version), Ok(())),
+            let (answer, ended) = match installed {
+                Ok(version) => (Ok(version), Ended::Installed),
+                Err(_) if cancel.is_cancelled() => {
+                    (Err(ReadinessError::Cancelled), Ended::Cancelled)
+                }
                 Err(InstallFailure { reason, log }) => {
-                    (Err(ReadinessError::Failed(reason)), Err(log))
+                    (Err(ReadinessError::Failed(reason)), Ended::Failed(log))
                 }
             };
-            let ids = service.record_install(kind, outcome);
+            if answer.is_ok() {
+                service
+                    .turn_on_new(&AgentInstanceId::default_for(kind))
+                    .await;
+            }
+            service.settle_use_managed(kind, &ended).await;
+            let ids = service.record_install(kind, ended);
             tokio::spawn(async move {
                 join_all(ids.iter().map(|id| service.evaluate(id, true))).await;
             });
@@ -1062,9 +1294,12 @@ impl ReadinessService {
         claimed
     }
 
+    /// `ids` read `checking` until a check asked for from now on answers:
+    /// the caller asks for it at once.
     fn mark_checking(&self, ids: &[AgentInstanceId]) {
         let mut state = self.lock();
         for id in ids {
+            state.next_check(id);
             if let Some(entry) = state.entries.get_mut(id) {
                 entry.checking = true;
             }
@@ -1103,13 +1338,50 @@ impl ReadinessService {
         self.cached_detection(instance).unwrap_or_default()
     }
 
+    /// Check `instance` for somebody who waits for it.
+    async fn evaluate(&self, instance: &AgentInstanceId, probe_again: bool) {
+        self.run_check(instance, probe_again, true).await;
+    }
+
+    /// Check `instance` as one of all, when its turn comes.
+    async fn evaluate_in_pass(&self, instance: &AgentInstanceId) {
+        self.run_check(instance, false, false).await;
+    }
+
+    /// One numbered [`Self::check`], then onboarding's agent pass if every
+    /// instance is checked now. On a task of its own: a page that goes away
+    /// while it waits must not leave the instance reading `checking`.
+    async fn run_check(&self, instance: &AgentInstanceId, probe_again: bool, asked: bool) {
+        let Some(service) = self.me.upgrade() else {
+            return;
+        };
+        let instance = instance.clone();
+        let number = self.lock().next_check(&instance);
+        let checked = tokio::spawn(async move {
+            service.check(&instance, number, probe_again, asked).await;
+            service.maybe_settle().await;
+        });
+        let _ = checked.await;
+    }
+
     /// Detect `instance`, check its shared folder, and probe its sign-in
     /// when it is installed and on: always with `probe_again`, else only if
-    /// it was never probed. Then publish.
-    async fn evaluate(&self, instance: &AgentInstanceId, probe_again: bool) {
+    /// it was never probed. Then publish what no newer check has answered.
+    async fn check(
+        &self,
+        instance: &AgentInstanceId,
+        number: u64,
+        probe_again: bool,
+        asked: bool,
+    ) {
+        let slots = if asked {
+            &self.asked_evaluations
+        } else {
+            &self.evaluations
+        };
         // Held for the detection and the probe only: nothing below waits on
         // another evaluation or on an install. The semaphore is never closed.
-        let Ok(permit) = self.evaluations.acquire().await else {
+        let Ok(permit) = slots.acquire().await else {
             return;
         };
         let kind = instance.kind();
@@ -1135,15 +1407,21 @@ impl ReadinessService {
         {
             let mut state = self.lock();
             if let Some(entry) = state.entries.get_mut(instance) {
-                entry.detected = Some(detected);
-                entry.checking = false;
-                entry.shared_conflict = shared_conflict;
-                entry.source_chosen = source_chosen;
-                if let Some(report) = report {
+                if number > entry.detected_by {
+                    entry.detected_by = number;
+                    entry.detected = Some(detected);
+                    entry.shared_conflict = shared_conflict;
+                    entry.source_chosen = source_chosen;
+                }
+                if let Some(report) = report.filter(|_| number > entry.auth_by) {
+                    entry.auth_by = number;
                     if report.state == AuthState::SignedIn {
                         entry.auth_failed = false;
                     }
                     entry.auth = Some(report);
+                }
+                if number == entry.newest_check {
+                    entry.checking = false;
                 }
             }
         }
@@ -1288,9 +1566,49 @@ impl ReadinessService {
             }
         };
         let pending = self.claim_unchecked(&ids);
-        join_all(pending.iter().map(|id| self.evaluate(id, false))).await;
-        self.maybe_settle().await;
+        join_all(pending.iter().map(|id| self.evaluate_in_pass(id))).await;
     }
+}
+
+/// What an install that shows `shown` shows once it is at `phase`; `None`
+/// when that is the same. Nothing goes back: a file that starts over counts
+/// again from where it already was. Bytes count by the megabyte, which is
+/// what is shown of them.
+fn advanced(shown: &InstallState, phase: InstallPhase, cancellable: bool) -> Option<InstallState> {
+    const MB: u64 = 1024 * 1024;
+    let InstallState::Installing {
+        progress,
+        done,
+        total,
+        retrying,
+        cancellable: could,
+    } = shown
+    else {
+        return None;
+    };
+    let (now, size, retries) = match phase {
+        InstallPhase::Downloading { done, total } => (Some(done), total, false),
+        InstallPhase::Retrying { done, total } => (Some(done), total, true),
+        _ => (None, None, false),
+    };
+    // Before the first byte of a file whose size isn't known there is
+    // nothing to tell.
+    let now = now.filter(|bytes| *bytes > 0 || size.is_some());
+    let next_progress = phase.percent().max(*progress);
+    let next_done = now.max(*done);
+    let next_total = size.or(*total);
+    let same = next_progress == *progress
+        && next_done.map(|bytes| bytes / MB) == done.map(|bytes| bytes / MB)
+        && next_total == *total
+        && retries == *retrying
+        && cancellable == *could;
+    (!same).then_some(InstallState::Installing {
+        progress: next_progress,
+        done: next_done,
+        total: next_total,
+        retrying: retries,
+        cancellable,
+    })
 }
 
 fn being_installed(cli: Cli) -> ReadinessError {

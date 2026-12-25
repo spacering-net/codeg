@@ -9,6 +9,7 @@ The last user text decides the reply:
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
+  RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
 Anything else: "ok".
 """
 import json, re, socketserver, sys, time
@@ -17,6 +18,7 @@ from urllib.parse import urlparse
 
 port, log_path = int(sys.argv[1]), sys.argv[2]
 N = [0]
+resets = {}  # order -> when that plan resets
 
 
 def text_of(c):
@@ -30,7 +32,7 @@ def text_of(c):
 
 
 def order(text):
-    hits = re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT)\b[ ]?(.*)$", text or "", re.M)
+    hits = re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|RESETS)\b[ ]?(.*)$", text or "", re.M)
     return hits[-1] if hits else None
 
 
@@ -62,19 +64,29 @@ class H(BaseHTTPRequestHandler):
     def key(self):
         return (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").split(" ")[-1]
 
-    def limit(self, arg):
-        """Answers the used-up account; for another one, what to say."""
-        if self.key() != arg.strip():
+    def limit(self, kind, arg):
+        """Answers a used-up account; for any other, what to say."""
+        at = int(time.time()) + 3600
+        if kind == "LIMIT" and self.key() != arg.strip():
             return "relayed"
+        if kind == "RESETS":
+            at = resets.setdefault(arg, int(time.time()) + int(arg))
+            if time.time() >= at:
+                return "carried on"
+        # Codex reads the windows from the headers, not the body.
+        windows = {"x-codex-primary-used-percent": 100, "x-codex-primary-window-minutes": 300,
+                   "x-codex-primary-reset-at": at}
         self.js(429, {"type": "error", "error": {"type": "usage_limit_reached", "message": "The usage limit has been reached",
-                "plan_type": "plus", "resets_at": int(time.time()) + 3600}})
+                "plan_type": "plus", "resets_at": at}}, windows)
         return None
 
-    def js(self, st, obj):
+    def js(self, st, obj, headers=None):
         b = json.dumps(obj).encode()
         self.send_response(st)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, str(value))
         self.end_headers()
         self.wfile.write(b)
 
@@ -146,8 +158,8 @@ class H(BaseHTTPRequestHandler):
                   mcp=[x for x in names if "codeg" in (x or "")][:3], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind == "LIMIT":
-            kind, arg = "SAY", self.limit(arg)
+        if kind in ("LIMIT", "RESETS"):
+            kind, arg = "SAY", self.limit(kind, arg)
             if arg is None:
                 return
         mid = f"msg_{N[0]}"
@@ -198,8 +210,8 @@ class H(BaseHTTPRequestHandler):
         self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], tools=names[:40], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind == "LIMIT":
-            kind, arg = "SAY", self.limit(arg)
+        if kind in ("LIMIT", "RESETS"):
+            kind, arg = "SAY", self.limit(kind, arg)
             if arg is None:
                 return
         rid = f"resp_{N[0]}"
@@ -248,8 +260,8 @@ class H(BaseHTTPRequestHandler):
         self.note(api="chat", model=b.get("model"), kind=kind, arg=arg[:80], tools=names[:60], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind == "LIMIT":
-            kind, arg = "SAY", self.limit(arg)
+        if kind in ("LIMIT", "RESETS"):
+            kind, arg = "SAY", self.limit(kind, arg)
             if arg is None:
                 return
         self.sse()

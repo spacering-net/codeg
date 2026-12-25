@@ -21,7 +21,7 @@ import {
 } from "@/lib/agent-contract"
 import { getAgentLabel } from "@/lib/custom-agents"
 
-import { offersTerminalFallback, TERMINAL_FALLBACK } from "./sign-in-flow"
+import { CODEX_KIND, OTHER_METHODS, otherMethod } from "./sign-in-flow"
 import {
   BrowserPane,
   DeviceCodePane,
@@ -54,7 +54,7 @@ export function AgentSignInDialog({
 }: AgentSignInDialogProps) {
   const t = useTranslations("AgentAuth")
   const agent = instanceLabel(instance)
-  const kind = parseAgentInstanceId(instance)?.kind ?? instance
+  const kind = kindOf(instance)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -81,6 +81,10 @@ export function AgentSignInDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+function kindOf(instance: AgentInstanceId): string {
+  return parseAgentInstanceId(instance)?.kind ?? instance
 }
 
 /** "Claude Code", or "Claude Code · work" for an added instance. */
@@ -128,15 +132,16 @@ function SignInBody({ instance, agent, onClose }: SignInBodyProps) {
       </Button>
     )
   } else {
-    if (waiting && offersTerminalFallback(interaction)) {
+    const other = waiting ? otherMethod(kindOf(instance), interaction) : null
+    if (other) {
       footer.push(
         <Button
-          key="terminal"
+          key="other"
           variant="ghost"
           className="sm:mr-auto"
-          onClick={() => signIn.restart(TERMINAL_FALLBACK)}
+          onClick={() => signIn.restart(OTHER_METHODS[other])}
         >
-          {t("useTerminal")}
+          {other === "code" ? t("useCode") : t("useTerminal")}
         </Button>
       )
     }
@@ -256,6 +261,7 @@ function InteractionPane({ flow, signIn }: InteractionPaneProps) {
         <DeviceCodePane
           url={interaction.url}
           userCode={interaction.user_code}
+          codex={kindOf(flow.instance) === CODEX_KIND}
           error={error}
         />
       )

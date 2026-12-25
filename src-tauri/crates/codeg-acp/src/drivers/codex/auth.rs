@@ -234,6 +234,7 @@ impl AccountLogin for CodexAccountLogin {
                 browser: guard,
             })),
             events: tokio::sync::Mutex::new(events),
+            stored: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             cancel: Notify::new(),
         };
@@ -254,6 +255,8 @@ struct CodexLoginAttempt {
     /// `cancel`, which keeps both until `account/login/cancel` has been sent.
     held: Mutex<Option<Held>>,
     events: tokio::sync::Mutex<mpsc::UnboundedReceiver<TransportEvent>>,
+    /// Codex has the new credential ([`LoginAttempt::stored`]).
+    stored: AtomicBool,
     cancelled: AtomicBool,
     cancel: Notify,
 }
@@ -340,6 +343,7 @@ impl LoginAttempt for CodexLoginAttempt {
         // The attempt is over: the browser port is free again.
         drop(browser);
         outcome?;
+        self.stored.store(true, Ordering::SeqCst);
         // The new credential is read when a process starts: retire this one,
         // and read the sign-in back from a fresh one.
         self.pool.drain(lease.key(), DrainReason::Reauth);
@@ -370,6 +374,10 @@ impl LoginAttempt for CodexLoginAttempt {
         self.cancel.notify_one();
         // Only now is the port free (and the process released).
         drop(held);
+    }
+
+    fn stored(&self) -> bool {
+        self.stored.load(Ordering::SeqCst)
     }
 }
 

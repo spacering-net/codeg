@@ -242,8 +242,9 @@ export type AdaptedContentPart =
   | { type: "turn-error"; message: string }
   | AdaptedNoticePart
   | AdaptedSegmentBoundaryPart
-  /** Codeg asked the agent to go on where another account stopped
-   *  (`CONTINUATION_MESSAGE`): a divider, not something the user wrote. */
+  /** Codeg asked the agent to go on after a usage limit, on another account or
+   *  once it had reset (`relay-messages.ts`): a divider, not something the
+   *  user wrote. */
   | { type: "continuation" }
 
 /**
@@ -2335,8 +2336,8 @@ function itemParts(
 }
 
 /** A user message: its text with the attachments lifted onto the chip row,
- *  and its pictures. What Codeg sent when the conversation went on under
- *  another account is a divider, or nothing. */
+ *  and its pictures. What Codeg sent when the conversation went on after a
+ *  usage limit is a divider, or nothing. */
 function adaptUserMessage(
   item: UserMessageItem,
   text: AdapterMessageText

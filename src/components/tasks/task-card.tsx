@@ -1,6 +1,6 @@
 "use client"
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   Bot,
   CalendarClock,
@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { agentPickKind } from "@/lib/agent-pick"
 import { formatScheduleFull, formatScheduleShort } from "@/lib/task-schedule"
+import { resetClock } from "@/lib/usage-limits/format"
 import { cn } from "@/lib/utils"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import {
@@ -218,18 +219,21 @@ export function isLiveStatus(task: WorkTask): boolean {
  * 准备中 or 合并中 for minutes has no other explanation on screen. A turn
  * held open for its background work outranks the milestone for the same
  * reason: the agent's last word is usually "the tests are still running",
- * and only this says the board is waiting on them. Below both,
+ * and only this says the board is waiting on them. A wait for a usage limit
+ * outranks them all: nothing else goes on until it resets. Below them,
  * `latest_progress` is already scoped to this generation by the backend, so
  * there is nothing here to guard against a previous round's leftovers.
  */
-export function liveNote(
-  task: WorkTask,
-  t: (
-    key: "compactingNote" | "backgroundWaitNote",
-    values?: { count: number }
-  ) => string
-): string | null {
+export function useLiveNote(task: WorkTask, now: number): string | null {
+  const t = useTranslations("Tasks")
+  const locale = useLocale()
   if (!isLiveStatus(task)) return null
+  if (task.limit_wait) {
+    const until = Date.parse(task.limit_wait.until ?? "")
+    return Number.isNaN(until)
+      ? t("limitWaitNoteUntimed")
+      : t("limitWaitNote", { time: resetClock(until, now, locale) })
+  }
   if (task.compacting) return t("compactingNote")
   if (task.background_wait) {
     return t("backgroundWaitNote", {
@@ -445,7 +449,7 @@ export function TaskCard({
 }: TaskCardProps) {
   const t = useTranslations("Tasks")
   const archived = task.archived_at != null
-  const note = liveNote(task, t)
+  const note = useLiveNote(task, now)
 
   const stat =
     task.files_changed != null && task.files_changed > 0 ? (

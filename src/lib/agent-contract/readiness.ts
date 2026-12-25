@@ -47,7 +47,18 @@ export type AuthState = "signed_in" | "signed_out" | "unknown"
 
 export type InstallState =
   | { type: "idle" }
-  | { type: "installing"; progress?: number }
+  | {
+      type: "installing"
+      progress?: number
+      /** Bytes downloaded; never goes back within one install. */
+      done?: number
+      /** The download's size, when known. */
+      total?: number
+      /** The connection was lost; the next try is about to start. */
+      retrying?: boolean
+      /** `cancelAgentInstall` still stops it. */
+      cancellable?: boolean
+    }
   | { type: "failed"; log: string }
 
 /** Open: an unknown `type` reads as `"unknown"`. */

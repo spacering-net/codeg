@@ -426,6 +426,20 @@
         "text": "Going on."
       },
       {
+        "id": "u4r",
+        "turn_id": "t4",
+        "status": "completed",
+        "at": "2026-10-01T08:03:02Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "text",
+            "text": "The usage limit has reset. Continue from where you stopped. Do not repeat work that is already finished."
+          }
+        ]
+      },
+      {
         "id": "u5",
         "turn_id": "t5",
         "status": "completed",

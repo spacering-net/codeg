@@ -146,6 +146,9 @@ pub struct TurnEndProbe {
     /// any — on the same clock as `last_background_reply`, so the two can be
     /// ordered.
     pub last_turn: Option<(DateTime<Utc>, Option<String>)>,
+    /// The turn in flight waits for a usage limit to reset, which can take
+    /// hours: it shows nothing meanwhile, and that is no sign of a stall.
+    pub waits_on_limit: bool,
     /// The background work still running, one short description each.
     pub running: Vec<String>,
 }
@@ -324,6 +327,7 @@ pub fn probe(
         last_turn: state
             .last_turn_completed_at
             .map(|at| (at, turn_reply_of(state).map(|(_, text)| text))),
+        waits_on_limit: false,
         running: running_work(state, agent_type),
     })
 }
@@ -545,7 +549,7 @@ pub async fn wait_until_settled(
             .as_ref()
             .is_some_and(|prev| (prev.activity, prev.events) != (probe.activity, probe.events));
         let busy = probe.blocker.is_some() || moved;
-        if moved {
+        if moved || probe.waits_on_limit {
             last_moved = now;
         }
         last = Some(probe);
@@ -1005,6 +1009,7 @@ mod tests {
                 events: 0,
                 last_background_reply: background.map(|(at, text)| (at, text.to_string())),
                 last_turn: turn.map(|(at, text)| (at, text.map(str::to_string))),
+                waits_on_limit: false,
                 running: Vec::new(),
             }),
         }

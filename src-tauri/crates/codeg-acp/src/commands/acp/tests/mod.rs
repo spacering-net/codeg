@@ -12,6 +12,7 @@ mod config_paths_kimi;
 mod config_paths_pi;
 mod connect;
 mod connect_selection_tests;
+mod connection_report;
 mod diagnostics_tests;
 mod env;
 mod install;

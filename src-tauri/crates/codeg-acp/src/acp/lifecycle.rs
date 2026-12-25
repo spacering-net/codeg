@@ -465,6 +465,9 @@ pub async fn handle_event(
             if claimed {
                 write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
             }
+            if *origin == TurnCompletionOrigin::Prompt {
+                manager.put_back_refused_cut_off(&envelope.connection_id).await;
+            }
 
             // If this conversation was spawned by a delegation, resolve the
             // pending broker call. The broker maps the outcome onto the

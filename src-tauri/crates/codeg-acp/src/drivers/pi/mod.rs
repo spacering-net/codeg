@@ -78,6 +78,8 @@ use crate::driver::{
     Fence, Forked, Forking, Initialized, OpenSession, ResumeSession, Rewinding, SessionOpened,
     Steering, StopVerdict, TurnEnd, TurnRef,
 };
+use crate::drivers::error_output;
+use crate::drivers::unknown::Unknowns;
 
 /// The model option's id.
 pub const MODEL_OPTION: &str = "model";
@@ -264,6 +266,7 @@ struct Shared {
     /// Set once `close` returned: nothing more is delivered.
     silent: AtomicBool,
     notices: AtomicU64,
+    unknown: Unknowns,
 }
 
 struct State {
@@ -706,6 +709,7 @@ impl PiDriver {
         })?;
         let transport = Arc::new(transport);
         *lock(&self.started) = Some(Arc::clone(&transport));
+        error_output::share(&self.ctx.events, transport.stderr());
         let state = match transport
             .request_within(json!({"type": "get_state"}), RESPONSE_WAIT)
             .await
@@ -841,6 +845,7 @@ impl PiDriver {
             changed: Notify::new(),
             silent: AtomicBool::new(false),
             notices: AtomicU64::new(0),
+            unknown: Unknowns::new(&self.launch.instance),
         });
 
         if replay {
@@ -1794,11 +1799,25 @@ async fn handle_event(shared: &Arc<Shared>, transport: &Arc<Transport>, event: V
                         tool,
                     });
                 }
-                other => dialog = Some(other),
+                Incoming::Refuse { frame } => {
+                    let method = str_of(&event, "method").unwrap_or("a dialog without a method");
+                    let told = shared.unknown.declined(method, turn_id);
+                    effects.extend(told.map(Effect::Event));
+                    dialog = Some(Incoming::Refuse { frame });
+                }
+                Incoming::Ignore => {}
             },
-            // `turn_start` / `turn_end` / `agent_end` (a retry may follow) and
-            // anything newer.
-            _ => {}
+            // Known, with nothing to show. `agent_end` is no end: a retry may
+            // follow.
+            "turn_start"
+            | "turn_end"
+            | "agent_end"
+            | "summarization_retry_scheduled"
+            | "summarization_retry_attempt_start"
+            | "summarization_retry_finished"
+            | "bash_execution_update" => {}
+            "" => shared.unknown.frame("an event without a type"),
+            newer => shared.unknown.frame(newer),
         }
     }
     shared.deliver(effects);

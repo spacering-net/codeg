@@ -1,11 +1,12 @@
 //! Hosted connections through the manager, on FakeDriver (task W1).
 
 use codeg_protocol::agent::{
-    AgentInstanceId, ConfigChoice, CredentialBinding, GoalAction, OptionApply, RequestAnswer,
-    RequestId, StopReason, TurnId, UserBlock, ValueSource,
+    AgentInstanceId, ConfigChoice, CredentialBinding, DispatchOutcome, Failure, FailureClass,
+    GoalAction, OptionApply, RequestAnswer, RequestId, StopReason, TurnId, UserBlock, ValueSource,
 };
 use sea_orm::ActiveModelTrait;
 use sea_orm::ActiveValue::Set;
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::acp::ext_launch::LaunchPurpose;
@@ -13,6 +14,7 @@ use crate::acp::ext_permission::PermissionSettlement;
 use crate::acp::manager::{ConnectionManager, SpawnOutcome};
 use crate::acp::prompt_admission::PromptSource;
 use crate::acp::rewind::RewindTarget;
+use crate::acp::turn_end_hold::{wait_until_settled, HoldOutcome, HoldTiming};
 use crate::acp::types::EventEnvelope;
 use crate::db::entities::conversation;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
@@ -23,7 +25,7 @@ use crate::driver::registry::install_trust_stores;
 use crate::driver::shell::testing::{
     approval, eventually, every_capability, launch, trust_card, FakeFactory,
 };
-use crate::driver::{Dispatch, TrustAnswer, TrustStore, TurnEnd, TurnRef};
+use crate::driver::{Dispatch, TrustAnswer, TrustStore, TurnEnd, TurnHold, TurnRef};
 use crate::drivers::codex::pool::{CodexPool, PoolConfig};
 
 const SESSION: &str = "3f1c9a52-7f0e-4c0e-9a55-0d2f6f2b8a10";
@@ -335,6 +337,63 @@ async fn the_lifecycle_worker_keeps_the_conversation_row() {
     }
 }
 
+/// The agent proved it never took the prompt in: the turn that was cut off
+/// before it is still there to continue. When nobody can tell, it isn't
+/// offered again: the message may be with the agent.
+#[tokio::test]
+async fn a_refused_prompt_puts_the_cut_off_mark_back_and_an_unclear_one_does_not() {
+    use crate::acp::lifecycle;
+
+    for refused in [true, false] {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/nonexistent/codeg-hosted-cut-off").await;
+        let rig = Rig::new();
+        rig.manager.install_selection_db(db.conn.clone());
+        let (live, driver) = rig.codex().await;
+        let row = seed_conversation(&db, folder_id, AgentType::Codex).await;
+        let at = Utc::now();
+        assert!(conversation_service::mark_cut_off(&db.conn, row, at)
+            .await
+            .unwrap());
+        live.state.write().await.conversation_id = Some(row);
+
+        if refused {
+            let failure = Failure::new(FailureClass::Request, "too many images");
+            driver.fail_next(FakeCall::Prompt, DriverError::failed(failure));
+        } else {
+            driver.push_outcome(DispatchOutcome::Unknown);
+        }
+        rig.prompt(&live, "go on").await.expect("admitted");
+        if !refused {
+            let turn = turn_of(&driver, 1).await;
+            end(&driver, turn).await;
+        }
+        settled(&live, 1).await;
+        assert_eq!(cut_off_at(&db, row).await, None, "taken by the prompt");
+
+        let told = live.state.read().await.in_process_events_retained_after(0);
+        for event in &told {
+            lifecycle::handle_event(&db.conn, &rig.manager, event, None, None)
+                .await
+                .unwrap();
+        }
+        // It goes back in a task of its own, which holds the prompt lock from
+        // its first step on.
+        tokio::task::yield_now().await;
+        let prompt_lock = {
+            let connections = rig.manager.connections.lock().await;
+            connections[&live.connection_id].prompt_lock.clone()
+        };
+        let _over = prompt_lock.lock().await;
+        assert_eq!(cut_off_at(&db, row).await, refused.then_some(at));
+    }
+}
+
+async fn cut_off_at(db: &crate::db::AppDatabase, row: i32) -> Option<DateTime<Utc>> {
+    let row = conversation_service::get_by_id(&db.conn, row).await;
+    row.unwrap().cut_off_at
+}
+
 #[tokio::test]
 async fn opening_a_live_session_again_hands_the_connection_back() {
     let rig = Rig::new();
@@ -561,6 +620,41 @@ async fn the_idle_sweep_spares_a_working_session() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     panic!("an idle session is swept");
+}
+
+/// A turn that waits for a usage limit to reset shows nothing for hours:
+/// whoever waits for the connection's work to be done goes on waiting.
+#[tokio::test]
+async fn a_wait_for_a_reset_is_no_stall() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    rig.prompt(&live, "work").await.expect("admitted");
+    let turn = turn_of(&driver, 1).await;
+    let parked = TurnHold::UsageLimit {
+        failure: Failure::new(FailureClass::UsageLimit, "used up"),
+    };
+    driver
+        .play(vec![FakeStep::Hold(turn.clone(), Some(parked))])
+        .await;
+
+    let ms = std::time::Duration::from_millis;
+    let timing = HoldTiming {
+        poll: ms(1),
+        quiet: ms(5),
+        cap: ms(20),
+    };
+    let stop = CancellationToken::new();
+    let waiting = wait_until_settled(&rig.manager, &live.connection_id, timing, &stop);
+    let given_up = tokio::time::timeout(ms(200), waiting).await;
+    assert!(given_up.is_err(), "not past the cap: {given_up:?}");
+
+    driver
+        .play(vec![FakeStep::Hold(turn.clone(), None)])
+        .await;
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    let done = wait_until_settled(&rig.manager, &live.connection_id, timing, &stop).await;
+    assert_eq!(done.outcome, HoldOutcome::Drained);
 }
 
 #[tokio::test]

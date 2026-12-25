@@ -1,12 +1,14 @@
 /**
  * What a usage limit adds to the transcript: the card under the failed last
  * turn, only where a person drives the conversation, and the line over the
- * composer while the conversation moves or waits.
+ * composer while the conversation moves or waits. And the offer to go on
+ * under a last turn that Codeg's closing cut off.
  *
  * Renders the real `MessageListView` against the runtime store, with the
  * virtual list replaced by a plain one.
  */
 import { act, cleanup, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -20,7 +22,11 @@ import { resetLimitCards } from "@/components/chat/limit-card"
 import enMessages from "@/i18n/messages/en.json"
 import type { SessionView, TurnSummary } from "@/lib/agent-contract"
 import type { ConversationKind, DbConversationDetail } from "@/lib/types"
-import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
+import { noteTurnFailure } from "@/lib/usage-limits/turn-failures"
+import {
+  resetConversationRuntimeStore,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime-store"
 import {
   applyFixtureEvents,
   fixtureTranscript,
@@ -59,6 +65,7 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
   useRoster: () => null,
 }))
 vi.mock("@/lib/api", () => ({
+  usageLimitsSnapshot: vi.fn(() => new Promise(() => {})),
   getFolderConversation: vi.fn(() => new Promise(() => {})),
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
@@ -158,7 +165,7 @@ function seed({
   )
 }
 
-async function show(offerLimitSwitch = true) {
+async function show(offerLimitSwitch = true, onContinueCutOff?: () => void) {
   render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <MessageListView
@@ -168,6 +175,7 @@ async function show(offerLimitSwitch = true) {
         availableCommands={[]}
         connStatus="connected"
         offerLimitSwitch={offerLimitSwitch}
+        onContinueCutOff={onContinueCutOff}
       />
     </NextIntlClientProvider>
   )
@@ -201,6 +209,42 @@ describe("MessageListView: a turn that ended on a usage limit", () => {
     expect(
       screen.getByRole("button", { name: "Switch to Claude Code and continue" })
     ).toBeInTheDocument()
+  })
+
+  it("says the reset once, on the card, with a single account too", async () => {
+    accounts.list = [account("claude_code", "Claude Code")]
+    const message = "You've hit your session limit · resets 3pm"
+    const failure = {
+      ...LIMIT,
+      message,
+      reset_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+    }
+    noteTurnFailure(message, true, Date.now())
+    seedRuntimeSessions(
+      runtimeSession(CID, {
+        transcript: {
+          ...fixtureTranscript(
+            [{ ...FAILED, failure }],
+            [
+              userItem("u1", "t1", "Hello"),
+              {
+                id: "e1",
+                turn_id: "t1",
+                status: "completed",
+                type: "error",
+                failure,
+              },
+            ]
+          ),
+          session: { instance: "claude_code" },
+        },
+      })
+    )
+    await show()
+    expect(screen.getByTestId("turn-error")).toHaveTextContent(message)
+    expect(card()).toHaveTextContent(/\(resets .+\)$/)
+    expect(screen.queryByTestId("limit-reset")).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Switch to/ })).toBeNull()
   })
 
   it("takes the offer back once another turn starts", async () => {
@@ -265,5 +309,54 @@ describe("MessageListView: moving, and waiting for a reset", () => {
     expect(screen.getByTestId("relay-moving")).toHaveTextContent(
       "Moving this conversation to Claude Code…"
     )
+  })
+})
+
+describe("MessageListView: a turn that Codeg's closing cut off", () => {
+  const cutOff: TurnSummary = {
+    turn_id: "t1",
+    attempt: 1,
+    stop_reason: "cancelled",
+  }
+  const line = () => screen.queryByTestId("cut-off-turn")
+
+  it("offers to go on under the last turn", async () => {
+    const onContinue = vi.fn()
+    seed({ turn: cutOff })
+    await show(true, onContinue)
+    // Each thread item in its own box (the mock above): the last one.
+    const box = line()?.parentElement
+    expect(box?.previousElementSibling).not.toBeNull()
+    expect(box?.nextElementSibling).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }))
+    expect(onContinue).toHaveBeenCalledTimes(1)
+  })
+
+  it("takes the offer away while a message is on its way", async () => {
+    seed({ turn: cutOff })
+    await show(true, vi.fn())
+    const { actions } = useConversationRuntimeStore.getState()
+    act(() =>
+      actions.appendOptimisticTurn(
+        CID,
+        {
+          id: "msg-1",
+          role: "user",
+          blocks: [{ type: "text", text: "And the tests" }],
+          timestamp: "2026-12-20T00:00:00Z",
+        },
+        "msg-1"
+      )
+    )
+    expect(line()).toBeNull()
+    // Not sent after all.
+    act(() => actions.removeOptimisticTurn(CID, "msg-1"))
+    expect(line()).not.toBeNull()
+  })
+
+  it("offers nothing on a read-only transcript", async () => {
+    seed({ turn: cutOff })
+    await show(false)
+    expect(line()).toBeNull()
   })
 })

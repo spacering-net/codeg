@@ -708,10 +708,12 @@ export function SessionDetailsContent({
     // runtime session): render straight from props, nothing to fetch.
     if (!active || statsProp !== undefined) return
     // Sidebar: only the summary is on hand. Fetch the conversation detail to
-    // fill in token usage.
+    // fill in token usage, which covers the whole conversation whatever the
+    // window. Two turns, for the model below: the last one alone is the user's
+    // own message while its reply is on the way.
     const id = summaryProp.id
     let cancelled = false
-    getFolderConversation(id)
+    getFolderConversation(id, { tailTurns: 2 })
       .then((detail) => {
         if (!cancelled)
           setFetchResult({

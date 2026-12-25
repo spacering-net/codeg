@@ -3,10 +3,14 @@
 //! shell scripts, so the tests that run them are Unix-only.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
+use std::time::Duration;
 
 use codeg_protocol::agent::ReadinessFix;
 use serde_json::json;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::runtime_store::install::{blames_the_release, sha256_bytes, unpack_blocking};
@@ -117,6 +121,7 @@ async fn claude_installs_and_switches_the_pointer() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
 
     let installed = store.install(cli, None, &ctx).await.unwrap();
@@ -167,6 +172,7 @@ async fn a_checksum_mismatch_switches_nothing() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
 
     let err = store.install(cli, None, &ctx).await.unwrap_err();
@@ -194,6 +200,7 @@ async fn a_build_that_says_another_version_switches_nothing() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.install(cli, None, &ctx).await.unwrap_err();
     assert!(matches!(err, StoreError::Validate { .. }), "{err}");
@@ -220,6 +227,7 @@ async fn a_verified_signature_is_recorded_and_a_bad_one_stops_the_install() {
         platform: linux_x64(),
         signature: Some(&rejecting),
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.install(cli, None, &ctx).await.unwrap_err();
     assert!(matches!(err, StoreError::Signature(_)), "{err}");
@@ -255,6 +263,7 @@ async fn an_installed_version_is_only_activated() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let installed = store.install(cli, None, &ctx).await.unwrap();
     assert!(installed.already_present);
@@ -279,6 +288,7 @@ async fn a_broken_or_malformed_version_is_refused_before_any_download() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.install(cli, None, &ctx).await.unwrap_err();
     assert!(matches!(err, StoreError::Broken { .. }), "{err}");
@@ -309,6 +319,7 @@ async fn codex_installs_from_its_own_channel() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let installed = store.install(cli, None, &ctx).await.unwrap();
     let dir = store.cli_dir(cli).join("0.180.0");
@@ -341,6 +352,7 @@ async fn codex_falls_back_to_github() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     store.install(cli, None, &ctx).await.unwrap();
     assert_eq!(store.receipt(cli, "0.180.0").unwrap().source, github_download);
@@ -386,6 +398,7 @@ async fn a_codex_package_missing_a_helper_switches_nothing() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.install(cli, None, &ctx).await.unwrap_err();
     assert!(
@@ -422,6 +435,7 @@ async fn pi_unwraps_its_archive_folder() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let installed = store.install(cli, None, &ctx).await.unwrap();
     assert_eq!(
@@ -444,6 +458,7 @@ async fn the_plan_says_what_an_install_will_do_without_downloading() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let plan = store.install_plan(Cli::Claude, None, &ctx, None).await.unwrap();
     assert_eq!(plan.route, InstallPlanRoute::ManagedDownload);
@@ -483,6 +498,7 @@ async fn pi_on_musl_plans_the_npm_route_and_needs_node() {
         platform: linux_x64_musl(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let plan = store.install_plan(Cli::Pi, None, &ctx, None).await.unwrap();
     assert_eq!(plan.route, InstallPlanRoute::Npm);
@@ -570,6 +586,7 @@ async fn an_old_adapter_s_claude_is_adopted_when_its_checksum_matches() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let installed = store.adopt_claude(&found[0], &ctx).await.unwrap();
     assert_eq!(installed.version, "2.1.400");
@@ -598,6 +615,7 @@ async fn an_adapter_binary_that_differs_from_the_release_is_not_adopted() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.adopt_claude(&found[0], &ctx).await.unwrap_err();
     assert!(matches!(err, StoreError::Checksum { .. }), "{err}");
@@ -626,6 +644,7 @@ async fn auto_upgrade_leaves_a_version_the_user_went_back_to() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
 
     store.install(cli, Some("2.1.300"), &ctx).await.unwrap();
@@ -681,6 +700,7 @@ async fn auto_upgrade_moves_to_a_released_version_and_remembers_a_failed_one() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     assert!(store
         .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
@@ -742,6 +762,7 @@ async fn failed_upgrade(fetch: FakeFetch) -> (StoreError, Vec<String>) {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store
         .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
@@ -782,6 +803,7 @@ async fn a_portal_page_does_not_blame_the_release() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.install(Cli::Claude, None, &ctx).await.unwrap_err();
     assert!(matches!(err, StoreError::Vendor { .. }), "{err}");
@@ -898,6 +920,7 @@ async fn an_archive_link_out_of_the_package_is_refused_and_nothing_outside_chang
             platform: linux_x64(),
             signature: None,
             progress: &progress,
+            cancel: CancellationToken::new(),
         };
         let err = store.install(cli, None, &ctx).await.unwrap_err();
         assert!(
@@ -930,6 +953,7 @@ async fn an_installed_copy_that_changed_is_installed_again() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let installed = store.install(cli, None, &ctx).await.unwrap();
     let program = installed.executable;
@@ -983,6 +1007,7 @@ async fn upgrade_with(
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     store
         .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
@@ -1062,6 +1087,7 @@ async fn versions_below_the_floor_are_refused_before_any_download() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let below = |err: &StoreError| {
         matches!(err, StoreError::BelowFloor { floor, .. } if floor == "2.1.280")
@@ -1218,6 +1244,7 @@ async fn a_cached_copy_that_vanishes_while_it_is_checked_is_installed_normally()
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let decision = store
         .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
@@ -1257,9 +1284,135 @@ async fn a_damaged_copy_in_use_is_reported_before_any_download() {
         platform: linux_x64(),
         signature: None,
         progress: &progress,
+        cancel: CancellationToken::new(),
     };
     let err = store.install(cli, None, &ctx).await.unwrap_err();
     assert!(matches!(err, StoreError::InUse { .. }), "{err}");
     assert!(fetch.requests().is_empty());
     assert_eq!(std::fs::read_to_string(&program).unwrap(), "changed");
+}
+
+/// A download that never gets past its first bytes.
+struct Endless {
+    documents: FakeFetch,
+    started: Notify,
+}
+
+#[async_trait]
+impl Fetch for Endless {
+    async fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
+        self.documents.get(url, limit).await
+    }
+
+    async fn download(
+        &self,
+        _url: &str,
+        dest: &Path,
+        _size: Option<u64>,
+        progress: &(dyn Fn(Transfer) + Send + Sync),
+    ) -> Result<Downloaded, FetchError> {
+        std::fs::write(dest, b"half").unwrap();
+        progress(Transfer {
+            done: 4,
+            total: None,
+            retrying: false,
+        });
+        self.started.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn cancel_cleans_staging() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    let binary = claude_binary("2.1.400");
+    let fetch = Endless {
+        documents: claude_fetch("2.1.400", &binary, &binary),
+        started: Notify::new(),
+    };
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let (result, ()) = tokio::join!(store.install(cli, None, &ctx), async {
+        fetch.started.notified().await;
+        assert_eq!(leftovers(&store, cli).len(), 1);
+        ctx.cancel.cancel();
+    });
+    assert!(matches!(result, Err(StoreError::Cancelled)));
+    assert!(leftovers(&store, cli).is_empty());
+    // Nothing failed: no log to copy, and the version isn't to blame.
+    assert_eq!(store.last_install_log(cli), None);
+    assert!(store.failed_versions(cli).is_empty());
+    assert_eq!(store.active(cli).unwrap().version, "2.1.300");
+}
+
+/// No network at all.
+#[derive(Default)]
+struct Offline {
+    tries: AtomicUsize,
+}
+
+#[async_trait]
+impl Fetch for Offline {
+    async fn get(&self, url: &str, _limit: u64) -> Result<Vec<u8>, FetchError> {
+        self.tries.fetch_add(1, Ordering::SeqCst);
+        Err(FetchError::Network {
+            url: url.to_owned(),
+            message: "dns error".to_owned(),
+        })
+    }
+
+    async fn download(
+        &self,
+        _url: &str,
+        _dest: &Path,
+        _size: Option<u64>,
+        _progress: &(dyn Fn(Transfer) + Send + Sync),
+    ) -> Result<Downloaded, FetchError> {
+        unreachable!("the release data was never read")
+    }
+
+    fn retry_waits(&self) -> &[Duration] {
+        &[Duration::ZERO; 3]
+    }
+}
+
+#[tokio::test]
+async fn offline_is_tried_again_and_says_so() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let fetch = Offline::default();
+    let compat = TestCompat::tested("2.1.400");
+    let phases = Mutex::new(Vec::new());
+    let progress = |phase: InstallPhase| phases.lock().unwrap().push(phase);
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Fetch(FetchError::Network { .. })), "{err}");
+    assert_eq!(fetch.tries.load(Ordering::SeqCst), 4);
+    let retrying = InstallPhase::Retrying {
+        done: 0,
+        total: None,
+    };
+    assert_eq!(
+        *phases.lock().unwrap(),
+        vec![InstallPhase::Resolving, retrying, retrying, retrying]
+    );
+    assert!(store.last_install_log(cli).unwrap().contains("dns error"));
 }

@@ -195,7 +195,6 @@ describe("AgentSignInDialog", () => {
     render(<Harness />)
     expect(await screen.findByText("browser.title")).toBeInTheDocument()
     expect(screen.getByRole("link")).toHaveAttribute("href", AUTH_URL)
-    expect(screen.getByText("useTerminal")).toBeInTheDocument()
   })
 
   it("device_code: shows the code large with a copy button and the page", async () => {
@@ -207,6 +206,18 @@ describe("AgentSignInDialog", () => {
 
     await user.click(screen.getByRole("button", { name: "deviceCode.copy" }))
     expect(copyTextToClipboard).toHaveBeenCalledWith("ABCD-1234")
+  })
+
+  it("device_code: only Codex's says to turn codes on in ChatGPT first", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE, "codex@work"))
+    const codex = render(<Harness instance="codex@work" />)
+    expect(await screen.findByText("deviceCode.codexHint")).toBeInTheDocument()
+    codex.unmount()
+
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE, "open_code"))
+    render(<Harness instance="open_code" />)
+    expect(await screen.findByText("ABCD-1234")).toBeInTheDocument()
+    expect(screen.queryByText("deviceCode.codexHint")).toBeNull()
   })
 
   it("paste_code: sends the pasted code, then shows the outcome", async () => {
@@ -462,17 +473,38 @@ describe("AgentSignInDialog", () => {
   })
 
   it("Use a terminal instead asks the backend for its terminal", async () => {
-    vi.mocked(startAgentSignIn).mockResolvedValueOnce(waiting(BROWSER))
+    vi.mocked(startAgentSignIn).mockResolvedValueOnce(
+      waiting(PASTE, "claude_code")
+    )
     const user = userEvent.setup()
-    render(<Harness />)
+    render(<Harness instance="claude_code" />)
 
     await user.click(await screen.findByRole("button", { name: "useTerminal" }))
     await started(2)
     expect(vi.mocked(startAgentSignIn).mock.calls[1]).toEqual([
-      "codex",
+      "claude_code",
       { type: "terminal", command: "" },
     ])
     expect(cancelAgentSignIn).not.toHaveBeenCalled()
+  })
+
+  it("Codex: Use a code instead asks the backend for a code, never a terminal", async () => {
+    vi.mocked(startAgentSignIn)
+      .mockResolvedValueOnce(waiting(BROWSER))
+      .mockResolvedValueOnce(waiting(DEVICE))
+    const user = userEvent.setup()
+    render(<Harness />)
+
+    const code = await screen.findByRole("button", { name: "useCode" })
+    expect(screen.queryByText("useTerminal")).toBeNull()
+    await user.click(code)
+    expect(await screen.findByText("ABCD-1234")).toBeInTheDocument()
+    expect(vi.mocked(startAgentSignIn).mock.calls[1]).toEqual([
+      "codex",
+      { type: "device_code", url: "", user_code: "" },
+    ])
+    expect(screen.queryByText("useCode")).toBeNull()
+    expect(screen.queryByText("useTerminal")).toBeNull()
   })
 
   it("titles the dialog with the agent and the instance", async () => {

@@ -1177,6 +1177,10 @@ fn send_result(
         // A rerouted prompt is one a turn took the connection from; the
         // handle it comes with is for the composer's queue and is dropped.
         Ok(PromptSendOutcome::Rerouted(_)) | Err(AcpError::TurnInProgress) => Err(turn_running()),
+        // Never sent as a "Continue".
+        Ok(PromptSendOutcome::AlreadyContinued) => {
+            Err(ExtError::invalid_state(AcpError::AlreadyContinued.to_string()))
+        }
         Err(error @ (AcpError::ConnectionNotFound(_) | AcpError::ProcessExited)) => Err(
             ExtError::unavailable(format!("the agent's connection is gone: {error}")),
         ),
@@ -2315,6 +2319,13 @@ mod tests {
         );
         assert_eq!(
             code_of(send_result(Err(AcpError::TurnInProgress), "m".to_owned())),
+            ExtErrorCode::InvalidState
+        );
+        assert_eq!(
+            code_of(send_result(
+                Ok(PromptSendOutcome::AlreadyContinued),
+                "m".to_owned()
+            )),
             ExtErrorCode::InvalidState
         );
         assert_eq!(

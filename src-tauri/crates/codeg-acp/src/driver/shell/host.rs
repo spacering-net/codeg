@@ -39,8 +39,10 @@
 //!    end doesn't come within [`CANCEL_GRACE`] is the driver's to judge
 //!    ([`AgentDriver::stop_verdict`]): settled, waited for, or, when the agent
 //!    let the stop go unanswered, its process is replaced
-//!    ([`Host::restart`]). Background work outlives a cancel; `StopWork` stops
-//!    each of its tasks too, a turn running or not.
+//!    ([`Host::restart`]). A turn that waits for its usage limit to reset has
+//!    no agent at work: it settles at once, and the driver hears nothing.
+//!    Background work outlives a cancel; `StopWork` stops each of its tasks
+//!    too, a turn running or not.
 //! 3. **Swap the session.** Two halves. Release
 //!    ([`ConnectionShell::release_session`]): the session ends
 //!    (TurnController and RequestBroker) and its driver closes; once it says
@@ -708,6 +710,16 @@ struct Host<'a> {
     /// The stopped turn the driver said to wait for: told, and asked about
     /// every [`STOP_RECHECK`].
     waited_for: Option<TurnRef>,
+    /// The last stop, until its turn settled.
+    stop: Option<Stop>,
+}
+
+/// A stop somebody asked for, for the log.
+struct Stop {
+    turn: TurnRef,
+    since: Instant,
+    /// Whether the agent ended the turn itself; `None`: it wasn't asked to.
+    answered: Option<bool>,
 }
 
 /// A native session the connection opened new.
@@ -794,6 +806,7 @@ impl<'a> Host<'a> {
             new_session: None,
             restarting: None,
             waited_for: None,
+            stop: None,
         };
         (host, session)
     }
@@ -815,6 +828,7 @@ impl<'a> Host<'a> {
         target: SessionTarget,
     ) -> Result<Vec<InitialOptionResult>, Halt> {
         let shell = self.shell;
+        let began = Instant::now();
         // Read before anything waits: a first prompt typed while the session
         // opens links the chat's row, and is still its first.
         let never_prompted = self.never_prompted().await;
@@ -948,6 +962,16 @@ impl<'a> Host<'a> {
             session_id: opened.session_id.clone(),
             first: None,
         });
+        tracing::info!(target: "codeg_lib::driver::shell::host",
+            instance = %self.launch.instance,
+            cli = %self.launch.program.display(),
+            version = init.version.as_deref(),
+            session = %opened.session_id,
+            ms = began.elapsed().as_millis() as u64,
+            "[shell][{}] session {}",
+            shell.connection_id(),
+            if opens_new { "opened" } else { "reopened" }
+        );
         let options = if opened.options.is_empty() {
             init.options
         } else {
@@ -1250,6 +1274,7 @@ impl<'a> Host<'a> {
             Signal::Settled(record) => {
                 self.waiting_turn = false;
                 self.shell.refresh_native_file();
+                self.log_end(&record);
                 self.after_turn(&record);
                 // As the ACP loop: a turn that didn't end normally detaches
                 // its delegation bookkeeping (its running children stay).
@@ -1267,6 +1292,56 @@ impl<'a> Host<'a> {
                     self.prompt_turn = None;
                 }
                 release
+            }
+        }
+    }
+
+    /// How a turn ended, and what became of its stop, for the log. In codes
+    /// only: a failure's message may quote what the user wrote.
+    fn log_end(&mut self, record: &TerminalRecord) {
+        let shell = self.shell;
+        let connection = shell.connection_id();
+        let session = self.native_session().map(|native| native.session_id);
+        if let Some(stop) = self.stop.take_if(|stop| stop.turn == record.turn) {
+            tracing::info!(target: "codeg_lib::driver::shell::host",
+                instance = %self.launch.instance,
+                session,
+                stop_answered = stop.answered,
+                ms = stop.since.elapsed().as_millis() as u64,
+                "[shell][{connection}] turn stopped"
+            );
+        }
+        let failure = record.outcome.failure.as_ref();
+        tracing::info!(target: "codeg_lib::driver::shell::host",
+            instance = %self.launch.instance,
+            session,
+            outcome = ?record.outcome.stop_reason,
+            class = failure.map(|failure| tracing::field::debug(failure.class)),
+            code = failure.and_then(|failure| failure.native_code.as_deref()),
+            ms = (record.at - record.started_at).num_milliseconds(),
+            "[shell][{connection}] turn ended"
+        );
+    }
+
+    /// Someone stops `turn`; `asked`: the agent is told.
+    fn note_stop(&mut self, turn: &TurnRef, asked: bool) {
+        // Stopping it again doesn't make it another stop.
+        if self.stop.as_ref().is_none_or(|stop| stop.turn != *turn) {
+            self.stop = Some(Stop {
+                turn: turn.clone(),
+                since: Instant::now(),
+                answered: asked.then_some(true),
+            });
+        }
+    }
+
+    /// Codeg is about to end the turn that is open, not the agent: its stop, if
+    /// one was asked for, went unanswered.
+    fn stop_unanswered(&mut self) {
+        let open = self.shell.turns.current();
+        if let Some(stop) = &mut self.stop {
+            if open.as_ref() == Some(&stop.turn) {
+                stop.answered = stop.answered.and(Some(false));
             }
         }
     }
@@ -1575,12 +1650,15 @@ impl<'a> Host<'a> {
                     let unsent = lock(self.unsent.as_ref())
                         .clone()
                         .filter(|(at, _)| *at == turn);
+                    // Over at once: the agent has no part in its end.
+                    let over = shell.turns.current().as_ref() != Some(&turn);
+                    self.note_stop(&turn, !over && unsent.is_none());
                     if let Some((_, op_id)) = unsent {
                         // Its prompt hasn't reached the driver, which has
                         // nothing to stop: the turn settles now, recorded as
                         // never sent, and the prompt sees it and never goes.
                         settle_unsent(shell, &op_id, &turn);
-                    } else {
+                    } else if !waited_for_reset(shell, &turn) {
                         ops.push(cancel_turn(driver, fence, turn, stop_work));
                     }
                 }
@@ -2097,6 +2175,7 @@ impl<'a> Host<'a> {
         };
         match verdict {
             StopVerdict::Settle => {
+                self.stop_unanswered();
                 shell.turns.settle_cancelled(&turn);
                 None
             }
@@ -2247,6 +2326,7 @@ impl<'a> Host<'a> {
         ops: &mut Ops<'a>,
     ) -> Result<ReleasedSession, Halt> {
         let shell = self.shell;
+        self.stop_unanswered();
         // What the session left open ends, under its fence.
         shell.turns.session_ended(end);
         let withdrawn = shell.requests.end_session(withdraw);
@@ -2465,6 +2545,7 @@ impl<'a> Host<'a> {
         } else {
             CloseCause::Disconnect
         });
+        self.stop_unanswered();
         if cause.continues_elsewhere() {
             shell.turns.session_ended(SessionEnd::Continued);
         } else {
@@ -2488,10 +2569,14 @@ impl<'a> Host<'a> {
         }
         shell.set_driver(None);
         shell.observer.stop_listening();
-        // Evidence recorded before the session ended settles first (nothing
-        // else queued is read any more: the loop is over); what is left was
-        // never confirmed: let go untold.
-        drop(self.drain_deliveries());
+        // Evidence recorded before the session ended settles first (of what
+        // else is queued only the log hears: the loop is over); what is left
+        // was never confirmed: let go untold.
+        for signal in self.drain_deliveries() {
+            if let Signal::Settled(record) = signal {
+                self.log_end(&record);
+            }
+        }
         lock(self.receipts.as_ref()).clear();
     }
 }
@@ -2662,6 +2747,13 @@ async fn startup_control(
         // Dispatch commands aren't taken meanwhile.
         _ => {}
     }
+}
+
+/// Whether `turn` was stopped as it waited for a usage limit to reset: the
+/// agent ended its part in it when it hit the limit.
+fn waited_for_reset(shell: &ConnectionShell, turn: &TurnRef) -> bool {
+    let last = shell.turns.status().last_terminal;
+    last.is_some_and(|last| last.awaited_reset && last.turn == *turn)
 }
 
 /// Cancel the driver's turn (with `all`, [`AgentDriver::cancel_all`]), and say

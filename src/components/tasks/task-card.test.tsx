@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react"
+import { cleanup, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import type { WorkTask } from "@/lib/types"
 import { openUrl } from "@/lib/platform"
+import { resetClock } from "@/lib/usage-limits/format"
 import { TaskCard } from "./task-card"
 
 // Partial mock: only the opener is stubbed, so anything else the card's module
@@ -495,6 +496,30 @@ describe("TaskCard live note", () => {
     )
     await userEvent.click(screen.getByRole("button", { name: "Stop waiting" }))
     expect(onStopBackgroundWait).toHaveBeenCalledTimes(1)
+  })
+
+  it("says until when the turn waits for a usage limit", () => {
+    const until = "2026-08-01T03:00:00Z"
+    const waiting = {
+      status: "running",
+      latest_progress: "installing deps",
+    } as const
+    renderCard(task({ ...waiting, limit_wait: { until } }))
+    // The queries collapse the clock's narrow no-break space.
+    const clock = resetClock(
+      Date.parse(until),
+      Date.parse("2026-08-01T01:00:00Z"),
+      "en"
+    ).replace(/\s+/g, " ")
+    expect(
+      screen.getByText(`Waiting for the usage limit, continues ${clock}`)
+    ).toBeTruthy()
+    expect(screen.queryByText("installing deps")).toBeNull()
+    cleanup()
+    renderCard(task({ ...waiting, limit_wait: {} }))
+    expect(
+      screen.getByText("Waiting for the usage limit to reset")
+    ).toBeTruthy()
   })
 
   it("shows this generation's milestone once the compaction is over", () => {

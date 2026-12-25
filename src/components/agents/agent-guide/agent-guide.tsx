@@ -97,6 +97,7 @@ export function AgentGuide({ className }: AgentGuideProps) {
                 busy={setup.busy.has(snapshot.instance)}
                 error={setup.errors[snapshot.instance]}
                 onFix={(fix) => setup.fix(snapshot.instance, fix)}
+                onCancelInstall={() => setup.cancelInstall(snapshot.instance)}
               />
             </li>
           ))}

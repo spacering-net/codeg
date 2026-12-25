@@ -1371,6 +1371,7 @@ mod tests {
             latest_progress: None,
             compacting: false,
             background_wait: None,
+            limit_wait: None,
             conversation_selection: None,
             created_at: now,
             updated_at: now,

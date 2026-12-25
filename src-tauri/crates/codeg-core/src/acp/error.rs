@@ -123,6 +123,12 @@ pub enum AcpError {
     /// keeps the editor open.
     #[error("edited message refused: {0}")]
     RewindRefused(String),
+    /// A message that continues a cut-off turn found no mark to claim: another
+    /// client continued it first, or the conversation went on since. The
+    /// `acp_prompt` shells answer `PromptSendOutcome::AlreadyContinued`; this is
+    /// what that amounts to for a caller that only tells success from failure.
+    #[error("the interrupted turn was already continued")]
+    AlreadyContinued,
     /// A connection ended before the session it was started for opened: the
     /// session is gone or in use elsewhere, or the agent failed to start.
     /// Carries what the connection told its own clients, for a caller that
@@ -192,6 +198,7 @@ impl AcpError {
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::RewindRefused(_) => Some("rewind_refused"),
+            Self::AlreadyContinued => Some("already_continued"),
             Self::SessionNotOpened { .. } | Self::Protocol(_) => None,
         }
     }

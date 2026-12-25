@@ -10,13 +10,14 @@ use codeg_protocol::agent::{AgentInstanceId, MoveMethod, MoveReason};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, Set, TransactionTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, Set,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::files::PlannedFile;
 use super::{is_manual, MoveOpts};
+use crate::db::begin_write;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::entities::{chat_channel_sender_context, conversation, personal_agent_segment};
 use crate::db::error::DbError;
@@ -73,7 +74,7 @@ pub(super) async fn insert_pending(
     conn: &DatabaseConnection,
     new: NewMove<'_>,
 ) -> Result<MoveRow, DbError> {
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     let last = conversation_instance_move::Entity::find()
         .filter(conversation_instance_move::Column::ConversationId.eq(new.conversation_id))
         .order_by_desc(conversation_instance_move::Column::Seq)
@@ -210,7 +211,7 @@ pub(super) async fn commit(
     external_id: Option<&str>,
     method: MoveMethod,
 ) -> Result<(), DbError> {
-    let txn = conn.begin().await?;
+    let txn = begin_write(conn).await?;
     let row = find(&txn, row_id).await?;
     if row.status != MoveStatus::Pending {
         return Err(DbError::Conflict(format!("move {row_id} is no longer pending")));

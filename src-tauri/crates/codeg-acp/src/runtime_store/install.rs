@@ -13,13 +13,14 @@ use chrono::{DateTime, Utc};
 use codeg_protocol::agent::ReadinessFix;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use super::cli::{is_prerelease, Cli, CompatPolicy, ReleaseSources};
 use super::error::{io, StoreError};
-use super::fetch::{Fetch, FetchError, DOCUMENT_LIMIT};
+use super::fetch::{Fetch, FetchError, Transfer, DOCUMENT_LIMIT};
 use super::platform::{Os, Platform};
 use super::store::{
-    contained_file, file_identity, Activation, CheckedCopy, Receipt, RuntimeStore,
+    contained_file, discard, file_identity, Activation, CheckedCopy, Receipt, RuntimeStore,
     SignatureState, Unusable,
 };
 use super::vendor::{self, Artifact, ArtifactKind, ReleaseInfo};
@@ -66,6 +67,9 @@ impl ClaudeChannel {
 pub enum InstallPhase {
     Resolving,
     Downloading { done: u64, total: Option<u64> },
+    /// The connection was lost or never made: the next try is about to
+    /// start.
+    Retrying { done: u64, total: Option<u64> },
     Verifying,
     Unpacking,
     Validating,
@@ -78,7 +82,8 @@ impl InstallPhase {
     pub fn percent(self) -> Option<u8> {
         match self {
             InstallPhase::Resolving => Some(0),
-            InstallPhase::Downloading { done, total } => total
+            InstallPhase::Downloading { done, total }
+            | InstallPhase::Retrying { done, total } => total
                 .filter(|total| *total > 0)
                 .map(|total| (5 + done.min(total) * 80 / total) as u8),
             InstallPhase::Verifying => Some(86),
@@ -104,6 +109,34 @@ pub struct InstallContext<'a> {
     /// Checks Claude's manifest signature; `None` checks the sha256 only.
     pub signature: Option<&'a dyn SignatureVerifier>,
     pub progress: &'a (dyn Fn(InstallPhase) + Send + Sync),
+    /// Ends the install ([`StoreError::Cancelled`]) until the new version is
+    /// being put in place. The install cleans up after itself, so it is told
+    /// this way and never dropped half way.
+    pub cancel: CancellationToken,
+}
+
+impl InstallContext<'_> {
+    fn go_on(&self) -> Result<(), StoreError> {
+        if self.cancel.is_cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// `work`, dropped when the install is cancelled: for the network and
+    /// for child processes. Work on a blocking thread goes on when its
+    /// future is dropped, into a folder that is being deleted, so it is
+    /// waited for and followed by [`InstallContext::go_on`].
+    async fn unless_cancelled<T, E: Into<StoreError>>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, StoreError> {
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(StoreError::Cancelled),
+            result = work => result.map_err(Into::into),
+        }
+    }
 }
 
 /// A finished install.
@@ -297,7 +330,7 @@ struct Latest {
 
 /// The install's log, kept when it fails.
 #[derive(Debug, Default)]
-struct InstallLog {
+pub(super) struct InstallLog {
     text: String,
 }
 
@@ -535,9 +568,7 @@ impl RuntimeStore {
         let cli = Cli::Claude;
         let version = target_version(cli, Some(&binary.version), ctx.compat)?;
         let mut log = InstallLog::default();
-        let reused = self
-            .reuse(cli, &version, None, ctx.progress, &mut log)
-            .await?;
+        let reused = self.reuse(cli, &version, None, ctx, &mut log).await?;
         if let Some(installed) = reused {
             return Ok(installed);
         }
@@ -548,7 +579,9 @@ impl RuntimeStore {
         let Source::Download {
             artifact,
             signature,
-        } = resolve(cli, &version, ctx, &mut log).await?
+        } = ctx
+            .unless_cancelled(resolve(cli, &version, ctx, &mut log))
+            .await?
         else {
             return Err(StoreError::UnsupportedPlatform { cli });
         };
@@ -556,7 +589,7 @@ impl RuntimeStore {
         let result = self
             .adopt_staged(binary, &artifact, signature, &staging, ctx, &mut log)
             .await;
-        let _ = std::fs::remove_dir_all(&staging);
+        discard(&staging).await;
         if let Err(err) = &result {
             log.line(format!("failed: {err}"));
             tracing::info!(
@@ -582,6 +615,7 @@ impl RuntimeStore {
         std::fs::create_dir_all(&tree).map_err(|err| io(&tree, err))?;
         let copy = tree.join(&artifact.file_name);
         copy_file(binary.path.clone(), copy.clone()).await?;
+        ctx.go_on()?;
         (ctx.progress)(InstallPhase::Verifying);
         verify_file(&copy, &artifact.sha256, artifact.size, &artifact.file_name).await?;
         set_executable(&copy)?;
@@ -614,7 +648,7 @@ impl RuntimeStore {
         cli: Cli,
         version: &str,
         activation: Option<&Activation>,
-        progress: &(dyn Fn(InstallPhase) + Send + Sync),
+        ctx: &InstallContext<'_>,
         log: &mut InstallLog,
     ) -> Result<Option<Installed>, StoreError> {
         let (receipt, program) = match self.installed_copy(cli, version) {
@@ -641,7 +675,8 @@ impl RuntimeStore {
             let reason = format!("{} changed since it was installed", program.display());
             return self.damaged(cli, version, &reason, log);
         }
-        progress(InstallPhase::Activating);
+        ctx.go_on()?;
+        (ctx.progress)(InstallPhase::Activating);
         let copy = CheckedCopy {
             receipt,
             program,
@@ -708,6 +743,13 @@ impl RuntimeStore {
                     "upgrade not committed: {reason}"
                 );
             }
+            Err(StoreError::Cancelled) => {
+                tracing::info!(
+                    target: "codeg_lib::runtime_store::install",
+                    cli = cli.name(),
+                    "install cancelled"
+                );
+            }
             Err(err) => {
                 log.line(format!("failed: {err}"));
                 self.record_install_log(cli, Some(&log.text));
@@ -732,18 +774,18 @@ impl RuntimeStore {
         let version = target_version(cli, version, ctx.compat)?;
         log.line(format!("{cli} {version} for {}", ctx.platform.as_label()));
         let reused = self
-            .reuse(cli, &version, Some(activation), ctx.progress, log)
+            .reuse(cli, &version, Some(activation), ctx, log)
             .await?;
         if let Some(installed) = reused {
             return Ok(installed);
         }
         (ctx.progress)(InstallPhase::Resolving);
-        let source = resolve(cli, &version, ctx, log).await?;
+        let source = resolve_patiently(cli, &version, ctx, log).await?;
         let staging = self.new_staging(cli)?;
         let result = self
             .stage_and_commit(cli, &version, &source, &staging, ctx, activation, log)
             .await;
-        let _ = std::fs::remove_dir_all(&staging);
+        discard(&staging).await;
         result
     }
 
@@ -819,9 +861,13 @@ impl RuntimeStore {
         };
         let program = contained_file(tree, &receipt.entry, true)
             .map_err(|reason| invalid(reason.to_string(), false))?;
-        let output = run_version(cli, &program, &[], None, FIRST_START_TIMEOUT)
-            .await
-            .map_err(|failure| invalid(failure.reason, failure.ran))?;
+        let output = ctx
+            .unless_cancelled(async {
+                run_version(cli, &program, &[], None, FIRST_START_TIMEOUT)
+                    .await
+                    .map_err(|failure| invalid(failure.reason, failure.ran))
+            })
+            .await?;
         match parse_version_output(cli, &output) {
             Some(said) if said == version => {}
             Some(said) => return Err(invalid(format!("--version says {said}"), true)),
@@ -831,8 +877,12 @@ impl RuntimeStore {
             }
         }
         receipt.entry_sha256 = file_sha256(program).await?.0;
+        // The last moment to cancel: from here on it is put in place.
+        ctx.go_on()?;
         (ctx.progress)(InstallPhase::Activating);
-        let committed = self.commit(cli, tree, &receipt, activation)?;
+        let committed = self
+            .commit_patiently(cli, tree, &receipt, activation)
+            .await?;
         let executable = self
             .executable(cli, &version)
             .ok_or_else(|| StoreError::NotInstalled {
@@ -996,6 +1046,38 @@ async fn resolve(
     }
 }
 
+/// [`resolve`] for an install, tried again when it fails for a reason that
+/// may pass: a computer that is offline finds out here, before the first
+/// byte of the download.
+async fn resolve_patiently(
+    cli: Cli,
+    version: &str,
+    ctx: &InstallContext<'_>,
+    log: &mut InstallLog,
+) -> Result<Source, StoreError> {
+    let mut waits = ctx.fetch.retry_waits().iter();
+    loop {
+        let err = match ctx.unless_cancelled(resolve(cli, version, ctx, log)).await {
+            Ok(source) => return Ok(source),
+            Err(err) => err,
+        };
+        let may_pass = matches!(&err, StoreError::Fetch(err) if err.may_pass());
+        let Some(wait) = waits.next().filter(|_| may_pass) else {
+            return Err(err);
+        };
+        log.line(format!("{err}; trying again in {} s", wait.as_secs()));
+        (ctx.progress)(InstallPhase::Retrying {
+            done: 0,
+            total: None,
+        });
+        ctx.unless_cancelled(async {
+            tokio::time::sleep(*wait).await;
+            Ok::<_, StoreError>(())
+        })
+        .await?;
+    }
+}
+
 /// Checks the manifest's signature when a verifier and the catalog's key are
 /// there.
 async fn claude_signature(
@@ -1105,6 +1187,7 @@ async fn stage_download(
     (ctx.progress)(InstallPhase::Unpacking);
     let unpacked = staging.join(UNPACK_DIR);
     unpack(artifact.kind, archive, unpacked.clone()).await?;
+    ctx.go_on()?;
     let root = single_folder(&unpacked).unwrap_or(unpacked);
     std::fs::rename(&root, tree).map_err(|err| io(tree, err))?;
     let _ = std::fs::remove_dir_all(&downloads);
@@ -1192,7 +1275,9 @@ async fn stage_pi_npm(
         (lock_url, lock_sha256, "package-lock.json"),
     ] {
         log.line(format!("download {url}"));
-        let bytes = ctx.fetch.get(url, DOCUMENT_LIMIT).await?;
+        let bytes = ctx
+            .unless_cancelled(ctx.fetch.get(url, DOCUMENT_LIMIT))
+            .await?;
         let actual = sha256_bytes(&bytes);
         if actual != *sha256 {
             return Err(StoreError::Checksum {
@@ -1226,10 +1311,14 @@ async fn stage_pi_npm(
     let child = crate::process::spawn_retrying_exec_busy(|| command.spawn())
         .await
         .map_err(|err| StoreError::Other(format!("cannot run {}: {err}", npm.display())))?;
-    let output = tokio::time::timeout(NPM_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| StoreError::Other("npm ci did not finish in 15 minutes".to_owned()))?
-        .map_err(|err| StoreError::Other(format!("npm ci: {err}")))?;
+    let output = ctx
+        .unless_cancelled(async {
+            tokio::time::timeout(NPM_TIMEOUT, child.wait_with_output())
+                .await
+                .map_err(|_| StoreError::Other("npm ci did not finish in 15 minutes".to_owned()))?
+                .map_err(|err| StoreError::Other(format!("npm ci: {err}")))
+        })
+        .await?;
     log.line(String::from_utf8_lossy(&output.stdout));
     log.line(String::from_utf8_lossy(&output.stderr));
     if !output.status.success() {
@@ -1244,37 +1333,57 @@ async fn stage_pi_npm(
     Ok("node_modules/.bin/pi".to_owned())
 }
 
-/// Downloads `artifact` to `dest` (its fallback URL when the first fails to
-/// download) and checks size and sha256. A mismatch is never retried
-/// elsewhere.
-async fn download_verified(
+/// Downloads `artifact` to `dest` and checks size and sha256. The fallback
+/// address is for a download that can't be had from the first; a disk that
+/// can't take the file ends it. A mismatch is never looked for elsewhere,
+/// but a file put together from several answers is fetched once more in one.
+pub(super) async fn download_verified(
     artifact: &Artifact,
     dest: &Path,
     ctx: &InstallContext<'_>,
     log: &mut InstallLog,
 ) -> Result<(), StoreError> {
-    let progress = |done: u64, total: Option<u64>| {
-        (ctx.progress)(InstallPhase::Downloading {
-            done,
-            total: total.or(artifact.size),
+    let progress = |at: Transfer| {
+        let (done, total) = (at.done, at.total.or(artifact.size));
+        (ctx.progress)(if at.retrying {
+            InstallPhase::Retrying { done, total }
+        } else {
+            InstallPhase::Downloading { done, total }
         })
     };
-    let mut urls = vec![artifact.url.as_str()];
-    urls.extend(artifact.fallback_url.as_deref());
     let mut failure: Option<FetchError> = None;
-    for url in urls {
-        log.line(format!("download {url}"));
-        match ctx.fetch.download(url, dest, &progress).await {
-            Ok(size) => {
-                log.line(format!("{size} bytes"));
-                (ctx.progress)(InstallPhase::Verifying);
-                verify_file(dest, &artifact.sha256, artifact.size, &artifact.file_name).await?;
-                log.line(format!("sha256 {} matches", artifact.sha256));
-                return Ok(());
-            }
-            Err(err) => {
-                log.line(err.to_string());
-                failure = Some(err);
+    let mut downloaded_again = false;
+    let urls = [Some(&artifact.url), artifact.fallback_url.as_ref()];
+    for url in urls.into_iter().flatten() {
+        loop {
+            log.line(format!("download {url}"));
+            let transfer = ctx.fetch.download(url, dest, artifact.size, &progress);
+            let downloaded = match ctx.unless_cancelled(transfer).await {
+                Ok(downloaded) => downloaded,
+                Err(StoreError::Fetch(err)) if !matches!(err, FetchError::Io { .. }) => {
+                    log.line(err.to_string());
+                    failure = Some(err);
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
+            log.line(format!("{} bytes", downloaded.size));
+            (ctx.progress)(InstallPhase::Verifying);
+            let checked =
+                verify_file(dest, &artifact.sha256, artifact.size, &artifact.file_name).await;
+            ctx.go_on()?;
+            match checked {
+                Err(err @ StoreError::Checksum { .. })
+                    if downloaded.resumed && !downloaded_again =>
+                {
+                    log.line(format!("{err}; downloading it again in one piece"));
+                    downloaded_again = true;
+                }
+                checked => {
+                    checked?;
+                    log.line(format!("sha256 {} matches", artifact.sha256));
+                    return Ok(());
+                }
             }
         }
     }

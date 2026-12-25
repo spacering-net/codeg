@@ -30,6 +30,7 @@ type ApplyFix = (
   instance: AgentInstanceId,
   fix: ReadinessFix
 ) => Promise<ReadinessSnapshot>
+type Cancel = (instance: AgentInstanceId) => Promise<ReadinessSnapshot>
 type Subscribe = (cb: (snapshot: ReadinessSnapshot) => void) => () => void
 type GetPlan = (instance: AgentInstanceId) => Promise<InstallPlan>
 type ChooseBinary = (
@@ -42,6 +43,7 @@ const api = vi.hoisted(() => ({
   listAgentReadiness: vi.fn<List>(),
   refreshAgentReadiness: vi.fn<Refresh>(),
   applyReadinessFix: vi.fn<ApplyFix>(),
+  cancelAgentInstall: vi.fn<Cancel>(),
   subscribeAgentReadiness: vi.fn<Subscribe>(),
   getAgentInstallPlan: vi.fn<GetPlan>(),
   chooseAgentBinary: vi.fn<ChooseBinary>(),
@@ -55,6 +57,7 @@ vi.mock("@/lib/api/agent-readiness", () => ({
   listAgentReadiness: api.listAgentReadiness,
   refreshAgentReadiness: api.refreshAgentReadiness,
   applyReadinessFix: api.applyReadinessFix,
+  cancelAgentInstall: api.cancelAgentInstall,
   subscribeAgentReadiness: api.subscribeAgentReadiness,
   getAgentInstallPlan: api.getAgentInstallPlan,
   chooseAgentBinary: api.chooseAgentBinary,
@@ -251,6 +254,26 @@ describe("AgentGuide actions", () => {
     // The row shows the progress too, and keeps it once the dialog closes.
     const row = document.getElementById("readiness-row-codex")
     await waitFor(() => expect(row).toHaveTextContent("Installing… 5%"))
+  })
+
+  it("cancels an install another window started", async () => {
+    const running: ReadinessSnapshot = {
+      ...notInstalled("codex"),
+      install: { type: "installing", progress: 5, cancellable: true },
+    }
+    api.cancelAgentInstall.mockResolvedValue(running)
+    renderGuide()
+    await screen.findAllByRole("button", { name: "Install" })
+    act(() => emit(running))
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel install" })
+    )
+    expect(api.cancelAgentInstall).toHaveBeenCalledWith("codex")
+
+    act(() => emit(notInstalled("codex")))
+    const row = document.getElementById("readiness-row-codex")
+    expect(row).toHaveTextContent("Not installed")
+    expect(within(row!).queryByRole("alert")).toBeNull()
   })
 
   it("chooses an installed binary in its dialog", async () => {

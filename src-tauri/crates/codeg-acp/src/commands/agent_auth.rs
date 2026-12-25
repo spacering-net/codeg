@@ -21,8 +21,9 @@ fn command_error(err: SignInError) -> AppCommandError {
 }
 
 /// Start signing `instance` in, or the flow already running for it.
-/// `interaction`: `terminal` asks for the terminal sign-in; anything else
-/// leaves the method to the agent (never `browser` for a remote `origin`).
+/// `interaction`: `terminal` asks for the terminal sign-in and `device_code`
+/// for one that needs no browser here; anything else leaves the method to the
+/// agent (never `browser` for a remote `origin`).
 #[codeg_macros::boxed_async]
 pub async fn agent_auth_start_core(
     service: &SignInService,
@@ -114,6 +115,11 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "type": "terminal", "command": "" }))
                 .unwrap();
         assert!(matches!(terminal, SignInInteraction::Terminal { .. }));
+        let code: SignInInteraction = serde_json::from_value(
+            serde_json::json!({ "type": "device_code", "url": "", "user_code": "" }),
+        )
+        .unwrap();
+        assert!(matches!(code, SignInInteraction::DeviceCode { .. }));
         let none: Option<SignInInteraction> =
             serde_json::from_value(serde_json::Value::Null).unwrap();
         assert!(none.is_none());

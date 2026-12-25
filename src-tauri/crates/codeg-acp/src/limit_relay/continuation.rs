@@ -1,5 +1,6 @@
-//! What the next account is sent (§5C "Handling the in-flight turn"): a pure
-//! function of the evidence that the failed attempt's prompt was delivered.
+//! What the turn's next attempt is sent (§5C "Handling the in-flight turn"): a
+//! pure function of the evidence that the failed attempt's prompt was
+//! delivered.
 //!
 //! A prompt the agent's history already holds is never sent into that history
 //! again (§16.9): the session is told to go on instead. One proven not
@@ -11,12 +12,18 @@ use codeg_protocol::agent::DispatchOutcome;
 
 use crate::driver::turn::DispatchRecord;
 
-/// The continuation message. A fixed text: the transcript shows a message
-/// that is exactly this one as a divider, not as something the user wrote.
+/// The continuation message on another account. A fixed text: the transcript
+/// shows a message that is exactly this one as a divider, not as something the
+/// user wrote.
 pub const CONTINUATION_MESSAGE: &str = "The account this conversation was running on reached its \
 usage limit, so the conversation now continues on another account. Continue the task from where \
 it stopped. Do not repeat work that is already finished. Keep using the same models as before, \
 including for subagents.";
+
+/// The continuation message on the same account, once its limit has reset. As
+/// fixed as [`CONTINUATION_MESSAGE`].
+pub const RESET_MESSAGE: &str = "The usage limit has reset. Continue from where you stopped. Do \
+not repeat work that is already finished.";
 
 /// What the live side knows of a failed attempt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,8 +97,11 @@ pub struct Continuation {
 
 /// What `evidence` allows to be sent; `None`: nothing. `asked`: the user
 /// clicked "Continue on …", which is their word for the case nothing proves.
-pub fn continuation(evidence: Evidence, asked: bool) -> Option<Continuation> {
-    let go_on = || text(CONTINUATION_MESSAGE);
+/// `message` tells the agent to go on ([`CONTINUATION_MESSAGE`],
+/// [`RESET_MESSAGE`]).
+pub fn continuation(evidence: Evidence, asked: bool, message: &str) -> Option<Continuation> {
+    let go_on = || text(message);
+    let confirmable = |input| confirmable(input, message);
     let again = |input: Vec<PromptInputBlock>| Continuation {
         native: input.clone(),
         fresh: confirmable(input),
@@ -132,9 +142,9 @@ pub(crate) fn last_text(input: &[PromptInputBlock]) -> Option<&str> {
 
 /// `input` as a fresh session's first message, which is confirmed by its text:
 /// one without any (only an image) gets the continuation's.
-fn confirmable(mut input: Vec<PromptInputBlock>) -> Vec<PromptInputBlock> {
+fn confirmable(mut input: Vec<PromptInputBlock>, message: &str) -> Vec<PromptInputBlock> {
     if last_text(&input).is_none() {
-        input.extend(text(CONTINUATION_MESSAGE));
+        input.extend(text(message));
     }
     input
 }
@@ -171,7 +181,8 @@ mod tests {
         facts: AttemptFacts,
         asked: bool,
     ) -> Option<Continuation> {
-        continuation(evidence(Some(&sent(outcome)), facts), asked)
+        let evidence = evidence(Some(&sent(outcome)), facts);
+        continuation(evidence, asked, CONTINUATION_MESSAGE)
     }
 
     #[test]
@@ -231,30 +242,57 @@ mod tests {
         assert_eq!(unreadable.unwrap().native, text(CONTINUATION_MESSAGE));
     }
 
-    /// The frontend knows the message by its words (`relay-messages.ts`),
-    /// which its tests check against the same fixture.
+    /// The frontend knows the messages by their words (`relay-messages.ts`),
+    /// which its tests check against the same fixtures.
     #[test]
-    fn the_message_is_the_one_the_transcript_knows() {
-        let item: Item = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../codeg-protocol/tests/fixtures/agent-contract/",
-            "item.user_message_continuation.json"
-        )))
-        .unwrap();
-        let ItemBody::UserMessage { content, .. } = item.body else {
-            panic!("not a user message");
-        };
-        let known = UserBlock::Text {
-            text: CONTINUATION_MESSAGE.to_owned(),
-        };
-        assert_eq!(content.last(), Some(&known));
+    fn the_messages_are_the_ones_the_transcript_knows() {
+        macro_rules! fixture {
+            ($name:literal) => {
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../codeg-protocol/tests/fixtures/agent-contract/",
+                    $name
+                ))
+            };
+        }
+        for (fixture, message) in [
+            (
+                fixture!("item.user_message_continuation.json"),
+                CONTINUATION_MESSAGE,
+            ),
+            (fixture!("item.user_message_reset.json"), RESET_MESSAGE),
+        ] {
+            let item: Item = serde_json::from_str(fixture).unwrap();
+            let ItemBody::UserMessage { content, .. } = item.body else {
+                panic!("not a user message");
+            };
+            let known = UserBlock::Text {
+                text: message.to_owned(),
+            };
+            assert_eq!(content.last(), Some(&known));
+        }
     }
 
     #[test]
     fn a_turn_the_agent_started_is_told_to_go_on() {
-        let next = continuation(evidence(None, AttemptFacts::default()), false).unwrap();
-        assert_eq!(next.native, text(CONTINUATION_MESSAGE));
-        assert_eq!(next.fresh, text(CONTINUATION_MESSAGE));
+        for message in [CONTINUATION_MESSAGE, RESET_MESSAGE] {
+            let evidence = evidence(None, AttemptFacts::default());
+            let next = continuation(evidence, false, message).unwrap();
+            assert_eq!(next.native, text(message));
+            assert_eq!(next.fresh, text(message));
+        }
+    }
+
+    #[test]
+    fn a_prompt_that_never_arrived_goes_again_after_a_reset_too() {
+        for (outcome, recorded, native) in [
+            (rejected(), None, "fix it"),
+            (Some(DispatchOutcome::Accepted), Some(true), RESET_MESSAGE),
+        ] {
+            let evidence = evidence(Some(&sent(outcome)), facts(recorded, false));
+            let next = continuation(evidence, false, RESET_MESSAGE).unwrap();
+            assert_eq!(next.native, text(native));
+        }
     }
 
     #[test]

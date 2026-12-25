@@ -297,6 +297,7 @@ mod tests {
             pinned_at: None,
             turn_ended_at: None,
             read_through_at: None,
+            cut_off_at: None,
             parent_id: parent,
             parent_tool_use_id: None,
             delegation_call_id: None,

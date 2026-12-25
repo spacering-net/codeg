@@ -9,7 +9,10 @@
 //! Verifying → Succeeded | Failed | Cancelled` (the contract's
 //! `SignInFlow`), and publishes every change as `agent-sign-in-flow` through
 //! the `EventEmitter` (Tauri event and web broadcast). Starting an instance
-//! that has a flow running returns that flow; there is never a second login.
+//! that has a flow running returns that flow, unless the user asks for
+//! another method ("Use a terminal instead", "Use a code instead"): the
+//! running one ends and the new one takes its place. There is never a second
+//! login at once.
 //!
 //! Each start resolves the instance with B2's
 //! `commands::acp::resolve_launch_for_instance` (its executable and only its
@@ -21,16 +24,16 @@
 //!   `begin(&launch, remote)` gives the interaction to show and the attempt;
 //!   a pasted code goes to `LoginAttempt::submit_code`, the end comes from
 //!   `LoginAttempt::wait`. A driver offering `Browser` to a remote client is
-//!   refused.
+//!   refused. `begin` is told `remote` too when the user asked for a code.
 //! - **Terminal**, when nothing is registered, the login says `Unsupported`,
 //!   or the user asked for `Terminal`: the catalog's login program and
-//!   arguments (`remote_args` for a remote client: Pi `--no-browser`, Codex
-//!   `--device-auth`), plus only the instance arguments the login needs (the
-//!   catalog's allowed `-c` overrides: a Codex shadow home's credential
-//!   store; nothing for Pi), under the launch's env, in Codeg's terminal
+//!   arguments (`remote_args` for a remote client: Pi `--no-browser`), plus
+//!   only the instance arguments the login needs (the catalog's allowed `-c`
+//!   overrides; nothing for Pi), under the launch's env, in Codeg's terminal
 //!   `agent-sign-in-<instance>` ([`terminal`]). When it exits, readiness
 //!   re-probes; exit 0 and not signed out is `Succeeded`, anything else
-//!   `Failed` with the exit code.
+//!   `Failed` with the exit code. Never for Codex: `codex login` signs the
+//!   account out before it starts. Asked for its terminal, it gives the code.
 //!
 //! # Serialization
 //!

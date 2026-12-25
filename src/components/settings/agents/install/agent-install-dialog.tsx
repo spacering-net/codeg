@@ -1,11 +1,15 @@
 "use client"
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { useLocale, useTranslations } from "next-intl"
+import { useFormatter, useLocale, useTranslations } from "next-intl"
 import { CheckCircle2, Loader2, XCircle } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
-import { instanceKind, instanceLabel } from "@/components/agents/readiness-row"
+import {
+  installProgressText,
+  instanceKind,
+  instanceLabel,
+} from "@/components/agents/readiness-row"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -23,6 +27,7 @@ import {
 } from "@/lib/agent-contract"
 import {
   applyReadinessFix,
+  cancelAgentInstall,
   getAgentInstallPlan,
   subscribeAgentReadiness,
   type InstallPlan,
@@ -61,7 +66,8 @@ export interface AgentInstallDialogProps {
  * and from where, the version, the folder, the size and what it needs, with
  * the equivalent command to copy. A missing prerequisite blocks Install until
  * it's there. Progress and failure come from the readiness snapshot. Closing
- * the dialog doesn't stop the install: its progress stays on the agent's row.
+ * the dialog doesn't stop the install, "Cancel install" does: its progress
+ * stays on the agent's row.
  *
  * The same component serves `/mobile`.
  */
@@ -129,6 +135,7 @@ function InstallBody({
   onSnapshot,
 }: InstallBodyProps) {
   const t = useTranslations("AgentInstall")
+  const tr = useTranslations("AgentReadiness")
 
   const [load, setLoad] = useState(0)
   const [planResult, setPlanResult] = useState<PlanResult | null>(null)
@@ -139,6 +146,7 @@ function InstallBody({
   const [pending, setPending] = useState(false)
   const [snapshot, setSnapshot] = useState<ReadinessSnapshot | null>(null)
   const [requestError, setRequestError] = useState<string | null>(null)
+  const [cancelError, setCancelError] = useState<string | null>(null)
 
   // The install's last accepted snapshot, and whether Install was pressed
   // here: the readiness event reads both between renders.
@@ -193,6 +201,7 @@ function InstallBody({
     setPending(true)
     setSnapshot(null)
     setRequestError(null)
+    setCancelError(null)
     applyReadinessFix(instance, "install").then(
       (value) => {
         if (token !== attempt.current) return
@@ -206,6 +215,14 @@ function InstallBody({
         setRequestError(toErrorMessage(err))
       }
     )
+  }
+
+  // The events say how it ends; the answer may be older than the last one.
+  const cancel = () => {
+    setCancelError(null)
+    cancelAgentInstall(instance).catch((err: unknown) => {
+      setCancelError(toErrorMessage(err))
+    })
   }
 
   const fixPrerequisite = (prerequisite: InstallPrerequisite) => {
@@ -252,6 +269,7 @@ function InstallBody({
             t={t}
             agent={agent}
             view={view}
+            cancelError={cancelError}
             onChooseBinary={onChooseBinary}
           />
         )}
@@ -268,9 +286,16 @@ function InstallBody({
           </>
         )}
         {view.phase === "installing" && (
-          <Button variant="outline" onClick={onClose}>
-            {t("install.close")}
-          </Button>
+          <>
+            {view.install?.cancellable && (
+              <Button variant="ghost" onClick={cancel}>
+                {tr("cancelInstall")}
+              </Button>
+            )}
+            <Button variant="outline" onClick={onClose}>
+              {t("install.close")}
+            </Button>
+          </>
         )}
         {view.phase === "succeeded" && (
           <Button onClick={onClose}>{t("install.done")}</Button>
@@ -483,23 +508,35 @@ interface InstallStatusProps {
   t: InstallT
   agent: string
   view: Exclude<InstallView, { phase: "plan" }>
+  cancelError: string | null
   onChooseBinary?: () => void
 }
 
-function InstallStatus({ t, agent, view, onChooseBinary }: InstallStatusProps) {
+function InstallStatus({
+  t,
+  agent,
+  view,
+  cancelError,
+  onChooseBinary,
+}: InstallStatusProps) {
+  const tr = useTranslations("AgentReadiness")
+  const format = useFormatter()
   switch (view.phase) {
     case "installing": {
-      const progress =
-        view.progress === undefined ? undefined : Math.round(view.progress)
-      const label =
-        progress === undefined
-          ? t("install.installing")
-          : t("install.installingProgress", { progress })
+      const label = view.install
+        ? installProgressText(tr, format, view.install)
+        : tr("status.installing")
+      const progress = view.install?.progress
       return (
         <div className="grid gap-2">
           <ProgressLine label={label} />
           {progress !== undefined && (
             <Progress value={progress} className="h-1.5" aria-label={label} />
+          )}
+          {cancelError && (
+            <p role="alert" className="text-xs break-words text-destructive">
+              {cancelError}
+            </p>
           )}
           <p className="text-xs text-muted-foreground">
             {t("install.continuesInBackground")}

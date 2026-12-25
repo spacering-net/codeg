@@ -150,7 +150,7 @@ function TaskAgentResolver({
   useEffect(() => {
     if (override != null) return
     let cancelled = false
-    getFolderConversation(conversationId)
+    getFolderConversation(conversationId, { tailTurns: 1 })
       .then((detail) => {
         if (cancelled) return
         setResolved(detail.summary.agent_type ?? folderDefault ?? "claude_code")

@@ -448,7 +448,9 @@ export interface PromptRewindTarget {
  * `admitted`, `rerouted` (admitted but not consumed — queue the handle) or
  * `denied` (an extension refused; nothing changed). The rejections are the
  * ones `acpPrompt` documents. `promptHandle` sends a queued admission instead
- * of `blocks`; it cannot ride with `rewind`.
+ * of `blocks`; it cannot ride with `rewind`. `continuesCutOff` goes out only
+ * while the conversation's last turn still waits to be continued
+ * (`alreadyContinued` otherwise).
  */
 export async function acpPromptOutcome(
   connectionId: string,
@@ -459,6 +461,7 @@ export async function acpPromptOutcome(
     clientMessageId?: string | null
     rewind?: PromptRewindTarget | null
     promptHandle?: PromptHandle | null
+    continuesCutOff?: boolean
   } = {}
 ): Promise<PromptSendOutcome> {
   try {
@@ -475,6 +478,7 @@ export async function acpPromptOutcome(
       clientMessageId: opts.clientMessageId ?? null,
       ...(opts.rewind ? { rewind: opts.rewind } : {}),
       ...(opts.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+      ...(opts.continuesCutOff ? { continuesCutOff: true } : {}),
     })
     return readPromptOutcome(raw)
   } catch (e) {
@@ -726,10 +730,12 @@ export async function acpGetAgentStatus(
 }
 
 // Run environment diagnostics for an agent (or a base env report when omitted).
+// With a connection, the report starts with what Codeg knows of it.
 export async function acpEnvDiagnostics(
-  agentType?: AgentType
+  agentType?: AgentType,
+  connectionId?: string
 ): Promise<AgentDiagnosticsReport> {
-  return getTransport().call("acp_env_diagnostics", { agentType })
+  return getTransport().call("acp_env_diagnostics", { agentType, connectionId })
 }
 
 export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {

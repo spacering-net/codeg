@@ -1189,7 +1189,9 @@ async fn download_file_with_progress(
 ) -> Result<(), AcpError> {
     use futures_util::StreamExt;
 
-    let response = reqwest::Client::new()
+    // A client that gives up on a server which stops sending.
+    let response = crate::runtime_store::download_client()
+        .map_err(|e| AcpError::DownloadFailed(format!("HTTP request failed: {e}")))?
         .get(url)
         .send()
         .await

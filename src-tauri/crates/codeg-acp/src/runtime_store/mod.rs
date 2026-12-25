@@ -74,7 +74,12 @@
 //!   → verify sha256 and size → unpack → `--version` must print the version →
 //!   rename into place → switch `active.json`. Any failure leaves the
 //!   previously active version in place and nothing half-installed; the log
-//!   is kept for "Copy log" ([`RuntimeStore::last_install_log`]). Pi has no
+//!   is kept for "Copy log" ([`RuntimeStore::last_install_log`]). A download
+//!   that breaks off goes on where it stopped ([`HttpFetch`]) and moves to
+//!   the fallback address only once that is hopeless; a disk that can't take
+//!   the file ends the install at once. Cancelling
+//!   ([`InstallContext::cancel`]) works until the new version is put in
+//!   place and leaves nothing behind either, not even a log. Pi has no
 //!   musl build: there it installs the release's lockfile with
 //!   `npm ci --ignore-scripts`. [`RuntimeStore::install_plan`] says
 //!   beforehand what an install will do (C6's install dialog); it has no
@@ -182,7 +187,8 @@ pub use detect::{
     CliVerdict, DetectRequest, Detection, HostEnv, Resolved,
 };
 pub use error::StoreError;
-pub use fetch::{Fetch, FetchError, HttpFetch};
+pub(crate) use fetch::client as download_client;
+pub use fetch::{Downloaded, Fetch, FetchError, HttpFetch, Transfer};
 pub use install::{
     claude_adapter_binaries, AdapterBinary, ClaudeChannel, HeldBackReason, InstallContext,
     InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Installed,

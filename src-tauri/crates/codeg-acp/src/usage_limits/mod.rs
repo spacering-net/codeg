@@ -24,8 +24,8 @@ pub use evidence::{Allowance, Exhaustion};
 pub use passive::PassiveBinding;
 pub use service::{
     claude_binding, clear_on_success, codex_binding, confirm, headroom, is_exhausted, note_account,
-    observe_claude, observe_claude_quota, record_allowance, record_failure, record_hit,
-    same_account, UPDATED_EVENT,
+    noted_account, observe_claude, observe_claude_quota, record_allowance, record_failure,
+    record_hit, same_account, UPDATED_EVENT,
 };
 
 /// The `SDKRateLimitInfo` riding on a prompt claude-agent-acp failed with

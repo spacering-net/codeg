@@ -13,7 +13,7 @@ use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AccountMode, AgentEvent, AgentInstanceId, ConfigChoice, CredentialBinding, DispatchOutcome,
     Failure, FailureClass, HandoffReason, ItemBody, LimitHit, LimitKind, LimitScope, MoveError,
-    MoveMethod, MoveOutcome, MovePlan, NoticeCode, RelayState, StopReason,
+    MoveMethod, MoveOutcome, MovePlan, NoticeCode, RelayState, RetryStatus, StopReason,
 };
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use tokio::sync::{oneshot, Semaphore};
@@ -281,6 +281,17 @@ impl FakeLive {
             .collect()
     }
 
+    /// Every `retry` published, `None` where it went away.
+    pub fn retries(&self) -> Vec<Option<RetryStatus>> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::SessionPatch { patch } => patch.retry,
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The params of every notice `code`.
     pub fn notices(&self, code: NoticeCode) -> Vec<BTreeMap<String, String>> {
         self.events()
@@ -335,6 +346,8 @@ pub(crate) async fn calm() {
 pub(crate) struct Accounts {
     views: Mutex<HashMap<AgentInstanceId, AccountView>>,
     models: Mutex<HashMap<AgentInstanceId, Vec<ConfigChoice>>>,
+    /// When the limits hit reset; [`RESET`] while `None`.
+    resets_at: Mutex<Option<DateTime<Utc>>>,
 }
 
 impl Accounts {
@@ -378,10 +391,16 @@ impl Accounts {
         }
     }
 
+    /// The limits hit from now on reset at `at`.
+    pub fn resets_at(&self, at: DateTime<Utc>) {
+        *locked(&self.resets_at) = Some(at);
+    }
+
     /// The failure of a turn that hit `instance`'s limit.
     pub fn limit(&self, instance: &AgentInstanceId) -> Failure {
+        let resets_at = *locked(&self.resets_at);
         Failure {
-            reset_at: Some(*RESET),
+            reset_at: Some(resets_at.unwrap_or(*RESET)),
             limit: Some(self.hit(instance)),
             ..Failure::new(FailureClass::UsageLimit, format!("{instance} is out"))
         }
@@ -405,12 +424,14 @@ impl Accounts {
     }
 }
 
-/// When every fake limit resets.
+/// When a fake limit resets, unless told otherwise: too far to wait for.
 pub(crate) static RESET: LazyLock<DateTime<Utc>> =
     LazyLock::new(|| Utc::now() + chrono::Duration::days(2));
 
 /// What the runtime answers.
 pub(crate) struct Script {
+    /// The clock, which stands still.
+    pub now: DateTime<Utc>,
     pub model: ModelInUse,
     pub plan: MovePlan,
     pub moving: Moving,
@@ -578,6 +599,10 @@ impl FakeRuntime {
 
 #[async_trait]
 impl RelayRuntime for FakeRuntime {
+    fn now(&self) -> DateTime<Utc> {
+        locked(&self.script).now
+    }
+
     async fn conversation_on(&self, connection: &str) -> Option<LiveConversation> {
         let held = locked(&self.lookups).as_mut().map(|waiting| {
             let (go, wait) = oneshot::channel();
@@ -764,6 +789,7 @@ impl Stage {
             },
             accounts,
             script: Mutex::new(Script {
+                now: Utc::now(),
                 model: ModelInUse {
                     model_id: Some(MODEL.to_owned()),
                     context_window: Some(WINDOW),
@@ -805,6 +831,16 @@ impl Stage {
 
     pub fn script(&self, change: impl FnOnce(&mut Script)) {
         change(&mut locked(&self.runtime.script));
+    }
+
+    /// The clock moves on by `time`.
+    pub fn pass(&self, time: chrono::Duration) {
+        self.script(|script| script.now += time);
+    }
+
+    /// The limits hit from now on reset in `time`.
+    pub fn limits_reset_in(&self, time: chrono::Duration) {
+        self.accounts().resets_at(self.runtime.now() + time);
     }
 
     /// Fresh sessions from now on.

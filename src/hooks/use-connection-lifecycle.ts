@@ -16,6 +16,7 @@ import { TurnBusyError } from "@/lib/turn-busy"
 import { ConversationMovedError } from "@/lib/conversation-moved"
 import { RewindRefusedError } from "@/lib/rewind-refused"
 import {
+  AlreadyContinuedError,
   heldPromptOf,
   PromptDeniedError,
   type HeldPrompt,
@@ -139,6 +140,11 @@ export interface UseConnectionLifecycleReturn {
        * prompt: nothing changed, the caller gives the draft back and says why.
        */
       onPromptDenied?: (error: PromptDeniedError) => void
+      /** The message continues a turn that Codeg's closing cut off: it goes
+       *  out only if nobody has continued it yet. */
+      continuesCutOff?: boolean
+      /** Called when somebody had: nothing was sent, and it is no error. */
+      onAlreadyContinued?: () => void
     }
   ) => Promise<void>
   /** `saveAsDefault`: the pick also becomes the new-conversation default —
@@ -611,6 +617,8 @@ export function useConnectionLifecycle({
         promptHandle?: PromptHandle | null
         onRerouted?: (held: HeldPrompt) => void
         onPromptDenied?: (error: PromptDeniedError) => void
+        continuesCutOff?: boolean
+        onAlreadyContinued?: () => void
       }
     ) => {
       touchActivity(contextKey)
@@ -657,6 +665,10 @@ export function useConnectionLifecycle({
         }
         if (e instanceof PromptDeniedError && opts?.onPromptDenied) {
           opts.onPromptDenied(e)
+          return
+        }
+        if (e instanceof AlreadyContinuedError) {
+          opts?.onAlreadyContinued?.()
           return
         }
         if (e instanceof TurnBusyError) {

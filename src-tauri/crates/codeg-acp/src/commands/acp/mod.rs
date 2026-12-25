@@ -43,6 +43,7 @@ mod config_paths_hermes;
 mod config_paths_kimi;
 mod config_paths_pi;
 mod connect;
+mod connection_report;
 mod env;
 mod install;
 mod install_detect;

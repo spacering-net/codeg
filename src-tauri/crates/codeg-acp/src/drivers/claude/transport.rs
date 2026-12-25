@@ -524,7 +524,48 @@ fn control_response(value: &Value) -> Option<ControlResponse> {
     })
 }
 
+/// Subtypes of `system` the CLI (2.1.353) can write that the SDK doesn't
+/// name: for claude.ai and the CLI's own screen, with nothing to show here.
+const INTERNAL_SUBTYPES: &[&str] = &[
+    "cloud_session_delta",
+    "peer_message_hold",
+    "per_turn_effort_changed",
+    "permission_check_status",
+    "post_turn_summary",
+    "quick_reply",
+    "session_metadata",
+    "session_title_changed",
+    "shell_cwd",
+    "slack_tag_title",
+    "task_summary",
+    "turn_preempted",
+    "vcs_state_changed",
+];
+
+/// Events of a Messages API stream that say nothing about the answer.
+const IDLE_STREAM_EVENTS: &[&str] = &["error", "ping"];
+
 impl StreamMessage {
+    /// The name of what this version of Codeg doesn't know about the message,
+    /// or can't read any more (`drivers::unknown`).
+    pub fn news(&self) -> Option<String> {
+        let text = |at: &str| self.raw.pointer(at).and_then(Value::as_str);
+        let kind = text("/type").unwrap_or("a message without a type");
+        let subtype = text("/subtype").unwrap_or("without a subtype");
+        match &self.kind {
+            MessageKind::Unknown if kind == "system" => Some(format!("system {subtype}")),
+            MessageKind::Unknown => Some(kind.to_string()),
+            MessageKind::System(system) if **system == SystemMessage::Other => {
+                (!INTERNAL_SUBTYPES.contains(&subtype)).then(|| format!("system {subtype}"))
+            }
+            MessageKind::StreamEvent(message) if message.event == StreamEvent::Other => {
+                let event = text("/event/type").unwrap_or("without a type");
+                (!IDLE_STREAM_EVENTS.contains(&event)).then(|| format!("stream event {event}"))
+            }
+            _ => None,
+        }
+    }
+
     /// The typed view of `raw`; [`MessageKind::Unknown`] when its type is
     /// unknown or it doesn't decode as that type.
     pub fn parse(raw: Value) -> Self {
@@ -1354,16 +1395,12 @@ mod tests {
         let lines = recorded_agent_lines();
         assert!(lines.len() > 500, "the recordings are missing");
         for (place, line) in lines {
-            let unknown = match classify(line.clone()) {
-                StdoutFrame::Message(StreamMessage { kind, .. }) => match kind {
-                    MessageKind::Unknown => true,
-                    MessageKind::System(system) => *system == SystemMessage::Other,
-                    _ => false,
-                },
-                _ => false,
+            let news = match classify(line) {
+                StdoutFrame::Message(message) => message.news(),
+                _ => None,
             };
-            if unknown {
-                untyped.push(format!("{place}: {}", line["type"]));
+            if let Some(name) = news {
+                untyped.push(format!("{place}: {name}"));
             }
         }
         assert!(untyped.is_empty(), "{}", untyped.join("\n"));
@@ -1544,6 +1581,23 @@ mod tests {
                 ..
             })
         ));
+
+        let news = [&novel, &subtype, &broken, &event].map(StreamMessage::news);
+        let named = ["brand_new", "system brand_new", "command_lifecycle"];
+        assert_eq!(news[..3], named.map(|name| Some(name.to_string())));
+        assert_eq!(news[3].as_deref(), Some("stream event brand_new_event"));
+    }
+
+    #[test]
+    fn what_is_known_and_not_shown_is_no_news() {
+        for frame in [
+            json!({ "type": "system", "subtype": "vcs_state_changed" }),
+            json!({ "type": "system", "subtype": "thinking_tokens" }),
+            json!({ "type": "stream_event", "event": { "type": "ping" } }),
+            json!({ "type": "tool_use_summary" }),
+        ] {
+            assert_eq!(StreamMessage::parse(frame).news(), None);
+        }
     }
 
     #[test]

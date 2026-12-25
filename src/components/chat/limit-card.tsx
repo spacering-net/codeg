@@ -2,11 +2,11 @@
 
 /**
  * Under a turn that ended on a usage limit: which limit, when it resets, and
- * the accounts that can take the turn over. "Switch to {account} and
- * continue" is `ContinueFailedTurn`: it works while that attempt is still the
- * conversation's last one, which the backend decides. "Stay on this account"
- * keeps a usage limit from moving the conversation at all; the move dialog
- * shows it and undoes it.
+ * the accounts that can take the turn over, if there is any. "Switch to
+ * {account} and continue" is `ContinueFailedTurn`: it works while that attempt
+ * is still the conversation's last one, which the backend decides. "Stay on
+ * this account" keeps a usage limit from moving the conversation at all; the
+ * move dialog shows it and undoes it.
  */
 
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -102,7 +102,9 @@ type CardState =
   | { step: "pending"; to: AgentInstanceId }
   /** The attempt is no longer the conversation's last. */
   | { step: "gone" }
-  /** It went on, or the person stays on this account. */
+  /** The person stays on this account. */
+  | { step: "kept" }
+  /** It went on. */
   | { step: "closed" }
 
 const useLimitCardStore = create<{ cards: Record<string, CardState> }>(() => ({
@@ -162,7 +164,7 @@ export function LimitCard({
   )
   // Settled one way or another: nothing left to check the accounts for.
   const settled =
-    card?.step === "closed" || card?.step === "gone" || card?.step === "pending"
+    card !== undefined && card.step !== "moving" && card.step !== "failed"
   const ids = useMemo(() => accounts.map((choice) => choice.id), [accounts])
   const { plans, reload } = useMovePlans(
     settled ? null : conversationId,
@@ -196,7 +198,7 @@ export function LimitCard({
   }
 
   const stay = async (offered: AgentInstanceId) => {
-    setCard({ step: "closed" })
+    setCard({ step: "kept" })
     try {
       await setConversationStayOnAccount(conversationId, true)
     } catch (error) {
@@ -209,8 +211,7 @@ export function LimitCard({
     }
   }
 
-  // Shown only while some other account could take over.
-  if (accounts.length === 0 || card?.step === "closed") return null
+  if (card?.step === "closed") return null
 
   const resets =
     turn.resetsAt && Date.parse(turn.resetsAt) > now ? turn.resetsAt : undefined
@@ -234,6 +235,25 @@ export function LimitCard({
             ? t("gone")
             : t("pending", { account: nameOf(card.to) })}
         </p>
+      </CardFrame>
+    )
+  }
+
+  const viewLimits = route ? (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => route.setRoute("usageLimits")}
+    >
+      {tUsage("viewLimits")}
+    </Button>
+  ) : null
+
+  // Nothing to switch to, or the person stays: the limit and its reset only.
+  if (accounts.length === 0 || card?.step === "kept") {
+    return (
+      <CardFrame label={t("cardLabel")} headline={headline}>
+        {viewLimits ? <div className="mt-2">{viewLimits}</div> : null}
       </CardFrame>
     )
   }
@@ -320,15 +340,7 @@ export function LimitCard({
         >
           {t("stay")}
         </Button>
-        {route ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => route.setRoute("usageLimits")}
-          >
-            {tUsage("viewLimits")}
-          </Button>
-        ) : null}
+        {viewLimits}
       </div>
       {card?.step === "failed" && card.message !== refusal ? (
         <p role="alert" className="mt-2 text-xs text-destructive">

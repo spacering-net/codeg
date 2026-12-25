@@ -3814,7 +3814,9 @@
         "maybeNotArrived": "这条消息可能没有送达。重新发送前，请先查看会话内容。",
         "sendAgain": "重新发送",
         "sendAgainLater": "智能体就绪后可用",
-        "dismiss": "忽略"
+        "dismiss": "忽略",
+        "putBack": "放回输入框",
+        "attachmentLost": "有附件太大，未能保留。如果消息需要它，请重新添加。"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -4539,6 +4541,11 @@
       "blockingCard": {
         "expand": "展开",
         "collapse": "收起"
+      },
+      "cutOffTurn": {
+        "text": "Codeg 关闭时这一轮还没结束。",
+        "continue": "继续",
+        "message": "Codeg 重启了，上一轮被中断。重复任何操作前，先检查哪些已经生效，然后完成剩下的。如果当时在等回答或授权，请重新问。"
       }
     },
     "diffPreview": {
@@ -7312,7 +7319,9 @@
     "conversationSelectionReplaced": "此任务的智能体与其会话不同：下次运行会用下面的设置开启新会话。",
     "settingsAgentFrozenHint": "任务会保留创建时的智能体和选项——此处的修改只影响之后创建的任务。",
     "actionEditTaskConfig": "编辑任务配置",
-    "selectorOnlyHint": "审阅中只能修改智能体选项，任务描述和标题保持不变。"
+    "selectorOnlyHint": "审阅中只能修改智能体选项，任务描述和标题保持不变。",
+    "limitWaitNote": "等待额度，{time} 继续",
+    "limitWaitNoteUntimed": "正在等待额度重置"
   },
   "CustomSkillsSettings": {
     "loading": "正在加载自定义技能…",
@@ -15403,7 +15412,10 @@
       "notInstalled": "未安装",
       "disabled": "已关闭",
       "broken": "此版本已知无法使用",
-      "unknown": "无法启动"
+      "unknown": "无法启动",
+      "downloading": "正在下载… {done} / {total} MB",
+      "downloadingSoFar": "正在下载… {done} MB",
+      "retrying": "连接中断，正在重试…"
     },
     "auth": {
       "signedIn": "已登录",
@@ -15448,7 +15460,8 @@
       "text": "有智能体需要处理",
       "view": "查看",
       "dismiss": "忽略"
-    }
+    },
+    "cancelInstall": "取消安装"
   },
   "AgentAuth": {
     "title": "登录 {agent}",
@@ -15465,7 +15478,8 @@
       "title": "输入此代码",
       "body": "在任意设备上打开下面的页面并登录，按提示输入此代码。",
       "copy": "复制代码",
-      "copied": "已复制代码"
+      "copied": "已复制代码",
+      "codexHint": "首次使用前，请先在 ChatGPT 的安全设置中开启设备代码登录。"
     },
     "pasteCode": {
       "title": "粘贴代码",
@@ -15503,7 +15517,8 @@
     "done": "完成",
     "close": "关闭",
     "cancel": "取消",
-    "tryAgain": "重试"
+    "tryAgain": "重试",
+    "useCode": "改用代码登录"
   },
   "WorkspaceTrust": {
     "card": {
@@ -15667,7 +15682,8 @@
       "starting": "正在新开会话…",
       "ready": "新会话已准备好，会从你的下一条消息开始，并附上本次对话的摘要。",
       "gone": "会话之后有了新进展，不能再从这里新开会话。"
-    }
+    },
+    "dontWait": "不等了"
   },
   "AgentRequests": {
     "decline": "拒绝",
@@ -15740,8 +15756,6 @@
       "command": "也可以自己运行：",
       "cancel": "取消",
       "start": "安装",
-      "installing": "正在安装…",
-      "installingProgress": "正在安装… {progress}%",
       "continuesInBackground": "可以关闭此窗口：安装会继续进行，智能体所在的行会显示进度。",
       "close": "关闭",
       "succeeded": "{agent} 已安装。",
@@ -15826,7 +15840,8 @@
       "stop_waiting": "{agent} 正在收尾这一轮，结束后会发送你的下一条消息。",
       "background_work_stopped": "已停止后台任务：{tasks}",
       "folder_config_skipped": "已跳过文件夹配置：{path}",
-      "shared_folder_repaired": "已修复共享文件夹：{moved}"
+      "shared_folder_repaired": "已修复共享文件夹：{moved}",
+      "request_declined": "{agent} 请求了此版本 Codeg 不支持的功能（{name}），已拒绝。更新 Codeg 也许能解决。"
     }
   },
   "Voice": {

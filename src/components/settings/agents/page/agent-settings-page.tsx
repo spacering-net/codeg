@@ -58,6 +58,7 @@ import { AgentAccountsSection } from "@/components/settings/agents/accounts"
 import {
   AgentSettingsLayout,
   agentListItem,
+  readsTurnedOn,
   type AgentListStatus,
   type AgentSettingsParts,
 } from "@/components/settings/agents/agent-settings-parts"
@@ -190,7 +191,10 @@ import {
 import { parseJsoncObject } from "@/lib/jsonc-edit"
 import { openWelcomePage } from "@/lib/api/onboarding"
 import { toErrorMessage } from "@/lib/app-error"
-import { getInstallErrorHintKey } from "@/lib/agent-install-error"
+import {
+  getInstallErrorHintKey,
+  isInstallCancelled,
+} from "@/lib/agent-install-error"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useAgentInstallStream } from "@/hooks/use-agent-install-stream"
 import { useProviderModels } from "@/hooks/use-provider-models"
@@ -569,10 +573,43 @@ export function AcpAgentSettings({
   >({})
   const readiness = useAgentReadiness()
   const {
+    snapshots: readinessSnapshots,
     refresh: refreshReadiness,
     apply: applyReadiness,
     receive: receiveReadiness,
   } = readiness
+  // Installing an agent that wasn't there turns it on (the backend does, in
+  // the install itself). Its switch follows: the next save would otherwise
+  // turn it off again.
+  const missingRef = useRef<ReadonlySet<AgentInstanceId>>(new Set())
+  // For the list still being read then: it may say what was before.
+  const turnedOnRef = useRef(new Set<AgentType>())
+  useEffect(() => {
+    const turnedOn = readinessSnapshots
+      .filter((s) => missingRef.current.has(s.instance) && readsTurnedOn(s))
+      .map((s) => instanceKind(s.instance))
+    missingRef.current = new Set(
+      readinessSnapshots
+        .filter(
+          (s) =>
+            s.launch.type === "blocked" && s.launch.reason === "not_installed"
+        )
+        .map((s) => s.instance)
+    )
+    if (turnedOn.length === 0) return
+    turnedOn.forEach((kind) => turnedOnRef.current.add(kind))
+    setDraftState((state) => {
+      const drafts = { ...state.drafts }
+      const saved = { ...state.saved }
+      for (const kind of turnedOn) {
+        const draft = drafts[kind]
+        const stored = saved[kind]
+        if (draft) drafts[kind] = { ...draft, enabled: true }
+        if (stored) saved[kind] = { ...stored, enabled: true }
+      }
+      return { drafts, saved }
+    })
+  }, [readinessSnapshots])
   // The agent (and instance) whose diagnostics dialog is open.
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<{
     agentType: AgentType
@@ -710,7 +747,9 @@ export function AcpAgentSettings({
         const saved = { ...state.saved }
         for (const agent of next) {
           if (!updated[agent.agent_type]) {
-            const built = buildAgentDraft(agent)
+            const enabled =
+              agent.enabled || turnedOnRef.current.has(agent.agent_type)
+            const built = buildAgentDraft({ ...agent, enabled })
             updated[agent.agent_type] = built
             saved[agent.agent_type] = built
             continue
@@ -1392,6 +1431,7 @@ export function AcpAgentSettings({
           taskId,
           versionOverride ?? null
         )
+        void refreshReadiness(formatAgentInstanceId(agent.agent_type))
         await runPreflight(agent.agent_type)
         const detectedVersion = await acpDetectAgentLocalVersion(
           agent.agent_type
@@ -1508,6 +1548,10 @@ export function AcpAgentSettings({
               : item
           )
         )
+        // A native agent's install looks again by itself.
+        if (agent.distribution_type !== "native") {
+          void refreshReadiness(formatAgentInstanceId(agent.agent_type))
+        }
         await runPreflight(agent.agent_type)
         const detectedVersion = await acpDetectAgentLocalVersion(
           agent.agent_type
@@ -1535,6 +1579,8 @@ export function AcpAgentSettings({
         )
       } catch (err) {
         const message = toErrorMessage(err)
+        // Stopped by the user: what was there before still is.
+        if (isInstallCancelled(message)) return
         const hintKey = getInstallErrorHintKey(message)
         toast.error(
           t("toasts.agentActionFailed", {
@@ -5270,6 +5316,9 @@ export function AcpAgentSettings({
                   error={readiness.errors[selectedReadiness.instance] ?? null}
                   onFix={(fix) =>
                     handleReadinessFix(selectedReadiness.instance, fix)
+                  }
+                  onCancelInstall={() =>
+                    readiness.cancelInstall(selectedReadiness.instance)
                   }
                 />
               ) : null}

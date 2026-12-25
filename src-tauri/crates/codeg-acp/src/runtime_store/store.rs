@@ -44,6 +44,10 @@ const STALE_STAGING: Duration = Duration::from_secs(24 * 60 * 60);
 /// sessions; a process of the other mode keeps running on such a version at
 /// most until it restarts, and a week covers that.
 const KEEP_INACTIVE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How often and how far apart a folder is tried again that another program
+/// holds on to ([`held_open`]).
+const HELD_OPEN_TRIES: u32 = 10;
+const HELD_OPEN_WAIT: Duration = Duration::from_millis(100);
 /// Releases whose first-seen time is remembered.
 const FIRST_SEEN_LIMIT: usize = 16;
 /// Failed versions remembered.
@@ -901,6 +905,41 @@ impl RuntimeStore {
         Ok(committed)
     }
 
+    /// [`RuntimeStore::commit`], tried again while another program holds on
+    /// to a file it renames ([`held_open`]). The whole step is repeated, not
+    /// the one rename, so everything it checks before replacing a copy is
+    /// checked again; the store's lock is free between the tries.
+    pub(crate) async fn commit_patiently(
+        &self,
+        cli: Cli,
+        tree: &Path,
+        receipt: &Receipt,
+        activation: &Activation,
+    ) -> Result<Committed, StoreError> {
+        let mut placed = false;
+        for _ in 0..HELD_OPEN_TRIES {
+            match self.commit(cli, tree, receipt, activation) {
+                Err(StoreError::Io { path, source }) if held_open(&source) => {
+                    tracing::debug!(
+                        target: "codeg_lib::runtime_store::store",
+                        path = %path.display(),
+                        "in use by another program, trying again: {source}"
+                    );
+                    // Only switching to it was left: the copy the next try
+                    // finds in place is this one.
+                    placed |= !tree.exists();
+                    tokio::time::sleep(HELD_OPEN_WAIT).await;
+                }
+                Ok(mut committed) => {
+                    committed.already_present &= !placed;
+                    return Ok(committed);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        self.commit(cli, tree, receipt, activation)
+    }
+
     /// Finishes swaps an interruption left half done: a folder moved aside
     /// goes back when its version folder is missing, and is deleted when
     /// the replacement is in place.
@@ -1055,7 +1094,28 @@ fn rename_into_place(tree: &Path, dest: &Path) -> std::io::Result<()> {
     if write_refused(dest) {
         return Err(std::io::Error::other("refused by the test"));
     }
+    if held_open_by_test() {
+        return Err(std::io::Error::from_raw_os_error(32));
+    }
     std::fs::rename(tree, dest)
+}
+
+/// Windows refuses to rename or delete what another program (an antivirus,
+/// the search indexer) or one that just ended has open: access denied, a
+/// sharing or a lock violation. It passes within moments.
+fn held_open(err: &std::io::Error) -> bool {
+    cfg!(any(windows, test)) && matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Deletes the staging folder of an install that ended. What is left after
+/// the last try, GC removes.
+pub(crate) async fn discard(staging: &Path) {
+    for _ in 0..HELD_OPEN_TRIES {
+        match std::fs::remove_dir_all(staging) {
+            Err(err) if held_open(&err) => tokio::time::sleep(HELD_OPEN_WAIT).await,
+            _ => return,
+        }
+    }
 }
 
 /// Whether `in_use` lists `version` of `cli`.
@@ -1164,6 +1224,9 @@ thread_local! {
     /// place) fail on this thread.
     pub(crate) static REFUSE_WRITES_TO: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// Tests: how many more renames into place another program holds up on
+    /// this thread.
+    pub(crate) static HELD_OPEN_FOR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1174,6 +1237,16 @@ fn write_refused(path: &Path) -> bool {
 
 #[cfg(not(test))]
 fn write_refused(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+fn held_open_by_test() -> bool {
+    HELD_OPEN_FOR.with(|tries| tries.replace(tries.get().saturating_sub(1))) > 0
+}
+
+#[cfg(not(test))]
+fn held_open_by_test() -> bool {
     false
 }
 

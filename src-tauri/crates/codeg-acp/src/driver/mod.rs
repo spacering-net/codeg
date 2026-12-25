@@ -674,6 +674,11 @@ pub trait LoginAttempt: Send + Sync {
     /// Wait for the sign-in to finish; the instance's new state.
     async fn wait(&self) -> Result<AuthReport, DriverError>;
     async fn cancel(&self);
+    /// The new credential is stored, though [`Self::wait`] may still be
+    /// looking at it: a cancel now comes too late.
+    fn stored(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

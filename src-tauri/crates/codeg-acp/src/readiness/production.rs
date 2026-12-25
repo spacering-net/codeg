@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use codeg_protocol::agent::{
     AgentInstanceId, BinaryOrigin, BinarySource, ReadinessFix, ResolvedLaunch,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::acp::binary_cache;
 use crate::acp::preflight::{CheckItem, CheckStatus};
@@ -164,7 +165,7 @@ impl RuntimeNatives {
     pub fn new(store: Arc<RuntimeStore>, compat: ManifestCompat) -> Self {
         Self {
             store,
-            fetch: Arc::new(HttpFetch),
+            fetch: Arc::new(HttpFetch::default()),
             compat,
         }
     }
@@ -280,6 +281,7 @@ impl NativeRuntime for RuntimeNatives {
         cli: Cli,
         version: Option<&str>,
         progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        cancel: CancellationToken,
     ) -> Result<String, InstallFailure> {
         let Some(platform) = Platform::current() else {
             let reason = format!("{cli} has no build for this computer");
@@ -294,6 +296,7 @@ impl NativeRuntime for RuntimeNatives {
             platform,
             signature: None,
             progress: progress.as_ref(),
+            cancel,
         };
         if cli == Cli::Claude && version.is_none() {
             if let Some(version) = self.adopt_old_adapter(&ctx).await {
@@ -331,6 +334,7 @@ impl NativeRuntime for RuntimeNatives {
         &self,
         cli: Cli,
         progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        cancel: CancellationToken,
     ) -> Result<Option<String>, String> {
         let platform = Platform::current()
             .ok_or_else(|| format!("{cli} has no build for this computer"))?;
@@ -340,6 +344,7 @@ impl NativeRuntime for RuntimeNatives {
             platform,
             signature: None,
             progress: progress.as_ref(),
+            cancel,
         };
         let decision = self
             .store
@@ -391,6 +396,7 @@ impl NativeRuntime for RuntimeNatives {
             platform,
             signature: None,
             progress: &report,
+            cancel: CancellationToken::new(),
         };
         self.store
             .install_plan(cli, None, &ctx, node.as_deref())
@@ -832,6 +838,7 @@ impl NativeRuntime for Inert {
         _cli: Cli,
         _version: Option<&str>,
         _progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        _cancel: CancellationToken,
     ) -> Result<String, InstallFailure> {
         Err(InstallFailure {
             reason: INERT.to_owned(),
@@ -847,6 +854,7 @@ impl NativeRuntime for Inert {
         &self,
         _cli: Cli,
         _progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        _cancel: CancellationToken,
     ) -> Result<Option<String>, String> {
         Err(INERT.to_owned())
     }

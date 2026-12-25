@@ -902,6 +902,13 @@ pub struct SessionState {
     /// not part of the client-visible snapshot.
     pub turn_in_flight: bool,
 
+    /// The cut-off mark (`conversation.cut_off_at`) the latest prompt took off
+    /// its conversation, `None` when there was none. Written with
+    /// `turn_in_flight`, by every prompt. It goes back when the agent refuses
+    /// that prompt (`ConnectionManager::put_back_refused_cut_off`). Not
+    /// serialized: backend-internal.
+    pub cut_off_taken: Option<DateTime<Utc>>,
+
     /// Whether the open turn is one the AGENT started on its own (Grok's
     /// follow-up to a background workflow, Codex's `/goal` continuation),
     /// which the idle loop renders as a turn so its content isn't dropped
@@ -1232,6 +1239,7 @@ impl SessionState {
             pending_user_message: None,
             pending_user_message_started_at: None,
             turn_in_flight: false,
+            cut_off_taken: None,
             agent_initiated_turn: false,
             turns_completed: 0,
             cancel_applied_for_turn: None,

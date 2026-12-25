@@ -14,13 +14,20 @@ vi.mock("@/lib/utils", async (importOriginal) => ({
   copyTextToClipboard: copyMock,
 }))
 
+import type { Installing } from "./install-progress"
 import { ReadinessRow } from "./readiness-row"
-import { readinessFixture, readinessFor, ready } from "./test-fixtures"
+import {
+  notInstalled,
+  readinessFixture,
+  readinessFor,
+  ready,
+} from "./test-fixtures"
 
 function renderRow(
   snapshot: ReadinessSnapshot,
   props: {
     onFix?: (fix: ReadinessFix) => void
+    onCancelInstall?: () => void
     busy?: boolean
     error?: string
   } = {}
@@ -30,6 +37,13 @@ function renderRow(
       <ReadinessRow snapshot={snapshot} name="Agent" {...props} />
     </NextIntlClientProvider>
   )
+}
+
+function installing(state: Omit<Installing, "type">): ReadinessSnapshot {
+  return {
+    ...notInstalled("codex"),
+    install: { type: "installing", ...state },
+  }
 }
 
 beforeEach(() => {
@@ -89,17 +103,28 @@ describe("ReadinessRow states (contract fixtures)", () => {
     ).toBeInTheDocument()
   })
 
-  it("installing: progress on the row, no action", () => {
-    renderRow(readinessFixture("installing"), { onFix: vi.fn() })
-    expect(screen.getAllByText("Installing… 42%").length).toBeGreaterThan(0)
+  it("installing: says it is trying again, and can be cancelled", async () => {
+    const onCancelInstall = vi.fn()
+    renderRow(readinessFixture("installing"), {
+      onFix: vi.fn(),
+      onCancelInstall,
+    })
+    expect(
+      screen.getByText("Connection lost. Trying again…")
+    ).toBeInTheDocument()
     expect(screen.getByRole("progressbar")).toBeInTheDocument()
-    expect(screen.queryByRole("button")).toBeNull()
+    await userEvent.click(
+      screen.getByRole("button", { name: "Cancel install" })
+    )
+    expect(onCancelInstall).toHaveBeenCalledTimes(1)
   })
 
   it("install failed: retry, copy log, choose an installed binary", async () => {
     const onFix = vi.fn()
     renderRow(readinessFixture("install_failed"), { onFix })
     expect(screen.getByText("Install failed")).toBeInTheDocument()
+    // Why, without opening the log.
+    expect(screen.getByText("npm ERR! node: not found")).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(onFix).toHaveBeenLastCalledWith("install_runtime")
@@ -143,6 +168,44 @@ describe("ReadinessRow states (contract fixtures)", () => {
       expect(onFix).toHaveBeenCalledWith(fix)
     }
   )
+})
+
+describe("ReadinessRow install progress", () => {
+  const MB = 1024 * 1024
+
+  it.each([
+    // Both numbers in one unit with the same digits.
+    ["90 / 195 MB", 90, 195.4],
+    ["0.5 / 8.0 MB", 0.5, 8],
+    ["12 MB", 12, undefined],
+  ])("downloading: %s", (amount, done, total) => {
+    renderRow(
+      installing({
+        progress: 40,
+        done: done * MB,
+        total: total === undefined ? undefined : total * MB,
+      })
+    )
+    expect(screen.getByText(`Downloading… ${amount}`)).toBeInTheDocument()
+  })
+
+  it("once downloaded: how far the install is", () => {
+    renderRow(installing({ progress: 95, done: 8 * MB, total: 8 * MB }))
+    expect(screen.getByText("Installing… 95%")).toBeInTheDocument()
+  })
+
+  it("offers no cancel once it is too late, or without a way to", () => {
+    renderRow(installing({ progress: 98 }), {
+      onFix: vi.fn(),
+      onCancelInstall: vi.fn(),
+    })
+    expect(screen.queryByRole("button")).toBeNull()
+    cleanup()
+    renderRow(installing({ progress: 98, cancellable: true }), {
+      onFix: vi.fn(),
+    })
+    expect(screen.queryByRole("button")).toBeNull()
+  })
 })
 
 describe("ReadinessRow sign-in state", () => {

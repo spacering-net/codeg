@@ -1,13 +1,18 @@
 //! Stops: a turn whose end doesn't come, and the background work (module
-//! docs, 2).
+//! docs, 2); what the log says of them.
 
+use codeg_protocol::agent::RetryStatus;
 use serde_json::json;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Level, Metadata, Subscriber};
 
 use super::swap::{
     disconnect, held_call, let_go_of_held_call, limited, on_backup, open_turn, release, signed_out,
     status_of, unfinished,
 };
 use super::*;
+use crate::driver::turn::{LimitPhase, LimitRelayHook};
 
 /// The turn of the prompt `text`, once `driver` has it.
 async fn turn_of(h: &Harness, driver: &FakeDriver, text: &str) -> TurnRef {
@@ -373,6 +378,64 @@ async fn a_stop_during_a_move_does_not_restart() {
             vec![(StopReason::Cancelled, None)],
             "stopped before the release: {stop_first}"
         );
+    }
+}
+
+/// Leaves every usage limit to the test.
+struct Relay;
+
+impl LimitRelayHook for Relay {
+    fn usage_limit(&self, _turn: &TurnRef, _failure: &Failure, _phase: LimitPhase) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_a_turn_waiting_for_a_reset_asks_the_agent_nothing() {
+    for command in [ConnectionCommand::Cancel, ConnectionCommand::StopWork] {
+        let (h, mut wire) = harness(every_capability());
+        assert!(h.shell.turns.set_relay(Arc::new(Relay)));
+        let host = h.shell.host(h.launch());
+        let shows_wait = || {
+            h.shell
+                .read_transcript(|transcript| transcript.session().retry.is_some())
+        };
+        let test = async {
+            let (driver, turn) = at_work(&h, &[StopVerdict::Restart]).await;
+            let limit = Failure::new(FailureClass::UsageLimit, "You've hit your usage limit");
+            let limited = TurnEnd {
+                turn: turn.clone(),
+                stop_reason: StopReason::Error,
+                failure: Some(limit),
+            };
+            driver.play(vec![FakeStep::TurnEnded(limited)]).await;
+            let status = RetryStatus {
+                attempt: None,
+                max_attempts: None,
+                next_at: Some(Utc::now()),
+                message: None,
+                limit: None,
+            };
+            assert!(h.shell.turns.wait_for_reset(&turn, status));
+            assert!(shows_wait());
+
+            h.tx.send(command).await.unwrap();
+            eventually("the turn settles", || open_turn(&h).is_none()).await;
+            assert!(!shows_wait());
+            tokio::time::sleep(CANCEL_GRACE * 2).await;
+            let asked = driver.commands();
+            let to_stop = |command: &FakeCommand| {
+                matches!(command, FakeCommand::Cancel | FakeCommand::CancelAll)
+            };
+            assert!(!asked.iter().any(to_stop), "{asked:?}");
+            assert_eq!(driver.verdicts_asked(), 0);
+            // The same process takes the next message.
+            turn_of(&h, &driver, "next").await;
+            assert_eq!(h.factory.created(), 1);
+            disconnect(&h).await;
+        };
+        let (result, ()) = tokio::join!(host, test);
+        result.expect("a clean end");
+        let ends = turn_outcomes(&wire.events());
+        assert_eq!(ends[0], (StopReason::Cancelled, None));
     }
 }
 
@@ -809,4 +872,103 @@ async fn stop_work_without_a_turn_still_stops_tasks() {
     };
     let (result, ()) = tokio::join!(host, test);
     result.expect("a clean end");
+}
+
+/// The fields of each line the host loop logs at INFO.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+struct Fields<'a>(&'a mut BTreeMap<String, String>);
+
+impl Visit for Fields<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_string(), format!("{value:?}"));
+    }
+}
+
+impl Subscriber for Log {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.target() == "codeg_lib::driver::shell::host" && *metadata.level() == Level::INFO
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let mut line = BTreeMap::new();
+        event.record(&mut Fields(&mut line));
+        lock(&self.0).push(line);
+    }
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_tells_how_turns_ended_in_nobodys_words() {
+    let log = Log::default();
+    let _logging = tracing::subscriber::set_default(log.clone());
+    let (h, _wire) = harness(every_capability());
+    let host = h.shell.host(h.launch());
+    let test = async {
+        // One turn fails, one ends as it is stopped, one doesn't.
+        let (driver, turn) = at_work(&h, &[StopVerdict::Settle]).await;
+        let mut failure = Failure::new(FailureClass::Request, "me@example.com: no such work");
+        failure.native_code = Some("bad_request".to_string());
+        let failed = TurnEnd {
+            turn,
+            stop_reason: StopReason::Error,
+            failure: Some(failure),
+        };
+        driver.play(vec![FakeStep::TurnEnded(failed)]).await;
+        let turn = turn_of(&h, &driver, "more work").await;
+        cancel(&h).await;
+        eventually("the stop reaches the driver", || {
+            driver.commands().contains(&FakeCommand::Cancel)
+        })
+        .await;
+        driver.play(vec![ended(&turn, StopReason::Cancelled)]).await;
+        turn_of(&h, &driver, "the last work").await;
+        cancel(&h).await;
+        tokio::time::sleep(CANCEL_GRACE).await;
+        eventually("the turn settles", || open_turn(&h).is_none()).await;
+        disconnect(&h).await;
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+
+    let mut lines = lock(&log.0).clone();
+    assert!(!format!("{lines:?}").contains("work"), "{lines:?}");
+    for line in &mut lines {
+        assert!(line.remove("ms").is_some(), "{line:?}");
+        line.remove("message");
+    }
+    let expected = [
+        &[("cli", "fake-agent")][..],
+        &[
+            ("outcome", "Error"),
+            ("class", "Request"),
+            ("code", "bad_request"),
+        ],
+        &[("stop_answered", "true")],
+        &[("outcome", "Cancelled")],
+        &[("stop_answered", "false")],
+        &[("outcome", "Cancelled")],
+    ];
+    let expected = expected.map(|said| {
+        let mut line = params(said);
+        line.extend(params(&[("instance", "codex"), ("session", "fake-session")]));
+        line
+    });
+    assert_eq!(lines, expected);
 }

@@ -563,6 +563,30 @@ describe("AcpAgentSettings — the list reads readiness", () => {
     ).toBeTruthy()
   })
 
+  it("turns the switch on with an install that turned the agent on", async () => {
+    const missing = SNAPSHOTS[2]
+    await renderPage([{ ...OPENCODE, enabled: false }])
+    const enabled = () =>
+      screen.getByRole("switch", { name: "OpenCode enable switch" })
+    await waitFor(() =>
+      expect(within(row("open_code")).getByText("Not installed")).toBeTruthy()
+    )
+    expect(enabled()).not.toBeChecked()
+
+    // Found, and off: somebody installed it outside Codeg.
+    pushReadiness({
+      ...missing,
+      launch: { type: "blocked", reason: "disabled" },
+      fix: "enable",
+    })
+    expect(enabled()).not.toBeChecked()
+
+    pushReadiness({ ...missing, install: { type: "installing" } })
+    expect(enabled()).not.toBeChecked()
+    pushReadiness({ ...missing, launch: { type: "checking" }, fix: undefined })
+    await waitFor(() => expect(enabled()).toBeChecked())
+  })
+
   it("checks the shown agent again once its install ends", async () => {
     await renderPage([GEMINI, GROK])
     await waitFor(() =>
@@ -770,6 +794,44 @@ describe("AcpAgentSettings — one save bar", () => {
     )
     await waitFor(() =>
       expect(screen.queryByText(m.saveBar.unsaved)).toBeNull()
+    )
+  })
+
+  it("doesn't turn off what an install turned on while the list was read", async () => {
+    const missing = {
+      instance: "gemini",
+      launch: { type: "blocked", reason: "not_installed" },
+      auth: "unknown",
+      install: { type: "idle" },
+      fix: "install",
+    }
+    readiness.snapshots = [missing]
+    let finishList: (agents: AcpAgentInfo[]) => void = () => {}
+    vi.mocked(acpListAgents).mockResolvedValue([GEMINI])
+    vi.mocked(acpListAgents).mockReturnValueOnce(
+      new Promise<AcpAgentInfo[]>((resolve) => {
+        finishList = resolve
+      })
+    )
+    render(<AcpAgentSettings />, { wrapper: Providers })
+    await waitFor(() => expect(readiness.listeners).not.toEqual([]))
+    pushReadiness(missing)
+    pushReadiness({ ...missing, launch: { type: "ready" }, fix: undefined })
+    // Asked before the install was through.
+    await act(async () => finishList([{ ...GEMINI, enabled: false }]))
+    await waitFor(() => expect(shownAgent()).toBe("Gemini CLI"))
+
+    const user = userEvent.setup()
+    await openAdvanced(user)
+    fireEvent.change(screen.getByPlaceholderText(ENV_PLACEHOLDER), {
+      target: { value: "KEEP=2" },
+    })
+    await user.click(screen.getByRole("button", { name: m.saveBar.save }))
+    await waitFor(() =>
+      expect(acpUpdateAgentEnv).toHaveBeenCalledWith(
+        "gemini",
+        expect.objectContaining({ enabled: true, env: { KEEP: "2" } })
+      )
     )
   })
 

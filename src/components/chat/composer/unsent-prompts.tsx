@@ -6,13 +6,15 @@ import { CircleAlert, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { extractAppCommandError } from "@/lib/app-error"
-import type { PromptDraft } from "@/lib/types"
+import type { PromptDraft, PromptInputBlock } from "@/lib/types"
+import type { PromptOwner } from "@/lib/waiting-prompts"
 import {
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import {
   addUnsentPrompt,
+  adoptLeftPrompts,
   deliveryOfFailedSend,
   latestTurnOf,
   noteSentPrompt,
@@ -40,7 +42,13 @@ interface PromptTracking {
  */
 export function trackPromptSend(
   { conversationId, runtimeConversationId }: PromptTracking,
-  message: { opId: string; draft: PromptDraft; modeId: string | null }
+  message: {
+    opId: string
+    draft: PromptDraft
+    modeId: string | null
+    /** Sent by its handle; `draft` is only its display copy. */
+    held?: boolean
+  }
 ): {
   onDispatch: () => void
   /** The send failed for good. (One settled another way — queued, handed
@@ -73,18 +81,22 @@ export function trackPromptSend(
 }
 
 /**
- * The conversation's messages that didn't reach the agent. While one sent
- * from here is still on its way it is watched in the transcript, and listed
- * once the turn it started failed without it; one that turns up after all
- * leaves the list.
+ * The messages of a conversation (or of a draft tab) that didn't reach the
+ * agent, those left by a window that was closed or a page that was reloaded
+ * among them. While one sent from here is still on its way it is watched in
+ * the transcript, and listed once the turn it started failed without it; one
+ * that turns up after all leaves the list.
  */
 export function useUnsentPrompts(
-  conversationId: number | null,
+  owner: PromptOwner | null,
   runtimeConversationId: number
 ): readonly UnsentPrompt[] {
   const { removeOptimisticTurn } = useConversationRuntimeActions()
-  const unsent = useUnsentPromptsStore((s) => selectUnsent(s, conversationId))
-  const sent = useUnsentPromptsStore((s) => selectSent(s, conversationId))
+  const unsent = useUnsentPromptsStore((s) => selectUnsent(s, owner))
+  const sent = useUnsentPromptsStore((s) => selectSent(s, owner))
+  useEffect(() => {
+    if (owner !== null) void adoptLeftPrompts(owner)
+  }, [owner])
   // Only what changes the lists, as text: a streamed reply re-renders nothing.
   const news = useConversationRuntimeStore((s) => {
     if (sent.length === 0 && unsent.length === 0) return ""
@@ -99,7 +111,7 @@ export function useUnsentPrompts(
     ].join(" ")
   })
   useEffect(() => {
-    if (conversationId === null || news === "") return
+    if (owner === null || news === "") return
     const session = useConversationRuntimeStore
       .getState()
       .byConversationId.get(runtimeConversationId)
@@ -107,60 +119,65 @@ export function useUnsentPrompts(
       const verdict = sentPromptVerdict(session, prompt)
       if (verdict === "waiting") continue
       if (verdict === "settled") {
-        settleSentPrompt(conversationId, prompt.opId)
+        settleSentPrompt(owner, prompt.opId)
         continue
       }
-      addUnsentPrompt(conversationId, {
+      addUnsentPrompt(owner, {
         opId: prompt.opId,
         draft: prompt.draft,
         modeId: prompt.modeId,
         delivery: "unconfirmed",
         reason: verdict.reason,
+        held: prompt.held,
       })
       // The list has it now; in the conversation it would read as sent.
       removeOptimisticTurn(runtimeConversationId, prompt.opId)
     }
     for (const prompt of unsent) {
       if (transcriptHoldsPrompt(session, prompt.opId)) {
-        removeUnsentPrompt(conversationId, prompt.opId)
+        removeUnsentPrompt(owner, prompt.opId)
       }
     }
-  }, [
-    conversationId,
-    news,
-    removeOptimisticTurn,
-    runtimeConversationId,
-    sent,
-    unsent,
-  ])
+  }, [news, owner, removeOptimisticTurn, runtimeConversationId, sent, unsent])
   return unsent
 }
 
 /**
  * The messages that didn't go through, over the composer: each with "Send
- * again" and a way to drop it. Nothing is sent without that button.
+ * again" and a way to drop it. Nothing is sent without that button. One that
+ * isn't whole any more (its text kept by the backend, an attachment lost) can
+ * be put back into the composer instead.
  */
 export function UnsentPromptList({
-  conversationId,
+  owner,
   prompts,
   canSend,
   onSend,
+  onPutBack,
 }: {
-  conversationId: number
+  owner: PromptOwner
   prompts: readonly UnsentPrompt[]
   /** The agent can take a message now. */
   canSend: boolean
   onSend: (draft: PromptDraft, modeId: string | null) => void
+  onPutBack: (blocks: PromptInputBlock[]) => void
 }) {
   const t = useTranslations("Folder.chat.composerNotices")
   const sendAgain = useCallback(
     (prompt: UnsentPrompt) => {
       // Off the list first: sent under a new id, it is listed again if that
       // fails too.
-      removeUnsentPrompt(conversationId, prompt.opId)
+      removeUnsentPrompt(owner, prompt.opId)
       onSend(prompt.draft, prompt.modeId)
     },
-    [conversationId, onSend]
+    [onSend, owner]
+  )
+  const putBack = useCallback(
+    (prompt: UnsentPrompt) => {
+      removeUnsentPrompt(owner, prompt.opId)
+      onPutBack(prompt.draft.blocks)
+    },
+    [onPutBack, owner]
   )
   if (prompts.length === 0) return null
   return (
@@ -196,25 +213,43 @@ export function UnsentPromptList({
                 {prompt.reason}
               </p>
             ) : null}
+            {prompt.attachmentsLost ? (
+              <p className="break-words text-muted-foreground">
+                {t("attachmentLost")}
+              </p>
+            ) : null}
           </div>
           <div className="ms-auto flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={!canSend}
-              title={canSend ? undefined : t("sendAgainLater")}
-              onClick={() => sendAgain(prompt)}
-            >
-              {t("sendAgain")}
-            </Button>
+            {!prompt.held && prompt.draft.blocks.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={!canSend}
+                title={canSend ? undefined : t("sendAgainLater")}
+                onClick={() => sendAgain(prompt)}
+              >
+                {t("sendAgain")}
+              </Button>
+            ) : null}
+            {(prompt.held || prompt.attachmentsLost) &&
+            prompt.draft.blocks.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => putBack(prompt)}
+              >
+                {t("putBack")}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               aria-label={t("dismiss")}
               title={t("dismiss")}
-              onClick={() => removeUnsentPrompt(conversationId, prompt.opId)}
+              onClick={() => removeUnsentPrompt(owner, prompt.opId)}
             >
               <X />
             </Button>

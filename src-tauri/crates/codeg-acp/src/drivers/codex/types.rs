@@ -1183,6 +1183,11 @@ open_tagged_union! {
 }
 
 impl ThreadItem {
+    /// As [`ServerNotification::is_news`].
+    pub fn is_news(&self) -> bool {
+        self.is_unknown() && self.tag() != Some("functionCallOutput")
+    }
+
     /// The item's id, whatever its type.
     pub fn id(&self) -> Option<&str> {
         match self {
@@ -2747,9 +2752,8 @@ pub struct CancelLoginAccountResponse {
 
 method_union! {
     /// A notification from the app-server. Not typed (kept as `Unknown`):
-    /// `remoteControl/status/changed` (carries the hostname: scrub it from
-    /// anything recorded), `thread/readState/changed`,
-    /// `turn/moderationMetadata`, and everything Codeg doesn't use.
+    /// [`UNUSED_NOTIFICATIONS`], of which `remoteControl/status/changed`
+    /// carries the hostname: scrub it from anything recorded.
     pub enum ServerNotification {
         /// A turn error. `willRetry: true` is one failed attempt
         /// (`retracted` for its draft, §16.1).
@@ -2796,6 +2800,70 @@ method_union! {
         AccountRateLimitsUpdated(AccountRateLimitsUpdatedNotification) = "account/rateLimits/updated",
         /// Can arrive before the `account/login/start` response.
         AccountLoginCompleted(AccountLoginCompletedNotification) = "account/login/completed",
+    }
+}
+
+/// The other notifications Codex 0.177–0.180 can send: known, with nothing to
+/// show (but for `commands::REVIEW_COMPLETED`). One in neither list is news.
+pub const UNUSED_NOTIFICATIONS: &[&str] = &[
+    "account/gatewayOAuth/changed",
+    "app/list/updated",
+    "autoApprovalReview/strictReviewRequired",
+    "command/exec/outputDelta",
+    "externalAgentConfig/import/completed",
+    "externalAgentConfig/import/progress",
+    "fs/changed",
+    "fuzzyFileSearch/sessionCompleted",
+    "fuzzyFileSearch/sessionUpdated",
+    "guardianWarning",
+    "item/autoApprovalReview/completed",
+    "item/autoApprovalReview/started",
+    "item/commandExecution/terminalInteraction",
+    "mcpServer/event/stream/notification",
+    "mcpServer/oauthLogin/completed",
+    "model/safetyBuffering/updated",
+    "model/verification",
+    "modelProvider/authRecoveryCompleted",
+    "modelProvider/authRecoveryStarted",
+    "process/exited",
+    "process/outputDelta",
+    "project/changed",
+    "rawResponse/completed",
+    "rawResponseItem/completed",
+    "remoteControl/status/changed",
+    "skills/changed",
+    "thread/attachment/updated",
+    "thread/deleted",
+    "thread/environment/connected",
+    "thread/environment/disconnected",
+    "thread/prediction/updated",
+    "thread/project/updated",
+    "thread/queue/changed",
+    "thread/readState/changed",
+    "thread/realtime/closed",
+    "thread/realtime/error",
+    "thread/realtime/item/completed",
+    "thread/realtime/item/started",
+    "thread/realtime/item/transcript/delta",
+    "thread/realtime/itemAdded",
+    "thread/realtime/outputAudio/delta",
+    "thread/realtime/sdp",
+    "thread/realtime/started",
+    "thread/realtime/transcript/delta",
+    "thread/realtime/transcript/done",
+    "thread/sample/textDelta",
+    "thread/search/partial",
+    "thread/section/changed",
+    "turn/moderationMetadata",
+    "windows/worldWritableWarning",
+    "windowsSandbox/setupCompleted",
+];
+
+impl ServerNotification {
+    /// Nothing this version of Codeg knows, or can't read any more
+    /// (`drivers::unknown`).
+    pub fn is_news(&self) -> bool {
+        self.is_unknown() && !UNUSED_NOTIFICATIONS.contains(&self.method())
     }
 }
 
@@ -3430,14 +3498,6 @@ mod tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
-    /// Server notifications the recordings contain that are deliberately not
-    /// typed (see [`ServerNotification`]).
-    const UNTYPED_NOTIFICATIONS: &[&str] = &[
-        "remoteControl/status/changed",
-        "thread/readState/changed",
-        "turn/moderationMetadata",
-    ];
-
     fn recordings_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings/codex/0.179.0")
     }
@@ -3620,7 +3680,8 @@ mod tests {
                     ("a2c", Incoming::Notification { method, params }) => {
                         let notification =
                             ServerNotification::from_parts(&method, params.clone());
-                        if UNTYPED_NOTIFICATIONS.contains(&method.as_str()) {
+                        assert!(!notification.is_news(), "{at}: {method} is no news");
+                        if UNUSED_NOTIFICATIONS.contains(&method.as_str()) {
                             assert!(notification.is_unknown(), "{at}: {method} is typed now");
                             continue;
                         }
@@ -3650,6 +3711,14 @@ mod tests {
         assert!(typed > 500, "only {typed} typed frames");
     }
 
+    /// A name in both lists would be shown and still counted as unused.
+    #[test]
+    fn a_notification_is_typed_or_unused_not_both() {
+        for method in UNUSED_NOTIFICATIONS {
+            assert!(!ServerNotification::METHODS.contains(method), "{method}");
+        }
+    }
+
     #[test]
     fn an_unknown_notification_passes_through() {
         let params = json!({"threadId": "t1", "brandNew": [1, 2]});
@@ -3664,6 +3733,7 @@ mod tests {
         let params = json!({"threadId": 7});
         let notification = ServerNotification::from_parts("thread/closed", params.clone());
         assert!(notification.is_unknown());
+        assert!(notification.is_news(), "Codeg can't read it any more");
         assert_eq!(notification.params().unwrap(), params);
     }
 

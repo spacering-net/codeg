@@ -631,6 +631,9 @@ export interface DbConversationSummary {
   /** The read watermark: the `turn_ended_at` of the latest turn the user has
    *  seen. See `isUnread` (`@/lib/conversation-read`). */
   read_through_at?: number | null
+  /** Codeg closed in the middle of the conversation's last turn (ISO string):
+   *  offer to continue it. The next message clears it. */
+  cut_off_at?: string | null
   parent_id?: number | null
   parent_tool_use_id?: string | null
   delegation_call_id?: string | null
@@ -4795,6 +4798,9 @@ export interface WorkTask {
    *  open instead of settling it — settling would end that work (mirrors Rust
    *  WorkTaskBackgroundWait). Absent when not waiting. */
   background_wait?: WorkTaskBackgroundWait | null
+  /** The open turn waits for a usage limit to reset, until then when it is
+   *  known (mirrors Rust WorkTaskLimitWait). On the task list only. */
+  limit_wait?: { until?: string | null } | null
   /** The bound conversation's own model / options — only on a single-task
    *  fetch (`workTaskGet`) from a server that knows them; absent otherwise. */
   conversation_selection?: WorkTaskConversationSelection | null
@@ -6557,6 +6563,9 @@ export type PromptSendOutcome =
   | { kind: "admitted"; conversationId: number | null }
   | ({ kind: "rerouted" } & PromptReroute)
   | ({ kind: "denied" } & PromptDenial)
+  /** Only for a send that continues a cut-off turn (`continuesCutOff`):
+   *  another message went out first, and this one was not sent. */
+  | { kind: "alreadyContinued" }
 
 /** What `submit_session_feedback` answers (Rust `FeedbackSubmitOutcome`).
  *  `rerouted` stands for every case that used to fail with `NoActiveTurn`. */

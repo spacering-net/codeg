@@ -17,6 +17,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEAD_PROXY = "http://127.0.0.1:9"
+# codeg-acp's drivers/unknown.rs, `WARNING`: the CLI sent a kind of frame, or
+# asked for something, that this version of Codeg doesn't know.
+UNKNOWN = "sent something this version of Codeg doesn't know:"
 PROGRAM = {"claude_code": "claude", "codex": "codex", "pi": "pi"}
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -177,6 +180,10 @@ class Run:
         # A frozen CLI doesn't hear SIGTERM.
         now = processes()
         self.signal([p for p, command in self.seen.items() if p in now and now[p][1][:200] == command], signal.SIGKILL)
+        if self.server:
+            log = (self.root / "logs/server.log").read_text(errors="replace")
+            news = sorted({line.split(UNKNOWN, 1)[1].strip() for line in log.splitlines() if UNKNOWN in line})
+            self.check(not news, "the CLI sent nothing Codeg doesn't know", news)
         bad = [what for ok, what in self.checks if not ok]
         self.say(f"pass={len(self.checks) - len(bad)} fail={len(bad)}")
         return bad
@@ -343,13 +350,14 @@ class Run:
             self.api("acp_disconnect", {"connectionId": c})
         return self.connect(conv, self.session_of(conv))[0]
 
-    def prompt(self, c, conv, text):
+    def prompt(self, c, conv, text, **more):
         body = {
             "connectionId": c,
             "blocks": [{"type": "text", "text": text}],
             "folderId": self.folder,
             "conversationId": conv,
             "clientMessageId": str(uuid.uuid4()),
+            **more,
         }
         return self.must("acp_prompt", body)
 

@@ -1,11 +1,13 @@
 /**
- * What Codeg itself puts in a prompt when a conversation goes on under another
- * account. Neither text is the user's: the transcript shows the first as a
- * divider and leaves the second out, live and from the agent's own history.
+ * What Codeg itself puts in a prompt when a conversation goes on after a usage
+ * limit. None of it is the user's: the transcript shows the messages that ask
+ * the agent to go on as a divider and leaves the handoff out, live and from the
+ * agent's own history.
  *
- * Both are fixed on the Rust side (`limit_relay::CONTINUATION_MESSAGE`,
- * `moves::handoff`), which checks them against the same fixture
- * (`item.user_message_continuation.json`) as this file's test.
+ * All are fixed on the Rust side (`limit_relay::{CONTINUATION_MESSAGE,
+ * RESET_MESSAGE}`, `moves::handoff`), which checks them against the same
+ * fixtures (`item.user_message_continuation.json`,
+ * `item.user_message_reset.json`) as this file's test.
  */
 
 import type { UserBlock } from "@/lib/agent-contract"
@@ -13,6 +15,10 @@ import type { UserBlock } from "@/lib/agent-contract"
 /** Asks the next account to go on with the task. */
 export const CONTINUATION_MESSAGE =
   "The account this conversation was running on reached its usage limit, so the conversation now continues on another account. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before, including for subagents."
+
+/** Asks the same account to go on, once its limit has reset. */
+export const RESET_MESSAGE =
+  "The usage limit has reset. Continue from where you stopped. Do not repeat work that is already finished."
 
 /** The conversation so far, ahead of a new session's first message. */
 const HANDOFF_START =
@@ -45,7 +51,7 @@ export function ownContentOf(content: UserBlock[]): OwnContent {
       continue
     }
     const text = withoutHandoff(block.text)
-    if (text.trim() === CONTINUATION_MESSAGE) {
+    if ([CONTINUATION_MESSAGE, RESET_MESSAGE].includes(text.trim())) {
       continued = true
       changed = true
       continue

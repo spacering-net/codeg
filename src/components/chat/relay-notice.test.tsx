@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import { OwnConnectionProvider } from "@/components/message/own-connection-context"
 import { NoticePart } from "@/components/message/transcript-line-parts"
 import enMessages from "@/i18n/messages/en.json"
 import type { AdaptedNoticePart } from "@/lib/adapters/ai-elements-adapter"
@@ -17,6 +18,12 @@ import {
 } from "./__fixtures__/agent-contract"
 import { RelayStatusLine } from "./relay-notice"
 
+const { cancel } = vi.hoisted(() => ({
+  cancel: vi.fn<(contextKey: string) => Promise<void>>(async () => {}),
+}))
+vi.mock("@/contexts/acp-connections-context", () => ({
+  useAcpActions: () => ({ cancel }),
+}))
 vi.mock("@/lib/api/agent-instances", () => ({ listAgentInstances: vi.fn() }))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
@@ -137,6 +144,25 @@ describe("RelayStatusLine", () => {
         `Work reached its weekly limit for claude-fable-1. Waiting for the reset: ${clock(failure.reset_at!)}.`
       )
     ).toBeInTheDocument()
+  })
+
+  it("stops the waiting turn when told not to wait, for who drives it only", () => {
+    cancel.mockClear()
+    const session: SessionView = {
+      retry: { limit: failureFixture("usage_limit").limit },
+    }
+    // A viewer's, or a read-only page: said, with nothing to press.
+    const { unmount } = line(session)
+    expect(screen.getByTestId("relay-parked")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).toBeNull()
+    unmount()
+    renderEn(
+      <OwnConnectionProvider value={{ contextKey: "tab-1", conversationId: 7 }}>
+        <RelayStatusLine session={session} account="claude_code@work" />
+      </OwnConnectionProvider>
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Don't wait" }))
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("tab-1")
   })
 
   it("is not there for a finished move or an ordinary retry", () => {

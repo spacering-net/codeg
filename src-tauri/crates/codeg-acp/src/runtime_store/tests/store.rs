@@ -9,7 +9,7 @@ use super::*;
 use crate::runtime_store::install::sha256_bytes;
 use crate::runtime_store::store::{
     file_identity, join_relative, read_json, write_json, Activation, CheckedCopy, Unusable,
-    RECEIPT_FILE,
+    HELD_OPEN_FOR, RECEIPT_FILE,
 };
 
 fn store() -> (tempfile::TempDir, RuntimeStore) {
@@ -619,6 +619,50 @@ fn a_repair_never_deletes_the_old_copy_before_the_new_one_is_in_place() {
     assert!(!committed.already_present);
     assert_eq!(std::fs::read_to_string(installed.join("pi")).unwrap(), body);
     assert!(!moved_aside());
+}
+
+/// Windows, while an antivirus reads the new copy: the whole commit is
+/// repeated, so the copy it replaces is back in place between the tries.
+#[tokio::test(start_paused = true)]
+async fn a_commit_another_program_holds_up_is_tried_again() {
+    let (_dir, store) = store();
+    let cli = Cli::Pi;
+    fake_install(&store, cli, "1.10.0");
+    store.activate(cli, "1.10.0").unwrap();
+    let installed = store.cli_dir(cli).join("1.10.0").join("pi");
+    std::fs::write(&installed, "damaged").unwrap();
+    let body = script_body(&version_line(cli, "1.10.0"));
+    let receipt = Receipt {
+        version: "1.10.0".to_owned(),
+        entry: "pi".to_owned(),
+        sha256: "1".repeat(64),
+        entry_sha256: sha256_bytes(body.as_bytes()),
+        source: "fixture".to_owned(),
+        platform: "linux-x64".to_owned(),
+        signature: SignatureState::Unchecked,
+        installed_at: Utc::now(),
+    };
+    let tree = store.new_staging(cli).unwrap().join("tree");
+    write_executable(&tree.join("pi"), &body);
+
+    // Held for longer than it is waited for.
+    HELD_OPEN_FOR.with(|tries| tries.set(100));
+    let err = store
+        .commit_patiently(cli, &tree, &receipt, &Activation::Always)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io { .. }), "{err}");
+    assert_eq!(HELD_OPEN_FOR.with(|tries| tries.replace(2)), 89);
+    assert_eq!(std::fs::read_to_string(&installed).unwrap(), "damaged");
+
+    // Two tries fail, the third goes through.
+    let committed = store
+        .commit_patiently(cli, &tree, &receipt, &Activation::Always)
+        .await
+        .unwrap();
+    assert!(!committed.already_present);
+    assert_eq!(std::fs::read_to_string(&installed).unwrap(), body);
+    assert_eq!(store.active(cli).unwrap().version, "1.10.0");
 }
 
 #[test]

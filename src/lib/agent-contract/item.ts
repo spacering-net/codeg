@@ -306,6 +306,8 @@ export interface NoticeBody {
  *   `count` when background tasks ended with it.
  * - `stop_waiting`: `instance`, which hasn't answered a stop yet: the turn
  *   stays open until it ends, and what is sent meanwhile waits for it.
+ * - `request_declined`: `instance` asked for something this version of Codeg
+ *   doesn't know, which it calls `name`, and Codeg declined it.
  */
 export const NOTICE_CODES = [
   "account_switched",
@@ -317,6 +319,7 @@ export const NOTICE_CODES = [
   "shared_folder_repaired",
   "agent_restarted",
   "stop_waiting",
+  "request_declined",
   "other",
 ] as const
 export type NoticeCode = (typeof NOTICE_CODES)[number]

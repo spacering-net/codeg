@@ -22,6 +22,10 @@ pub fn routes() -> Router {
         .route("/agent_readiness_refresh", post(agent_readiness_refresh))
         .route("/agent_readiness_apply_fix", post(agent_readiness_apply_fix))
         .route(
+            "/agent_readiness_cancel_install",
+            post(agent_readiness_cancel_install),
+        )
+        .route(
             "/agent_readiness_install_plan",
             post(agent_readiness_install_plan),
         )
@@ -85,6 +89,15 @@ pub async fn agent_readiness_apply_fix(
     Json(params): Json<ApplyFixParams>,
 ) -> Result<Json<ReadinessSnapshot>, AppCommandError> {
     commands::agent_readiness_apply_fix_core(&state.readiness, params.instance, params.fix)
+        .await
+        .map(Json)
+}
+
+pub async fn agent_readiness_cancel_install(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<InstanceParams>,
+) -> Result<Json<ReadinessSnapshot>, AppCommandError> {
+    commands::agent_readiness_cancel_install_core(&state.readiness, params.instance)
         .await
         .map(Json)
 }

@@ -62,9 +62,9 @@ pub use token_usage::{
 pub use work_task::{
     FollowUpIntent, WorkTaskBackgroundWait, WorkTaskChangedFile, WorkTaskConfig, WorkTaskDraft,
     WorkTaskEventInfo, WorkTaskExtOrigin, WorkTaskExtSource, WorkTaskFolderSettings, WorkTaskInfo,
-    WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge, WorkTaskSource,
-    WorkTaskStatus, WorkTaskTemplateDraft, WorkTaskTemplateInfo, WorkTaskUncommittedFile,
-    DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
+    WorkTaskLimitWait, WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge,
+    WorkTaskSource, WorkTaskStatus, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
+    WorkTaskUncommittedFile, DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
 };
 #[cfg(feature = "tauri-runtime")]
 pub use system::{

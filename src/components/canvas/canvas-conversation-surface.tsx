@@ -28,6 +28,7 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
+import { useContinueCutOff } from "@/components/chat/cut-off-turn"
 import { StrandedConversationNotice } from "@/components/chat/stranded-conversation"
 import {
   MessageListView,
@@ -76,6 +77,7 @@ import type {
   ContentBlock,
   MessageTurn,
   PromptDraft,
+  PromptInputBlock,
 } from "@/lib/types"
 import type {
   AgentInstanceId,
@@ -361,6 +363,11 @@ export function CanvasConversationSurface({
   >([])
   const handleComposerHandBackConsumed = useCallback(
     () => setComposerHandBacks((pending) => pending.slice(1)),
+    []
+  )
+  const putUnsentBack = useCallback(
+    (blocks: PromptInputBlock[]) =>
+      setComposerHandBacks((pending) => [...pending, { handBack: blocks }]),
     []
   )
   const [sendSignal, setSendSignal] = useState(0)
@@ -724,7 +731,13 @@ export function CanvasConversationSurface({
   )
 
   const handleSend = useCallback(
-    (draft: PromptDraft, selectedModeIdArg?: string | null) => {
+    (
+      draft: PromptDraft,
+      selectedModeIdArg?: string | null,
+      // The message continues a turn that Codeg's closing cut off: it goes
+      // out only if nobody has continued it yet.
+      opts?: { continuesCutOff?: boolean }
+    ) => {
       // Bail BEFORE the optimistic turn exists. A second submit while the first
       // one is still minting the conversation row cannot be sent (there is no
       // row to send it against yet), and painting it into the transcript first
@@ -792,6 +805,8 @@ export function CanvasConversationSurface({
       // it was simply gone, with no notice either. Hand it back instead.
       const onTurnInProgress = () => {
         onSendFailed()
+        // The turn it met has continued the conversation already.
+        if (opts?.continuesCutOff) return
         setComposerHandBacks((pending) => [
           ...pending,
           { handBack: draft.blocks },
@@ -821,12 +836,22 @@ export function CanvasConversationSurface({
         }
       }
 
+      // Somebody else continued the cut-off turn first: this message was not
+      // sent, and the conversation is read again to show what went out.
+      const onAlreadyContinued = () => {
+        onSendFailed()
+        refreshConversations()
+        refetchDetail(effectiveConversationId)
+      }
+
       const persistedId = dbConversationIdRef.current
       if (persistedId) {
         lifecycleSend(draft, selectedModeIdArg, {
           folderId: boundFolderId ?? undefined,
           conversationId: persistedId,
           clientMessageId: optimisticTurn.id,
+          continuesCutOff: opts?.continuesCutOff,
+          onAlreadyContinued,
           onTurnInProgress,
           onPromptDenied,
           ...sendOutcome(persistedId),
@@ -958,6 +983,7 @@ export function CanvasConversationSurface({
       effectiveConversationId,
       lifecycleSend,
       onConversationCreated,
+      refetchDetail,
       refreshConversations,
       removeOptimisticTurn,
       setDbConversationId,
@@ -1197,6 +1223,32 @@ export function CanvasConversationSurface({
   )
   const canSendAgain =
     !connIsForOtherAgent && connStatus === "connected" && !selectorsLoading
+  // Going on with a last turn that Codeg's closing cut off.
+  const sendContinue = useCallback(
+    (draft: PromptDraft) =>
+      handleSend(
+        draft,
+        connectionConfigOptions.length === 0 ? selectedModeId : null,
+        { continuesCutOff: true }
+      ),
+    [connectionConfigOptions.length, handleSend, selectedModeId]
+  )
+  const continueCutOff = useContinueCutOff({
+    conversationId: dbConversationId,
+    loadedRow: detail?.summary,
+    agentType,
+    account: accountKnown ? composerAccount : null,
+    sessionId: externalId,
+    conn,
+    ready: connectionReady && !selectorsLoading,
+    held:
+      workingDir == null ||
+      awaitingHistoricalSessionId ||
+      detailError != null ||
+      acpLoadError != null,
+    connect: handleFocus,
+    send: sendContinue,
+  })
   const composerNotices = useMemo(
     () => (
       <>
@@ -1212,10 +1264,11 @@ export function CanvasConversationSurface({
         ) : null}
         {dbConversationId != null ? (
           <UnsentPromptList
-            conversationId={dbConversationId}
+            owner={dbConversationId}
             prompts={unsentPrompts}
             canSend={canSendAgain}
             onSend={handleSend}
+            onPutBack={putUnsentBack}
           />
         ) : null}
       </>
@@ -1228,6 +1281,7 @@ export function CanvasConversationSurface({
       dbConversationId,
       detail?.summary,
       handleSend,
+      putUnsentBack,
       readinessNotice,
       trustNotice,
       unsentPrompts,
@@ -1309,6 +1363,7 @@ export function CanvasConversationSurface({
               checksOpenInDrawer={checksOpenInDrawer}
               liveRuns={liveRuns}
               offerLimitSwitch
+              onContinueCutOff={continueCutOff}
             />
           </OwnConnectionProvider>
         </ConversationShell>

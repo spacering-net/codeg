@@ -115,11 +115,9 @@ export function useDelegationCardModel(
     [output, errorText]
   )
 
-  // `enabled: false` — the model never fetches the child's persisted detail; it
-  // only needs the live `binding` (agent type, status, child ids). The child's
-  // output is viewed via "查看会话" (SubAgentSessionDialog).
+  // The live binding only (agent type, status, child ids). The child's output
+  // is viewed via "查看会话" (SubAgentSessionDialog).
   const { binding: matchedBinding } = useDelegatedSubSession(parentToolUseId, {
-    enabled: false,
     fallbackTaskId: taskIdHint,
   })
 

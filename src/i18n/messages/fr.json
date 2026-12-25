@@ -3814,7 +3814,9 @@
         "maybeNotArrived": "Ce message n’est peut-être pas arrivé. Vérifiez la conversation avant de le renvoyer.",
         "sendAgain": "Renvoyer",
         "sendAgainLater": "Disponible dès que l’agent est prêt",
-        "dismiss": "Ignorer"
+        "dismiss": "Ignorer",
+        "putBack": "Remettre dans la zone de saisie",
+        "attachmentLost": "Une pièce jointe était trop volumineuse pour être conservée. Joignez-la de nouveau si le message en a besoin."
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",
@@ -4539,6 +4541,11 @@
       "blockingCard": {
         "expand": "Déplier",
         "collapse": "Replier"
+      },
+      "cutOffTurn": {
+        "text": "Codeg s’est fermé avant la fin de ce tour.",
+        "continue": "Continuer",
+        "message": "Codeg a redémarré et le dernier tour a été interrompu. Avant de répéter quoi que ce soit, vérifie ce qui a déjà pris effet, puis termine le reste. Si tu attendais une réponse ou une autorisation, redemande."
       }
     },
     "diffPreview": {
@@ -7312,7 +7319,9 @@
     "conversationSelectionReplaced": "L'agent de cette tâche diffère de celui de sa conversation : sa prochaine exécution démarre une nouvelle conversation avec les paramètres ci-dessous.",
     "settingsAgentFrozenHint": "Les tâches conservent l'agent et les options de leur création : une modification ici s'applique aux tâches créées ensuite.",
     "actionEditTaskConfig": "Modifier la configuration de la tâche",
-    "selectorOnlyHint": "En revue, seules les options de l'agent peuvent changer ; la description et le titre restent inchangés."
+    "selectorOnlyHint": "En revue, seules les options de l'agent peuvent changer ; la description et le titre restent inchangés.",
+    "limitWaitNote": "En attente de la limite d’utilisation, reprise : {time}",
+    "limitWaitNoteUntimed": "En attente de la réinitialisation de la limite d’utilisation"
   },
   "CustomSkillsSettings": {
     "loading": "Chargement des compétences personnalisées…",
@@ -15403,7 +15412,10 @@
       "notInstalled": "Non installé",
       "disabled": "Désactivé",
       "broken": "Cette version est connue pour ne pas fonctionner",
-      "unknown": "Ne démarre pas"
+      "unknown": "Ne démarre pas",
+      "downloading": "Téléchargement… {done} / {total} Mo",
+      "downloadingSoFar": "Téléchargement… {done} Mo",
+      "retrying": "Connexion perdue. Nouvelle tentative…"
     },
     "auth": {
       "signedIn": "Connecté",
@@ -15448,7 +15460,8 @@
       "text": "Certains agents demandent votre attention",
       "view": "Voir",
       "dismiss": "Ignorer"
-    }
+    },
+    "cancelInstall": "Annuler l’installation"
   },
   "AgentAuth": {
     "title": "Se connecter à {agent}",
@@ -15465,7 +15478,8 @@
       "title": "Saisissez ce code",
       "body": "Ouvrez la page ci-dessous sur n’importe quel appareil, connectez-vous et saisissez ce code quand il vous est demandé.",
       "copy": "Copier le code",
-      "copied": "Code copié"
+      "copied": "Code copié",
+      "codexHint": "La première fois, activez la connexion par code d’appareil dans les paramètres de sécurité de ChatGPT."
     },
     "pasteCode": {
       "title": "Collez le code",
@@ -15503,7 +15517,8 @@
     "done": "Terminé",
     "close": "Fermer",
     "cancel": "Annuler",
-    "tryAgain": "Réessayer"
+    "tryAgain": "Réessayer",
+    "useCode": "Utiliser plutôt un code"
   },
   "WorkspaceTrust": {
     "card": {
@@ -15667,7 +15682,8 @@
       "starting": "Démarrage d’une nouvelle session…",
       "ready": "Une nouvelle session est préparée ici. Elle démarrera avec votre prochain message et un résumé de cette conversation.",
       "gone": "La conversation a continué depuis : il n’est plus possible de démarrer une nouvelle session d’ici."
-    }
+    },
+    "dontWait": "Ne pas attendre"
   },
   "AgentRequests": {
     "decline": "Refuser",
@@ -15740,8 +15756,6 @@
       "command": "Ou exécutez vous-même :",
       "cancel": "Annuler",
       "start": "Installer",
-      "installing": "Installation…",
-      "installingProgress": "Installation… {progress} %",
       "continuesInBackground": "Vous pouvez fermer cette fenêtre : l’installation se poursuit et la ligne de l’agent affiche sa progression.",
       "close": "Fermer",
       "succeeded": "{agent} est installé.",
@@ -15826,7 +15840,8 @@
       "stop_waiting": "{agent} termine encore ce tour. Votre prochain message partira dès qu’il sera fini.",
       "background_work_stopped": "Travail en arrière-plan arrêté : {tasks}",
       "folder_config_skipped": "Configuration du dossier ignorée dans {path}",
-      "shared_folder_repaired": "Dossier partagé réparé : {moved}"
+      "shared_folder_repaired": "Dossier partagé réparé : {moved}",
+      "request_declined": "{agent} a demandé quelque chose que cette version de Codeg ne prend pas en charge ({name}), la demande a donc été refusée. Mettre à jour Codeg peut aider."
     }
   },
   "Voice": {

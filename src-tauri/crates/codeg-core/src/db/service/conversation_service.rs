@@ -9,7 +9,7 @@ use sea_orm::{
 
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
-use crate::db::entities::{conversation, folder};
+use crate::db::entities::{automation_run, conversation, folder, work_task};
 use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
 use crate::db::service::import_service::ImportRules;
@@ -422,6 +422,7 @@ async fn create_inner(
         read_through_at: Set(None),
         agent_instance: Set(agent_instance),
         instance_pinned: Set(false),
+        cut_off_at: Set(None),
     };
     Ok(model.insert(conn).await?)
 }
@@ -482,7 +483,8 @@ pub async fn update_status_if(
 /// Settle what a runtime that is gone left `in_progress` (a crash, a `kill
 /// -9`): rows last written before `started` become `cancelled`. Returns them.
 /// Only sound when no other runtime was alive at `started`
-/// (`runtime_lock::alone_since`).
+/// (`runtime_lock::alone_since`). The user's own conversations active in the
+/// last [`CUT_OFF_OFFER`] are marked cut off with it ([`may_be_continued`]).
 ///
 /// No turn ended just now, so nothing says one did: the [`TurnEndSink`] isn't
 /// told, `updated_at` stays, and the `turn_ended_at` the trigger stamps is put
@@ -523,6 +525,13 @@ pub async fn cancel_left_running(
         .all(&txn)
         .await?;
     conversation::Entity::update_many()
+        .col_expr(conversation::Column::CutOffAt, Expr::value(started))
+        .filter(left_running.clone())
+        .filter(conversation::Column::UpdatedAt.gte(started - CUT_OFF_OFFER))
+        .filter(may_be_continued())
+        .exec(&txn)
+        .await?;
+    conversation::Entity::update_many()
         .col_expr(
             conversation::Column::Status,
             Expr::value(conversation::ConversationStatus::Cancelled),
@@ -542,6 +551,103 @@ pub async fn cancel_left_running(
     }
     txn.commit().await?;
     Ok(rows.into_iter().map(|(id, _)| id).collect())
+}
+
+/// How long after its last activity a conversation a crash cut off is still
+/// offered for continuing.
+const CUT_OFF_OFFER: chrono::Duration = chrono::Duration::days(7);
+
+/// The conversations whose cut-off turn is the user's to continue. An
+/// assistant's, a delegated child, a `codeg-cli` run, a work-board task's and
+/// an automation's have their own way back, or none.
+fn may_be_continued() -> Condition {
+    use sea_orm::sea_query::Query;
+    let tasks = Query::select()
+        .column(work_task::Column::ConversationId)
+        .from(work_task::Entity)
+        .and_where(work_task::Column::ConversationId.is_not_null())
+        .to_owned();
+    let automations = Query::select()
+        .column(automation_run::Column::ConversationId)
+        .from(automation_run::Entity)
+        .and_where(automation_run::Column::ConversationId.is_not_null())
+        .to_owned();
+    Condition::all()
+        .add(conversation::Column::DeletedAt.is_null())
+        .add(conversation::Column::Kind.is_in([
+            ConversationKind::Regular,
+            ConversationKind::Chat,
+            ConversationKind::Ask,
+        ]))
+        .add(conversation::Column::Source.is_null())
+        .add(conversation::Column::Id.not_in_subquery(tasks))
+        .add(conversation::Column::Id.not_in_subquery(automations))
+}
+
+/// Mark a conversation whose open turn a quit is about to cut off, if it is
+/// one to offer for continuing ([`may_be_continued`]). A turn the user stopped
+/// isn't cut off: the stop wrote `cancelled` at once, before the agent
+/// answers. `updated_at` stays.
+pub async fn mark_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    at: chrono::DateTime<Utc>,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let written = conversation::Entity::update_many()
+        .col_expr(conversation::Column::CutOffAt, Expr::value(at))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::Status.ne(conversation::ConversationStatus::Cancelled))
+        .filter(may_be_continued())
+        .exec(conn)
+        .await?;
+    Ok(written.rows_affected > 0)
+}
+
+/// Take the cut-off mark of a conversation a message is about to go to.
+/// `None`: it had none, or another message took it first. `updated_at` stays.
+pub async fn take_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Option<chrono::DateTime<Utc>>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let mark: Option<Option<chrono::DateTime<Utc>>> =
+        conversation::Entity::find_by_id(conversation_id)
+            .select_only()
+            .column(conversation::Column::CutOffAt)
+            .into_tuple()
+            .one(conn)
+            .await?;
+    let Some(at) = mark.flatten() else {
+        return Ok(None);
+    };
+    let taken = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::CutOffAt,
+            Expr::value(None::<chrono::DateTime<Utc>>),
+        )
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_not_null())
+        .exec(conn)
+        .await?;
+    Ok((taken.rows_affected > 0).then_some(at))
+}
+
+/// Put back the mark [`take_cut_off`] took for a message that never reached
+/// the agent, unless the conversation was marked again since.
+pub async fn put_back_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    at: chrono::DateTime<Utc>,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let written = conversation::Entity::update_many()
+        .col_expr(conversation::Column::CutOffAt, Expr::value(at))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(written.rows_affected > 0)
 }
 
 /// Observer of a turn's end: told the id of a conversation whose
@@ -1316,6 +1422,8 @@ pub async fn bind_external_id(
                 // nothing would ever correct it. Cleared, S2 seeds itself on its
                 // next open.
                 active.model = Set(None);
+                // Nor was a turn of the new session cut off.
+                active.cut_off_at = Set(None);
                 active.updated_at = Set(now);
                 active.update(txn).await?;
 
@@ -1442,6 +1550,7 @@ struct CarriedOverRow {
     selector_state: Option<String>,
     agent_instance: Option<String>,
     instance_pinned: bool,
+    cut_off_at: Option<chrono::DateTime<Utc>>,
 }
 
 impl CarriedOverRow {
@@ -1495,6 +1604,8 @@ impl CarriedOverRow {
             // home, and stays on it.
             agent_instance: row.agent_instance.clone(),
             instance_pinned: row.instance_pinned,
+            // Moves over: what was cut off is a turn of this session.
+            cut_off_at: row.cut_off_at,
             // Carried: the preserved history belongs to the same ask, so it
             // stays under its main conversation instead of surfacing in the
             // sidebar.
@@ -1538,6 +1649,7 @@ impl CarriedOverRow {
             read_through_at: Set(None),
             agent_instance: Set(self.agent_instance),
             instance_pinned: Set(self.instance_pinned),
+            cut_off_at: Set(self.cut_off_at),
         }
     }
 }
@@ -2022,6 +2134,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         pinned_at: r.pinned_at,
         turn_ended_at: r.turn_ended_at,
         read_through_at: r.read_through_at,
+        cut_off_at: r.cut_off_at,
         parent_id: r.parent_id,
         parent_tool_use_id: r.parent_tool_use_id,
         delegation_call_id: r.delegation_call_id,
@@ -5812,6 +5925,231 @@ mod tests {
             assert_eq!(now.read_through_at, was.read_through_at);
             assert_eq!(now.updated_at, was.updated_at);
         }
+    }
+
+    #[tokio::test]
+    async fn the_repair_marks_a_recent_row_and_not_an_old_one() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-mark").await;
+        let started = Utc::now();
+        let mut ids = Vec::new();
+        for days in [6, 8] {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            conversation::ActiveModel {
+                id: Set(id),
+                updated_at: Set(started - chrono::Duration::days(days)),
+                ..Default::default()
+            }
+            .update(&db.conn)
+            .await
+            .expect("days ago");
+            ids.push(id);
+        }
+
+        let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
+        assert_eq!(repaired.len(), 2);
+        let recent = get_by_id(&db.conn, ids[0]).await.expect("row");
+        assert_eq!(recent.status, "cancelled");
+        assert_eq!(recent.cut_off_at, Some(started));
+        let old = get_by_id(&db.conn, ids[1]).await.expect("row");
+        assert_eq!(old.status, "cancelled");
+        assert_eq!(old.cut_off_at, None);
+    }
+
+    /// One running conversation of every kind that never offers to continue.
+    async fn not_the_users(db: &crate::db::AppDatabase, folder: i32) -> Vec<(&'static str, i32)> {
+        use crate::db::service::{automation_service, work_task_service};
+        use crate::db::test_helpers::seed_conversation;
+        use sea_orm::sea_query::Expr;
+
+        let conn = &db.conn;
+        let parent = seed_conversation(db, folder, AgentType::Codex).await;
+        update_status(conn, parent, conversation::ConversationStatus::Completed)
+            .await
+            .expect("the parent is over");
+
+        let task = work_task_service::create(
+            conn,
+            crate::models::WorkTaskDraft {
+                folder_id: folder,
+                title: "Fix the build".into(),
+                config: serde_json::json!({
+                    "display_text": "Fix the build",
+                    "prompt_blocks": [{ "type": "text", "text": "Fix the build" }],
+                }),
+            },
+        )
+        .await
+        .expect("task");
+        let on_the_board = seed_conversation(db, folder, AgentType::Codex).await;
+        work_task::Entity::update_many()
+            .col_expr(
+                work_task::Column::ConversationId,
+                Expr::value(Some(on_the_board)),
+            )
+            .filter(work_task::Column::Id.eq(task.id))
+            .exec(conn)
+            .await
+            .expect("the task's conversation");
+
+        let automation = automation_service::create(
+            conn,
+            crate::models::AutomationDraft {
+                name: "Nightly".into(),
+                enabled: true,
+                trigger_kind: crate::models::TriggerKind::Manual,
+                cron: None,
+                timezone: "UTC".into(),
+                agent_type: "codex".into(),
+                agent_instance: None,
+                root_folder_id: None,
+                isolation: crate::models::IsolationMode::WorktreePerRun,
+                branch: None,
+                is_remote_branch: false,
+                config: serde_json::json!({ "display_text": "Nightly", "prompt_blocks": [] }),
+            },
+        )
+        .await
+        .expect("automation");
+        let run = automation_service::start_run(conn, automation.id, "manual", None)
+            .await
+            .expect("run");
+        let scheduled = seed_conversation(db, folder, AgentType::Codex).await;
+        automation_service::attach_run_runtime(conn, run.id, Some(scheduled), None, None)
+            .await
+            .expect("the run's conversation");
+
+        let assistant = create_personal(conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("assistant")
+            .id;
+        let dispatched = seed_conversation(db, folder, AgentType::Codex).await;
+        set_source(conn, dispatched, conversation::SOURCE_PERSONAL_AGENT)
+            .await
+            .expect("dispatched");
+        let check = create_check(conn, parent, folder, AgentType::Codex, None, None, None)
+            .await
+            .expect("check")
+            .id;
+        let child = create_with_delegation(
+            conn,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent,
+                parent_tool_use_id: "toolu-1".into(),
+                delegation_call_id: "call-1".into(),
+                assistant: None,
+                agent_instance: None,
+            }),
+        )
+        .await
+        .expect("child")
+        .id;
+        let cli_run = seed_conversation(db, folder, AgentType::Codex).await;
+        set_source(conn, cli_run, conversation::SOURCE_CLI)
+            .await
+            .expect("cli run");
+        vec![
+            ("board task", on_the_board),
+            ("automation", scheduled),
+            ("assistant", assistant),
+            ("dispatched by an assistant", dispatched),
+            ("an assistant's check", check),
+            ("child", child),
+            ("cli run", cli_run),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_board_task_an_assistant_and_a_child_are_never_marked() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-kinds").await;
+        let own = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        let others = not_the_users(&db, folder).await;
+
+        // A quit in the middle of all their turns.
+        let quit = Utc::now();
+        assert!(mark_cut_off(&db.conn, own, quit).await.expect("quit"));
+        for (what, id) in &others {
+            let marked = mark_cut_off(&db.conn, *id, quit).await.expect("quit");
+            assert!(!marked, "{what}");
+        }
+
+        // The next start finds them all still running.
+        take_cut_off(&db.conn, own).await.expect("take");
+        let started = Utc::now();
+        let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
+        assert_eq!(repaired.len(), 1 + others.len());
+        assert_eq!(raw_row(&db.conn, own).await.cut_off_at, Some(started));
+        for (what, id) in others {
+            let row = raw_row(&db.conn, id).await;
+            assert_eq!(row.status, conversation::ConversationStatus::Cancelled);
+            assert_eq!(row.cut_off_at, None, "{what}");
+        }
+    }
+
+    /// Neither writing nor clearing the mark reorders the sidebar or turns the
+    /// conversation unread, and whoever takes it is the only one.
+    #[tokio::test]
+    async fn the_mark_is_taken_once_and_moves_nothing_else() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-quiet").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        left_running(&db.conn, id, 1).await;
+        let before = raw_row(&db.conn, id).await;
+
+        let at = Utc::now();
+        assert!(mark_cut_off(&db.conn, id, at).await.expect("mark"));
+        assert_eq!(take_cut_off(&db.conn, id).await.expect("take"), Some(at));
+        assert_eq!(take_cut_off(&db.conn, id).await.expect("again"), None);
+        assert_eq!(raw_row(&db.conn, id).await, before);
+
+        assert!(put_back_cut_off(&db.conn, id, at).await.expect("put back"));
+        // Marked again since: the newer mark stays.
+        let older = at - chrono::Duration::hours(1);
+        assert!(!put_back_cut_off(&db.conn, id, older).await.expect("late"));
+        let after = raw_row(&db.conn, id).await;
+        assert_eq!(
+            after,
+            conversation::Model {
+                cut_off_at: Some(at),
+                ..before
+            }
+        );
+    }
+
+    /// A conversation whose session changes under it leaves the mark with the
+    /// session that was cut off.
+    #[tokio::test]
+    async fn the_mark_stays_with_the_session_that_was_cut_off() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-split").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        bind_external_id(&db.conn, id, "session-1", &[])
+            .await
+            .expect("first session");
+        let at = Utc::now();
+        assert!(mark_cut_off(&db.conn, id, at).await.expect("mark"));
+
+        let preserved = bind_external_id(&db.conn, id, "session-2", &[])
+            .await
+            .expect("another session")
+            .expect("the first one gets its own row");
+        assert_eq!(raw_row(&db.conn, id).await.cut_off_at, None);
+        assert_eq!(raw_row(&db.conn, preserved).await.cut_off_at, Some(at));
     }
 
     #[tokio::test]

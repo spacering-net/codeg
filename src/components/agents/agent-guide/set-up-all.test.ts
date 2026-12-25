@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type {
   AgentInstanceId,
@@ -61,35 +61,83 @@ function harness(
 }
 
 describe("runSetUpAll", () => {
-  it("fixes the featured agents one after another, in order", async () => {
+  it("installs side by side, signs in one after another", async () => {
+    const { steps, log } = harness([])
+    const state = new Map<AgentInstanceId, ReadinessSnapshot>()
+    const finish = new Map<string, () => void>()
+    steps.current = (instance) => state.get(instance) ?? notInstalled(instance)
+    steps.apply = (instance, fix) => {
+      log.push(`apply ${instance} ${fix}`)
+      return new Promise((resolve) => {
+        finish.set(`install ${instance}`, () => {
+          state.set(instance, needsSignIn(instance))
+          resolve()
+        })
+      })
+    }
+    steps.signIn = (instance) => {
+      log.push(`sign_in ${instance}`)
+      return new Promise((resolve) => {
+        finish.set(`sign_in ${instance}`, () => {
+          state.set(instance, ready(instance))
+          resolve()
+        })
+      })
+    }
+    const run = runSetUpAll(["claude_code", "codex", "pi"], steps)
+    // Nothing waits for another install.
+    expect(log).toEqual([
+      "apply claude_code install",
+      "apply codex install",
+      "apply pi install",
+    ])
+
+    // Whoever is installed first signs in first; the next one waits for it.
+    log.length = 0
+    finish.get("install pi")?.()
+    await vi.waitFor(() => expect(log).toEqual(["sign_in pi"]))
+    finish.get("install codex")?.()
+    finish.get("install claude_code")?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(log).toEqual(["sign_in pi"])
+
+    finish.get("sign_in pi")?.()
+    await vi.waitFor(() => expect(log).toEqual(["sign_in pi", "sign_in codex"]))
+    finish.get("sign_in codex")?.()
+    await vi.waitFor(() => expect(log).toHaveLength(3))
+    finish.get("sign_in claude_code")?.()
+    await run
+    expect(log).toEqual(["sign_in pi", "sign_in codex", "sign_in claude_code"])
+  })
+
+  it("applies each agent's own fixes, and one failure stops no other", async () => {
     const { steps, log } = harness(
       [
-        needsSignIn("claude_code"),
-        notInstalled("codex"),
-        ready("pi"),
-        readinessFor("open_code", "blocked"), // too old → use_managed
+        notInstalled("claude_code"),
+        readinessFor("codex", "blocked"), // too old → use_managed
         {
-          ...notInstalled("gemini"),
+          ...notInstalled("pi"),
           launch: { type: "blocked", reason: "disabled" },
           fix: "enable",
         },
       ],
       {
-        codex: [needsSignIn("codex")],
-        open_code: [ready("open_code")],
-        gemini: [ready("gemini")],
+        claude_code: [
+          {
+            ...notInstalled("claude_code"),
+            install: { type: "failed", log: "no network" },
+          },
+        ],
+        codex: [ready("codex")],
+        pi: [needsSignIn("pi")],
       }
     )
-    await runSetUpAll(
-      ["claude_code", "codex", "pi", "open_code", "gemini"],
-      steps
-    )
+    await runSetUpAll(["claude_code", "codex", "pi"], steps)
     expect(log).toEqual([
-      "sign_in claude_code",
-      "apply codex install",
-      "sign_in codex",
-      "apply open_code use_managed",
-      "apply gemini enable",
+      "apply claude_code install",
+      "apply codex use_managed",
+      "apply pi enable",
+      "sign_in pi",
     ])
   })
 
@@ -102,6 +150,14 @@ describe("runSetUpAll", () => {
     expect(log).toEqual(["settled codex", "sign_in codex"])
   })
 
+  it("leaves an agent whose install was cancelled", async () => {
+    const { steps, log } = harness([readinessFixture("installing")], {
+      codex: [notInstalled("codex")],
+    })
+    await runSetUpAll(["codex"], steps)
+    expect(log).toEqual(["settled codex"])
+  })
+
   it("moves on when the same fix comes back", async () => {
     const { steps, log } = harness(
       [needsSignIn("claude_code"), notInstalled("codex")],
@@ -109,7 +165,7 @@ describe("runSetUpAll", () => {
       { signInFails: ["claude_code"] }
     )
     await runSetUpAll(["claude_code", "codex"], steps)
-    expect(log).toEqual(["sign_in claude_code", "apply codex install"])
+    expect(log).toEqual(["apply codex install", "sign_in claude_code"])
   })
 
   it("leaves fixes only the user can make on the row", async () => {
@@ -117,21 +173,30 @@ describe("runSetUpAll", () => {
       readinessFor("claude_code", "install_failed", {
         fix: "choose_binary",
       }),
+      readinessFor("pi", "install_failed"), // Node.js: a web page
       readinessFixture("unknown_reason"), // kiro, unknown fix
     ])
-    await runSetUpAll(["claude_code", "kiro"], steps)
+    await runSetUpAll(["claude_code", "pi", "kiro"], steps)
     expect(log).toEqual([])
   })
 
-  it("stops when the user stops it", async () => {
-    const run = harness([needsSignIn("claude_code"), notInstalled("codex")])
+  it("stopped, starts nothing new", async () => {
+    const run = harness(
+      [
+        needsSignIn("claude_code"),
+        needsSignIn("codex"),
+        readinessFor("pi", "installing"),
+      ],
+      { pi: [needsSignIn("pi")] }
+    )
     const signIn = run.steps.signIn
     run.steps.signIn = async (instance) => {
       await signIn(instance)
       run.stop()
     }
-    await runSetUpAll(["claude_code", "codex"], run.steps)
-    expect(run.log).toEqual(["sign_in claude_code"])
+    await runSetUpAll(["claude_code", "codex", "pi"], run.steps)
+    // The install that runs is left to finish; no other sign-in opens.
+    expect(run.log).toEqual(["settled pi", "sign_in claude_code"])
   })
 
   it("skips instances it has no snapshot for", async () => {

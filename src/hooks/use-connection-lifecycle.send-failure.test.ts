@@ -17,6 +17,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { AlreadyContinuedError } from "@/lib/extensions/acp-compat"
 import { TurnBusyError } from "@/lib/turn-busy"
 
 const toastError = vi.fn()
@@ -199,6 +200,30 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     })
 
     expect(onTurnInProgress).toHaveBeenCalledTimes(1)
+    expect(onSendFailed).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("is no failure when somebody else continued the cut-off turn first", async () => {
+    sendPrompt.mockRejectedValue(new AlreadyContinuedError())
+    const onAlreadyContinued = vi.fn()
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, {
+        continuesCutOff: true,
+        onAlreadyContinued,
+        onSendFailed,
+      })
+      await flush()
+    })
+
+    expect(sendPrompt).toHaveBeenCalledWith(
+      draft().blocks,
+      expect.objectContaining({ continuesCutOff: true })
+    )
+    expect(onAlreadyContinued).toHaveBeenCalledTimes(1)
     expect(onSendFailed).not.toHaveBeenCalled()
     expect(toastError).not.toHaveBeenCalled()
   })

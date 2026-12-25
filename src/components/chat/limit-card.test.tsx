@@ -364,11 +364,14 @@ describe("LimitCard", () => {
     ).toBeInTheDocument()
   })
 
-  it("keeps the conversation there and goes away when the person stays", async () => {
+  it("keeps the conversation there and offers nothing more when the person stays", async () => {
     const { rerender } = render(card())
     await userEvent.click(await ready("Stay on this account"))
     expect(kept).toHaveBeenCalledExactlyOnceWith(812, true)
-    expect(screen.queryByTestId("limit-card")).toBeNull()
+    expect(screen.getByTestId("limit-card")).toHaveTextContent(
+      "Work reached its weekly limit"
+    )
+    expect(screen.queryByRole("button")).toBeNull()
     expect(switched).not.toHaveBeenCalled()
     rerender(card({ turn: { ...PROPS.turn, attempt: 2 } }))
     await ready("Switch to Backup and continue")
@@ -390,13 +393,22 @@ describe("LimitCard", () => {
     expect(await button("Stay on this account")).toBeDisabled()
   })
 
-  it("isn't there without another account", async () => {
+  it("says the limit and its reset with a single account, and offers no switch", async () => {
     vi.mocked(listAgentInstances).mockResolvedValue([
       account("claude_code", "Claude Code"),
     ])
-    render(card({ account: "claude_code" }))
+    const ahead = new Date(Date.now() + 3 * 3_600_000).toISOString()
+    render(
+      card({
+        account: "claude_code",
+        turn: { ...PROPS.turn, resetsAt: ahead },
+      })
+    )
     await act(async () => {})
     expect(listAgentInstances).toHaveBeenCalled()
-    expect(screen.queryByTestId("limit-card")).toBeNull()
+    expect(screen.getByTestId("limit-card")).toHaveTextContent(
+      /^Claude Code reached its weekly limit for claude-fable-1 \(resets .+\)$/
+    )
+    expect(screen.queryByRole("button")).toBeNull()
   })
 })

@@ -3814,7 +3814,9 @@
         "maybeNotArrived": "このメッセージは届いていない可能性があります。再送信する前に会話を確認してください。",
         "sendAgain": "再送信",
         "sendAgainLater": "エージェントの準備ができると使えます",
-        "dismiss": "閉じる"
+        "dismiss": "閉じる",
+        "putBack": "入力欄に戻す",
+        "attachmentLost": "添付ファイルが大きすぎるため保存できませんでした。必要な場合は、もう一度添付してください。"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -4539,6 +4541,11 @@
       "blockingCard": {
         "expand": "展開",
         "collapse": "折りたたむ"
+      },
+      "cutOffTurn": {
+        "text": "このターンが終わる前に Codeg が終了しました。",
+        "continue": "続ける",
+        "message": "Codeg が再起動し、前のターンは途中で中断されました。何かをやり直す前に、すでに反映されているものを確認してから、残りを終わらせてください。回答や承認を待っていた場合は、もう一度聞いてください。"
       }
     },
     "diffPreview": {
@@ -7312,7 +7319,9 @@
     "conversationSelectionReplaced": "このタスクのエージェントは会話のものと異なります。次の実行では以下の設定で新しい会話を開始します。",
     "settingsAgentFrozenHint": "タスクは作成時のエージェントとオプションを保持します — ここでの変更はこの後に作成するタスクに適用されます。",
     "actionEditTaskConfig": "タスク設定を編集",
-    "selectorOnlyHint": "レビュー中はエージェントのオプションのみ変更でき、説明とタイトルはそのままです。"
+    "selectorOnlyHint": "レビュー中はエージェントのオプションのみ変更でき、説明とタイトルはそのままです。",
+    "limitWaitNote": "使用量の上限のリセット待ち、{time} に続行",
+    "limitWaitNoteUntimed": "使用量の上限のリセットを待っています"
   },
   "CustomSkillsSettings": {
     "loading": "カスタムスキルを読み込み中…",
@@ -15403,7 +15412,10 @@
       "notInstalled": "未インストール",
       "disabled": "オフ",
       "broken": "このバージョンは動作しないことが確認されています",
-      "unknown": "起動できません"
+      "unknown": "起動できません",
+      "downloading": "ダウンロード中… {done} / {total} MB",
+      "downloadingSoFar": "ダウンロード中… {done} MB",
+      "retrying": "接続が切れました。再試行しています…"
     },
     "auth": {
       "signedIn": "サインイン済み",
@@ -15448,7 +15460,8 @@
       "text": "対応が必要なエージェントがあります",
       "view": "見る",
       "dismiss": "閉じる"
-    }
+    },
+    "cancelInstall": "インストールを中止"
   },
   "AgentAuth": {
     "title": "{agent} にサインイン",
@@ -15465,7 +15478,8 @@
       "title": "このコードを入力してください",
       "body": "下のページをお好きなデバイスで開いてサインインし、求められたらこのコードを入力してください。",
       "copy": "コードをコピー",
-      "copied": "コードをコピーしました"
+      "copied": "コードをコピーしました",
+      "codexHint": "初めて使うときは、先に ChatGPT のセキュリティ設定でデバイスコードによるサインインをオンにしてください。"
     },
     "pasteCode": {
       "title": "コードを貼り付けてください",
@@ -15503,7 +15517,8 @@
     "done": "完了",
     "close": "閉じる",
     "cancel": "キャンセル",
-    "tryAgain": "再試行"
+    "tryAgain": "再試行",
+    "useCode": "代わりにコードを使う"
   },
   "WorkspaceTrust": {
     "card": {
@@ -15667,7 +15682,8 @@
       "starting": "新しいセッションを始めています…",
       "ready": "ここに新しいセッションを用意しました。次のメッセージと、この会話の要約から始まります。",
       "gone": "その後に会話が進んだため、ここから新しいセッションを始めることはできません。"
-    }
+    },
+    "dontWait": "待たない"
   },
   "AgentRequests": {
     "decline": "拒否",
@@ -15740,8 +15756,6 @@
       "command": "または、自分で実行します：",
       "cancel": "キャンセル",
       "start": "インストール",
-      "installing": "インストール中…",
-      "installingProgress": "インストール中… {progress}%",
       "continuesInBackground": "このウィンドウを閉じてもインストールは続きます。進行状況はエージェントの行に表示されます。",
       "close": "閉じる",
       "succeeded": "{agent} をインストールしました。",
@@ -15826,7 +15840,8 @@
       "stop_waiting": "{agent} はこのターンを終えている途中です。終わると次のメッセージが送信されます。",
       "background_work_stopped": "バックグラウンド作業を停止しました：{tasks}",
       "folder_config_skipped": "{path} のフォルダー設定をスキップしました",
-      "shared_folder_repaired": "共有フォルダーを修復しました：{moved}"
+      "shared_folder_repaired": "共有フォルダーを修復しました：{moved}",
+      "request_declined": "{agent} がこのバージョンの Codeg では対応していない操作（{name}）を求めたため、拒否しました。Codeg を更新すると解決する場合があります。"
     }
   },
   "Voice": {

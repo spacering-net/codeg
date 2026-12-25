@@ -89,6 +89,10 @@ pub struct DbConversationSummary {
     /// Mirror of `conversation.read_through_at`: the read watermark. Always
     /// serialized.
     pub read_through_at: Option<i64>,
+    /// Mirror of `conversation.cut_off_at`: codeg went away in the middle of
+    /// the latest turn, so the conversation offers to continue. Always
+    /// serialized.
+    pub cut_off_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]

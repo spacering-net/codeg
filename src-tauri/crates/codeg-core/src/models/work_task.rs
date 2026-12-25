@@ -129,6 +129,10 @@ pub struct WorkTaskInfo {
     /// `latest_progress`, from the generation's open `background_wait` event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_wait: Option<WorkTaskBackgroundWait>,
+    /// The open turn waits for a usage limit to reset. Stamped on the task
+    /// list, from the live session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_wait: Option<WorkTaskLimitWait>,
     /// The bound conversation's own model / options, as the next rerun will
     /// run them (codeg#1179) — stamped only on a single-task fetch
     /// (`work_task_get`), absent on lists and on a task with no conversation.
@@ -152,6 +156,14 @@ pub struct WorkTaskBackgroundWait {
     /// list).
     #[serde(default)]
     pub tasks: Vec<String>,
+}
+
+/// See [`WorkTaskInfo::limit_wait`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkTaskLimitWait {
+    /// When the turn goes on; `None` when that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
 }
 
 /// One timeline entry of a task (append-only; see `work_task_event`).

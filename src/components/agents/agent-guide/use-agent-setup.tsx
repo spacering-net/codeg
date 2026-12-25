@@ -17,6 +17,7 @@ import {
 } from "@/lib/agent-contract"
 import {
   applyReadinessFix,
+  cancelAgentInstall,
   listAgentReadiness,
   refreshAgentReadiness,
   subscribeAgentReadiness,
@@ -45,9 +46,11 @@ export interface AgentSetup {
    * their dialogs, the rest are applied.
    */
   fix: (instance: AgentInstanceId, fix: ReadinessFix) => void
+  /** Stops the running install of the instance's agent. */
+  cancelInstall: (instance: AgentInstanceId) => void
   /** "Re-detect": checks every instance again. */
   refresh: () => Promise<void>
-  /** "Set up all" over these instances, in order. */
+  /** "Set up all" over these instances. */
   setUpAll: (instances: readonly AgentInstanceId[]) => void
   stopSetUpAll: () => void
   /** The sign-in, install and choose-binary dialogs; render them once. */
@@ -294,6 +297,15 @@ export function useAgentSetup({
     [apply, openSignIn, openFixDialog]
   )
 
+  // The events say how it ends; the answer may be older than the last one.
+  const cancelInstall = useCallback((instance: AgentInstanceId) => {
+    setErrors((prev) => without(prev, instance))
+    cancelAgentInstall(instance).catch((err: unknown) => {
+      if (!aliveRef.current) return
+      setErrors((prev) => ({ ...prev, [instance]: toErrorMessage(err) }))
+    })
+  }, [])
+
   const setUpAll = useCallback(
     (instances: readonly AgentInstanceId[]) => {
       if (runningRef.current) return
@@ -342,6 +354,7 @@ export function useAgentSetup({
     refreshing,
     settingUpAll,
     fix,
+    cancelInstall,
     refresh,
     setUpAll,
     stopSetUpAll,

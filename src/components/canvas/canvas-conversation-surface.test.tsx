@@ -15,7 +15,12 @@
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
-import type { AcpAgentInfo, PromptDraft } from "@/lib/types"
+import type {
+  AcpAgentInfo,
+  DbConversationSummary,
+  FolderDetail,
+  PromptDraft,
+} from "@/lib/types"
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -31,8 +36,14 @@ vi.mock("@/components/chat/conversation-shell", () => ({
   },
 }))
 
+const transcript = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}))
 vi.mock("@/components/message/message-list-view", () => ({
-  MessageListView: () => null,
+  MessageListView: (props: Record<string, unknown>) => {
+    transcript.props = props
+    return null
+  },
 }))
 
 const cachedSelectors = vi.hoisted(
@@ -147,6 +158,10 @@ vi.mock("@/lib/selector-prefs-storage", () => prefs)
 import { refreshAgentInstances } from "@/components/agents/instance-picker"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import { notify } from "@/lib/notify"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
@@ -656,5 +671,113 @@ describe("a send the running turn turns away", () => {
       showsSendFailure: true,
     })
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("going on with a turn that Codeg's closing cut off", () => {
+  type SendOpts = {
+    continuesCutOff?: boolean
+    onAlreadyContinued?: () => void
+    onTurnInProgress?: () => void
+  }
+  const refreshConversations = vi.fn(async () => {})
+  const refetchDetail = vi.spyOn(
+    useConversationRuntimeStore.getState().actions,
+    "refetchDetail"
+  )
+
+  beforeEach(() => {
+    shell.props = null
+    transcript.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.conn = {
+      ...connection("codex", "connected"),
+      connectedWorkingDir: "/tmp/proj",
+    }
+    lifecycle.handleSend.mockReset()
+    vi.mocked(notify).mockReset()
+    refreshConversations.mockClear()
+    refetchDetail.mockReset()
+    refetchDetail.mockResolvedValue()
+    resetConversationRuntimeStore()
+    resetAppWorkspaceStore()
+    useAppWorkspaceStore.setState({
+      conversations: [
+        {
+          id: 5,
+          folder_id: 7,
+          agent_type: "codex",
+          kind: "regular",
+          cut_off_at: "2026-12-20T00:00:00Z",
+        } as unknown as DbConversationSummary,
+      ],
+      allFolders: [{ id: 7, path: "/tmp/proj" } as unknown as FolderDetail],
+      refreshConversations,
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    resetAppWorkspaceStore()
+  })
+
+  function renderCutOffCard() {
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-node-1"
+        conversationId={5}
+        agentType="codex"
+        isActive
+      />
+    )
+    return transcript.props?.onContinueCutOff as () => void
+  }
+
+  it("continue_twice_sends_once: the second is taken away without an error", async () => {
+    lifecycle.handleSend
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(
+        (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+          opts.onAlreadyContinued?.()
+      )
+    const onContinue = renderCutOffCard()
+    await act(async () => {
+      onContinue()
+      onContinue()
+    })
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(2)
+    for (const call of lifecycle.handleSend.mock.calls) {
+      expect(call[2]).toMatchObject({
+        conversationId: 5,
+        continuesCutOff: true,
+      })
+    }
+    // The first one's message stays; the second leaves nothing behind but a
+    // fresh look at the conversation.
+    expect(timelineOf(5)).toHaveLength(1)
+    expect(notify).not.toHaveBeenCalled()
+    expect(shell.props?.injectContent).toBeNull()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([])
+    expect(refreshConversations).toHaveBeenCalledTimes(1)
+    expect(refetchDetail).toHaveBeenCalledExactlyOnceWith(5)
+  })
+
+  it("drops one that finds a turn running, rather than handing it back", async () => {
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+        opts.onTurnInProgress?.()
+    )
+    const onContinue = renderCutOffCard()
+    await act(async () => onContinue())
+    expect(timelineOf(5)).toHaveLength(0)
+    expect(shell.props?.injectContent).toBeNull()
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it("leaves an ordinary message ordinary", async () => {
+    renderCutOffCard()
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => onSend(draft))
+    const opts = lifecycle.handleSend.mock.calls[0]?.[2] as SendOpts
+    expect(opts.continuesCutOff).toBeUndefined()
   })
 })

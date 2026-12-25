@@ -262,7 +262,7 @@ fn a_native_agent_is_judged_by_the_copy_a_launch_runs() {
     let used = native(Some("/Users/u/.local/bin/claude"));
     // Neither Node nor npm is needed.
     assert_eq!(compute_verdict(&used).code, "ok");
-    let report = build_report(&used, "FIXED-TS".to_string(), Some(AgentType::ClaudeCode));
+    let report = build_report(&used, "FIXED-TS".to_string(), Some(AgentType::ClaudeCode), None);
     assert!(report.plain_text.contains("/Users/u/.local/bin/claude"));
     assert!(report.plain_text.contains("2.1.300"));
     assert!(!report.plain_text.contains("npm list -g"));
@@ -343,7 +343,7 @@ fn verdict_installed_but_unresolved_still_wins_for_adapter_agents() {
 fn report_names_the_vendor_cli_and_shared_config_dir() {
     let mut inp = base_inputs();
     inp.agent = Some(adapter_agent_never_installed(Some("/opt/homebrew/bin/zcode")));
-    let r = build_report(&inp, "FIXED-TS".to_string(), Some(AgentType::ZCode));
+    let r = build_report(&inp, "FIXED-TS".to_string(), Some(AgentType::ZCode), None);
     assert!(r.plain_text.contains("zcode (your own CLI)"));
     assert!(r.plain_text.contains("/opt/homebrew/bin/zcode"));
     assert!(r.plain_text.contains("~/.zcode"));
@@ -361,7 +361,7 @@ fn report_omits_adapter_rows_for_plain_agents() {
         resolve_npx: Some("/usr/local/bin/gemini".to_string()),
         ..Default::default()
     });
-    let r = build_report(&inp, "FIXED-TS".to_string(), Some(AgentType::Gemini));
+    let r = build_report(&inp, "FIXED-TS".to_string(), Some(AgentType::Gemini), None);
     assert!(!r.plain_text.contains("your own CLI"));
     assert!(!r.plain_text.contains("shared config dir"));
 }
@@ -369,9 +369,31 @@ fn report_omits_adapter_rows_for_plain_agents() {
 #[test]
 fn build_report_is_deterministic_and_includes_plain_text() {
     let inp = base_inputs();
-    let r = build_report(&inp, "FIXED-TS".to_string(), None);
+    let r = build_report(&inp, "FIXED-TS".to_string(), None, None);
     assert_eq!(r.generated_at, "FIXED-TS");
     assert!(r.plain_text.contains("Codeg environment diagnostics"));
     assert!(r.plain_text.contains("verdict [ok]"));
     assert!(!r.sections.is_empty());
+}
+
+/// Asked from a conversation, the report starts with it; what else it says is
+/// what the settings page's says.
+#[test]
+fn a_conversations_report_adds_one_section() {
+    let inp = base_inputs();
+    let plain = build_report(&inp, "FIXED-TS".to_string(), None, None);
+    let conversation = DiagSection {
+        title: "This conversation".to_string(),
+        checks: vec![diag_check("errors", "one\ntwo", DiagLevel::Info, None)],
+    };
+    let asked = build_report(&inp, "FIXED-TS".to_string(), None, Some(conversation));
+
+    let titles = |report: &AgentDiagnosticsReport| -> Vec<String> {
+        report.sections.iter().map(|section| section.title.clone()).collect()
+    };
+    assert_eq!(titles(&asked)[0], "This conversation");
+    assert_eq!(titles(&asked)[1..], titles(&plain));
+    assert!(!plain.plain_text.contains("This conversation"));
+    let block = "\n## This conversation\n  [--  ] errors: one\n        two\n";
+    assert_eq!(asked.plain_text.replace(block, ""), plain.plain_text);
 }

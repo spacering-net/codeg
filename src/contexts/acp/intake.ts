@@ -239,6 +239,22 @@ export class AgentEventIntake {
     c.needed = Math.max(c.needed, seq)
   }
 
+  /**
+   * Whether every conversation showing the connection holds its transcript
+   * up to `seq`, so that an attach answered at `seq` brings nothing to load.
+   */
+  isCurrent(connectionId: string, seq: number): boolean {
+    const c = this.connections.get(connectionId)
+    if (!c || c.phase !== "ready" || c.load || c.cursor < seq) return false
+    const conversations = this.deps.conversationsOf(connectionId)
+    return (
+      conversations.length > 0 &&
+      conversations.every(
+        (id) => this.deps.currentTranscript(id)?.connectionId === connectionId
+      )
+    )
+  }
+
   /** Apply the connection's pending deltas now (an event of the connection
    *  that renders against the transcript is about to land). */
   flush(connectionId: string): void {

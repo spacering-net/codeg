@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use codeg_protocol::agent::{
-    AgentInstanceId, Failure, FailureClass, MoveActor, MoveError, MovePlan, MoveReason, NoticeCode,
-    RefuseReason, RelayState, StopReason,
+    AgentInstanceId, Failure, FailureClass, LimitKind, MoveActor, MoveError, MovePlan, MoveReason,
+    NoticeCode, RefuseReason, RelayState, StopReason,
 };
 use sea_orm::Set;
 
@@ -15,13 +15,16 @@ use super::testing::{
     calm, default_instance, instance, model_choice, text, until, FakeLive, Moving, Play, Stage,
     HANDOFF, MODEL, RESET,
 };
-use super::{LaunchCheck, LimitRelay, Preflight, CONTINUATION_MESSAGE, LATCHED_USAGE_LIMIT};
+use super::{
+    LaunchCheck, LimitRelay, Preflight, CONTINUATION_MESSAGE, LATCHED_USAGE_LIMIT, RESET_MESSAGE,
+};
 use crate::db::entities::conversation_instance_move::MoveStatus;
-use crate::driver::TurnRef;
+use crate::db::service::agent_instance_service::{self, InstancePatch};
+use crate::driver::{AccountIdentity, TurnRef};
 use crate::limit_relay::RelayRuntime;
 use crate::moves::MoveOpts;
 use crate::usage_limits::evidence::CONFIRM_TIMEOUT;
-use crate::usage_limits::Exhaustion;
+use crate::usage_limits::{self, Exhaustion};
 use crate::web::event_bridge::EventEmitter;
 
 fn attempt(turn: &TurnRef, attempt: u32) -> TurnRef {
@@ -746,6 +749,445 @@ async fn a_parked_turn_moves_or_goes_on_waiting() {
     assert!(live.completed().is_empty());
     assert_eq!(live.turns.current(), Some(turn));
     assert!(live.turns.status().waiting_on_limit());
+}
+
+// ── Waiting for the reset ───────────────────────────────────────────────
+
+fn hours(hours: i64) -> chrono::Duration {
+    chrono::Duration::hours(hours)
+}
+
+fn seconds(seconds: i64) -> chrono::Duration {
+    chrono::Duration::seconds(seconds)
+}
+
+/// How long after it hit a limit that resets in an hour a turn goes on.
+fn an_hour_and_the_grace() -> chrono::Duration {
+    hours(1) + seconds(30)
+}
+
+/// A turn that waits for a limit that resets in an hour, and that limit.
+async fn waiting_turn(stage: &Stage, live: &FakeLive) -> (TurnRef, Failure) {
+    stage.limits_reset_in(hours(1));
+    live.plays(&default_instance(), [Play::Limit]);
+    let turn = stage.send(live, "fix it").await;
+    until(|| live.retries().len() == 1).await;
+    (turn, stage.accounts().limit(&default_instance()))
+}
+
+/// The turn failed at once: nobody was told of a wait.
+async fn assert_never_waited(stage: &Stage, live: &FakeLive, failure: &Failure) {
+    assert_failed_in_place(stage, live, failure).await;
+    assert!(live.retries().is_empty());
+}
+
+#[tokio::test]
+async fn waits_when_no_account_can_take_over() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    let (turn, failure) = waiting_turn(&stage, &live).await;
+
+    // It runs, for everyone who waits on it, and shows what for.
+    assert_eq!(live.turns.current(), Some(turn.clone()));
+    assert!(live.turns.status().waiting_on_limit());
+    let shown = live.retries()[0].clone().expect("a wait");
+    assert_eq!(shown.limit, failure.limit);
+    assert_eq!(shown.next_at, failure.reset_at.map(|reset| reset + seconds(30)));
+
+    stage.pass(hours(1));
+    calm().await;
+    assert!(live.completed().is_empty());
+    assert_eq!(live.sent().len(), 1, "a little longer than the reset");
+    stage.pass(seconds(30));
+    live.settled(1).await;
+    calm().await;
+
+    // One turn, which took longer, in the session it had.
+    assert_eq!(live.completed(), [(2, None)]);
+    let sent = live.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].0, default_instance());
+    assert_eq!(sent[1].1.turn, attempt(&turn, 2));
+    assert_eq!(sent[1].1.input, text(RESET_MESSAGE));
+    assert_ne!(sent[1].1.op_id, sent[0].1.op_id);
+    assert_eq!(live.retries(), [Some(shown), None]);
+    assert!(stage.moves().is_empty());
+    assert!(live.relay_states().is_empty());
+    assert!(live.notices(NoticeCode::AccountSwitched).is_empty());
+    assert!(reasons(&live).is_empty());
+    let mut confirmed = Vec::new();
+    stage.script(|script| confirmed = script.confirmed.clone());
+    let binding = stage.accounts().view(&default_instance()).binding;
+    assert_eq!(confirmed, [binding], "one read before it went on");
+}
+
+#[tokio::test]
+async fn the_card_stays_when_another_account_is_ready() {
+    for kept in ["off", "pinned", "no_backup"] {
+        let stage = Stage::new(&["work"]).await;
+        let live = stage.open().await;
+        match kept {
+            "off" => stage.switch_automatically(false).await,
+            "pinned" => {
+                stage
+                    .change_row(&live, |row| row.instance_pinned = Set(true))
+                    .await;
+            }
+            _ => {
+                let patch = InstancePatch {
+                    use_as_backup: Some(false),
+                    ..InstancePatch::default()
+                };
+                agent_instance_service::update(&stage.db.conn, &instance("work"), patch)
+                    .await
+                    .unwrap();
+            }
+        }
+        stage.limits_reset_in(hours(1));
+        live.plays(&default_instance(), [Play::Limit]);
+        stage.send(&live, "fix it").await;
+        let failure = stage.accounts().limit(&default_instance());
+        assert_never_waited(&stage, &live, &failure).await;
+    }
+
+    // Nobody is there to click, or there is nothing to click.
+    for unattended in [true, false] {
+        let stage = Stage::new(&["work"]).await;
+        stage.switch_automatically(false).await;
+        if !unattended {
+            stage.accounts().exhaust(&instance("work"));
+        }
+        let live = stage.open_as(unattended).await;
+        waiting_turn(&stage, &live).await;
+        stage.pass(an_hour_and_the_grace());
+        live.settled(1).await;
+        assert_eq!(live.completed(), [(2, None)]);
+        assert!(stage.moves().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_reset_before_the_failure_never_waits() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    stage.limits_reset_in(-seconds(1));
+    live.plays(&default_instance(), [Play::Limit]);
+    stage.send(&live, "fix it").await;
+    let failure = stage.accounts().limit(&default_instance());
+    assert_never_waited(&stage, &live, &failure).await;
+}
+
+#[tokio::test]
+async fn a_weekly_limit_never_waits() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    stage.limits_reset_in(hours(6) + seconds(1));
+    live.plays(&default_instance(), [Play::Limit]);
+    stage.send(&live, "fix it").await;
+    let failure = stage.accounts().limit(&default_instance());
+    assert!(failure.reset_at.is_some());
+    assert_never_waited(&stage, &live, &failure).await;
+    assert_eq!(reasons(&live), ["no_backup"]);
+}
+
+#[tokio::test]
+async fn what_no_reset_gives_back_never_waits() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    stage.limits_reset_in(hours(1));
+    let mut failure = stage.accounts().limit(&default_instance());
+    if let Some(hit) = &mut failure.limit {
+        hit.kind = LimitKind::Credits;
+    }
+    live.plays(&default_instance(), [Play::Fail(failure.clone())]);
+    stage.send(&live, "fix it").await;
+    assert_never_waited(&stage, &live, &failure).await;
+}
+
+#[tokio::test]
+async fn a_message_that_may_have_got_lost_never_waits() {
+    let stage = Stage::new(&[]).await;
+    stage.script(|script| script.recorded = Some(false));
+    let live = stage.open().await;
+    stage.limits_reset_in(hours(1));
+    live.plays(&default_instance(), [Play::Limit]);
+    stage.send(&live, "fix it").await;
+    let failure = stage.accounts().limit(&default_instance());
+    assert_never_waited(&stage, &live, &failure).await;
+}
+
+#[tokio::test]
+async fn a_reset_the_agent_did_not_name_is_told_when_it_is_known() {
+    let stage = Stage::new(&[]).await;
+    stage.accounts().exhaust(&default_instance());
+    let live = stage.open().await;
+    let known = stage.accounts().limit(&default_instance());
+    let unnamed = Failure {
+        reset_at: None,
+        ..known.clone()
+    };
+    live.plays(&default_instance(), [Play::Fail(unnamed)]);
+    stage.send(&live, "fix it").await;
+    assert_never_waited(&stage, &live, &known).await;
+}
+
+#[tokio::test]
+async fn a_reset_only_a_usage_read_knows_is_waited_for() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    let reset = stage.runtime.now() + hours(1);
+    let account = stage.accounts().view(&default_instance());
+    let until_reset = Exhaustion::Exhausted { until: Some(reset) };
+    stage.script(|script| {
+        script
+            .confirmations
+            .insert(account.binding.clone(), until_reset);
+    });
+    // As Codex reports it.
+    let unnamed = Failure {
+        reset_at: None,
+        ..stage.accounts().limit(&default_instance())
+    };
+    live.plays(&default_instance(), [Play::Fail(unnamed)]);
+    stage.send(&live, "fix it").await;
+    until(|| live.retries().len() == 1).await;
+    let shown = live.retries()[0].clone().expect("a wait");
+    assert_eq!(shown.next_at, Some(reset + seconds(30)));
+    // Whoever else asks about the account hears of the reset too.
+    assert_eq!(
+        usage_limits::is_exhausted(&account.binding, &account.provider, Some(MODEL)),
+        until_reset
+    );
+    stage.pass(an_hour_and_the_grace());
+    live.settled(1).await;
+    assert_eq!(live.completed(), [(2, None)]);
+}
+
+#[tokio::test]
+async fn a_message_refused_at_the_limit_goes_again_after_the_reset() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    stage.limits_reset_in(hours(1));
+    let failure = stage.accounts().limit(&default_instance());
+    live.plays(&default_instance(), [Play::Reject(failure)]);
+    stage.send(&live, "fix it").await;
+    until(|| live.retries().len() == 1).await;
+    stage.pass(an_hour_and_the_grace());
+    live.settled(1).await;
+    assert_eq!(live.completed(), [(2, None)]);
+    let sent = live.sent();
+    assert_eq!(sent[1].1.input, text("fix it"));
+    assert_eq!(sent[1].1.op_id, sent[0].1.op_id);
+}
+
+#[tokio::test]
+async fn a_turn_claude_parked_is_not_carried_on_here() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    stage.limits_reset_in(hours(1));
+    live.plays(&default_instance(), [Play::Park]);
+    let turn = stage.send(&live, "fix it").await;
+    until(|| reasons(&live) == ["no_backup"]).await;
+    stage.pass(an_hour_and_the_grace());
+    calm().await;
+    assert_eq!(live.turns.current(), Some(turn));
+    assert!(live.retries().is_empty());
+    assert_eq!(live.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn stop_while_waiting_cancels() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    let (turn, _) = waiting_turn(&stage, &live).await;
+    assert_eq!(live.turns.request_cancel(None), Some(turn.clone()));
+
+    let last = live.turns.status().last_terminal.expect("settled at once");
+    assert_eq!(last.turn, turn);
+    assert_eq!(last.outcome.stop_reason, StopReason::Cancelled);
+    assert_eq!(live.retries().last(), Some(&None));
+    stage.pass(an_hour_and_the_grace());
+    calm().await;
+    assert_eq!(live.completed(), [(1, None)]);
+    assert_eq!(live.retries().len(), 2);
+    assert_eq!(live.sent().len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_limit_waits_once_more() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    waiting_turn(&stage, &live).await;
+    for _ in 0..2 {
+        live.plays(&default_instance(), [Play::Limit]);
+    }
+    stage.pass(an_hour_and_the_grace());
+    stage.limits_reset_in(hours(2));
+    until(|| live.retries().len() == 3).await;
+    assert!(live.completed().is_empty());
+
+    // The third time the turn ends on it.
+    stage.pass(hours(2) + seconds(30));
+    stage.limits_reset_in(hours(3));
+    live.settled(1).await;
+    calm().await;
+    let failure = stage.accounts().limit(&default_instance());
+    assert_eq!(live.completed(), [(3, Some(failure))]);
+    assert_eq!(live.sent().len(), 3);
+    let shown: Vec<bool> = live.retries().iter().map(Option::is_some).collect();
+    assert_eq!(shown, [true, false, true, false]);
+    assert_eq!(reasons(&live), ["no_backup"]);
+}
+
+#[tokio::test]
+async fn a_limit_that_did_not_reset_is_read_before_anything_is_sent() {
+    let stage = Stage::new(&["work"]).await;
+    let work = stage.accounts().view(&instance("work"));
+    stage.accounts().exhaust(&instance("work"));
+    let binding = stage.accounts().view(&default_instance()).binding;
+    let live = stage.open().await;
+    waiting_turn(&stage, &live).await;
+
+    // At its limit still: the turn waits for the new reset.
+    stage.pass(an_hour_and_the_grace());
+    let later = stage.runtime.now() + hours(1);
+    stage.script(|script| {
+        script.confirmations.insert(
+            binding.clone(),
+            Exhaustion::Exhausted { until: Some(later) },
+        );
+    });
+    until(|| live.retries().len() == 2).await;
+    let shown = live.retries()[1].clone().expect("a wait");
+    assert_eq!(shown.next_at, Some(later + seconds(30)));
+    assert_eq!(live.sent().len(), 1);
+
+    // Then again, but the other account has room by now.
+    usage_limits::clear_on_success(&work.binding, &work.provider, None);
+    let later = later + hours(2);
+    stage.script(|script| {
+        script
+            .confirmations
+            .insert(binding, Exhaustion::Exhausted { until: Some(later) });
+    });
+    stage.pass(an_hour_and_the_grace());
+    live.settled(1).await;
+    assert_eq!(live.completed(), [(2, None)]);
+    let sent = live.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].0, instance("work"));
+    assert_eq!(sent[1].1.input, text(CONTINUATION_MESSAGE));
+    assert_eq!(live.retries().last(), Some(&None));
+}
+
+#[tokio::test]
+async fn a_deleted_account_releases_the_failure() {
+    let ways = [
+        "deleted",
+        "disabled",
+        "signed out",
+        "another login",
+        "another login by a usage read",
+        "moved",
+        "archived",
+    ];
+    for gone in ways {
+        let stage = Stage::new(&["work"]).await;
+        let live = stage.open().await;
+        let work = instance("work");
+        // The limit's, see `waiting_turn`.
+        let binding = stage.accounts().view(&default_instance()).binding;
+        let sign_in = |login: &str| {
+            usage_limits::note_account(&binding, Some(AccountIdentity(login.to_owned())));
+        };
+        sign_in("first");
+        stage
+            .change_row(&live, |row| {
+                row.agent_instance = Set(Some(work.to_string()));
+            })
+            .await;
+        let (_, failure) = waiting_turn(&stage, &live).await;
+        match gone {
+            "deleted" => {
+                let done = agent_instance_service::tombstone(&stage.db.conn, &work).await;
+                assert!(done.unwrap());
+            }
+            "disabled" => {
+                let patch = InstancePatch {
+                    enabled: Some(false),
+                    ..InstancePatch::default()
+                };
+                agent_instance_service::update(&stage.db.conn, &work, patch)
+                    .await
+                    .unwrap();
+            }
+            "signed out" => stage
+                .accounts()
+                .change(&work, |view| view.state = AccountState::NeedsSignIn),
+            "another login" => sign_in("second"),
+            "another login by a usage read" => {
+                usage_limits::service::forget_login(&binding);
+            }
+            "moved" => {
+                stage
+                    .change_row(&live, |row| row.agent_instance = Set(None))
+                    .await;
+            }
+            _ => {
+                stage
+                    .change_row(&live, |row| {
+                        row.deleted_at = Set(Some(chrono::Utc::now()));
+                    })
+                    .await;
+            }
+        }
+        live.settled(1).await;
+        stage.pass(an_hour_and_the_grace());
+        calm().await;
+        assert_eq!(live.completed(), [(1, Some(failure))], "{gone}");
+        assert_eq!(live.retries().len(), 2, "{gone}");
+        assert_eq!(live.retries().last(), Some(&None), "{gone}");
+        assert_eq!(live.sent().len(), 1, "{gone}");
+    }
+}
+
+#[tokio::test]
+async fn a_wait_ends_with_its_connection() {
+    let stage = Stage::new(&[]).await;
+    let live = stage.open().await;
+    let (_, failure) = waiting_turn(&stage, &live).await;
+    live.exit();
+    assert_eq!(live.completed(), [(1, Some(failure))]);
+    assert_eq!(live.retries().last(), Some(&None));
+
+    // And holds nothing of it.
+    let live = stage.open().await;
+    waiting_turn(&stage, &live).await;
+    let turns = Arc::downgrade(&live.turns);
+    stage.disconnect(&live);
+    drop(live);
+    until(|| turns.upgrade().is_none()).await;
+}
+
+#[tokio::test]
+async fn conversations_waiting_on_one_account_go_on_one_by_one() {
+    let stage = Stage::new(&[]).await;
+    let lives = [stage.open().await, stage.open().await];
+    for live in &lives {
+        waiting_turn(&stage, live).await;
+    }
+    let gone_on = || {
+        lives
+            .iter()
+            .filter(|live| live.completed().len() == 1)
+            .count()
+    };
+    stage.pass(an_hour_and_the_grace());
+    until(|| gone_on() == 1).await;
+    calm().await;
+    assert_eq!(gone_on(), 1);
+    stage.pass(seconds(5));
+    until(|| gone_on() == 2).await;
 }
 
 // ── By hand ─────────────────────────────────────────────────────────────

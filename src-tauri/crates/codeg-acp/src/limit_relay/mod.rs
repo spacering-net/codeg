@@ -1,4 +1,5 @@
-//! LimitRelay: switching accounts on usage limits (DESIGN §5C, §16.2, §16.8).
+//! LimitRelay: what a usage limit does to a turn, from switching accounts to
+//! waiting for the reset (DESIGN §5C, §16.2, §16.8).
 //!
 //! When a turn ends on a usage limit, the TurnController holds its end back
 //! and tells the connection's [`ConnectionRelay`]. With "switch accounts
@@ -6,8 +7,9 @@
 //! conversation (`moves::continue_under`) and goes on within the same logical
 //! turn: same `turn_id`, `attempt + 1`. Everyone waiting on the turn (a
 //! delegating parent, an assistant, the work board, an extension) sees one
-//! turn that took longer. Otherwise the original failure goes out, once, and
-//! says why nothing was switched ([`NotSwitched`]).
+//! turn that took longer. Otherwise the turn waits for the reset when that is
+//! near, or the original failure goes out, once, and says why nothing was
+//! switched ([`NotSwitched`]).
 //!
 //! - **What counts.** A `usage_limit` end; a `rate_limited` one that one usage
 //!   read proves to be a usage limit; and, as the one case in the middle of a
@@ -24,10 +26,19 @@
 //! - **When a move fails** and was rolled back, the next account is tried, as
 //!   long as the turn is still the relay's and it is certain that the failed
 //!   one got no message.
+//! - **Waiting.** A turn no account takes over waits on its own, for a window
+//!   that resets within six hours, when something may be sent then and the
+//!   card has no account to offer the person who is there. The session shows
+//!   it as `retry`, as it does while Claude waits by itself (which stays
+//!   Claude's to end). It goes by the clock, not by a timer: a computer that
+//!   slept goes on when it wakes. Then one usage read decides between going on
+//!   in the same session with [`RESET_MESSAGE`], another account and one more
+//!   wait. A stop, or a conversation or account that is gone, ends the wait;
+//!   the gate is free meanwhile.
 //! - **Caps.** One relay at a time per conversation (a second one waits for
 //!   the first), each `(turn, attempt)` looked at once, every account tried
-//!   once and at most [`policy::MAX_HOPS`] switches per episode: from the first
-//!   limit until a turn succeeds. Nothing switches back on its own.
+//!   once, at most [`policy::MAX_HOPS`] switches and two waits per episode: from
+//!   the first limit until a turn succeeds. Nothing switches back on its own.
 //! - **By hand** ([`LimitRelay::continue_failed_turn`]): the card's "Continue
 //!   on …", also with the setting off, as long as the failed attempt is still
 //!   the conversation's last turn.
@@ -39,7 +50,7 @@
 //!   notice says so and offers one.
 //!
 //! All of it is in memory: after a restart the move engine rolls back a move
-//! that didn't commit, and the failed turn is simply over.
+//! that didn't commit, and the turn that failed, or waited, is simply over.
 
 pub mod continuation;
 pub mod policy;
@@ -56,7 +67,7 @@ use std::sync::{Arc, OnceLock};
 use codeg_protocol::agent::MoveError;
 
 pub(crate) use self::continuation::last_text;
-pub use self::continuation::{AttemptFacts, CONTINUATION_MESSAGE};
+pub use self::continuation::{AttemptFacts, CONTINUATION_MESSAGE, RESET_MESSAGE};
 pub use self::policy::{AccountState, ModelInUse, NotSwitched};
 pub(crate) use self::relay::{delivered, tell_switched};
 pub use self::relay::{ConnectionRelay, LaunchCheck, LimitRelay, Preflight, LATCHED_USAGE_LIMIT};

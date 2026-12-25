@@ -67,11 +67,18 @@ export function BrowserPane({ url, error }: BrowserPaneProps) {
 interface DeviceCodePaneProps {
   url: string
   userCode: string
+  /** A ChatGPT account takes codes only once that is turned on. */
+  codex: boolean
   error?: string
 }
 
 /** Open `url` on any device and enter the code there. */
-export function DeviceCodePane({ url, userCode, error }: DeviceCodePaneProps) {
+export function DeviceCodePane({
+  url,
+  userCode,
+  codex,
+  error,
+}: DeviceCodePaneProps) {
   const t = useTranslations("AgentAuth")
   const copy = async () => {
     if (await copyTextToClipboard(userCode)) {
@@ -92,6 +99,11 @@ export function DeviceCodePane({ url, userCode, error }: DeviceCodePaneProps) {
           {t("deviceCode.copy")}
         </Button>
       </div>
+      {codex && (
+        <p className="text-xs text-muted-foreground">
+          {t("deviceCode.codexHint")}
+        </p>
+      )}
       <PaneError message={error} />
     </div>
   )

@@ -6,8 +6,8 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use codeg_protocol::agent::{
-    AgentInstanceId, CredentialBinding, ForkSupport, ItemId, PromptCapabilities, ResolvedLaunch,
-    RewindSupport, SessionCapabilities, SteeringMode, TurnId,
+    AgentInstanceId, CredentialBinding, DispatchOutcome, ForkSupport, ItemId, PromptCapabilities,
+    ResolvedLaunch, RewindSupport, SessionCapabilities, SteeringMode, TurnId,
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, DatabaseConnection, EntityTrait,
@@ -70,6 +70,10 @@ const USER_PROMPT_PREVIEW_MAX_CHARS: usize = 500;
 /// `kill_tree`.
 const DISCONNECT_ALL_GRACE: Duration = Duration::from_millis(500);
 
+/// How long a quit waits for the conversations it cuts off to be marked. Only
+/// a stuck database takes this long.
+const MARK_CUT_OFF_WITHIN: Duration = Duration::from_secs(2);
+
 /// How long the polite signal gets before [`kill_tree_and_wait`] escalates to
 /// `SIGKILL`. Counted from the first signal, which itself only lands after
 /// [`DISCONNECT_ALL_GRACE`] of graceful shutdown, so anything still here has
@@ -125,6 +129,109 @@ impl From<SendGateError> for AcpError {
 /// The prompt lock for a send an extension admission let through, or the
 /// refusal its re-admission came to (see `ConnectionManager::lock_admitted`).
 type AdmittedLock = Result<tokio::sync::OwnedMutexGuard<()>, crate::acp::types::PromptDenial>;
+
+/// A prompt's hold on its connection's prompt lock, with the cut-off mark it
+/// took off the conversation (`conversation.cut_off_at`). Dropped with the mark
+/// still in it, the prompt never went out: the mark goes back, and only then
+/// the lock, so the next prompt finds it.
+struct PromptGuard {
+    lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+    cut_off: Option<CutOffMark>,
+}
+
+/// A mark taken off a conversation, and what putting it back needs.
+struct CutOffMark {
+    db: DatabaseConnection,
+    emitter: EventEmitter,
+    conversation_id: i32,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+impl PromptGuard {
+    fn new(lock: tokio::sync::OwnedMutexGuard<()>) -> Self {
+        Self {
+            lock: Some(lock),
+            cut_off: None,
+        }
+    }
+
+    /// Take the mark off the conversation the prompt goes to, and tell every
+    /// client. `false`: it had none.
+    async fn take_cut_off(
+        &mut self,
+        db: &DatabaseConnection,
+        emitter: &EventEmitter,
+        conversation_id: i32,
+    ) -> Result<bool, AcpError> {
+        let taken = conversation_service::take_cut_off(db, conversation_id)
+            .await
+            .map_err(|e| AcpError::protocol(e.to_string()))?;
+        let Some(at) = taken else {
+            return Ok(false);
+        };
+        self.cut_off = Some(CutOffMark {
+            db: db.clone(),
+            emitter: emitter.clone(),
+            conversation_id,
+            at,
+        });
+        crate::commands::conversation_ops::emit_conversation_upsert(emitter, db, conversation_id)
+            .await;
+        Ok(true)
+    }
+
+    /// When the turn whose mark this holds was cut off.
+    fn cut_off_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.cut_off.as_ref().map(|mark| mark.at)
+    }
+
+    /// The prompt is with the connection: the mark stays off.
+    fn sent(&mut self) {
+        self.cut_off = None;
+    }
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        let Some(mark) = self.cut_off.take() else {
+            return;
+        };
+        let lock = self.lock.take();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                mark.put_back().await;
+                drop(lock);
+            });
+        }
+    }
+}
+
+impl CutOffMark {
+    async fn put_back(self) {
+        let Self {
+            db,
+            emitter,
+            conversation_id,
+            at,
+        } = self;
+        match conversation_service::put_back_cut_off(&db, conversation_id, at).await {
+            Ok(true) => {
+                crate::commands::conversation_ops::emit_conversation_upsert(
+                    &emitter,
+                    &db,
+                    conversation_id,
+                )
+                .await;
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(target: "codeg_lib::acp::manager",
+                conversation_id,
+                error = %e,
+                "[manager] a turn that was cut off no longer offers to continue"
+            ),
+        }
+    }
+}
 
 /// What one pass of [`kill_tree_pass`] established about the target itself.
 #[derive(Debug, PartialEq, Eq)]
@@ -1828,6 +1935,7 @@ impl ConnectionManager {
             hold_token,
             extras,
             None,
+            None,
         )
         .await
         .map_err(AcpError::from)
@@ -1858,6 +1966,9 @@ impl ConnectionManager {
         extras: PromptExtras,
         // The admission whose result this enqueue uses, if any.
         admission: Option<&PromptAdmission>,
+        // The cut-off mark it took off the conversation
+        // (`SessionState::cut_off_taken`).
+        cut_off_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<(), SendGateError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -1959,6 +2070,7 @@ impl ConnectionManager {
         prompt_admission::commit_admitted(admission, || {
             s.rewind_hold = None;
             s.turn_in_flight = true;
+            s.cut_off_taken = cut_off_at;
             // The turn this prompt starts, by which its flag is told from a
             // stale one (`Hosted::turn_in_flight`).
             if let Some(hosted) = &hosted {
@@ -2036,7 +2148,7 @@ impl ConnectionManager {
         // With an admission: re-checked under the lock, admitted again when
         // an activation it depended on changed meanwhile (plan §7.3 "准入阶段"
         // 3). Without one: the lock, exactly as before.
-        let _guard = if admission.is_some() {
+        let mut guard = PromptGuard::new(if admission.is_some() {
             match self
                 .lock_admitted(conn_id, &prompt_lock, &mut admission)
                 .await?
@@ -2046,7 +2158,7 @@ impl ConnectionManager {
             }
         } else {
             prompt_lock.lock_owned().await
-        };
+        });
         let mut extension_frames = Vec::new();
         if let Some(admitted) = admission.as_ref() {
             blocks = admitted.visible.clone();
@@ -2058,6 +2170,19 @@ impl ConnectionManager {
         };
         if let Some(hosted) = hosted::of(conn_id) {
             hosted.reload_if_changed().await;
+        }
+        // The conversation it is bound to (an IM follow-up) goes on: a cut-off
+        // turn of it no longer offers to continue.
+        if let (Some(db), Some((state, emitter))) =
+            (self.selection.db(), self.get_state_and_emitter(conn_id).await)
+        {
+            let bound = {
+                let state = state.read().await;
+                state.conversation_id.filter(|_| !hosted::turn_in_flight(&state))
+            };
+            if let Some(cid) = bound {
+                guard.take_cut_off(db, &emitter, cid).await?;
+            }
         }
         // A rewritten prompt on a connection bound to a conversation (an IM
         // follow-up): its original is kept for "view original" like a linked
@@ -2088,10 +2213,12 @@ impl ConnectionManager {
                 None,
                 extras,
                 admission.as_ref(),
+                guard.cut_off_at(),
             )
             .await;
         match sent {
             Ok(()) => {
+                guard.sent();
                 // Detached, with no await before it: a caller going away now
                 // cannot skip it; a failed write costs the marker, never the
                 // send.
@@ -2273,6 +2400,41 @@ impl ConnectionManager {
             None,
             source,
             None,
+            false,
+        )
+        .await
+    }
+
+    /// Send a person's message that continues the turn codeg went away in the
+    /// middle of (`conversation.cut_off_at`): as
+    /// [`Self::send_prompt_linked_with_message_id`], but only the first one to
+    /// come goes out. Any after it is [`PromptSendOutcome::AlreadyContinued`]
+    /// and sends nothing, also while the first one's turn still runs.
+    #[codeg_macros::boxed_async]
+    pub async fn send_prompt_continuing(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        client_message_id: Option<String>,
+    ) -> Result<PromptSendOutcome, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            client_message_id,
+            Vec::new(),
+            None,
+            None,
+            None,
+            PromptSource::user(),
+            None,
+            true,
         )
         .await
     }
@@ -2336,6 +2498,7 @@ impl ConnectionManager {
                 admission: admitted,
                 reservation: Some(reservation),
             }),
+            false,
         )
         .await
     }
@@ -2366,6 +2529,7 @@ impl ConnectionManager {
             None,
             PromptSource::assistant(),
             None,
+            false,
         )
         .await
     }
@@ -2403,6 +2567,7 @@ impl ConnectionManager {
             None,
             source,
             None,
+            false,
         )
         .await
     }
@@ -2439,6 +2604,7 @@ impl ConnectionManager {
             None,
             source,
             None,
+            false,
         )
         .await
     }
@@ -2471,6 +2637,7 @@ impl ConnectionManager {
             None,
             PromptSource::assistant(),
             None,
+            false,
         )
         .await
     }
@@ -2498,6 +2665,9 @@ impl ConnectionManager {
         // the handle's reservation: consumed once the prompt is enqueued,
         // refused or kept under a fresh handle; put back otherwise.
         prepared: Option<prompt_admission::PreparedSend>,
+        // It continues a turn that was cut off: sent only when it is the one
+        // to claim the conversation's mark, else `AlreadyContinued`.
+        continues_cut_off: bool,
     ) -> Result<PromptSendOutcome, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -2630,7 +2800,7 @@ impl ConnectionManager {
         // 3): an activation that changed while the chain ran voids its result,
         // and the prompt is admitted again before anything below happens.
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let _prompt_guard = if admission.is_some() {
+        let mut prompt_guard = PromptGuard::new(if admission.is_some() {
             match self
                 .lock_admitted(conn_id, &prompt_lock, &mut admission)
                 .await?
@@ -2654,7 +2824,7 @@ impl ConnectionManager {
             }
         } else {
             prompt_lock.lock_owned().await
-        };
+        });
         let mut extension_frames = Vec::new();
         if let Some(admitted) = admission.as_ref() {
             blocks = admitted.visible.clone();
@@ -2716,6 +2886,21 @@ impl ConnectionManager {
                 return Err(AcpError::PromptHandleRejected(format!(
                     "the prompt handle belongs to conversation {kept_for}, not {bound}"
                 )));
+            }
+        }
+
+        // A "Continue" claims the cut-off turn's mark before it can be turned
+        // away as busy: a second one is told so even while the first one's
+        // turn runs. Any other prompt that is not turned away takes the mark
+        // too: the conversation goes on. `prompt_guard` puts it back if the
+        // prompt does not go out after all.
+        if continues_cut_off || !turn_in_flight {
+            let marked = match bound_conversation_id.or(conversation_id) {
+                Some(cid) => prompt_guard.take_cut_off(&db.conn, &emitter, cid).await?,
+                None => false,
+            };
+            if continues_cut_off && !marked {
+                return Ok(PromptSendOutcome::AlreadyContinued);
             }
         }
 
@@ -2902,7 +3087,7 @@ impl ConnectionManager {
         // reason as `fork_session` below.
         //
         // Everything above this point is side-effect-free: drop this future and
-        // `_prompt_guard` drops with it, having changed nothing. What follows is
+        // `prompt_guard` drops with it, having changed nothing. What follows is
         // not. `bind_external_id` COMMITS ownership of the agent session to a
         // row, and only the publication after it makes that row reachable —
         // `ConversationLinked` latches `state.conversation_id` (which is exactly
@@ -2924,8 +3109,8 @@ impl ConnectionManager {
         // aborts the phase, it runs to completion and releases the lock when its
         // result is dropped. The handle is awaited only to hand the outcome to a
         // caller that is still there.
-        let _prompt_guard = if already_linked {
-            _prompt_guard
+        let mut prompt_guard = if already_linked {
+            prompt_guard
         } else {
             // Seed a delegation child's title from the task prompt so the
             // sidebar shows a meaningful label immediately. `list_children`
@@ -2959,7 +3144,7 @@ impl ConnectionManager {
             let handle = tokio::spawn(async move {
                 // Holding the owned guard for the whole task is what shields the
                 // bind + publication from caller cancellation.
-                let guard = _prompt_guard;
+                let guard = prompt_guard;
                 let outcome: Result<(), AcpError> = async {
                     // Resolve which row this prompt belongs to WITHOUT
                     // announcing it yet — the announce is held back until the
@@ -3288,7 +3473,7 @@ impl ConnectionManager {
                 None
             };
 
-        // We hold `_prompt_guard` here, so call the lock-free inner helper —
+        // We hold `prompt_guard` here, so call the lock-free inner helper —
         // re-entering `send_prompt` would try to acquire the same mutex and
         // deadlock. The helper reserves channel capacity FIRST and only then
         // sets the turn-in-flight gate, with no await before the infallible
@@ -3334,6 +3519,7 @@ impl ConnectionManager {
                 hold_token.as_deref(),
                 extras,
                 commit_with,
+                prompt_guard.cut_off_at(),
             )
             .await;
         drop(admission_in_flight);
@@ -3345,6 +3531,7 @@ impl ConnectionManager {
                 if let Some(reservation) = reservation.as_mut() {
                     reservation.consume();
                 }
+                prompt_guard.sent();
                 // Rewritten by an extension (plan §7.3 "显示"): the original
                 // is written first, then the sender's optimistic copy and
                 // every viewer's echo are replaced by the approved copy under
@@ -3803,6 +3990,7 @@ impl ConnectionManager {
             Some(rewind),
             PromptSource::user(),
             None,
+            false,
         )
         .await
     }
@@ -4683,6 +4871,9 @@ impl ConnectionManager {
                     // holds S1; its pin rides along with it.
                     let agent_instance = current.agent_instance.clone();
                     let instance_pinned = current.instance_pinned;
+                    // A turn that was cut off is one of S1's: the offer to
+                    // continue it stays there.
+                    let cut_off_at = current.cut_off_at;
 
                     // UPDATE current row → S2. Writing external_id explicitly
                     // here closes the race against `refreshConversations()`
@@ -4708,6 +4899,7 @@ impl ConnectionManager {
                     }
                     active.external_id = Set(Some(forked_session_id));
                     active.updated_at = Set(now);
+                    active.cut_off_at = Set(None);
                     if write_current && inherited_selection.is_some() {
                         active.selector_state = Set(inherited_selection.clone());
                     }
@@ -4785,6 +4977,7 @@ impl ConnectionManager {
                         read_through_at: Set(None),
                         agent_instance: Set(agent_instance),
                         instance_pinned: Set(instance_pinned),
+                        cut_off_at: Set(cut_off_at),
                     };
                     let inserted = sibling.insert(txn).await?;
                     // The sibling keeps the pre-fork history under the
@@ -5423,6 +5616,9 @@ impl ConnectionManager {
     /// Only processes Codeg spawned (and their descendants) are touched;
     /// `child_pid == 0` (never spawned, already finished, a native driver's, or
     /// a test/viewer entry that owns no process) is skipped.
+    ///
+    /// The conversations it cuts off in the middle of a turn are marked first
+    /// ([`Self::mark_cut_off`]).
     #[codeg_macros::boxed_async]
     pub async fn disconnect_all(&self) -> usize {
         self.disconnect_all_with(crate::driver::process::live_pids)
@@ -5436,6 +5632,7 @@ impl ConnectionManager {
         &self,
         native_pids: impl Fn() -> Vec<u32> + Send + 'static,
     ) -> usize {
+        self.mark_cut_off().await;
         let handles: Vec<(
             tokio::sync::mpsc::Sender<ConnectionCommand>,
             Arc<std::sync::atomic::AtomicU32>,
@@ -5506,6 +5703,108 @@ impl ConnectionManager {
         .await;
 
         disconnected
+    }
+
+    /// Mark every conversation whose turn is open, so it offers to continue
+    /// after the restart. Before anything is closed: the teardown settles those
+    /// turns as cancelled, and then nothing tells them from stopped ones. A
+    /// turn waiting for an answer or a usage limit's reset is open too. Never
+    /// longer than [`MARK_CUT_OFF_WITHIN`]: a quit does not hang on it.
+    async fn mark_cut_off(&self) {
+        let Some(db) = self.selection.db().cloned() else {
+            return;
+        };
+        let connections = self.connections.clone();
+        let marking = tokio::spawn(async move {
+            let live: Vec<_> = connections
+                .lock()
+                .await
+                .values()
+                .map(|conn| (conn.state.clone(), conn.emitter.clone()))
+                .collect();
+            let now = chrono::Utc::now();
+            let mut marked = Vec::new();
+            for (state, emitter) in live {
+                let cut_off = {
+                    let state = state.read().await;
+                    let stopping = hosted::of(&state.connection_id)
+                        .and_then(|hosted| hosted.shell().turn_status().open)
+                        .is_some_and(|turn| turn.cancel_requested);
+                    state
+                        .conversation_id
+                        .filter(|_| hosted::turn_in_flight(&state) && !stopping)
+                };
+                let Some(cid) = cut_off else {
+                    continue;
+                };
+                match conversation_service::mark_cut_off(&db, cid, now).await {
+                    Ok(true) => marked.push((cid, emitter)),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(target: "codeg_lib::acp::manager",
+                        conversation_id = cid,
+                        error = %e,
+                        "[manager] a conversation cut off by the quit will not offer to continue"
+                    ),
+                }
+            }
+            for (cid, emitter) in marked {
+                crate::commands::conversation_ops::emit_conversation_upsert(&emitter, &db, cid)
+                    .await;
+            }
+        });
+        if tokio::time::timeout(MARK_CUT_OFF_WITHIN, marking)
+            .await
+            .is_err()
+        {
+            tracing::warn!(target: "codeg_lib::acp::manager",
+                "[ACP] marking the conversations the quit cuts off took too long; quitting"
+            );
+        }
+    }
+
+    /// The turn a prompt started on `conn_id` is over. If the agent refused
+    /// that prompt without taking it in, the cut-off mark it took goes back:
+    /// under the prompt lock, in its own task, so a prompt that went out
+    /// meanwhile keeps its say ([`crate::acp::SessionState::cut_off_taken`]).
+    pub(crate) async fn put_back_refused_cut_off(&self, conn_id: &str) {
+        let ended = hosted::of(conn_id).and_then(|h| h.shell().turn_status().last_terminal);
+        let refused = ended.is_some_and(|ended| {
+            // A later attempt carries on what the first one may have taken in.
+            ended.turn.attempt == 1
+                && !ended.cancel_requested
+                && matches!(
+                    ended.dispatch.and_then(|dispatch| dispatch.outcome),
+                    Some(DispatchOutcome::Rejected { .. })
+                )
+        });
+        if !refused {
+            return;
+        }
+        let Some(db) = self.selection.db().cloned() else {
+            return;
+        };
+        let Some((state, emitter)) = self.get_state_and_emitter(conn_id).await else {
+            return;
+        };
+        let Ok(prompt_lock) = self.clone_prompt_lock(conn_id).await else {
+            return;
+        };
+        tokio::spawn(async move {
+            let _lock = prompt_lock.lock_owned().await;
+            let (taken, conversation_id) = {
+                let mut state = state.write().await;
+                (state.cut_off_taken.take(), state.conversation_id)
+            };
+            if let (Some(at), Some(conversation_id)) = (taken, conversation_id) {
+                let mark = CutOffMark {
+                    db,
+                    emitter,
+                    conversation_id,
+                    at,
+                };
+                mark.put_back().await;
+            }
+        });
     }
 
     /// Block new connections from being established until the returned guard
@@ -7847,6 +8146,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                 None,
                 source,
                 prepared,
+                false,
             )
             .await
             .and_then(PromptSendOutcome::into_result)
@@ -10226,6 +10526,241 @@ mod tests {
         );
     }
 
+    /// A conversation codeg went away in the middle of, open on `conn_id`
+    /// again: its folder, its id, when it was cut off, and what the agent is
+    /// sent.
+    async fn cut_off_conversation(
+        db: &AppDatabase,
+        mgr: &ConnectionManager,
+        conn_id: &str,
+        emitter: EventEmitter,
+    ) -> (
+        i32,
+        i32,
+        chrono::DateTime<chrono::Utc>,
+        mpsc::Receiver<ConnectionCommand>,
+    ) {
+        use crate::db::test_helpers::{seed_conversation, seed_folder};
+        let folder_id = seed_folder(db, "/tmp/cut-off").await;
+        let cid = seed_conversation(db, folder_id, AgentType::ClaudeCode).await;
+        let at = chrono::Utc::now();
+        assert!(conversation_service::mark_cut_off(&db.conn, cid, at)
+            .await
+            .expect("mark"));
+        let dir = Some(PathBuf::from("/tmp/cut-off"));
+        let commands = mgr
+            .insert_test_connection_live(conn_id, AgentType::ClaudeCode, dir, emitter)
+            .await;
+        (folder_id, cid, at, commands)
+    }
+
+    /// The mark of `cid`, once the last send on `conn_id` has let go of the
+    /// prompt lock: a mark that goes back does so under it.
+    async fn mark_after_send(
+        db: &AppDatabase,
+        mgr: &ConnectionManager,
+        conn_id: &str,
+        cid: i32,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        let lock = mgr.clone_prompt_lock(conn_id).await.expect("connection");
+        let _over = lock.lock().await;
+        conversation_service::get_by_id(&db.conn, cid)
+            .await
+            .expect("row")
+            .cut_off_at
+    }
+
+    #[tokio::test]
+    async fn the_next_prompt_clears_the_mark() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        mgr.install_selection_db(db.conn.clone());
+        let (broadcaster, mut told) = make_test_broadcaster();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        let conn_id = "conn-cut-off";
+        let (folder_id, cid, at, mut commands) =
+            cut_off_conversation(&db, &mgr, conn_id, emitter).await;
+
+        // The composer's.
+        mgr.send_prompt_linked(
+            &db,
+            conn_id,
+            one_text_block(),
+            Some(folder_id),
+            Some(cid),
+            None,
+        )
+        .await
+        .expect("sent");
+        assert_eq!(mark_after_send(&db, &mgr, conn_id, cid).await, None);
+
+        // One that names no conversation: a chat channel's into the session
+        // that is open.
+        let state = mgr.get_state(conn_id).await.expect("connection");
+        state.write().await.turn_in_flight = false;
+        assert!(conversation_service::mark_cut_off(&db.conn, cid, at)
+            .await
+            .expect("mark"));
+        while told.try_recv().is_ok() {}
+        mgr.send_prompt(conn_id, one_text_block(), PromptSource::user())
+            .await
+            .expect("sent");
+        assert_eq!(mark_after_send(&db, &mgr, conn_id, cid).await, None);
+        let cleared = std::iter::from_fn(|| told.try_recv().ok()).any(|event| {
+            event.channel == crate::web::event_bridge::CONVERSATION_CHANGED_EVENT
+                && event.payload["summary"]["id"] == cid
+                && event.payload["summary"]["cut_off_at"].is_null()
+        });
+        assert!(cleared, "every client is told");
+        assert_eq!(drain_prompt_user_messages(&mut commands).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn continue_twice_sends_once() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        let conn_id = "conn-continue";
+        let (folder_id, cid, _, mut commands) =
+            cut_off_conversation(&db, &mgr, conn_id, EventEmitter::Noop).await;
+        let go_on = || {
+            mgr.send_prompt_continuing(
+                &db,
+                conn_id,
+                one_text_block(),
+                Some(folder_id),
+                Some(cid),
+                None,
+            )
+        };
+
+        let first = go_on().await.expect("sent");
+        assert_eq!(first, PromptSendOutcome::admitted(Some(cid)));
+        // While the first one's turn runs, and after it.
+        let second = go_on().await.expect("answered");
+        assert_eq!(second, PromptSendOutcome::AlreadyContinued);
+        let state = mgr.get_state(conn_id).await.expect("connection");
+        state.write().await.turn_in_flight = false;
+        let third = go_on().await.expect("answered");
+        assert_eq!(third, PromptSendOutcome::AlreadyContinued);
+        assert_eq!(drain_prompt_user_messages(&mut commands).len(), 1);
+        assert_eq!(mark_after_send(&db, &mgr, conn_id, cid).await, None);
+    }
+
+    /// Nothing went out, so the turn is still there to continue.
+    #[tokio::test]
+    async fn a_refused_send_puts_the_mark_back() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        let conn_id = "conn-refused";
+        let (folder_id, cid, at, commands) =
+            cut_off_conversation(&db, &mgr, conn_id, EventEmitter::Noop).await;
+
+        // A turn the agent started takes the connection.
+        let state = mgr.get_state(conn_id).await.expect("connection");
+        state.write().await.turn_in_flight = true;
+        let busy = mgr
+            .send_prompt_continuing(
+                &db,
+                conn_id,
+                one_text_block(),
+                Some(folder_id),
+                Some(cid),
+                None,
+            )
+            .await;
+        assert!(matches!(busy, Err(AcpError::TurnInProgress)), "{busy:?}");
+        assert_eq!(mark_after_send(&db, &mgr, conn_id, cid).await, Some(at));
+
+        // The connection is gone.
+        state.write().await.turn_in_flight = false;
+        drop(commands);
+        let gone = mgr
+            .send_prompt_linked(
+                &db,
+                conn_id,
+                one_text_block(),
+                Some(folder_id),
+                Some(cid),
+                None,
+            )
+            .await;
+        assert!(matches!(gone, Err(AcpError::ProcessExited)), "{gone:?}");
+        assert_eq!(mark_after_send(&db, &mgr, conn_id, cid).await, Some(at));
+    }
+
+    /// The mark is there before the connection hears of the quit: its teardown
+    /// settles the open turn as cancelled, like a stopped one.
+    #[tokio::test]
+    async fn quit_marks_before_disconnect() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/cut-off-quit").await;
+        let mgr = ConnectionManager::new();
+        mgr.install_selection_db(db.conn.clone());
+        let mut agents = Vec::new();
+        for (conn_id, running) in [("conn-running", true), ("conn-idle", false)] {
+            let cid = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+            let mut commands =
+                insert_live_connection(&mgr, conn_id, AgentType::ClaudeCode, None).await;
+            {
+                let state = mgr.get_state(conn_id).await.expect("connection");
+                let mut state = state.write().await;
+                state.conversation_id = Some(cid);
+                state.turn_in_flight = running;
+            }
+            let conn = db.conn.clone();
+            agents.push(tokio::spawn(async move {
+                let told = commands.recv().await;
+                assert!(matches!(told, Some(ConnectionCommand::Disconnect)));
+                let row = conversation_service::get_by_id(&conn, cid).await;
+                let marked = row.expect("row").cut_off_at;
+                conversation_service::update_status_if(
+                    &conn,
+                    cid,
+                    ConversationStatus::InProgress,
+                    ConversationStatus::Cancelled,
+                )
+                .await
+                .expect("the teardown settles the turn");
+                let row = conversation_service::get_by_id(&conn, cid).await;
+                assert_eq!(row.expect("row").cut_off_at, marked);
+                marked
+            }));
+        }
+
+        assert_eq!(mgr.disconnect_all_with(Vec::new).await, 2);
+        let idle = agents.pop().expect("idle").await.expect("no panic");
+        let running = agents.pop().expect("running").await.expect("no panic");
+        assert!(running.is_some());
+        assert_eq!(idle, None);
+    }
+
+    #[tokio::test]
+    async fn stop_is_not_cut_off() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/cut-off-stop").await;
+        let mgr = ConnectionManager::new();
+        mgr.install_selection_db(db.conn.clone());
+        let conn_id = "conn-stopped";
+        let cid = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        let _commands = insert_live_connection(&mgr, conn_id, AgentType::ClaudeCode, None).await;
+        let state = mgr.get_state(conn_id).await.expect("connection");
+        state.write().await.conversation_id = Some(cid);
+        state.write().await.turn_in_flight = true;
+
+        // The agent has not answered the stop yet.
+        mgr.cancel(&db.conn, conn_id).await.expect("stop");
+        assert!(state.read().await.turn_in_flight);
+        mgr.disconnect_all_with(Vec::new).await;
+        // A kill at that point leaves the next start nothing either.
+        conversation_service::cancel_left_running(&db.conn, chrono::Utc::now())
+            .await
+            .expect("repair");
+        let row = conversation_service::get_by_id(&db.conn, cid).await;
+        assert_eq!(row.expect("row").cut_off_at, None);
+    }
+
     #[tokio::test]
     async fn send_prompt_linked_rejects_empty_prompt_without_wedging_gate() {
         // An empty prompt is rejected BEFORE any side effects: it must NOT
@@ -12547,6 +13082,12 @@ mod tests {
         conversation_service::bind_external_id(&db.conn, pre.id, "session-S1", &[])
             .await
             .unwrap();
+        let cut_off_at = chrono::Utc::now();
+        assert!(
+            conversation_service::mark_cut_off(&db.conn, pre.id, cut_off_at)
+                .await
+                .unwrap()
+        );
 
         let (mgr, join) =
             manager_with_fake_fork("c-fork", pre.id, "session-S2", "session-S1").await;
@@ -12568,6 +13109,9 @@ mod tests {
         assert_eq!(current.external_id.as_deref(), Some("session-S2"));
         assert_eq!(current.title.as_deref(), Some("[Fork] Original Topic"));
 
+        // A turn that was cut off is one of S1's.
+        assert_eq!(current.cut_off_at, None);
+
         // Sibling row: external_id=S1, clean title, PendingReview, same folder/git_branch.
         let sibling = conversation_service::get_by_id(&db.conn, sibling_id)
             .await
@@ -12577,6 +13121,7 @@ mod tests {
         assert_eq!(sibling.status, "pending_review");
         assert_eq!(sibling.folder_id, folder_id);
         assert_eq!(sibling.git_branch.as_deref(), Some("feature/x"));
+        assert_eq!(sibling.cut_off_at, Some(cut_off_at));
     }
 
     #[tokio::test]

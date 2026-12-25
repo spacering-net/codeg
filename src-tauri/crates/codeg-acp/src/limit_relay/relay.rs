@@ -12,12 +12,15 @@ use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, CredentialBinding, DispatchOutcome, Failure, FailureClass, Item,
     ItemBody, ItemId, ItemStatus, LimitHit, LimitKind, LimitScope, MoveActor, MoveError,
     MoveMethod, MoveOutcome, MovePlan, MoveReason, NoticeCode, NoticeSeverity, RefuseReason,
-    RelayState, RelayStatus, SessionPatch, StopReason,
+    RelayState, RelayStatus, RetryStatus, SessionPatch, StopReason,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use tokio::runtime::Handle;
+use tokio::sync::Notify;
 
-use super::continuation::{continuation, evidence, last_text, Continuation};
+use super::continuation::{
+    continuation, evidence, last_text, Continuation, CONTINUATION_MESSAGE, RESET_MESSAGE,
+};
 use super::policy::{
     choose, matching_choice, AccountState, Candidate, Choice, ModelInUse, NotSwitched,
 };
@@ -27,9 +30,9 @@ use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::service::agent_instance_service;
 use crate::db::service::personal_agent_service::stored_instance;
 use crate::driver::turn::{
-    DispatchRecord, LimitPhase, LimitRelayHook, TerminalRecord, TurnController,
+    DispatchRecord, LimitPhase, LimitRelayHook, OpenTurn, TerminalRecord, TurnController,
 };
-use crate::driver::{Dispatch, TurnRef};
+use crate::driver::{AccountIdentity, Dispatch, TurnRef};
 use crate::models::agent::AgentType;
 use crate::moves::{FirstTurnVerdict, MoveOpts};
 use crate::usage_limits::evidence::CONFIRM_TIMEOUT;
@@ -45,6 +48,20 @@ pub const LATCHED_USAGE_LIMIT: &str = "usage_limit_latched";
 const DELIVERY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 const DELIVERY_POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 100 });
 
+/// A turn waits for a reset that is at most this far from the limit it hit:
+/// five-hour windows, not weekly ones.
+const LONGEST_WAIT: chrono::Duration = chrono::Duration::hours(6);
+/// How often an episode may wait.
+const MAX_WAITS: u32 = 2;
+/// It goes on this long after the reset, which the agent's side may see a
+/// little later.
+const RESET_GRACE: chrono::Duration = chrono::Duration::seconds(30);
+/// How often a waiting turn looks at the clock: a timer stands still while the
+/// computer sleeps.
+const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 30_000 });
+/// Conversations waiting on one login go on this far apart.
+const RESUME_SPACING: chrono::Duration = chrono::Duration::seconds(5);
+
 /// Switches conversations to another account on usage limits. One per
 /// process ([`super::install`]).
 pub struct LimitRelay {
@@ -56,6 +73,9 @@ pub struct LimitRelay {
     conversations: Mutex<HashMap<i32, Episode>>,
     /// Counts the attempts taken on ([`Episode::handled_at`]).
     clock: AtomicU64,
+    /// When the last conversation that waited on a login goes on
+    /// ([`RESUME_SPACING`]).
+    resumed: Mutex<HashMap<CredentialBinding, DateTime<Utc>>>,
 }
 
 #[derive(Default)]
@@ -71,6 +91,8 @@ struct Episode {
     tried: HashSet<AgentInstanceId>,
     /// How often it was switched.
     hops: u32,
+    /// How often it waited for a reset.
+    waits: u32,
     /// The last attempt the relay sent.
     sent: Option<Sent>,
     /// The move at work.
@@ -84,7 +106,7 @@ struct Episode {
 struct Sent {
     turn: TurnRef,
     input: Vec<PromptInputBlock>,
-    /// Into a native history, by an automatic move: when the account can't
+    /// Into a native history, and nobody asked for it: when the account can't
     /// read that history, a fresh session follows.
     into_history: bool,
     model: Option<String>,
@@ -146,6 +168,47 @@ struct Subject {
 /// What a relay that goes ahead sends next; `None`: nothing more to send.
 type Next = Option<Dispatch>;
 
+/// What becomes of a turn that hit a limit, once it was looked at.
+enum Step {
+    /// Its end went out, or its next attempt did.
+    Over,
+    /// Its next attempt goes to the conversation.
+    Send(i32, Dispatch),
+    Wait(Box<Wait>),
+}
+
+/// A turn waiting on its account for the limit to reset.
+struct Wait {
+    conversation_id: i32,
+    instance: AgentInstanceId,
+    failure: Failure,
+    /// `failure`'s limit.
+    hit: LimitHit,
+    /// Who the account was signed in as when the wait began, when known.
+    login: Option<AccountIdentity>,
+    /// When it is over, by the clock.
+    until: DateTime<Utc>,
+}
+
+impl Wait {
+    /// What the session shows meanwhile: what it shows while Claude Code waits
+    /// by itself.
+    fn status(&self) -> RetryStatus {
+        let message = format!(
+            "{} reached its usage limit. This turn waits for the reset and goes on at {}.",
+            self.instance,
+            self.until.to_rfc3339()
+        );
+        RetryStatus {
+            attempt: None,
+            max_attempts: None,
+            next_at: Some(self.until),
+            message: Some(message),
+            limit: Some(self.hit.clone()),
+        }
+    }
+}
+
 impl LimitRelay {
     pub fn new(
         conn: DatabaseConnection,
@@ -158,6 +221,7 @@ impl LimitRelay {
             runtime,
             conversations: Mutex::new(HashMap::new()),
             clock: AtomicU64::new(0),
+            resumed: Mutex::new(HashMap::new()),
         })
     }
 
@@ -172,6 +236,7 @@ impl LimitRelay {
             connection: Arc::new(Connection {
                 id: connection_id.to_owned(),
                 conversation: OnceLock::new(),
+                settled: Notify::new(),
             }),
             turns: Arc::downgrade(turns),
             tasks: Handle::current(),
@@ -392,129 +457,478 @@ impl LimitRelay {
             provider,
             model: &launch.model,
         };
-        let candidates = self.candidates(&source, &tried).await.ok()?;
+        let candidates = self.candidates(&source, &tried, true).await.ok()?;
         choose(&candidates, &launch.model, hops).ok()
     }
 
     // ── A usage limit ───────────────────────────────────────────────────
 
     /// A turn of `connection` ran into a limit (the hook's task). Its end
-    /// goes out, or the turn goes on, before this returns.
+    /// goes out, or the turn goes on, before this returns. Neither the
+    /// controller nor the gate is held while the turn waits for a reset.
     async fn on_limit(
         &self,
         connection: &Connection,
-        turns: &Arc<TurnController>,
+        turns: &Weak<TurnController>,
         turn: TurnRef,
         failure: Failure,
         phase: LimitPhase,
     ) {
         let mut unfinished = Unfinished {
-            turns: Arc::clone(turns),
+            turns: Weak::clone(turns),
             turn: turn.clone(),
             armed: true,
         };
-        let next = match self.runtime.conversation_on(&connection.id).await {
-            Some(live) => {
-                let _ = connection.conversation.set(live.conversation_id);
-                let gate = self.gate(live.conversation_id);
-                let _alone = gate.lock().await;
-                let next = self.look_at(&live, turns, &turn, failure, phase).await;
-                next.map(|dispatch| (live.conversation_id, dispatch))
+        let mut step = self
+            .first_look(connection, turns, &turn, failure, phase)
+            .await;
+        loop {
+            match step {
+                Step::Over => break,
+                Step::Send(conversation_id, dispatch) => {
+                    if let Some(turns) = turns.upgrade() {
+                        self.send(conversation_id, &turns, dispatch).await;
+                    }
+                    break;
+                }
+                Step::Wait(mut wait) => {
+                    if !self.wait_out(connection, turns, &turn, &wait).await {
+                        break;
+                    }
+                    wait.until = self.next_slot(&wait.hit.credential_binding);
+                    if !self.wait_out(connection, turns, &turn, &wait).await {
+                        break;
+                    }
+                    step = self.after_reset(connection, turns, &turn, *wait).await;
+                }
             }
-            None => {
-                turns.release_deferred(&turn);
-                None
-            }
-        };
-        if let Some((conversation_id, dispatch)) = next {
-            self.send(conversation_id, turns, dispatch).await;
         }
         unfinished.armed = false;
     }
 
-    /// Look at a limit once, with the conversation's gate held.
+    /// Take the turn on, unless it is over by now or was looked at before.
+    async fn first_look(
+        &self,
+        connection: &Connection,
+        turns: &Weak<TurnController>,
+        turn: &TurnRef,
+        failure: Failure,
+        phase: LimitPhase,
+    ) -> Step {
+        let hit_at = self.runtime.now();
+        let Some(turns) = turns.upgrade() else {
+            return Step::Over;
+        };
+        let Some(live) = self.runtime.conversation_on(&connection.id).await else {
+            turns.release_deferred(turn);
+            return Step::Over;
+        };
+        let _ = connection.conversation.set(live.conversation_id);
+        let gate = self.gate(live.conversation_id);
+        let _alone = gate.lock().await;
+        // Whatever becomes of the turn, the account is at its limit.
+        usage_limits::record_failure(&failure, Some(live.conversation_id), &self.emitter);
+        if turns.current().as_ref() != Some(turn) {
+            // Stopped, or given up on, while another relay was at work.
+            return Step::Over;
+        }
+        if !self.take_on(live.conversation_id, turn) {
+            turns.release_deferred(turn);
+            return Step::Over;
+        }
+        self.look_at(&live, &turns, turn, failure, phase, hit_at)
+            .await
+    }
+
+    /// Look at the limit `failure` is about, seen at `seen_at`, with the
+    /// conversation's gate held: the turn goes on elsewhere, waits, or ends.
     async fn look_at(
         &self,
         live: &LiveConversation,
         turns: &Arc<TurnController>,
         turn: &TurnRef,
-        failure: Failure,
+        mut failure: Failure,
         phase: LimitPhase,
-    ) -> Next {
-        // Whatever becomes of the turn, the account is at its limit.
-        usage_limits::record_failure(&failure, Some(live.conversation_id), &self.emitter);
-        if turns.current().as_ref() != Some(turn) {
-            // Stopped, or given up on, while another relay was at work.
-            return None;
-        }
-        if !self.take_on(live.conversation_id, turn) {
-            turns.release_deferred(turn);
-            return None;
-        }
+        seen_at: DateTime<Utc>,
+    ) -> Step {
         let mut taken = false;
         let result = if phase == LimitPhase::HistoryRefused {
             taken = true;
-            self.history_refused(live, turns, turn, failure).await
+            self.history_refused(live, turns, turn, failure.clone())
+                .await
         } else {
-            self.switch(live, turns, turn, failure, &mut taken).await
+            self.switch(live, turns, turn, &mut failure, &mut taken)
+                .await
         };
-        match result {
-            Ok(next) => next,
-            Err(why) => {
+        let why = match result {
+            Ok(Some(dispatch)) => return Step::Send(live.conversation_id, dispatch),
+            Ok(None) => return Step::Over,
+            Err(why) => why,
+        };
+        tracing::info!(target: "codeg_lib::limit_relay::relay",
+            conversation_id = live.conversation_id,
+            reason = why.code(),
+            "usage limit: the conversation stays on its account"
+        );
+        // Claude parked on a limit waits by itself.
+        if phase == LimitPhase::Ended && turns.is_deferred(turn) {
+            self.learn_reset(live, turns, turn, &mut failure).await;
+            let wait = self.wait_for(live, turns, turn, &failure, seen_at).await;
+            if let Some(wait) = wait.filter(|wait| turns.wait_for_reset(turn, wait.status())) {
+                // A move that failed says so no longer.
+                self.clear_status(live);
+                self.edit(live.conversation_id, |episode| episode.waits += 1);
                 tracing::info!(target: "codeg_lib::limit_relay::relay",
                     conversation_id = live.conversation_id,
-                    reason = why.code(),
-                    "usage limit: the conversation stays on its account"
+                    until = %wait.until,
+                    "usage limit: the turn waits for the reset"
                 );
-                if let Some(explanation) = why.explanation() {
-                    notify(
-                        live,
-                        Some(turn),
-                        NoticeSeverity::Warning,
-                        Some(NoticeCode::AccountNotSwitched),
-                        explanation.text,
-                        explanation.params,
-                    );
-                }
-                if taken {
-                    turns.abandon_relay(turn);
-                } else {
-                    // A parked turn that nobody took goes on waiting for the
-                    // reset.
+                return Step::Wait(Box::new(wait));
+            }
+            if !turns.is_deferred(turn) {
+                // Stopped meanwhile.
+                return Step::Over;
+            }
+        }
+        if let Some(explanation) = why.explanation() {
+            notify(
+                live,
+                Some(turn),
+                NoticeSeverity::Warning,
+                Some(NoticeCode::AccountNotSwitched),
+                explanation.text,
+                explanation.params,
+            );
+        }
+        if taken {
+            turns.abandon_relay(turn);
+        } else {
+            // A parked turn that nobody took goes on waiting for the reset.
+            turns.release_deferred(turn);
+        }
+        Step::Over
+    }
+
+    // ── Waiting for the reset ───────────────────────────────────────────
+
+    /// Put the reset on `failure`, the limit `turn` ended on, and on what is
+    /// kept of the account, when the agent didn't name one (Codex's errors
+    /// have none): from what is known of the account, or else from one usage
+    /// read.
+    async fn learn_reset(
+        &self,
+        live: &LiveConversation,
+        turns: &TurnController,
+        turn: &TurnRef,
+        failure: &mut Failure,
+    ) {
+        if failure.class != FailureClass::UsageLimit || failure.reset_at.is_some() {
+            return;
+        }
+        let hit = failure.limit.clone();
+        let Some(hit) = hit.filter(|hit| hit.kind == LimitKind::Window) else {
+            return;
+        };
+        let (binding, provider) = (&hit.credential_binding, hit.provider.as_str());
+        let model = self.runtime.model_in_use(live.conversation_id).await;
+        let model_id = model.model_id.as_deref();
+        let mut known = usage_limits::is_exhausted(binding, provider, model_id);
+        if !matches!(known, Exhaustion::Exhausted { until: Some(_) }) {
+            let reading = self.runtime.confirm_limit(binding, provider, model_id);
+            // One that doesn't come in time says nothing.
+            if let Ok(read) = tokio::time::timeout(CONFIRM_TIMEOUT, reading).await {
+                known = read;
+            }
+        }
+        if let Exhaustion::Exhausted { until: Some(reset) } = known {
+            failure.reset_at = Some(reset);
+            usage_limits::record_failure(failure, Some(live.conversation_id), &self.emitter);
+            turns.reclassify_deferred(turn, failure.clone());
+        }
+    }
+
+    /// The wait for the limit of `failure`, seen at `seen_at`, to reset:
+    /// `None` when `turn` is to end on it instead (module docs of
+    /// `limit_relay`, "Waiting").
+    async fn wait_for(
+        &self,
+        live: &LiveConversation,
+        turns: &TurnController,
+        turn: &TurnRef,
+        failure: &Failure,
+        seen_at: DateTime<Utc>,
+    ) -> Option<Wait> {
+        let hit = failure.limit.clone()?;
+        let reset = failure.reset_at?;
+        let soon = reset > seen_at && reset <= seen_at + LONGEST_WAIT;
+        if failure.class != FailureClass::UsageLimit || hit.kind != LimitKind::Window || !soon {
+            return None;
+        }
+        let conversation_id = live.conversation_id;
+        let waits = self.read(conversation_id, |episode| episode.waits);
+        if waits.unwrap_or_default() >= MAX_WAITS {
+            return None;
+        }
+        let wait = Wait {
+            conversation_id,
+            instance: self.subject(conversation_id).await.ok()?.instance,
+            failure: failure.clone(),
+            login: usage_limits::noted_account(&hit.credential_binding),
+            hit,
+            until: reset + RESET_GRACE,
+        };
+        if !self.still_holds(&wait).await {
+            return None;
+        }
+        let dispatch = held_turn(turns, turn)?.dispatch;
+        self.what_to_send(
+            conversation_id,
+            turn,
+            dispatch.as_ref(),
+            false,
+            RESET_MESSAGE,
+        )
+        .await?;
+        if !live.unattended && self.another_is_offered(&wait).await {
+            return None;
+        }
+        Some(wait)
+    }
+
+    /// Whether the usage-limit card could offer another account that takes the
+    /// turn right away. It offers every one of the kind, backup or not.
+    async fn another_is_offered(&self, wait: &Wait) -> bool {
+        let model = self.runtime.model_in_use(wait.conversation_id).await;
+        let source = Source {
+            instance: &wait.instance,
+            binding: &wait.hit.credential_binding,
+            provider: &wait.hit.provider,
+            model: &model,
+        };
+        let mut refused = HashSet::new();
+        loop {
+            let candidates = self.candidates(&source, &refused, false).await;
+            let Ok(choice) = choose(&candidates.unwrap_or_default(), &model, 0) else {
+                return false;
+            };
+            let plan = self
+                .runtime
+                .move_plan(wait.conversation_id, &choice.to)
+                .await;
+            if !matches!(plan, Ok(MovePlan::Refuse { .. })) {
+                return true;
+            }
+            refused.insert(choice.to);
+        }
+    }
+
+    /// Let `wait` pass, by the clock. `false` when the turn is over before
+    /// that: stopped, closed with its connection, or ended here because the
+    /// wait no longer holds.
+    async fn wait_out(
+        &self,
+        connection: &Connection,
+        turns: &Weak<TurnController>,
+        turn: &TurnRef,
+        wait: &Wait,
+    ) -> bool {
+        loop {
+            // Listening before the look, so an end in between isn't missed.
+            let mut settled = std::pin::pin!(connection.settled.notified());
+            settled.as_mut().enable();
+            let waits = turns.upgrade().is_some_and(|turns| turns.is_deferred(turn));
+            if !waits {
+                return false;
+            }
+            if !self.still_holds(wait).await {
+                if let Some(turns) = turns.upgrade() {
                     turns.release_deferred(turn);
                 }
-                None
+                return false;
+            }
+            let left = wait.until - self.runtime.now();
+            match left.to_std() {
+                Ok(left) if !left.is_zero() => {
+                    let _ = tokio::time::timeout(left.min(LOOK_EVERY), settled).await;
+                }
+                _ => return true,
             }
         }
     }
 
+    /// Whether the conversation is still where it waits, on an account that
+    /// may still be used, by the same login: another one's limit is not this
+    /// one, and the session has to start again to use it. What can't be read
+    /// says nothing against it.
+    async fn still_holds(&self, wait: &Wait) -> bool {
+        let row = conversation::Entity::find_by_id(wait.conversation_id)
+            .one(&self.conn)
+            .await;
+        let stays = match row {
+            Ok(Some(row)) => {
+                let on = stored_instance(&row.agent_type, row.agent_instance.as_deref());
+                row.deleted_at.is_none() && on.as_ref() == Some(&wait.instance)
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        let usable = match agent_instance_service::get(&self.conn, &wait.instance).await {
+            Ok(Some(account)) => account.enabled && account.removed_at.is_none(),
+            // A default account nobody changed the settings of.
+            Ok(None) => wait.instance.is_default(),
+            Err(_) => true,
+        };
+        let same_login = wait.login.is_none()
+            || usage_limits::noted_account(&wait.hit.credential_binding) == wait.login;
+        if !stays || !usable || !same_login {
+            return false;
+        }
+        let account = self
+            .runtime
+            .account(&wait.instance, Some(&wait.hit.provider))
+            .await;
+        !matches!(account, Ok(account) if account.state == AccountState::NeedsSignIn)
+    }
+
+    /// When the next conversation that waited on `binding` may go on.
+    fn next_slot(&self, binding: &CredentialBinding) -> DateTime<Utc> {
+        let now = self.runtime.now();
+        let mut resumed = self.resumed.lock().unwrap_or_else(PoisonError::into_inner);
+        resumed.retain(|_, last| *last + RESUME_SPACING > now);
+        let slot = resumed
+            .get(binding)
+            .map_or(now, |last| *last + RESUME_SPACING);
+        resumed.insert(binding.clone(), slot);
+        slot
+    }
+
+    /// The reset `wait` was for has passed: go on, unless one usage read says
+    /// that the account is at its limit still.
+    async fn after_reset(
+        &self,
+        connection: &Connection,
+        turns: &Weak<TurnController>,
+        turn: &TurnRef,
+        wait: Wait,
+    ) -> Step {
+        let Some(turns) = turns.upgrade() else {
+            return Step::Over;
+        };
+        let conversation_id = wait.conversation_id;
+        let live = self.runtime.conversation_on(&connection.id).await;
+        let Some(live) = live.filter(|live| live.conversation_id == conversation_id) else {
+            turns.release_deferred(turn);
+            return Step::Over;
+        };
+        let gate = self.gate(conversation_id);
+        let _alone = gate.lock().await;
+        let model = self.runtime.model_in_use(conversation_id).await;
+        let reading = self.runtime.confirm_limit(
+            &wait.hit.credential_binding,
+            &wait.hit.provider,
+            model.model_id.as_deref(),
+        );
+        // One that doesn't come in time proves nothing.
+        let found = tokio::time::timeout(CONFIRM_TIMEOUT, reading).await;
+        if !self.still_holds(&wait).await {
+            turns.release_deferred(turn);
+            return Step::Over;
+        }
+        let now = self.runtime.now();
+        match found {
+            Ok(Exhaustion::Exhausted { until: Some(reset) }) if reset > now => {
+                let mut failure = wait.failure;
+                failure.reset_at = Some(reset);
+                if !turns.reclassify_deferred(turn, failure.clone()) {
+                    return Step::Over;
+                }
+                self.look_at(&live, &turns, turn, failure, LimitPhase::Ended, now)
+                    .await
+            }
+            _ => self.go_on_here(&turns, turn, &wait, &model).await,
+        }
+    }
+
+    /// Begin the next attempt of `turn` on the account it waited on, in the
+    /// session it has: nothing moves.
+    async fn go_on_here(
+        &self,
+        turns: &TurnController,
+        turn: &TurnRef,
+        wait: &Wait,
+        model: &ModelInUse,
+    ) -> Step {
+        let conversation_id = wait.conversation_id;
+        let Some(OpenTurn { dispatch, .. }) = held_turn(turns, turn) else {
+            return Step::Over;
+        };
+        let send = self
+            .what_to_send(
+                conversation_id,
+                turn,
+                dispatch.as_ref(),
+                false,
+                RESET_MESSAGE,
+            )
+            .await;
+        let Some(send) = send else {
+            turns.release_deferred(turn);
+            return Step::Over;
+        };
+        let model = matching_choice(model, &self.runtime.models(&wait.instance).await);
+        // As after a move: the same message keeps its id.
+        let op_id = dispatch
+            .filter(|_| send.resend)
+            .map_or_else(new_id, |dispatch| dispatch.op_id);
+        let Some(next) = turns.begin_relayed_attempt(turn, Some(&op_id)) else {
+            // Stopped meanwhile, or the session is gone.
+            turns.release_deferred(turn);
+            return Step::Over;
+        };
+        let input = send.native;
+        self.edit(conversation_id, |episode| {
+            episode.sent = Some(Sent {
+                turn: next.clone(),
+                input: input.clone(),
+                into_history: true,
+                model,
+            });
+        });
+        let dispatch = Dispatch {
+            op_id,
+            turn: next,
+            input,
+        };
+        Step::Send(conversation_id, dispatch)
+    }
+
+    // ── Switching ───────────────────────────────────────────────────────
+
     /// Move the conversation to another account and say what to send there.
-    /// `taken` is set once the turn is the relay's: whatever fails from then
-    /// on ends it.
+    /// `failure` becomes what is known of the limit by then. `taken` is set
+    /// once the turn is the relay's: a parked one no longer waits by itself.
     async fn switch(
         &self,
         live: &LiveConversation,
         turns: &Arc<TurnController>,
         turn: &TurnRef,
-        failure: Failure,
+        failure: &mut Failure,
         taken: &mut bool,
     ) -> Result<Next, NotSwitched> {
         let conversation_id = live.conversation_id;
         let subject = self.subject(conversation_id).await.map_err(move_failed)?;
         let model = self.runtime.model_in_use(conversation_id).await;
-        let failure = if failure.class == FailureClass::RateLimited {
+        if failure.class == FailureClass::RateLimited {
             let confirmed = self
-                .confirmed(&subject.instance, &model, failure)
+                .confirmed(&subject.instance, &model, failure.clone())
                 .await
                 .ok_or(NotSwitched::NotALimit)?;
             if !turns.reclassify_deferred(turn, confirmed.clone()) {
                 return Err(NotSwitched::TurnOver);
             }
             usage_limits::record_failure(&confirmed, Some(conversation_id), &self.emitter);
-            confirmed
-        } else {
-            failure
-        };
+            *failure = confirmed;
+        }
 
         if !self.switches_automatically().await {
             return Err(NotSwitched::Off);
@@ -552,7 +966,13 @@ impl LimitRelay {
             .ok_or(NotSwitched::TurnOver)?
             .dispatch;
         let send = self
-            .what_to_send(conversation_id, turn, dispatched.as_ref(), false)
+            .what_to_send(
+                conversation_id,
+                turn,
+                dispatched.as_ref(),
+                false,
+                CONTINUATION_MESSAGE,
+            )
             .await;
 
         // One account after the other, until one opens. `at`: the attempt the
@@ -566,7 +986,7 @@ impl LimitRelay {
                 })
                 .unwrap_or_default();
             let candidates = self
-                .candidates(&source, &tried)
+                .candidates(&source, &tried, true)
                 .await
                 .map_err(move_failed)?;
             let choice = match choose(&candidates, &model, hops) {
@@ -822,7 +1242,13 @@ impl LimitRelay {
         let model = self.runtime.model_in_use(conversation_id).await;
         let value = matching_choice(&model, &self.runtime.models(to).await);
         let send = self
-            .what_to_send(conversation_id, turn, failed.dispatch.as_ref(), true)
+            .what_to_send(
+                conversation_id,
+                turn,
+                failed.dispatch.as_ref(),
+                true,
+                CONTINUATION_MESSAGE,
+            )
             .await;
         self.take_on(conversation_id, turn);
         self.edit(conversation_id, |episode| {
@@ -1025,13 +1451,15 @@ impl LimitRelay {
         turns.record_dispatch(&op_id, &turn, outcome);
     }
 
-    /// What the evidence of `turn`'s attempt allows to be sent.
+    /// What the evidence of `turn`'s attempt allows to be sent; `go_on` is what
+    /// tells the agent to go on.
     async fn what_to_send(
         &self,
         conversation_id: i32,
         turn: &TurnRef,
         dispatch: Option<&DispatchRecord>,
         asked: bool,
+        go_on: &str,
     ) -> Option<Continuation> {
         let mut facts = match dispatch {
             Some(dispatch) => {
@@ -1049,7 +1477,7 @@ impl LimitRelay {
         if let Some(sent) = sent {
             facts.input = Some(sent.input);
         }
-        continuation(evidence(dispatch, facts), asked)
+        continuation(evidence(dispatch, facts), asked, go_on)
     }
 
     /// Throttling that one usage read proves to be a usage limit, as that.
@@ -1096,11 +1524,13 @@ impl LimitRelay {
         Some(failure)
     }
 
-    /// The backup accounts of the source's kind, in the user's order.
+    /// The accounts of the source's kind, in the user's order; with
+    /// `only_backups`, those that may stand in by themselves.
     async fn candidates(
         &self,
         source: &Source<'_>,
         tried: &HashSet<AgentInstanceId>,
+        only_backups: bool,
     ) -> Result<Vec<Candidate>, String> {
         let kind = source.instance.kind();
         let listed = agent_instance_service::list(&self.conn, false)
@@ -1108,11 +1538,11 @@ impl LimitRelay {
             .map_err(|error| error.to_string())?;
         let mut candidates = Vec::new();
         for listed in listed {
-            let backup = listed.id.kind() == kind
+            let stands_in = listed.id.kind() == kind
                 && listed.id != *source.instance
                 && listed.enabled
-                && listed.use_as_backup;
-            if !backup {
+                && (listed.use_as_backup || !only_backups);
+            if !stands_in {
                 continue;
             }
             let tried = tried.contains(&listed.id);
@@ -1126,7 +1556,7 @@ impl LimitRelay {
                     tracing::warn!(target: "codeg_lib::limit_relay::relay",
                         instance = %listed.id,
                         %error,
-                        "usage limit: a backup account couldn't be looked at"
+                        "usage limit: another account couldn't be looked at"
                     );
                     candidates.push(Candidate {
                         instance: listed.id,
@@ -1313,15 +1743,15 @@ struct Work<'a> {
 /// Ends the turn when a relay's task goes away before it decided (a panic, the
 /// runtime shutting down): nothing else would.
 struct Unfinished {
-    turns: Arc<TurnController>,
+    turns: Weak<TurnController>,
     turn: TurnRef,
     armed: bool,
 }
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        if self.armed {
-            self.turns.abandon_relay(&self.turn);
+        if let Some(turns) = self.turns.upgrade().filter(|_| self.armed) {
+            turns.abandon_relay(&self.turn);
         }
     }
 }
@@ -1332,6 +1762,8 @@ struct Connection {
     /// The conversation it hosts, remembered at its first limit: its last turn
     /// may settle as the connection goes.
     conversation: OnceLock<i32>,
+    /// One of its turns settled: a wait for a reset may be over.
+    settled: Notify,
 }
 
 /// A connection's [`LimitRelayHook`] ([`LimitRelay::attach`]). The controller
@@ -1346,11 +1778,9 @@ pub struct ConnectionRelay {
 
 impl LimitRelayHook for ConnectionRelay {
     fn usage_limit(&self, turn: &TurnRef, failure: &Failure, phase: LimitPhase) {
-        let Some(turns) = self.turns.upgrade() else {
-            return;
-        };
         let relay = Arc::clone(&self.relay);
         let connection = Arc::clone(&self.connection);
+        let turns = Weak::clone(&self.turns);
         let (turn, failure) = (turn.clone(), failure.clone());
         self.tasks.spawn(async move {
             relay
@@ -1360,6 +1790,7 @@ impl LimitRelayHook for ConnectionRelay {
     }
 
     fn settled(&self, record: &TerminalRecord) {
+        self.connection.settled.notify_waiters();
         let failure = record.outcome.failure.as_ref();
         if let Some(failure) = failure.filter(|failure| failure.history_incompatible) {
             let relay = Arc::clone(&self.relay);
@@ -1382,6 +1813,12 @@ impl LimitRelayHook for ConnectionRelay {
             relay.after_turn(&connection, settled_at, succeeded).await;
         });
     }
+}
+
+/// `turn`, while it is open and a relay's to go on with.
+fn held_turn(turns: &TurnController, turn: &TurnRef) -> Option<OpenTurn> {
+    let open = turns.status().open?;
+    (open.turn == *turn && open.deferred.is_some()).then_some(open)
 }
 
 /// Begin `turn`'s next attempt: a relay's own only while it still holds the

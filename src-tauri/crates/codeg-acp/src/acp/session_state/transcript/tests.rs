@@ -1735,6 +1735,130 @@ fn a_subagents_calls_are_trimmed_before_the_conversations_own() {
     assert_eq!(page.trimmed, [id("step-0"), id("step-1")]);
 }
 
+/// The budget as it was cut before: every item copied first, then trimmed.
+fn copied_then_trimmed(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
+    let total = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::ToolCall(call) => Some(tool_payload_bytes(call) + images_bytes(&call.images)),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add);
+    if total <= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
+        return (items, Vec::new());
+    }
+    let (nested, own): (Vec<usize>, Vec<usize>) = (0..items.len())
+        .rev()
+        .partition(|&index| items[index].parent_id.is_some());
+    let mut spent = 0usize;
+    let mut cut = Vec::new();
+    for index in own.into_iter().chain(nested) {
+        let item = &mut items[index];
+        let finished = !matches!(item.status, ItemStatus::Pending | ItemStatus::InProgress);
+        let ItemBody::ToolCall(call) = &mut item.body else {
+            continue;
+        };
+        let kept = images_bytes(&call.images);
+        if finished && spent >= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
+            call.input = None;
+            call.input_streaming = None;
+            call.output = None;
+            call.changes.clear();
+            call.locations.clear();
+            call.extra = None;
+            cut.push(index);
+            spent = spent.saturating_add(kept);
+            continue;
+        }
+        spent = spent
+            .saturating_add(tool_payload_bytes(call))
+            .saturating_add(kept);
+    }
+    cut.sort_unstable();
+    let trimmed = cut
+        .into_iter()
+        .map(|index| items[index].id.clone())
+        .collect();
+    (items, trimmed)
+}
+
+/// Deciding what stays before anything is copied gives the same answer, byte
+/// for byte, on both sides of every limit.
+#[test]
+fn the_budget_result_is_unchanged() {
+    const LIMIT: usize = MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES;
+    // A call that costs the budget `bytes`, with something in every field.
+    let call = |item_id: &str, parent: Option<&str>, status: &str, bytes: usize| -> Item {
+        let mut call = item(json!({
+            "id": item_id,
+            "turn_id": "t1",
+            "parent_id": parent,
+            "status": status,
+            "at": "2026-12-21T10:00:00Z",
+            "type": "tool_call",
+            "name": "Edit",
+            "canonical": "edit",
+            "title": "Edit \"main.rs\"",
+            "kind": "edit",
+            "input": { "path": "src/main.rs" },
+            "input_streaming": "{\"path\":",
+            "output": "",
+            "images": [{ "mime_type": "image/png", "data": "AAAA" }],
+            "exit_code": 0,
+            "changes": [{ "op": "update", "path": "src/main.rs", "unified": "@@ -1 +1 @@" }],
+            "terminal_ref": "term-1",
+            "locations": [{ "path": "src/main.rs" }],
+            "approval": { "request_id": "r1", "at": "2026-12-21T10:00:01Z" },
+            "subagent_ref": "sub-1",
+            "extra": { "driver": true },
+        }));
+        let ItemBody::ToolCall(body) = &mut call.body else {
+            unreachable!("built as a tool call");
+        };
+        let without_output = tool_payload_bytes(body) + images_bytes(&body.images);
+        body.output = Some("x".repeat(bytes - without_output));
+        call
+    };
+    let small = 1024;
+    let mut cases = vec![Vec::new(), vec![user("u1", Some("t1"))]];
+    for limit in [LIMIT - 1, LIMIT, LIMIT + 1] {
+        // All of them together reach the limit.
+        cases.push(vec![
+            call("c1", None, "completed", limit / 2),
+            text("a1", Some("t1"), ItemStatus::Completed, "Edited."),
+            call("c2", None, "failed", limit - limit / 2),
+        ]);
+        // The newest alone does; a running one is never cut; the nested ones
+        // get what is left.
+        cases.push(vec![
+            call("c1", None, "completed", small),
+            call("c2", None, "in_progress", small),
+            call("n1", Some("c2"), "completed", small),
+            user("u2", Some("t1")),
+            call("c3", None, "cancelled", limit),
+            call("n2", Some("c3"), "in_progress", small),
+        ]);
+        // The nested ones alone do.
+        cases.push(vec![
+            call("c1", None, "completed", small),
+            call("n1", Some("c1"), "completed", small),
+            call("n2", Some("c1"), "completed", limit),
+        ]);
+    }
+
+    let mut cuts = 0;
+    for items in cases {
+        let now = within_budget(items.iter().collect());
+        let before = copied_then_trimmed(items);
+        cuts += usize::from(!now.1.is_empty());
+        assert_eq!(
+            serde_json::to_string(&now).expect("json"),
+            serde_json::to_string(&before).expect("json")
+        );
+    }
+    assert!(cuts > 0, "nothing reached the limit");
+}
+
 // ---- outline ---------------------------------------------------------------
 
 /// The vector `src/lib/adapters/timeline-turns.test.ts` also reads: there,

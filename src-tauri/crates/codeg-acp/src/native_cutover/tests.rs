@@ -2,6 +2,8 @@
 //! columns the native drivers added: those take their defaults, as they do
 //! when the migration adds them to an existing row.
 
+use sea_orm::TransactionTrait;
+
 use super::*;
 use crate::db::service::onboarding_service::{self, InstallOrigin};
 use crate::db::test_helpers::fresh_in_memory_db;

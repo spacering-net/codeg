@@ -101,12 +101,7 @@ function bindingOf(overrides: Partial<DelegationBinding>): DelegationBinding {
 }
 
 function bind(binding: DelegationBinding | undefined) {
-  mockedHook.mockReturnValue({
-    binding,
-    detail: null,
-    loading: false,
-    error: null,
-  })
+  mockedHook.mockReturnValue({ binding })
 }
 
 const PERMISSION_REQUEST: AgentRequest = {

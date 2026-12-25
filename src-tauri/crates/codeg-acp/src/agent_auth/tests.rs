@@ -196,6 +196,7 @@ impl CredentialsChanged for FakeCredentials {
 struct FakeAttempt {
     codes: Mutex<Vec<String>>,
     reject_codes: AtomicBool,
+    stored: AtomicBool,
     cancelled: AtomicBool,
     outcome: Mutex<Option<Result<AuthState, ()>>>,
     done: Notify,
@@ -237,11 +238,17 @@ impl LoginAttempt for FakeAttempt {
         self.cancelled.store(true, Ordering::SeqCst);
         self.finish(Err(()));
     }
+
+    fn stored(&self) -> bool {
+        self.stored.load(Ordering::SeqCst)
+    }
 }
 
 /// A kind's in-app sign-in: each `begin` hands out a fresh attempt.
 struct FakeLogin {
     interaction: SignInInteraction,
+    /// What a remote client is given, when that is something else.
+    remote: Option<SignInInteraction>,
     unsupported: bool,
     begins: Mutex<Vec<(AgentInstanceId, bool)>>,
     attempts: Mutex<Vec<Arc<FakeAttempt>>>,
@@ -251,6 +258,20 @@ impl FakeLogin {
     fn offering(interaction: SignInInteraction) -> Arc<Self> {
         Arc::new(Self {
             interaction,
+            remote: None,
+            unsupported: false,
+            begins: Mutex::new(Vec::new()),
+            attempts: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Codex's: the browser here, a code anywhere else.
+    fn codex() -> Arc<Self> {
+        Arc::new(Self {
+            interaction: SignInInteraction::Browser {
+                url: "http://localhost:1455/auth".to_owned(),
+            },
+            remote: Some(device_code()),
             unsupported: false,
             begins: Mutex::new(Vec::new()),
             attempts: Mutex::new(Vec::new()),
@@ -260,6 +281,7 @@ impl FakeLogin {
     fn unsupported() -> Arc<Self> {
         Arc::new(Self {
             interaction: SignInInteraction::Unknown,
+            remote: None,
             unsupported: true,
             begins: Mutex::new(Vec::new()),
             attempts: Mutex::new(Vec::new()),
@@ -291,8 +313,12 @@ impl AccountLogin for FakeLogin {
         }
         let attempt = Arc::new(FakeAttempt::default());
         self.attempts.lock().unwrap().push(attempt.clone());
+        let interaction = match &self.remote {
+            Some(interaction) if remote => interaction,
+            _ => &self.interaction,
+        };
         Ok(LoginStart {
-            interaction: self.interaction.clone(),
+            interaction: interaction.clone(),
             attempt,
         })
     }
@@ -360,6 +386,28 @@ fn paste_code() -> SignInInteraction {
     SignInInteraction::PasteCode {
         url: "https://example.invalid/oauth".to_owned(),
     }
+}
+
+fn device_code() -> SignInInteraction {
+    SignInInteraction::DeviceCode {
+        url: "https://example.invalid/device".to_owned(),
+        user_code: "ABCD-1234".to_owned(),
+    }
+}
+
+/// "Use a terminal instead", as a page sends it.
+fn use_terminal() -> Option<SignInInteraction> {
+    Some(SignInInteraction::Terminal {
+        command: "ignored: the backend builds the command".to_owned(),
+    })
+}
+
+/// "Use a code instead", as a page sends it.
+fn use_code() -> Option<SignInInteraction> {
+    Some(SignInInteraction::DeviceCode {
+        url: String::new(),
+        user_code: String::new(),
+    })
 }
 
 // ─── Local vs remote ─────────────────────────────────────────────────────
@@ -680,6 +728,77 @@ async fn an_exclusive_kind_signs_in_one_account_at_a_time() {
     assert_eq!(login.begins().len(), 1);
 }
 
+/// "Use a code instead" and "Use a terminal instead" come while a flow is
+/// waiting: it ends and the other method takes its place.
+#[tokio::test]
+async fn asking_for_another_method_replaces_the_running_flow() {
+    let instance = id("codex@work");
+    let h = harness(FakeResolver::default().with(launch("codex@work", "codex:work")));
+    let login = FakeLogin::codex();
+    h.service.register(AgentType::Codex, login.clone());
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+
+    let flow = h
+        .service
+        .start(instance.clone(), use_code(), LOCAL)
+        .await
+        .unwrap();
+    assert_eq!(flow.phase, SignInPhase::Starting);
+    until("the code", || {
+        h.service.flow(&instance).unwrap().interaction == Some(device_code())
+    })
+    .await;
+    assert!(login.attempt(0).cancelled.load(Ordering::SeqCst));
+    assert_eq!(
+        login.begins(),
+        vec![(instance.clone(), false), (instance.clone(), true)]
+    );
+    // The page only ever saw one sign-in going on.
+    assert!(!h.recorder.phases(&instance).contains(&SignInPhase::Cancelled));
+    assert!(h.readiness.calls().is_empty());
+
+    // Asked again, or for a terminal by an older page: it is that already.
+    for preferred in [use_code(), use_terminal()] {
+        let flow = h
+            .service
+            .start(instance.clone(), preferred, LOCAL)
+            .await
+            .unwrap();
+        assert_eq!(flow.interaction, Some(device_code()));
+    }
+    settle().await;
+    assert_eq!(login.begins().len(), 2);
+
+    login.attempt(1).finish(Ok(AuthState::SignedIn));
+    until_phase(&h, &instance, SignInPhase::Succeeded).await;
+    until("the credentials hook", || !h.credentials.changed().is_empty()).await;
+}
+
+/// Replaced while Codex looks at the credential it has stored already: the
+/// sessions on the old one hear of it all the same.
+#[tokio::test]
+async fn a_login_that_is_through_counts_though_it_is_replaced() {
+    let instance = id("codex@work");
+    let h = harness(FakeResolver::default().with(launch("codex@work", "codex:work")));
+    let login = FakeLogin::codex();
+    h.service.register(AgentType::Codex, login.clone());
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    login.attempt(0).stored.store(true, Ordering::SeqCst);
+
+    h.service
+        .start(instance.clone(), use_code(), LOCAL)
+        .await
+        .unwrap();
+    until("the credentials hook", || !h.credentials.changed().is_empty()).await;
+    until("the code", || {
+        h.service.flow(&instance).unwrap().interaction == Some(device_code())
+    })
+    .await;
+    assert_eq!(h.credentials.changed().len(), 1);
+}
+
 #[tokio::test]
 async fn a_browser_offered_to_a_remote_client_is_refused() {
     let instance = id("codex@work");
@@ -814,30 +933,6 @@ async fn the_pi_terminal_fallback_carries_no_session_args() {
     );
 }
 
-#[tokio::test]
-async fn a_codex_shadow_home_signs_in_with_its_credential_store() {
-    let instance = id("codex@work");
-    let mut shadow = launch("codex@work", "codex:work");
-    shadow.args = vec![
-        "-c".to_owned(),
-        "cli_auth_credentials_store=\"file\"".to_owned(),
-    ];
-    let h = harness(FakeResolver::default().with(shadow));
-    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
-    until_phase(&h, &instance, SignInPhase::Waiting).await;
-    assert_eq!(
-        h.terminal.spawned()[0].args,
-        ["login", "-c", "cli_auth_credentials_store=\"file\""]
-    );
-    let Some(SignInInteraction::Terminal { command: shown }) =
-        h.service.flow(&instance).unwrap().interaction
-    else {
-        panic!("a terminal interaction");
-    };
-    assert!(shown.ends_with("/fixture/bin/agent login -c cli_auth_credentials_store=…"));
-    assert!(!shown.contains("file"), "{shown}");
-}
-
 #[test]
 fn the_display_never_shows_a_config_override_value() {
     let codex = catalog::record(AgentType::Codex).unwrap();
@@ -898,17 +993,44 @@ fn a_login_keeps_only_the_allowed_config_overrides() {
     assert!(super::terminal::login_instance_args(pi, &args).is_empty());
 }
 
+/// `codex login` signs the account out before anything else.
 #[tokio::test]
-async fn a_remote_codex_terminal_sign_in_uses_the_device_code() {
+async fn codex_never_signs_in_through_the_terminal() {
     let instance = id("codex@work");
-    let h = harness(FakeResolver::default().with(launch("codex@work", "codex:work")));
-    h.service.start(instance.clone(), None, REMOTE).await.unwrap();
+    let codex = || harness(FakeResolver::default().with(launch("codex@work", "codex:work")));
+
+    // With nothing in-app, or nothing it can do, it fails instead.
+    for login in [None, Some(FakeLogin::unsupported())] {
+        for preferred in [None, use_terminal()] {
+            let h = codex();
+            if let Some(login) = &login {
+                h.service.register(AgentType::Codex, login.clone());
+            }
+            h.service
+                .start(instance.clone(), preferred, LOCAL)
+                .await
+                .unwrap();
+            until_phase(&h, &instance, SignInPhase::Failed).await;
+            assert!(h.service.flow(&instance).unwrap().error.is_some());
+            assert!(h.terminal.spawned().is_empty());
+        }
+    }
+
+    // An older page that asks for the terminal gets the code.
+    let h = codex();
+    let login = FakeLogin::codex();
+    h.service.register(AgentType::Codex, login.clone());
+    h.service
+        .start(instance.clone(), use_terminal(), LOCAL)
+        .await
+        .unwrap();
     until_phase(&h, &instance, SignInPhase::Waiting).await;
-    assert_eq!(h.terminal.spawned()[0].args, ["login", "--device-auth"]);
-    assert!(matches!(
+    assert_eq!(
         h.service.flow(&instance).unwrap().interaction,
-        Some(SignInInteraction::Terminal { .. })
-    ));
+        Some(device_code())
+    );
+    assert_eq!(login.begins(), vec![(instance, true)]);
+    assert!(h.terminal.spawned().is_empty());
 }
 
 #[tokio::test]
@@ -978,14 +1100,14 @@ async fn closing_the_terminal_cancels_the_flow() {
 
 #[tokio::test]
 async fn an_unsupported_login_falls_back_to_the_terminal() {
-    let instance = id("codex@work");
-    let h = harness(FakeResolver::default().with(launch("codex@work", "codex:work")));
+    let instance = id("pi@work");
+    let h = harness(FakeResolver::default().with(pi_launch()));
     let login = FakeLogin::unsupported();
-    h.service.register(AgentType::Codex, login.clone());
+    h.service.register(AgentType::Pi, login.clone());
     h.service.start(instance.clone(), None, LOCAL).await.unwrap();
     until_phase(&h, &instance, SignInPhase::Waiting).await;
     assert_eq!(login.begins().len(), 1);
-    assert_eq!(h.terminal.spawned()[0].args, ["login"]);
+    assert_eq!(h.terminal.spawned()[0].args, ["auth", "login"]);
 }
 
 #[tokio::test]
@@ -994,11 +1116,8 @@ async fn asking_for_the_terminal_skips_the_in_app_login() {
     let h = harness(FakeResolver::default().with(launch("claude_code@work", "claude:work")));
     let login = FakeLogin::offering(paste_code());
     h.service.register(AgentType::ClaudeCode, login.clone());
-    let preferred = SignInInteraction::Terminal {
-        command: "ignored: the backend builds the command".to_owned(),
-    };
     h.service
-        .start(instance.clone(), Some(preferred), LOCAL)
+        .start(instance.clone(), use_terminal(), LOCAL)
         .await
         .unwrap();
     until_phase(&h, &instance, SignInPhase::Waiting).await;

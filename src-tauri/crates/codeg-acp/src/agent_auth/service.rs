@@ -1,5 +1,6 @@
 //! [`SignInService`]: one sign-in flow per instance, driven through the
-//! kind's [`AccountLogin`] or, without one, the terminal sign-in.
+//! kind's [`AccountLogin`] or, without one, the terminal sign-in (never for
+//! Codex).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,6 +38,11 @@ pub const SIGN_IN_FLOW_EVENT: &str = "agent-sign-in-flow";
 /// and the app-server's browser login both listen on the fixed callback port
 /// 1455 (§16.3). The Codex driver (D3) needs nothing more.
 const EXCLUSIVE_KINDS: &[AgentType] = &[AgentType::Codex];
+
+/// Kinds never signed in through the terminal: `codex login` signs the
+/// account out before it does anything else, so giving up half way would lose
+/// it. The in-app sign-in leaves it alone until the new one is there.
+const IN_APP_ONLY: &[AgentType] = &[AgentType::Codex];
 
 const REMOTE_BROWSER: &str = "the agent offered a browser sign-in to a client on another device";
 const STILL_SIGNED_OUT: &str = "the agent still reports being signed out";
@@ -99,7 +105,7 @@ impl LaunchResolver for DbLaunchResolver {
             Some(program) => program,
             None => catalog::record(kind)
                 .map(|record| PathBuf::from(&record.command))
-                .ok_or_else(|| format!("{kind} has no sign-in Codeg can run"))?,
+                .ok_or_else(|| no_sign_in(kind))?,
         };
         resolve_launch_for_instance(
             &self.db,
@@ -145,13 +151,49 @@ struct Inner {
     next_generation: AtomicU64,
 }
 
+/// How a start asked to be signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    /// As the kind does it for this client.
+    Default,
+    /// Without this computer's browser, as for a client on another device.
+    Code,
+    Terminal,
+}
+
+impl Method {
+    fn asked(kind: AgentType, preferred: Option<&SignInInteraction>) -> Self {
+        match preferred {
+            // What an older page asks for.
+            Some(SignInInteraction::Terminal { .. }) if IN_APP_ONLY.contains(&kind) => Method::Code,
+            Some(SignInInteraction::Terminal { .. }) => Method::Terminal,
+            Some(SignInInteraction::DeviceCode { .. }) => Method::Code,
+            _ => Method::Default,
+        }
+    }
+}
+
 /// An instance's current flow (the last one, once it ended).
 struct FlowEntry {
     generation: u64,
+    method: Method,
     flow: SignInFlow,
     cancel: CancellationToken,
     /// The in-app attempt, while it waits.
     attempt: Option<Arc<dyn LoginAttempt>>,
+}
+
+impl FlowEntry {
+    /// Whether this flow is what a start asking for `method` wants.
+    fn serves(&self, method: Method) -> bool {
+        method == Method::Default
+            || method == self.method
+            || (method == Method::Code
+                && matches!(
+                    self.flow.interaction,
+                    Some(SignInInteraction::DeviceCode { .. } | SignInInteraction::PasteCode { .. })
+                ))
+    }
 }
 
 /// A flow's turn: the exclusive kind's gate, if any, and its credential's.
@@ -165,7 +207,7 @@ enum Outcome {
 
 enum InApp {
     Done(Outcome),
-    /// The kind's login has no in-app sign-in: use the terminal.
+    /// The kind's login has no in-app sign-in.
     Unsupported,
 }
 
@@ -212,7 +254,8 @@ impl SignInService {
     }
 
     /// The in-app sign-in of `kind` (a native driver's). Without one, its
-    /// sign-ins run in the terminal. A later registration replaces it.
+    /// sign-ins run in the terminal ([`IN_APP_ONLY`] kinds have none then). A
+    /// later registration replaces it.
     pub fn register(&self, kind: AgentType, login: Arc<dyn AccountLogin>) {
         lock(&self.inner.logins).insert(kind, login);
     }
@@ -232,10 +275,11 @@ impl SignInService {
     }
 
     /// Start signing `instance` in, or return the flow already running for
-    /// it (never a second login). `preferred`: only `Terminal` means
-    /// anything (the user chose "Use a terminal"); otherwise the kind's
-    /// in-app sign-in picks the method for `origin`, and a remote client is
-    /// never given `Browser`.
+    /// it (never a second login). `preferred`: `Terminal` when the user chose
+    /// "Use a terminal instead", `DeviceCode` for "Use a code instead"; a
+    /// flow running another way ends for it. Otherwise the kind's in-app
+    /// sign-in picks the method for `origin`. A remote client is never given
+    /// `Browser`, and [`IN_APP_ONLY`] kinds are never given a terminal.
     ///
     /// Sign-ins on one credential (presets sharing a directory) run one after
     /// another: a second one waits in `Starting` until the first ended, then
@@ -247,7 +291,8 @@ impl SignInService {
         preferred: Option<SignInInteraction>,
         origin: ClientOrigin,
     ) -> Result<SignInFlow, SignInError> {
-        let remote = !origin.is_local();
+        let method = Method::asked(instance.kind(), preferred.as_ref());
+        let remote = !origin.is_local() || method == Method::Code;
         let generation = self.inner.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancellationToken::new();
         let starting = SignInFlow {
@@ -260,13 +305,19 @@ impl SignInService {
             let mut flows = self.inner.flows();
             if let Some(entry) = flows.get(&instance) {
                 if !is_final(entry.flow.phase) {
-                    return Ok(entry.flow.clone());
+                    if entry.serves(method) {
+                        return Ok(entry.flow.clone());
+                    }
+                    // Its end is nobody's news; the new flow waits for it to
+                    // have let go of the credential.
+                    entry.cancel.cancel();
                 }
             }
             flows.insert(
                 instance.clone(),
                 FlowEntry {
                     generation,
+                    method,
                     flow: starting.clone(),
                     cancel: cancel.clone(),
                     attempt: None,
@@ -286,16 +337,13 @@ impl SignInService {
                 return Err(SignInError::Resolve(message));
             }
         };
-        let wants_terminal = matches!(preferred, Some(SignInInteraction::Terminal { .. }));
         let flow = self
             .inner
             .update(&instance, generation, |_| {})
             .unwrap_or(starting);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            inner
-                .run(generation, launch, wants_terminal, remote, cancel)
-                .await;
+            inner.run(generation, launch, method, remote, cancel).await;
         });
         Ok(flow)
     }
@@ -402,7 +450,7 @@ impl Inner {
         self: Arc<Self>,
         generation: u64,
         launch: ResolvedLaunch,
-        wants_terminal: bool,
+        method: Method,
         remote: bool,
         cancel: CancellationToken,
     ) {
@@ -411,13 +459,13 @@ impl Inner {
         // on this credential starts after the restarts were asked for.
         let turns = self.take_turns(&launch, &cancel).await;
         let (outcome, probed) = if turns.is_some() {
-            self.sign_in(generation, &launch, wants_terminal, remote, &cancel)
+            self.sign_in(generation, &launch, method, remote, &cancel)
                 .await
         } else {
             (Outcome::Cancelled, false)
         };
         let succeeded = matches!(outcome, Outcome::Succeeded);
-        self.update(&instance, generation, |entry| {
+        let updated = self.update(&instance, generation, |entry| {
             entry.attempt = None;
             let (phase, error) = match outcome {
                 Outcome::Succeeded => (SignInPhase::Succeeded, None),
@@ -428,8 +476,9 @@ impl Inner {
             entry.flow.error = error;
         });
         // Whatever the ending, readiness looks again (once: the terminal
-        // sign-in already asked while verifying).
-        if !probed {
+        // sign-in already asked while verifying). A flow another one replaced
+        // changed nothing, and the new one is waiting for its turn.
+        if !probed && (updated.is_some() || succeeded) {
             self.parts.readiness.refresh(&instance).await;
         }
         if succeeded {
@@ -467,12 +516,12 @@ impl Inner {
         &self,
         generation: u64,
         launch: &ResolvedLaunch,
-        wants_terminal: bool,
+        method: Method,
         remote: bool,
         cancel: &CancellationToken,
     ) -> (Outcome, bool) {
         let kind = launch.instance.kind();
-        if !wants_terminal {
+        if method != Method::Terminal {
             let login = lock(&self.logins).get(&kind).cloned();
             if let Some(login) = login {
                 match self
@@ -483,6 +532,9 @@ impl Inner {
                     InApp::Unsupported => {}
                 }
             }
+        }
+        if IN_APP_ONLY.contains(&kind) {
+            return (Outcome::Failed(no_sign_in(kind)), false);
         }
         self.in_terminal(generation, launch, remote, cancel).await
     }
@@ -524,7 +576,13 @@ impl Inner {
         InApp::Done(match waited {
             None => {
                 attempt.cancel().await;
-                Outcome::Cancelled
+                // Too late for a login that is through: what runs on the
+                // credential has to hear of it.
+                if attempt.stored() {
+                    Outcome::Succeeded
+                } else {
+                    Outcome::Cancelled
+                }
             }
             Some(Ok(report)) if report.state == AuthState::SignedOut => {
                 Outcome::Failed(STILL_SIGNED_OUT.to_owned())
@@ -546,10 +604,7 @@ impl Inner {
             SignInCommand::for_launch(record, launch, remote, self.parts.terminal_cwd.clone())
         });
         let Some(command) = command else {
-            return (
-                Outcome::Failed(format!("{kind} has no sign-in Codeg can run")),
-                false,
-            );
+            return (Outcome::Failed(no_sign_in(kind)), false);
         };
         if cancel.is_cancelled() {
             return (Outcome::Cancelled, false);
@@ -604,6 +659,10 @@ async fn acquire(
         _ = cancel.cancelled() => None,
         turn = gate.lock_owned() => Some(turn),
     }
+}
+
+fn no_sign_in(kind: AgentType) -> String {
+    format!("{kind} has no sign-in Codeg can run")
 }
 
 fn is_final(phase: SignInPhase) -> bool {

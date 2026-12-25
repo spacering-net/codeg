@@ -97,6 +97,7 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
+import { useContinueCutOff } from "@/components/chat/cut-off-turn"
 import { StrandedConversationNotice } from "@/components/chat/stranded-conversation"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { AgentGuide } from "@/components/agents/agent-guide"
@@ -234,6 +235,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { reportTabQueuedWork } from "@/lib/tab-queued-work"
+import { draftOwner } from "@/lib/waiting-prompts"
 import {
   hasExportableTranscript,
   useConversationExport,
@@ -968,7 +970,10 @@ export const ConversationTabView = memo(function ConversationTabView({
     ),
   })
   const { status: connStatus, sessionId: connSessionId } = conn
-  const messageQueue = useMessageQueue()
+  // What waits to be sent is the conversation's, or this draft's until there
+  // is one.
+  const promptOwner = dbConversationId ?? draftOwner(tabId)
+  const messageQueue = useMessageQueue(promptOwner)
   const {
     queue: msgQueue,
     enqueue: mqEnqueue,
@@ -976,6 +981,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     getQueueLength: mqGetQueueLength,
     dequeue: mqDequeue,
     remove: mqRemove,
+    setSteering: mqSetSteering,
     reorder: mqReorder,
     moveToFront: mqMoveToFront,
     updateItem: mqUpdateItem,
@@ -1526,6 +1532,9 @@ export const ConversationTabView = memo(function ConversationTabView({
         /** A held prompt's handle (a queued row an extension already
          *  admitted): sent in place of `draft`, which is its display copy. */
         promptHandle?: PromptHandle | null
+        /** The message continues a turn that Codeg's closing cut off: it goes
+         *  out only if nobody has continued it yet. */
+        continuesCutOff?: boolean
       }
     ): Promise<unknown> | void => {
       // Capture the tab's chat-draft state + eager scratch dir synchronously,
@@ -1695,7 +1704,12 @@ export const ConversationTabView = memo(function ConversationTabView({
             conversationId: rowId,
             runtimeConversationId: effectiveConversationId,
           },
-          { opId: optimisticTurn.id, draft, modeId: selectedModeIdArg ?? null }
+          {
+            opId: optimisticTurn.id,
+            draft,
+            modeId: selectedModeIdArg ?? null,
+            held: Boolean(opts?.promptHandle),
+          }
         )
         return {
           showsSendFailure: true,
@@ -1705,6 +1719,14 @@ export const ConversationTabView = memo(function ConversationTabView({
             tracked.failed(error)
           },
         }
+      }
+
+      // Somebody else continued the cut-off turn first: this message was not
+      // sent, and the conversation is read again to show what went out.
+      const onAlreadyContinued = () => {
+        dropUnsentTurn()
+        refreshConversations()
+        reloadRuntimeDetail()
       }
 
       // Nothing went out: there was no connection to send on by the time the
@@ -1736,6 +1758,8 @@ export const ConversationTabView = memo(function ConversationTabView({
           clientMessageId: optimisticTurn.id,
           rewind: opts?.rewind,
           promptHandle: opts?.promptHandle,
+          continuesCutOff: opts?.continuesCutOff,
+          onAlreadyContinued,
           onRerouted,
           onPromptDenied,
           onRewindRefused: opts?.onRewindRefused
@@ -1947,6 +1971,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       lifecycleSend,
       pinTab,
       refreshConversations,
+      reloadRuntimeDetail,
       selectedAgent,
       setDbConversationId,
       setExternalId,
@@ -2470,10 +2495,7 @@ export const ConversationTabView = memo(function ConversationTabView({
 
   // Messages that didn't reach the agent wait over the composer for the user
   // to send them again: at once, or after the turn running now.
-  const unsentPrompts = useUnsentPrompts(
-    dbConversationId,
-    effectiveConversationId
-  )
+  const unsentPrompts = useUnsentPrompts(promptOwner, effectiveConversationId)
   const handleSendAgain = useCallback(
     (draft: PromptDraft, draftModeId: string | null) => {
       if (connStatusRef.current === "prompting") mqEnqueue(draft, draftModeId)
@@ -2485,6 +2507,31 @@ export const ConversationTabView = memo(function ConversationTabView({
     !editInFlight &&
     !connIsForOtherAgent &&
     (connStatus === "prompting" || (connectionReady && !selectorsLoading))
+  // Going on with a last turn that Codeg's closing cut off. One that finds a
+  // turn running is dropped rather than queued: it would go out after that
+  // turn, which has continued the conversation already.
+  const sendContinue = useCallback(
+    (draft: PromptDraft) => {
+      handleSend(
+        draft,
+        connectionConfigOptions.length === 0 ? selectedModeId : null,
+        { continuesCutOff: true, onTurnInProgress: () => {} }
+      )
+    },
+    [connectionConfigOptions.length, handleSend, selectedModeId]
+  )
+  const continueCutOff = useContinueCutOff({
+    conversationId: dbConversationId,
+    loadedRow: detail?.summary,
+    agentType: selectedAgent,
+    account: accountKnown ? composerAccount : null,
+    sessionId: externalId,
+    conn,
+    ready: connectionReady && !selectorsLoading,
+    held: !canAutoConnect || editInFlight || msgQueue.length > 0,
+    connect: handleFocus,
+    send: sendContinue,
+  })
   const composerNotices = useMemo(
     () => (
       <>
@@ -2498,14 +2545,13 @@ export const ConversationTabView = memo(function ConversationTabView({
             account={composerAccount}
           />
         ) : null}
-        {dbConversationId != null ? (
-          <UnsentPromptList
-            conversationId={dbConversationId}
-            prompts={unsentPrompts}
-            canSend={canSendAgain}
-            onSend={handleSendAgain}
-          />
-        ) : null}
+        <UnsentPromptList
+          owner={promptOwner}
+          prompts={unsentPrompts}
+          canSend={canSendAgain}
+          onSend={handleSendAgain}
+          onPutBack={handBackToComposer}
+        />
       </>
     ),
     [
@@ -2515,7 +2561,9 @@ export const ConversationTabView = memo(function ConversationTabView({
       composerAccount,
       dbConversationId,
       detail?.summary,
+      handBackToComposer,
       handleSendAgain,
+      promptOwner,
       readinessNotice,
       trustNotice,
       unsentPrompts,
@@ -3000,6 +3048,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             insightsInSidebar
             liveRuns={liveRuns}
             offerLimitSwitch
+            onContinueCutOff={continueCutOff}
             onReload={
               canShowDetailErrorActions ? handleReloadDetail : undefined
             }
@@ -3132,6 +3181,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       // Set before the first await so the flush effect above is already held
       // when the turn-end edge lands mid-round-trip.
       setQueueSteerInFlight(true)
+      mqSetSteering(id, true)
       try {
         const delivered = await deliverQueuedSteer(
           () => feedbackSteer(payload.text, payload.blocks),
@@ -3147,7 +3197,7 @@ export const ConversationTabView = memo(function ConversationTabView({
         )
         // Not delivered means the turn ended first, so the row goes out as the
         // next turn instead; say so, as the composer's steer does.
-        if (delivered) mqRemove(id)
+        if (delivered) mqRemove(id, item.draft)
         else toast.info(tCmp("steerQueuedInstead"))
       } catch (err: unknown) {
         notify({
@@ -3160,12 +3210,14 @@ export const ConversationTabView = memo(function ConversationTabView({
         })
       } finally {
         setQueueSteerInFlight(false)
+        mqSetSteering(id, false)
       }
     },
     [
       msgQueue,
       feedbackSteer,
       mqRemove,
+      mqSetSteering,
       feedback.channel,
       tabId,
       tCmp,

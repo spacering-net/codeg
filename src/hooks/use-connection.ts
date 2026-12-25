@@ -172,6 +172,9 @@ export interface UseConnectionReturn {
       rewind?: PromptRewindTarget | null
       /** A held prompt's handle, sent instead of `blocks`. */
       promptHandle?: PromptHandle | null
+      /** The message continues a turn that Codeg's closing cut off: it goes
+       *  out only if nobody has continued it yet. */
+      continuesCutOff?: boolean
       /** See `AcpActions.sendPrompt`. */
       onDispatch?: () => void
     }
@@ -397,6 +400,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
         clientMessageId?: string | null
         rewind?: PromptRewindTarget | null
         promptHandle?: PromptHandle | null
+        /** Goes out only if nobody has continued the cut-off turn yet. */
+        continuesCutOff?: boolean
         onDispatch?: () => void
       }
     ) => actions.sendPrompt(contextKey, blocks, opts),

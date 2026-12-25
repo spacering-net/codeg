@@ -3814,7 +3814,9 @@
         "maybeNotArrived": "Puede que este mensaje no haya llegado. Revisa la conversación antes de volver a enviarlo.",
         "sendAgain": "Volver a enviar",
         "sendAgainLater": "Disponible cuando el agente esté listo",
-        "dismiss": "Descartar"
+        "dismiss": "Descartar",
+        "putBack": "Devolver al cuadro de mensaje",
+        "attachmentLost": "Un archivo adjunto era demasiado grande para conservarlo. Vuelve a adjuntarlo si el mensaje lo necesita."
       },
       "messageQueue": {
         "addToQueue": "Agregar a la cola",
@@ -4539,6 +4541,11 @@
       "blockingCard": {
         "expand": "Expandir",
         "collapse": "Contraer"
+      },
+      "cutOffTurn": {
+        "text": "Codeg se cerró antes de que terminara este turno.",
+        "continue": "Continuar",
+        "message": "Codeg se reinició y el último turno quedó interrumpido. Antes de repetir nada, comprueba qué ya se ha aplicado y luego termina el resto. Si estabas esperando una respuesta o una aprobación, vuelve a preguntar."
       }
     },
     "diffPreview": {
@@ -7312,7 +7319,9 @@
     "conversationSelectionReplaced": "El agente de esta tarea difiere del de su conversación: su próxima ejecución inicia una conversación nueva con la configuración de abajo.",
     "settingsAgentFrozenHint": "Las tareas conservan el agente y las opciones con que se crearon: un cambio aquí se aplica a las tareas creadas después.",
     "actionEditTaskConfig": "Editar la configuración de la tarea",
-    "selectorOnlyHint": "En revisión solo pueden cambiar las opciones del agente; la descripción y el título se mantienen."
+    "selectorOnlyHint": "En revisión solo pueden cambiar las opciones del agente; la descripción y el título se mantienen.",
+    "limitWaitNote": "Esperando el límite de uso, continúa: {time}",
+    "limitWaitNoteUntimed": "Esperando a que se restablezca el límite de uso"
   },
   "CustomSkillsSettings": {
     "loading": "Cargando habilidades personalizadas…",
@@ -15403,7 +15412,10 @@
       "notInstalled": "No instalado",
       "disabled": "Desactivado",
       "broken": "Se sabe que esta versión no funciona",
-      "unknown": "No se puede iniciar"
+      "unknown": "No se puede iniciar",
+      "downloading": "Descargando… {done} / {total} MB",
+      "downloadingSoFar": "Descargando… {done} MB",
+      "retrying": "Se perdió la conexión. Intentándolo de nuevo…"
     },
     "auth": {
       "signedIn": "Sesión iniciada",
@@ -15448,7 +15460,8 @@
       "text": "Algunos agentes requieren atención",
       "view": "Ver",
       "dismiss": "Descartar"
-    }
+    },
+    "cancelInstall": "Cancelar instalación"
   },
   "AgentAuth": {
     "title": "Iniciar sesión en {agent}",
@@ -15465,7 +15478,8 @@
       "title": "Introduce este código",
       "body": "Abre la página de abajo en cualquier dispositivo, inicia sesión e introduce este código cuando te lo pida.",
       "copy": "Copiar código",
-      "copied": "Código copiado"
+      "copied": "Código copiado",
+      "codexHint": "La primera vez, activa el inicio de sesión con código de dispositivo en los ajustes de seguridad de ChatGPT."
     },
     "pasteCode": {
       "title": "Pega el código",
@@ -15503,7 +15517,8 @@
     "done": "Listo",
     "close": "Cerrar",
     "cancel": "Cancelar",
-    "tryAgain": "Reintentar"
+    "tryAgain": "Reintentar",
+    "useCode": "Usar un código"
   },
   "WorkspaceTrust": {
     "card": {
@@ -15667,7 +15682,8 @@
       "starting": "Iniciando una sesión nueva…",
       "ready": "Aquí hay una sesión nueva preparada. Empezará con tu próximo mensaje y un resumen de esta conversación.",
       "gone": "La conversación ha avanzado desde entonces, así que ya no se puede iniciar una sesión nueva desde aquí."
-    }
+    },
+    "dontWait": "No esperar"
   },
   "AgentRequests": {
     "decline": "Rechazar",
@@ -15740,8 +15756,6 @@
       "command": "O ejecútalo tú:",
       "cancel": "Cancelar",
       "start": "Instalar",
-      "installing": "Instalando…",
-      "installingProgress": "Instalando… {progress} %",
       "continuesInBackground": "Puedes cerrar esta ventana: la instalación continúa y la fila del agente muestra el progreso.",
       "close": "Cerrar",
       "succeeded": "{agent} está instalado.",
@@ -15826,7 +15840,8 @@
       "stop_waiting": "{agent} todavía está terminando este turno. Tu próximo mensaje se enviará cuando acabe.",
       "background_work_stopped": "Trabajo en segundo plano detenido: {tasks}",
       "folder_config_skipped": "Se omitió la configuración de la carpeta en {path}",
-      "shared_folder_repaired": "Carpeta compartida reparada: {moved}"
+      "shared_folder_repaired": "Carpeta compartida reparada: {moved}",
+      "request_declined": "{agent} pidió algo que esta versión de Codeg no admite ({name}), así que se rechazó. Actualizar Codeg puede ayudar."
     }
   },
   "Voice": {

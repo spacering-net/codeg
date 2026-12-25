@@ -54,6 +54,9 @@ export interface AcpActionsValue {
       /** A held prompt (plan §7.3): the backend sends what it holds for this
        *  handle; `blocks` are not sent. Never with `rewind`. */
       promptHandle?: PromptHandle | null
+      /** The message continues a turn that Codeg's closing cut off: it goes
+       *  out only if nobody has continued it yet. */
+      continuesCutOff?: boolean
       /** Called right before the prompt goes to the backend (after the
        *  selector changes it waits for): from then on a stop reaches its
        *  admission. Not called when nothing is sent. */

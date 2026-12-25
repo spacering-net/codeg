@@ -49,6 +49,7 @@ use super::transport::IncomingControlRequest;
 use super::turn::TurnState;
 use super::ClaudeSession;
 use crate::driver::{DriverContext, DriverError, Fence};
+use crate::drivers::unknown::Unknowns;
 
 /// Option ids of a tool approval.
 pub const ALLOW: &str = "allow";
@@ -120,19 +121,31 @@ pub struct Requests {
     binding: OnceLock<Binding>,
     /// The requests opened and not answered or withdrawn, by native id.
     pending: Mutex<HashMap<String, Pending>>,
+    unknown: Arc<Unknowns>,
 }
 
 impl Requests {
-    pub fn new(fence: Fence, ctx: DriverContext, turn: Arc<TurnState>) -> Self {
-        Self::with_turns(fence, ctx, Arc::new(SessionTurns(turn)))
+    pub(crate) fn new(
+        fence: Fence,
+        ctx: DriverContext,
+        turn: Arc<TurnState>,
+        unknown: Arc<Unknowns>,
+    ) -> Self {
+        Self::with_turns(fence, ctx, Arc::new(SessionTurns(turn)), unknown)
     }
 
     /// Requests reading the running turn from `turn`.
-    pub fn with_turns(fence: Fence, ctx: DriverContext, turn: Arc<dyn CurrentTurn>) -> Self {
+    pub(crate) fn with_turns(
+        fence: Fence,
+        ctx: DriverContext,
+        turn: Arc<dyn CurrentTurn>,
+        unknown: Arc<Unknowns>,
+    ) -> Self {
         Self {
             fence,
             ctx,
             turn,
+            unknown,
             binding: OnceLock::new(),
             pending: Mutex::default(),
         }
@@ -354,7 +367,12 @@ impl ControlHandler for Requests {
         match request.subtype.as_str() {
             "can_use_tool" => self.can_use_tool(request).await,
             "elicitation" => self.elicitation(request).await,
-            other => ControlAnswer::Error(format!("Codeg does not handle `{other}` requests")),
+            other => {
+                if let Some(told) = self.unknown.declined(other, self.turn.current_turn()) {
+                    self.ctx.events.emit(self.fence, told);
+                }
+                ControlAnswer::Error(format!("Codeg does not handle `{other}` requests"))
+            }
         }
     }
 
@@ -1096,6 +1114,8 @@ fn choices(schema: &Value) -> Vec<FormChoice> {
 mod tests {
     use std::path::Path;
 
+    use codeg_protocol::agent::{AgentEvent, Item, ItemBody, NoticeCode};
+
     use super::super::control::NoHandler;
     use super::super::transport::memory::{silent, MemoryPeer, MemorySpawner};
     use super::super::transport::{FrameRouter, Outbox, ProcessExit, StdoutFrame, Transport};
@@ -1184,6 +1204,7 @@ mod tests {
             FENCE,
             host.context(),
             turns.clone(),
+            Arc::new(Unknowns::new("claude_code")),
         ));
         requests.bind("s0", SESSION, options);
         let spawner = MemorySpawner::new(silent());
@@ -2034,6 +2055,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_declined_request_leaves_a_notice() {
+        let rig = rig();
+        for id in ["n1", "n2"] {
+            rig.peer
+                .send(control_request(id, json!({ "subtype": "draw_hologram" })));
+            while rig.answers(id).is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }
+        let told: Vec<Item> = rig
+            .host
+            .log()
+            .events
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told.len(), 1, "{told:#?}");
+        assert_eq!(told[0].turn_id, Some(TurnId::new("turn-1")));
+        assert!(
+            matches!(&told[0].body, ItemBody::Notice { code, params, .. }
+                if *code == Some(NoticeCode::RequestDeclined) && params["name"] == "draw_hologram"),
+            "{:?}",
+            told[0].body
+        );
+        rig.transport.close().await;
+    }
+
+    #[tokio::test]
     async fn a_stale_open_is_denied_at_once() {
         let rig = rig();
         rig.host.set_fence(Fence(2));
@@ -2054,7 +2106,8 @@ mod tests {
     #[tokio::test]
     async fn unbound_requests_carry_no_item() {
         let host = FakeHost::new(FENCE);
-        let requests = Requests::with_turns(FENCE, host.context(), Turns::running("t"));
+        let unknown = Arc::new(Unknowns::new("claude_code"));
+        let requests = Requests::with_turns(FENCE, host.context(), Turns::running("t"), unknown);
         assert_eq!(requests.item_id("toolu_1"), None);
         requests.bind("s1", "sess", None);
         assert_eq!(

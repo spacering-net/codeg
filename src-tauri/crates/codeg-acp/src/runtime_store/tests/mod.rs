@@ -7,6 +7,7 @@
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 mod detect;
+mod fetch;
 mod install;
 mod parsing;
 mod store;
@@ -65,16 +66,24 @@ impl Fetch for FakeFetch {
         &self,
         url: &str,
         dest: &Path,
-        progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
-    ) -> Result<u64, FetchError> {
+        _size: Option<u64>,
+        progress: &(dyn Fn(Transfer) + Send + Sync),
+    ) -> Result<Downloaded, FetchError> {
         let body = self.get(url, u64::MAX).await?;
         std::fs::write(dest, &body).map_err(|source| FetchError::Io {
             path: dest.to_path_buf(),
             source,
         })?;
         let size = body.len() as u64;
-        progress(size, Some(size));
-        Ok(size)
+        progress(Transfer {
+            done: size,
+            total: Some(size),
+            retrying: false,
+        });
+        Ok(Downloaded {
+            size,
+            resumed: false,
+        })
     }
 }
 

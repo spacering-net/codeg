@@ -72,6 +72,9 @@ pub enum StoreError {
     /// it is replaced once that session ends.
     #[error("{cli} {version} needs repairing but is in use; try again once its sessions end")]
     InUse { cli: Cli, version: String },
+    /// The user stopped the install: not a failure.
+    #[error("the install was cancelled")]
+    Cancelled,
     #[error("{cli} {version} is not installed")]
     NotInstalled { cli: Cli, version: String },
     #[error("{cli} has no build for this platform")]

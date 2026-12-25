@@ -73,7 +73,8 @@ export function LinkifiedText({
 /** A notice's words: Codeg's own from its `code` and `params`; anything
  *  else (an agent's, or a code this build doesn't know) as it was sent. The
  *  usage-limit ones have their own (`RelayNoticeText`), and so do the ones
- *  about a stop (`StopNoticeText`). */
+ *  about a stop (`StopNoticeText`) and a declined request
+ *  (`DeclinedNoticeText`). */
 export function noticeText(part: AdaptedNoticePart, t: Translate): string {
   const params = part.params ?? {}
   switch (part.code) {
@@ -125,6 +126,15 @@ function StopNoticeText({ part }: { part: AdaptedNoticePart }) {
   return (
     <>{t("notice.agent_restarted", { agent, count: Number(count) || 0 })}</>
   )
+}
+
+/** The agent asked for something this version of Codeg doesn't know. */
+function DeclinedNoticeText({ part }: { part: AdaptedNoticePart }) {
+  const t = useTranslations("ChatTranscript")
+  const nameOf = useAccountName()
+  const { instance, name } = part.params ?? {}
+  if (!instance || !name) return <>{part.text}</>
+  return <>{t("notice.request_declined", { agent: nameOf(instance), name })}</>
 }
 
 /** Beside a stop still waiting on the agent: reconnecting ends its turn now.
@@ -189,6 +199,8 @@ export function NoticePart({ part }: { part: AdaptedNoticePart }) {
                 <RelayNoticeText part={part} />
               ) : isStopNotice(part) ? (
                 <StopNoticeText part={part} />
+              ) : part.code === "request_declined" ? (
+                <DeclinedNoticeText part={part} />
               ) : (
                 <LinkifiedText text={noticeText(part, t)} onOpen={open} />
               )}

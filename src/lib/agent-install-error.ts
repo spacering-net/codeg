@@ -49,6 +49,14 @@ const INSTALL_ERROR_RULES: InstallErrorRule[] = [
 ]
 
 /**
+ * The user stopped the install: nothing failed, so there is nothing to show.
+ * The text is the backend's `readiness::INSTALL_CANCELLED`.
+ */
+export function isInstallCancelled(rawMessage: string): boolean {
+  return rawMessage.toLowerCase().includes("the install was cancelled")
+}
+
+/**
  * Returns the translation key for a recognized install error, or `undefined`
  * when the error isn't one we have specific guidance for (callers should fall
  * back to the raw message).

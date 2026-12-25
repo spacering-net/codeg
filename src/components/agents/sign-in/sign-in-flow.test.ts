@@ -5,7 +5,7 @@ import type { SignInFlow, SignInInteraction } from "@/lib/agent-contract"
 import {
   acceptFlow,
   isFinished,
-  offersTerminalFallback,
+  otherMethod,
   signInTerminalId,
   type TerminalInteraction,
 } from "./sign-in-flow"
@@ -23,6 +23,12 @@ const PASTE: SignInInteraction = {
   type: "paste_code",
   url: "https://auth.example.test/authorize",
 }
+const DEVICE: SignInInteraction = {
+  type: "device_code",
+  url: "https://auth.example.test/device",
+  user_code: "ABCD-1234",
+}
+const TERMINAL: SignInInteraction = { type: "terminal", command: "x" }
 
 describe("isFinished", () => {
   it("is true only once the backend is done", () => {
@@ -74,22 +80,21 @@ describe("acceptFlow", () => {
   })
 })
 
-describe("offersTerminalFallback", () => {
-  it("is offered for every method but the terminal itself", () => {
-    expect(offersTerminalFallback(BROWSER)).toBe(true)
-    expect(offersTerminalFallback(PASTE)).toBe(true)
-    expect(
-      offersTerminalFallback({
-        type: "device_code",
-        url: "https://auth.example.test/device",
-        user_code: "ABCD-1234",
-      })
-    ).toBe(true)
-    expect(offersTerminalFallback({ type: "terminal", command: "x" })).toBe(
-      false
-    )
-    expect(offersTerminalFallback({ type: "unknown" })).toBe(false)
-    expect(offersTerminalFallback(undefined)).toBe(false)
+describe("otherMethod", () => {
+  it("is the terminal for every method but the terminal itself", () => {
+    expect(otherMethod("claude_code", BROWSER)).toBe("terminal")
+    expect(otherMethod("claude_code", PASTE)).toBe("terminal")
+    expect(otherMethod("open_code", DEVICE)).toBe("terminal")
+    expect(otherMethod("pi", TERMINAL)).toBeNull()
+    expect(otherMethod("pi", { type: "unknown" })).toBeNull()
+    expect(otherMethod("pi", undefined)).toBeNull()
+  })
+
+  it("is a code beside Codex's browser, and never a terminal", () => {
+    expect(otherMethod("codex", BROWSER)).toBe("code")
+    for (const shown of [DEVICE, PASTE, TERMINAL, undefined]) {
+      expect(otherMethod("codex", shown)).toBeNull()
+    }
   })
 })
 

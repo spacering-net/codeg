@@ -18,7 +18,8 @@
 //!   `failed` → `error` with D3's classification
 //!   (`limits`, applied by the caller). A thread that goes
 //!   `systemError` stops its turn: the turn ends `error` when no
-//!   `turn/completed` follows within [`SYSTEM_ERROR_GRACE`].
+//!   `turn/completed` follows within [`SYSTEM_ERROR_GRACE`]. One whose thread
+//!   goes idle without it is looked up after [`IDLE_GRACE`].
 //! - **Steers** join the running turn only with its settings and while no
 //!   approval of it is open; otherwise the shell queues a prompt
 //!   (`PromptRequired`).
@@ -39,6 +40,9 @@ pub const ECHO_WAIT: Duration = Duration::from_secs(2);
 /// How long a turn whose thread went `systemError` waits for its
 /// `turn/completed` before it is ended as failed.
 pub const SYSTEM_ERROR_GRACE: Duration = Duration::from_secs(2);
+/// How long a turn whose thread went idle waits for its `turn/completed`
+/// before Codex is asked about it.
+pub const IDLE_GRACE: Duration = Duration::from_secs(2);
 
 /// One native turn of the root thread.
 #[derive(Debug, Clone)]
@@ -91,6 +95,12 @@ impl NativeTurn {
             interrupting: false,
             ended: false,
         }
+    }
+
+    /// Open, and nothing else is about to end it: a stop has its own rules
+    /// (`stop_verdict`), and so has a system error.
+    pub fn awaits_end(&self) -> bool {
+        !self.ended && !self.interrupting && !self.system_error
     }
 }
 
@@ -180,6 +190,16 @@ impl Turns {
         self.turns
             .iter()
             .filter(|turn| !turn.ended)
+            .map(|turn| turn.id.clone())
+            .collect()
+    }
+
+    /// Every native turn whose own end alone closes it
+    /// ([`NativeTurn::awaits_end`]).
+    pub fn awaiting_end(&self) -> Vec<String> {
+        self.turns
+            .iter()
+            .filter(|turn| turn.awaits_end())
             .map(|turn| turn.id.clone())
             .collect()
     }

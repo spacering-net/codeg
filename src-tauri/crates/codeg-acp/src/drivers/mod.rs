@@ -4,6 +4,8 @@
 //! - [`register_builtin`]: the three driver factories.
 //! - [`runtime`]: which copy of each CLI a launch runs.
 //! - [`startup`]: everything both entry points install, in one order.
+//! - [`error_output`]: what each connection's CLI writes to stderr.
+//! - [`unknown`]: what a CLI says that Codeg doesn't know.
 
 use std::sync::Arc;
 
@@ -12,9 +14,11 @@ use crate::models::agent::AgentType;
 
 pub mod claude;
 pub mod codex;
+pub(crate) mod error_output;
 pub mod pi;
 pub mod runtime;
 pub mod startup;
+pub(crate) mod unknown;
 
 use codex::pool::{CodexPool, PoolConfig};
 

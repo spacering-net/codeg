@@ -321,7 +321,7 @@ describe("Agents section", () => {
     expect(pi).not.toHaveTextContent("Not signed in")
   })
 
-  it("Set up all runs the featured agents' fixes in order", async () => {
+  it("Set up all sets up Claude Code, Codex and Pi, and no other", async () => {
     api.listAgentReadiness.mockResolvedValue(FEATURED_NONE_READY)
     api.refreshAgentReadiness.mockImplementation(async (instance) =>
       instance ? [ready(instance)] : []
@@ -334,27 +334,24 @@ describe("Agents section", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Set up all" }))
 
-    // Claude Code comes first and needs a sign-in: nothing else runs while
-    // its dialog is open.
+    // Codex installs while Claude Code's sign-in dialog is open.
     const dialog = await screen.findByRole("dialog", {
       name: "Sign in to claude_code",
     })
-    expect(api.applyReadinessFix).not.toHaveBeenCalled()
+    expect(api.applyReadinessFix.mock.calls).toEqual([["codex", "install"]])
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument()
 
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Close sign-in" })
     )
 
-    await waitFor(() =>
-      expect(api.applyReadinessFix.mock.calls).toEqual([
-        ["codex", "install"],
-        ["open_code", "enable"],
-        ["gemini", "install"],
-      ])
-    )
+    expect(await region("3 agents ready")).toBeInTheDocument()
     expect(api.refreshAgentReadiness).toHaveBeenCalledWith("claude_code")
-    expect(await region("5 agents ready")).toBeInTheDocument()
+    expect(api.applyReadinessFix).toHaveBeenCalledTimes(1)
+    // Nothing left for it to do.
+    expect(
+      await screen.findByRole("button", { name: "Set up all" })
+    ).toBeDisabled()
   })
 
   it("opens a deep-linked row folded under More agents", async () => {
@@ -563,6 +560,31 @@ describe("Done section", () => {
 })
 
 describe("Leaving", () => {
+  it("can start with a ready agent, whatever is left to set up", async () => {
+    api.getOnboardingState.mockResolvedValue({ step: "agents" })
+    api.listAgentReadiness.mockResolvedValue([
+      ready("claude_code"),
+      notInstalled("codex"),
+      notInstalled("pi"),
+    ])
+    renderPage()
+    await userEvent.click(await screen.findByRole("button", { name: "Start" }))
+    await waitFor(() => expect(onExit).toHaveBeenCalled())
+    expect(api.finishOnboarding).toHaveBeenCalled()
+    expect(
+      screen.queryByRole("button", { name: "Start without an agent" })
+    ).toBeNull()
+  })
+
+  it("leaves starting to the last section once that is open", async () => {
+    api.getOnboardingState.mockResolvedValue({ step: "done" })
+    api.listAgentReadiness.mockResolvedValue([ready("codex")])
+    renderPage()
+    const done = await region("You're all set")
+    await within(done).findByText("New conversations start with Codex.")
+    expect(screen.getAllByRole("button", { name: "Start" })).toHaveLength(1)
+  })
+
   it("Start without an agent is always there and finishes onboarding", async () => {
     renderPage()
     await userEvent.click(

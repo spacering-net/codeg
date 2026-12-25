@@ -75,6 +75,7 @@ import { UserResourceLinks } from "./user-resource-links"
 import { UserImageAttachments } from "./user-image-attachments"
 import { AgentPlanOverlay } from "@/components/chat/agent-plan-overlay"
 import { SubAgentOverlay } from "@/components/chat/sub-agent-overlay"
+import { CutOffTurn } from "@/components/chat/cut-off-turn"
 import {
   LimitCard,
   limitedTurnOf,
@@ -83,6 +84,7 @@ import {
 import { movedByHand } from "@/components/chat/move-accounts"
 import { RelayStatusLine } from "@/components/chat/relay-notice"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
+import { CardedFailureProvider } from "@/components/usage-limits/limit-reset-hint"
 import {
   ExtensionSurfaceVisibleProvider,
   ExtensionTimelineItems,
@@ -310,6 +312,12 @@ interface MessageListViewProps {
    * never shows it (`movedByHand`).
    */
   offerLimitSwitch?: boolean
+  /**
+   * Offer, under the last turn, to go on with one that Codeg's closing cut
+   * off (`useContinueCutOff`, which says when). Left unset where the person
+   * doesn't drive the conversation.
+   */
+  onContinueCutOff?: (() => void) | null
 }
 
 /** What `MessageListView` lists under its "N running" chip. */
@@ -423,6 +431,13 @@ export type ThreadRenderItem =
       key: string
       kind: "limit-card"
       card: LimitCardProps
+    }
+  | {
+      // The offer to go on with a last turn that Codeg's closing cut off;
+      // appended the same way.
+      key: string
+      kind: "cut-off-turn"
+      onContinue: () => void
     }
 
 /**
@@ -1865,6 +1880,7 @@ export function MessageListView({
   onEditUserTurn,
   liveRuns = null,
   offerLimitSwitch = false,
+  onContinueCutOff = null,
 }: MessageListViewProps) {
   const t = useTranslations("Folder.chat.messageList")
   const sharedT = useTranslations("Folder.chat.shared")
@@ -2278,12 +2294,21 @@ export function MessageListView({
       openRequestCount,
     ]
   )
+  // The failure whose reset the card says, so its own line leaves it out.
+  const transcriptTurns = transcript?.turns
+  const cardedFailure =
+    limitCard && limitedTurn?.resetsAt
+      ? (transcriptTurns?.[transcriptTurns.length - 1]?.failure?.message ??
+        null)
+      : null
+  // Gone while a message is on its way, as the card is.
+  const continueCutOff = awaitingSend ? null : onContinueCutOff
   // What the virtualized thread draws: the thread, then the usage-limit card
-  // of its last turn, then — while extensions are on, for a saved
-  // conversation with something in it — the extensions' timeline items (an
-  // empty thread shows them under its empty state, `renderedEmptyState`).
-  // Everything else (tail, navigation, checks, jumps) reads `threadItems`,
-  // whose indexes this leaves as they are.
+  // of its last turn or the offer to go on with it, then — while extensions
+  // are on, for a saved conversation with something in it — the extensions'
+  // timeline items (an empty thread shows them under its empty state,
+  // `renderedEmptyState`). Everything else (tail, navigation, checks, jumps)
+  // reads `threadItems`, whose indexes this leaves as they are.
   const extensionsShown = useExtensionUiEnabled()
   const extensionTimelineId =
     dbConversationId ?? (conversationId > 0 ? conversationId : null)
@@ -2297,6 +2322,13 @@ export function MessageListView({
     if (threadItems.length === 0) return threadItems
     const appended: ThreadRenderItem[] = []
     if (limitCard) appended.push(limitCard)
+    if (continueCutOff) {
+      appended.push({
+        key: "cut-off-turn",
+        kind: "cut-off-turn",
+        onContinue: continueCutOff,
+      })
+    }
     if (extensionTimelineShown && extensionTimelineId !== null) {
       appended.push({
         key: "extension-timeline",
@@ -2305,7 +2337,13 @@ export function MessageListView({
       })
     }
     return appended.length > 0 ? [...threadItems, ...appended] : threadItems
-  }, [limitCard, extensionTimelineShown, extensionTimelineId, threadItems])
+  }, [
+    limitCard,
+    continueCutOff,
+    extensionTimelineShown,
+    extensionTimelineId,
+    threadItems,
+  ])
 
   // See `ReplyFoldState`. Derived during render rather than in an effect so a
   // send and the fold it causes land in the same commit — an effect would paint
@@ -2440,6 +2478,8 @@ export function MessageListView({
           return <ExtensionTimelineItems conversationId={item.conversationId} />
         case "limit-card":
           return <LimitCard {...item.card} />
+        case "cut-off-turn":
+          return <CutOffTurn onContinue={item.onContinue} />
         default:
           return null
       }
@@ -3066,11 +3106,13 @@ export function MessageListView({
           >
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
               <TurnAgentProvider value={turnAgent}>
-                <KnownInvocationsProvider value={knownInvocations}>
-                  <ExtensionSurfaceVisibleProvider visible={surfaceVisible}>
-                    {thread}
-                  </ExtensionSurfaceVisibleProvider>
-                </KnownInvocationsProvider>
+                <CardedFailureProvider value={cardedFailure}>
+                  <KnownInvocationsProvider value={knownInvocations}>
+                    <ExtensionSurfaceVisibleProvider visible={surfaceVisible}>
+                      {thread}
+                    </ExtensionSurfaceVisibleProvider>
+                  </KnownInvocationsProvider>
+                </CardedFailureProvider>
               </TurnAgentProvider>
             </RunningBackgroundAgentsProvider>
           </MessageChecksProvider>

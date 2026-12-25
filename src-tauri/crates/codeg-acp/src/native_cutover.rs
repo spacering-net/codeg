@@ -46,12 +46,13 @@ use std::ffi::OsString;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
-    Statement, TransactionTrait,
+    Statement,
 };
 use serde_json::{json, Map, Value};
 
 use codeg_protocol::agent::AgentInstanceId;
 
+use crate::db::begin_write;
 use crate::db::entities::{agent_setting, app_metadata};
 use crate::db::error::DbError;
 use crate::db::service::app_metadata_service;
@@ -227,7 +228,7 @@ fn stores() -> impl Iterator<Item = Store> {
 }
 
 async fn carry_store(conn: &DatabaseConnection, store: Store) -> Result<usize, DbError> {
-    let tx = conn.begin().await?;
+    let tx = begin_write(conn).await?;
     let changed = store.carry(&tx).await?;
     tx.commit().await?;
     Ok(changed)

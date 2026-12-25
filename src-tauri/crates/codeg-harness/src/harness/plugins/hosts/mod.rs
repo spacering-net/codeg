@@ -47,6 +47,9 @@ use super::switches::AdapterSwitches;
 
 /// How long one host command may take.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a host may take to say its version, when detection doesn't know
+/// it: the plugin page waits for that.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of a command's stdout and stderr is kept, each.
 const OUTPUT_CAP: usize = 256 * 1024;
 /// How much of a command's error output goes into a [`Reason`]'s detail.

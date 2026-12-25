@@ -30,7 +30,11 @@ Needs macOS or Linux, Python 3.9 or newer, Node and npm.
 |---|---|
 | `basics` | a first turn, an approval, Stop, a refused request, live against saved history, reopening, a killed CLI, quitting mid-turn |
 | `accounts` | moving a conversation between accounts and back, usage of both, Codex accounts that share a history, the switch at a usage limit |
-| `trouble` | a frozen CLI, a frozen Codex server two conversations share, commands and agents left running, a session that is gone, `kill -9` on Codeg |
+| `trouble` | a frozen CLI, a frozen Codex server two conversations share, commands and agents left running, a usage limit that resets, a session that is gone, quitting and `kill -9` in the middle of a turn, and going on after it |
+
+Every run also fails when the server's log names a kind of frame or request
+Codeg doesn't know ("sent something this version of Codeg doesn't know"): show
+it, or add it to what the driver knows and has nothing to show for.
 
 ## In CI
 

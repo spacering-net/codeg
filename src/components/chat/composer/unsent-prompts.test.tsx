@@ -15,7 +15,9 @@ import {
 } from "@/stores/conversation-runtime-store"
 import {
   addUnsentPrompt,
+  removeUnsentPrompt,
   resetUnsentPrompts,
+  selectQueued,
   selectSent,
   selectUnsent,
   useUnsentPromptsStore,
@@ -35,6 +37,7 @@ const draft: PromptDraft = {
   displayText: "fix it",
 }
 const onSend = vi.fn()
+const onPutBack = vi.fn()
 
 const runtime = () => useConversationRuntimeStore.getState()
 const optimistic = () =>
@@ -45,10 +48,11 @@ function Surface({ canSend = true }: { canSend?: boolean }) {
   const prompts = useUnsentPrompts(ROW, RUNTIME)
   return (
     <UnsentPromptList
-      conversationId={ROW}
+      owner={ROW}
       prompts={prompts}
       canSend={canSend}
       onSend={onSend}
+      onPutBack={onPutBack}
     />
   )
 }
@@ -94,10 +98,15 @@ const FAILED_TURN = {
 
 beforeEach(() => {
   onSend.mockReset()
+  onPutBack.mockReset()
   resetUnsentPrompts()
   resetConversationRuntimeStore()
+  localStorage.clear()
 })
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  Reflect.deleteProperty(navigator, "locks")
+})
 
 describe("a message that didn't reach the agent", () => {
   it.each([
@@ -140,6 +149,83 @@ describe("a message that didn't reach the agent", () => {
     render(wrap(<Surface canSend={false} />))
     act(() => track().failed(new Error("no connection")))
     expect(screen.getByRole("button", { name: "Send again" })).toBeDisabled()
+  })
+})
+
+describe("a message left by a window that is gone", () => {
+  it("restored_rows_never_autosend", async () => {
+    // Nobody holds that window's lock any more.
+    Object.defineProperty(navigator, "locks", {
+      value: {
+        request: async (...args: unknown[]) =>
+          (args[args.length - 1] as (lock: unknown) => unknown)({}),
+      },
+      configurable: true,
+    })
+    const left = `codeg:queue:local:${ROW}:gone`
+    localStorage.setItem(
+      left,
+      JSON.stringify({
+        savedAt: Date.now(),
+        rows: [
+          { opId: OP, draft, modeId: null, delivery: "not_sent", reason: null },
+        ],
+      })
+    )
+    render(wrap(<Surface />))
+
+    const item = await screen.findByRole("listitem")
+    expect(item).toHaveAttribute("data-delivery", "not_sent")
+    expect(item).toHaveTextContent("fix it")
+    expect(selectQueued(useUnsentPromptsStore.getState(), ROW)).toEqual([])
+    expect(onSend).not.toHaveBeenCalled()
+    expect(localStorage.getItem(left)).toBeNull()
+  })
+})
+
+describe("a message that isn't whole any more", () => {
+  it("a_held_prompt_is_only_offered_for_editing", async () => {
+    const user = userEvent.setup()
+    render(wrap(<Surface />))
+    const send = trackPromptSend(
+      { conversationId: ROW, runtimeConversationId: RUNTIME },
+      { opId: OP, draft, modeId: null, held: true }
+    )
+    act(() => send.failed({ code: "not_found", message: "no longer kept" }))
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+
+    await user.click(
+      screen.getByRole("button", { name: "Put back in the message box" })
+    )
+    expect(onPutBack).toHaveBeenCalledExactlyOnceWith(draft.blocks)
+    expect(onSend).not.toHaveBeenCalled()
+    expect(screen.queryByRole("list")).toBeNull()
+  })
+
+  it("says that an attachment is missing", () => {
+    render(wrap(<Surface />))
+    const lost = (opId: string, blocks: PromptDraft["blocks"]) =>
+      addUnsentPrompt(ROW, {
+        opId,
+        draft: { blocks, displayText: "look at this" },
+        modeId: null,
+        delivery: "not_sent",
+        reason: null,
+        attachmentsLost: true,
+      })
+    act(() => lost("text", [{ type: "text", text: "look at this" }]))
+    expect(screen.getByRole("listitem")).toHaveTextContent(
+      "An attachment was too large to keep"
+    )
+    expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled()
+
+    // Nothing is left of one that was only a picture.
+    act(() => {
+      removeUnsentPrompt(ROW, "text")
+      lost("picture", [])
+    })
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled()
   })
 })
 

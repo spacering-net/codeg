@@ -510,6 +510,24 @@ pub async fn list_turns(
     Ok(turns)
 }
 
+/// The thread's turn `turn_id` as Codex has it now, without its items; `None`
+/// when it isn't among the newest.
+pub async fn find_turn(
+    transport: &CodexTransport,
+    thread_id: &str,
+    turn_id: &str,
+) -> Result<Option<Turn>, RequestError> {
+    let params = ThreadTurnsListParams {
+        thread_id: thread_id.to_owned(),
+        cursor: None,
+        limit: Some(TURNS_PAGE),
+        sort_direction: Some(SortDirection::Desc),
+        items_view: Some(TurnItemsView::NotLoaded),
+    };
+    let page = transport.call::<ThreadTurnsList>(&params).await?;
+    Ok(page.data.into_iter().find(|turn| turn.id == turn_id))
+}
+
 /// Every item of one turn, oldest first (`thread/items/list{turnId}`, every
 /// page).
 pub async fn list_turn_items(

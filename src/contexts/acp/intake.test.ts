@@ -278,6 +278,27 @@ describe("AgentEventIntake: snapshot first", () => {
     expect(h.fetches).toHaveLength(1)
   })
 
+  it("is current only once every conversation shows it up to the seq", async () => {
+    const h = harness([7])
+    expect(h.intake.isCurrent(CONN, 0)).toBe(false)
+    void h.intake.bind(CONN)
+    // Still loading.
+    expect(h.intake.isCurrent(CONN, 0)).toBe(false)
+    h.fetches[0].resolve(snapshotAt(3, [text("a", "x")]))
+    await settle()
+    expect(h.intake.isCurrent(CONN, 3)).toBe(true)
+    expect(h.intake.isCurrent(CONN, 4)).toBe(false)
+    h.intake.ingest(upsert(4, text("b", "y")))
+    expect(h.intake.isCurrent(CONN, 4)).toBe(true)
+
+    // Another conversation follows it and has nothing of it yet.
+    h.shown.conversations = [7, 8]
+    expect(h.intake.isCurrent(CONN, 4)).toBe(false)
+    // One that nobody shows has nothing to keep.
+    h.shown.conversations = []
+    expect(h.intake.isCurrent(CONN, 4)).toBe(false)
+  })
+
   it("reloads on a rewind to an item before the loaded window", async () => {
     const h = harness()
     void h.intake.bind(CONN)

@@ -45,6 +45,9 @@ export interface AgentDiagnosticsDialogProps {
    * default instance. With neither, the report covers the environment only.
    */
   instance?: AgentInstanceId
+  /** The connection of the conversation it is opened from: the report then
+   *  says what that one is at, too. */
+  connectionId?: string
 }
 
 const LEVEL_DOT: Record<DiagLevel, string> = {
@@ -126,6 +129,7 @@ export function AgentDiagnosticsDialog({
   onOpenChange,
   agentType,
   instance,
+  connectionId,
 }: AgentDiagnosticsDialogProps) {
   const t = useTranslations("DiagnosticsSettings")
   const [report, setReport] = useState<AgentDiagnosticsReport | null>(null)
@@ -142,13 +146,13 @@ export function AgentDiagnosticsDialog({
     setLoading(true)
     setError(null)
     try {
-      setReport(await acpEnvDiagnostics(kind))
+      setReport(await acpEnvDiagnostics(kind, connectionId))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
     }
-  }, [kind])
+  }, [kind, connectionId])
 
   // Run once each time the dialog opens; clear when it closes.
   useEffect(() => {
@@ -248,7 +252,7 @@ export function AgentDiagnosticsDialog({
                             </span>
                             <span
                               className={cn(
-                                "break-all font-mono text-2xs",
+                                "break-all whitespace-pre-wrap font-mono text-2xs",
                                 LEVEL_TEXT[check.status]
                               )}
                             >

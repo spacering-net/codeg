@@ -56,7 +56,9 @@ pub enum LaunchState {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BlockReason {
+    /// Switched off, and installed (or not looked at yet).
     Disabled,
+    /// Not there, whether on or off: installing it turns it on.
     NotInstalled,
     /// A prerequisite runtime is missing ("Needs Node.js").
     NeedsRuntime,
@@ -88,6 +90,20 @@ pub enum InstallState {
         /// Percent done, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         progress: Option<u8>,
+        /// Bytes downloaded. Like the percentage it never goes back within
+        /// one install, also when the file starts over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done: Option<u64>,
+        /// The download's size, when the release or the server says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+        /// The connection was lost; the next try is about to start.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retrying: bool,
+        /// It can still be cancelled: not once the new version is being put
+        /// in place, nor after it was asked to stop.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancellable: bool,
     },
     Failed {
         /// The log "Copy log" copies.

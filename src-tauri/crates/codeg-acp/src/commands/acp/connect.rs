@@ -595,6 +595,9 @@ pub async fn acp_prompt(
     // A queued prompt sent by the one-shot handle its admission left (plan
     // §7.3); `blocks` is then ignored.
     prompt_handle: Option<crate::acp::types::PromptHandle>,
+    // An ordinary message that continues the turn codeg went away in the
+    // middle of: sent only when nobody continued it before.
+    continues_cut_off: Option<bool>,
     db: State<'_, crate::db::AppDatabase>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<crate::acp::types::PromptSendOutcome, AcpError> {
@@ -623,6 +626,18 @@ pub async fn acp_prompt(
                     &db,
                     &connection_id,
                     handle,
+                    folder_id,
+                    conversation_id,
+                    client_message_id,
+                )
+                .await?
+        }
+        (None, None) if continues_cut_off.unwrap_or(false) => {
+            manager
+                .send_prompt_continuing(
+                    &db,
+                    &connection_id,
+                    blocks,
                     folder_id,
                     conversation_id,
                     client_message_id,

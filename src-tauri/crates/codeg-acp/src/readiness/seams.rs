@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{AgentInstanceId, BinarySource, ResolvedLaunch};
+use tokio_util::sync::CancellationToken;
 
 use crate::agents::manifest::Compat;
 use crate::db::error::DbError;
@@ -51,6 +52,13 @@ pub struct Detected {
     pub candidates: Vec<CliCandidate>,
 }
 
+impl Detected {
+    /// Whether the agent is there at all, whether or not it can be used.
+    pub fn installed(&self) -> bool {
+        self.used.is_some() || self.too_old.is_some() || self.broken.is_some()
+    }
+}
+
 /// The copy a launch runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsedCopy {
@@ -92,12 +100,15 @@ pub trait NativeRuntime: Send + Sync {
     async fn locate(&self, cli: Cli, settings: &BinarySettings) -> Option<UsedCopy>;
 
     /// Install Codeg's copy (`version`, by default the manifest's tested
-    /// one), activate it and answer its version.
+    /// one), activate it and answer its version. `cancel` ends it with
+    /// nothing left behind, unless the new version is being put in place
+    /// already: then it finishes.
     async fn install(
         &self,
         cli: Cli,
         version: Option<&str>,
         progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        cancel: CancellationToken,
     ) -> Result<String, InstallFailure>;
 
     /// Whether Codeg's copy should move to a newer release now (§4: out for
@@ -106,10 +117,12 @@ pub trait NativeRuntime: Send + Sync {
     async fn upgrade_due(&self, cli: Cli) -> Result<bool, String>;
 
     /// Move Codeg's copy to that release; `None` when none is due any more.
+    /// `cancel` as for [`NativeRuntime::install`].
     async fn upgrade(
         &self,
         cli: Cli,
         progress: Arc<dyn Fn(InstallPhase) + Send + Sync>,
+        cancel: CancellationToken,
     ) -> Result<Option<String>, String>;
 
     /// Remove Codeg's copies; whether there was one. The user's own copy

@@ -34,7 +34,7 @@ use codeg_protocol::agent::{
 };
 
 use super::{StaleCursor, Transcript};
-use crate::limit_relay::CONTINUATION_MESSAGE;
+use crate::limit_relay::{CONTINUATION_MESSAGE, RESET_MESSAGE};
 use crate::moves::without_handoff;
 
 impl Transcript {
@@ -129,7 +129,8 @@ impl Transcript {
 /// (`ownContentOf` in `relay-messages.ts`).
 fn own_text(text: &str) -> Option<&str> {
     let own = without_handoff(text);
-    let codegs = own.trim() == CONTINUATION_MESSAGE || (own.is_empty() && !text.is_empty());
+    let codegs = [CONTINUATION_MESSAGE, RESET_MESSAGE].contains(&own.trim())
+        || (own.is_empty() && !text.is_empty());
     (!codegs).then_some(own)
 }
 

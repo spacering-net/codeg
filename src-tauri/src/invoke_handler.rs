@@ -1135,6 +1135,7 @@ mod agent_readiness {
         crate::commands::agent_readiness::agent_readiness_list,
         crate::commands::agent_readiness::agent_readiness_refresh,
         crate::commands::agent_readiness::agent_readiness_apply_fix,
+        crate::commands::agent_readiness::agent_readiness_cancel_install,
         crate::commands::agent_readiness::agent_readiness_install_plan,
         crate::commands::agent_readiness::agent_readiness_diagnostics,
         crate::commands::agent_readiness::agent_readiness_choose_binary,

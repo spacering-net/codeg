@@ -15,6 +15,8 @@
 //!   — until [`CodexTransport::claim_thread`], within a cap;
 //! - hands process-level notifications (account, rate limits, …) to every
 //!   [`CodexTransport::subscribe_process`] subscriber;
+//! - keeps what Codex told of the account's rate limits, for every session on
+//!   the process ([`CodexTransport::rate_limits`]);
 //! - refuses a server request nobody can answer, so Codex never waits on
 //!   one: one without a thread, one for a released thread, one dropped from
 //!   a full buffer, one still unread when its subscription goes, one whose
@@ -65,14 +67,16 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::Instant;
 
+use super::limits::merge_rate_limits;
 use super::types::{
     error_frame, frame_thread_id, notification_frame, request_frame, response_frame, AccountRead,
-    ClientMethod, Incoming, Initialize, InitializeParams, InitializeResponse, RequestId, RpcError,
-    ServerNotification, ServerRequest,
+    ClientMethod, GetAccountRateLimitsResponse, Incoming, Initialize, InitializeParams,
+    InitializeResponse, RequestId, RpcError, ServerNotification, ServerRequest,
 };
-use crate::acp::stderr_tail::sanitize_diagnostic;
+use crate::acp::stderr_tail::{sanitize_diagnostic, StderrTail};
 use crate::driver::framing::{FrameError, JsonlReader, JsonlWriter, MAX_LINE_BYTES};
 use crate::driver::process::{self, ChildProcess, LaunchSpec, ShutdownPolicy};
+use crate::drivers::unknown::Unknowns;
 
 /// How Codex is ended: stdin closed (it exits on EOF), then `SIGTERM`, then
 /// the group is killed.
@@ -413,6 +417,10 @@ struct Inner {
     child: Mutex<Option<ChildProcess>>,
     gone: Gone,
     hearing: Arc<Hearing>,
+    /// For what names no thread; the rest is its connection's to tell.
+    unknown: Unknowns,
+    /// The last lines of the process's stderr, redacted.
+    stderr: Arc<StderrTail>,
 }
 
 /// When the app-server was last heard, for [`CodexTransport::hangs`].
@@ -518,6 +526,8 @@ struct State {
     unclaimed_order: VecDeque<String>,
     released: VecDeque<String>,
     process: Vec<mpsc::UnboundedSender<TransportEvent>>,
+    /// See [`CodexTransport::rate_limits`].
+    rate_limits: Option<GetAccountRateLimitsResponse>,
     closed: Option<Arc<TransportClosed>>,
 }
 
@@ -566,10 +576,11 @@ impl CodexTransport {
         };
         let stdin = child.stdin.take().ok_or_else(|| missing("stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| missing("stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .map(|stderr| process::pump_stderr(stderr, None));
+        let tail = Arc::new(StderrTail::new());
+        let stderr = child.stderr.take().map(|stderr| {
+            let tail = Arc::clone(&tail);
+            process::pump_stderr(stderr, Some(Arc::new(move |line: &str| tail.push(line))))
+        });
         let gone = child.exit_status().map(|status| status.is_some()).boxed();
         let exit = child.exit_status();
         let report = async move {
@@ -585,6 +596,7 @@ impl CodexTransport {
             child,
             gone,
             report,
+            tail,
         };
         Ok(Self::start_with(stdout, stdin, config, Some(process)))
     }
@@ -610,14 +622,15 @@ impl CodexTransport {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (reading, stream_end) = oneshot::channel::<()>();
-        let (child, gone, exit) = match process {
+        let (child, gone, exit, stderr) = match process {
             Some(Process {
                 child,
                 gone,
                 report,
-            }) => (Some(child), gone, Some(report)),
+                tail,
+            }) => (Some(child), gone, Some(report), tail),
             // Without a process the end of its stream has to do.
-            None => (None, stream_end.map(|_| true).boxed(), None),
+            None => (None, stream_end.map(|_| true).boxed(), None, Arc::default()),
         };
         let (writer_tx, writer_rx) = mpsc::unbounded_channel();
         let reader = JsonlReader::with_max_line(reader, config.max_line_bytes);
@@ -633,6 +646,8 @@ impl CodexTransport {
             child: Mutex::new(child),
             gone: gone.shared(),
             hearing: Arc::new(Hearing::new()),
+            unknown: Unknowns::new("codex"),
+            stderr,
         });
         tokio::spawn(run_writer(
             Arc::downgrade(&inner),
@@ -645,6 +660,11 @@ impl CodexTransport {
             drop(reading);
         });
         Self { inner }
+    }
+
+    /// The last lines of the process's stderr, redacted, while it runs too.
+    pub fn stderr(&self) -> &Arc<StderrTail> {
+        &self.inner.stderr
     }
 
     /// `initialize` (`experimentalApi: true`), then `initialized`.
@@ -856,6 +876,14 @@ impl CodexTransport {
         rx
     }
 
+    /// The account's rate limits as Codex told them since the process started
+    /// or its account changed: `account/rateLimits/updated`, folded together.
+    /// An update names no thread, and is in here before any later frame is
+    /// delivered.
+    pub fn rate_limits(&self) -> Option<GetAccountRateLimitsResponse> {
+        self.inner.lock().rate_limits.clone()
+    }
+
     /// Close stdin and end the process ([`SHUTDOWN_POLICY`]). Idempotent;
     /// [`Self::closed`] resolves once the reader has seen the end.
     pub fn close(&self) {
@@ -963,6 +991,24 @@ impl State {
             self.released.pop_front();
         }
     }
+
+    fn note_rate_limits(&mut self, notification: &ServerNotification) {
+        match notification {
+            ServerNotification::AccountRateLimitsUpdated(update) => {
+                let known = self
+                    .rate_limits
+                    .get_or_insert_with(|| GetAccountRateLimitsResponse {
+                        rate_limits: update.rate_limits.clone(),
+                        rate_limits_by_limit_id: None,
+                        ordinary_usage_allowed: None,
+                    });
+                merge_rate_limits(known, update);
+            }
+            // Signed in or out: they were the last account's.
+            ServerNotification::AccountUpdated(_) => self.rate_limits = None,
+            _ => {}
+        }
+    }
 }
 
 impl Inner {
@@ -1059,13 +1105,16 @@ impl Inner {
                         }),
                     };
                     match thread_id {
-                        None => deliveries.push(Delivery::Refuse(
-                            id,
-                            RpcError::new(
-                                RpcError::METHOD_NOT_FOUND,
-                                format!("Codeg does not handle `{method}`"),
-                            ),
-                        )),
+                        None => {
+                            self.unknown.frame(&method);
+                            deliveries.push(Delivery::Refuse(
+                                id,
+                                RpcError::new(
+                                    RpcError::METHOD_NOT_FOUND,
+                                    format!("Codeg does not handle `{method}`"),
+                                ),
+                            ))
+                        }
                         Some(thread_id) => {
                             self.route(&mut state, &thread_id, event, &mut deliveries)
                         }
@@ -1074,7 +1123,11 @@ impl Inner {
                 Incoming::Notification { method, params } => {
                     let thread_id = frame_thread_id(&params).map(str::to_owned);
                     let notification = ServerNotification::from_parts(&method, params);
+                    if thread_id.is_none() && notification.is_news() {
+                        self.unknown.frame(&method);
+                    }
                     thread_closed = matches!(notification, ServerNotification::ThreadClosed(_));
+                    state.note_rate_limits(&notification);
                     let event = TransportEvent {
                         seq,
                         kind: EventKind::Notification(notification),
@@ -1637,6 +1690,7 @@ struct Process {
     child: ChildProcess,
     gone: BoxFuture<'static, bool>,
     report: BoxFuture<'static, ExitReport>,
+    tail: Arc<StderrTail>,
 }
 
 #[derive(Debug, Default)]
@@ -2026,6 +2080,37 @@ mod tests {
                 EventKind::Notification(ServerNotification::AccountRateLimitsUpdated(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn rate_limit_updates_add_up_until_the_account_changes() {
+        let (transport, mut server) = FakeServer::pair(TransportConfig::default());
+        let mut thread = transport.claim_thread("T").expect("claim");
+        let update = |primary: Value, secondary: Value| {
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+                "limitId": "codex", "primary": primary, "secondary": secondary
+            }}})
+        };
+        let window = |used: f64, resets_at: i64| {
+            json!({"usedPercent": used, "resetsAt": resets_at})
+        };
+        assert_eq!(transport.rate_limits(), None);
+        server.send(update(window(90.0, 100), window(40.0, 200))).await;
+        server.send(update(window(100.0, 100), Value::Null)).await;
+        server.send(delta("T", "after both")).await;
+        assert_eq!(delta_text(&thread.next().await.unwrap()), "after both");
+        let known = transport.rate_limits().expect("told").rate_limits;
+        assert_eq!(known.primary.expect("told").used_percent, 100.0);
+        assert_eq!(known.secondary.expect("kept").resets_at, Some(200));
+
+        server
+            .send(json!({"method": "account/updated", "params": {
+                "authMode": "chatgpt", "planType": "plus"
+            }}))
+            .await;
+        server.send(delta("T", "signed in again")).await;
+        assert_eq!(delta_text(&thread.next().await.unwrap()), "signed in again");
+        assert_eq!(transport.rate_limits(), None);
     }
 
     /// The process dies: pending requests fail, every subscriber hears it
@@ -2718,5 +2803,28 @@ mod tests {
         let shown = format!("{closed} {closed:?}");
         assert!(!shown.contains("zyxwvutsrqpon"), "{shown}");
         assert!(!shown.contains("loading /Users"), "Debug prints no capture: {shown}");
+    }
+
+    /// It answers nothing and doesn't exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hung_servers_error_output_can_be_read() {
+        let spec = LaunchSpec {
+            args: vec![
+                "-c".to_owned(),
+                "echo 'stuck on api_key=hunter2' >&2; cat > /dev/null".to_owned(),
+            ],
+            ..LaunchSpec::new("/bin/sh")
+        };
+        let transport = CodexTransport::spawn(&spec, TransportConfig::default()).expect("a shell");
+        let lines = || transport.stderr().tail_since(0, 20, 1024).lines;
+        for _ in 0..1000 {
+            if !lines().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(lines(), ["stuck on api_key=***"]);
+        assert!(!transport.is_closed(), "it runs on");
     }
 }

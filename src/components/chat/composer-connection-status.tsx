@@ -7,6 +7,7 @@ import {
   HeartPulse,
   HeartCrack,
   HeartOff,
+  Stethoscope,
   type LucideIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -20,6 +21,8 @@ import {
   ReconnectInterrupts,
   useReconnect,
 } from "@/components/chat/reconnect-button"
+import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
+import { Button } from "@/components/ui/button"
 import {
   Popover,
   PopoverContent,
@@ -27,6 +30,7 @@ import {
 } from "@/components/ui/popover"
 import { isConnectionBusy } from "@/lib/connection-teardown"
 import { connectionStatusOf, connRenderEqual } from "@/hooks/use-connection"
+import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 // Connection-only states. The session "prompting" state is intentionally
@@ -91,15 +95,24 @@ function DetailRow({ label, value }: { label: string; value: string }) {
  * clicking it opens a popover with the full connection state and a Reconnect
  * button that stays available in EVERY state — including `disconnected`, where
  * the store holds no entry at all and the params come from what `connect()` last
- * recorded for this key (see `AcpActionsValue.reconnect`).
+ * recorded for this key (see `AcpActionsValue.reconnect`). Below it, the
+ * diagnostics report on this conversation.
  */
 export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const t = useTranslations("Folder.statusBar.connection")
+  const tDiagnostics = useTranslations("DiagnosticsSettings")
   const store = useConnectionStore()
   const { getReconnectInfo } = useAcpActions()
   const [open, setOpen] = useState(false)
   // Held here, not in the popover: closed and opened again, it still says so.
   const reconnect = useReconnect(tabId)
+  // The connection the report is about: the one there when it was asked for,
+  // also once a reconnect has replaced it.
+  const [diagnosed, setDiagnosed] = useState<{
+    agentType: AgentType
+    connectionId?: string
+  } | null>(null)
+  const [diagnosing, setDiagnosing] = useState(false)
 
   const subscribeConn = useCallback(
     (cb: () => void) => {
@@ -208,7 +221,7 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
 
   // The trigger keeps the native `title` (hover tooltip) it had as a plain span,
   // so the detail is still one hover away now that a click opens the popover.
-  return (
+  const popover = (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
@@ -282,7 +295,40 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
             {t("reconnectUnavailable")}
           </p>
         ) : null}
+
+        {detailAgentType ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="w-full"
+            onClick={() => {
+              setDiagnosed({
+                agentType: detailAgentType,
+                connectionId: conn?.connectionId,
+              })
+              setDiagnosing(true)
+              setOpen(false)
+            }}
+          >
+            <Stethoscope />
+            {tDiagnostics("button")}
+          </Button>
+        ) : null}
       </PopoverContent>
     </Popover>
+  )
+  return (
+    <>
+      {popover}
+      {diagnosed ? (
+        <AgentDiagnosticsDialog
+          open={diagnosing}
+          onOpenChange={setDiagnosing}
+          agentType={diagnosed.agentType}
+          connectionId={diagnosed.connectionId}
+        />
+      ) : null}
+    </>
   )
 }

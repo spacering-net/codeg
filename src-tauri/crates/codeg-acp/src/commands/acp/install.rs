@@ -222,6 +222,7 @@ pub async fn acp_clear_binary_cache(agent_type: AgentType) -> Result<(), AcpErro
         meta.distribution,
         registry::AgentDistribution::Binary { .. }
     ) {
+        crate::readiness::agent_replacing(agent_type);
         binary_cache::clear_agent_cache(agent_type)?;
     }
     Ok(())
@@ -328,6 +329,7 @@ pub async fn acp_download_agent_binary_core(
                 },
             )
             .await?;
+            crate::readiness::agent_installed(agent_type).await;
             emit_acp_agents_updated(emitter, "binary_downloaded", Some(agent_type));
             Ok(())
         }
@@ -646,6 +648,7 @@ pub async fn acp_prepare_npx_agent_core(
             // Failures here are logged and swallowed so we still attempt the
             // install — for example when nothing is currently installed.
             if clean_first {
+                crate::readiness::agent_replacing(agent_type);
                 let package_name = package_name_from_spec(package);
                 emit_agent_install_event(
                     emitter,
@@ -735,6 +738,7 @@ pub async fn acp_prepare_npx_agent_core(
             .await
             .map_err(|e| AcpError::protocol(e.to_string()))?;
 
+            crate::readiness::agent_installed(agent_type).await;
             emit_acp_agents_updated(emitter, "npx_prepared", Some(agent_type));
             Ok(resolved)
         }
@@ -774,6 +778,7 @@ pub async fn acp_prepare_npx_agent_core(
             )
             .await
             .map_err(|e| AcpError::protocol(e.to_string()))?;
+            crate::readiness::agent_installed(agent_type).await;
             emit_acp_agents_updated(emitter, "uvx_prepared", Some(agent_type));
             Ok(resolved)
         }
@@ -802,6 +807,15 @@ pub async fn acp_prepare_npx_agent_core(
                 &task_id,
                 AgentInstallEventKind::Completed,
                 format!("{} v{version} installed successfully", meta.name),
+            );
+        }
+        // Over, and nothing failed.
+        Err(e) if was_cancelled(e) => {
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Completed,
+                "Cancelled",
             );
         }
         Err(e) => {

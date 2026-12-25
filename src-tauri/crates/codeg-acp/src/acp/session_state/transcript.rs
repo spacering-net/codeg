@@ -1092,11 +1092,11 @@ impl Transcript {
 
     /// The items counting with the turns at `turns` (indices into `turns`),
     /// in arrival order.
-    fn items_in(&self, turns: Range<usize>) -> Vec<Item> {
+    fn items_in(&self, turns: Range<usize>) -> Vec<&Item> {
         self.items
             .iter()
             .filter(|entry| turns.contains(&self.membership(entry)))
-            .map(|entry| entry.item.clone())
+            .map(|entry| &entry.item)
             .collect()
     }
 
@@ -1256,13 +1256,37 @@ fn apply_session_patch(view: &mut SessionView, patch: &SessionPatch) {
     }
 }
 
-/// `items` with the bulky payload of finished tool calls cut once the newest
-/// calls have spent `MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES`, and the ids of the
-/// calls cut, oldest first. Nested calls (`parent_id`) get what the others
-/// leave. Else the same walk as `SessionState`'s live snapshot: a ceiling on
-/// what is droppable, not on the message, since in-flight calls and images are
-/// counted but never trimmed.
-fn within_budget(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
+/// Copies of `items` with the bulky payload of finished tool calls cut once
+/// the newest calls have spent `MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES`, and the ids
+/// of the calls cut, oldest first. What to cut is decided first: a driver that
+/// publishes waits meanwhile, and what is cut is never copied.
+fn within_budget(items: Vec<&Item>) -> (Vec<Item>, Vec<ItemId>) {
+    let cut = over_budget(&items);
+    let trimmed = cut.iter().map(|&index| items[index].id.clone()).collect();
+    let mut cut = cut.into_iter().peekable();
+    let items = items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| match &item.body {
+            ItemBody::ToolCall(call) if cut.next_if_eq(&index).is_some() => Item {
+                id: item.id.clone(),
+                turn_id: item.turn_id.clone(),
+                parent_id: item.parent_id.clone(),
+                status: item.status,
+                at: item.at,
+                body: ItemBody::ToolCall(Box::new(without_payload(call))),
+            },
+            _ => item.clone(),
+        })
+        .collect();
+    (items, trimmed)
+}
+
+/// Where in `items` the tool calls [`within_budget`] cuts are, in order.
+/// Nested calls (`parent_id`) get what the others leave. Else the same walk as
+/// `SessionState`'s live snapshot: a ceiling on what is droppable, not on the
+/// message, since in-flight calls and images are counted but never trimmed.
+fn over_budget(items: &[&Item]) -> Vec<usize> {
     let total = items
         .iter()
         .filter_map(|item| match &item.body {
@@ -1271,7 +1295,7 @@ fn within_budget(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
         })
         .fold(0usize, usize::saturating_add);
     if total <= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
-        return (items, Vec::new());
+        return Vec::new();
     }
     let (nested, own): (Vec<usize>, Vec<usize>) = (0..items.len())
         .rev()
@@ -1279,15 +1303,14 @@ fn within_budget(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
     let mut spent = 0usize;
     let mut cut = Vec::new();
     for index in own.into_iter().chain(nested) {
-        let item = &mut items[index];
+        let item = items[index];
         let finished = !matches!(item.status, ItemStatus::Pending | ItemStatus::InProgress);
-        let ItemBody::ToolCall(call) = &mut item.body else {
+        let ItemBody::ToolCall(call) = &item.body else {
             continue;
         };
         // Counted on every call, trimmed or not: images ship regardless.
         let kept = images_bytes(&call.images);
         if finished && spent >= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
-            trim_payload(call);
             cut.push(index);
             spent = spent.saturating_add(kept);
             continue;
@@ -1297,42 +1320,50 @@ fn within_budget(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
             .saturating_add(kept);
     }
     cut.sort_unstable();
-    let trimmed = cut
-        .into_iter()
-        .map(|index| items[index].id.clone())
-        .collect();
-    (items, trimmed)
+    cut
 }
 
-/// Drop a tool call's bulky payload. Destructured so a field added to
-/// `ToolCall` later has to be classified here as identity or as payload.
-fn trim_payload(call: &mut ToolCall) {
+/// A copy of a tool call without its bulky payload. Destructured so a field
+/// added to `ToolCall` later has to be classified here as identity or as
+/// payload.
+fn without_payload(call: &ToolCall) -> ToolCall {
     let ToolCall {
-        name: _,
-        canonical: _,
-        title: _,
-        kind: _,
-        input,
-        input_streaming,
-        output,
-        images: _,
-        exit_code: _,
-        changes,
-        terminal_ref: _,
-        locations,
-        approval: _,
-        subagent_ref: _,
-        extra,
+        name,
+        canonical,
+        title,
+        kind,
+        input: _,
+        input_streaming: _,
+        output: _,
+        images,
+        exit_code,
+        changes: _,
+        terminal_ref,
+        locations: _,
+        approval,
+        subagent_ref,
+        extra: _,
     } = call;
-    *input = None;
-    *input_streaming = None;
-    *output = None;
-    changes.clear();
-    locations.clear();
-    *extra = None;
+    ToolCall {
+        name: name.clone(),
+        canonical: *canonical,
+        title: title.clone(),
+        kind: *kind,
+        input: None,
+        input_streaming: None,
+        output: None,
+        images: images.clone(),
+        exit_code: *exit_code,
+        changes: Vec::new(),
+        terminal_ref: terminal_ref.clone(),
+        locations: Vec::new(),
+        approval: approval.clone(),
+        subagent_ref: subagent_ref.clone(),
+        extra: None,
+    }
 }
 
-/// The serialized size of what [`trim_payload`] drops, sized with the same
+/// The serialized size of what [`without_payload`] drops, sized with the same
 /// escape-aware accounting as the per-event cap (`event_stream`).
 fn tool_payload_bytes(call: &ToolCall) -> usize {
     let changes = call

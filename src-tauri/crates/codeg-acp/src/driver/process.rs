@@ -1725,6 +1725,7 @@ mod tests {
 
     /// A child that is stopped (`SIGSTOP`), as a hung agent looks: it sees
     /// neither its stdin close nor a SIGTERM, and both policies still end it.
+    /// (macOS lets a SIGTERM with no handler end a stopped process at once.)
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_ends_a_child_that_is_stopped() {
@@ -1745,7 +1746,10 @@ mod tests {
                 .await
                 .expect("bounded")
                 .expect("reaped");
-            assert_eq!(status.signal(), Some(libc::SIGKILL));
+            assert!(
+                matches!(status.signal(), Some(libc::SIGKILL | libc::SIGTERM)),
+                "{status:?}"
+            );
         }
     }
 

@@ -51,16 +51,22 @@ pub async fn acp_list_agents(
 pub struct AcpEnvDiagnosticsParams {
     #[serde(default)]
     pub agent_type: Option<AgentType>,
+    #[serde(default)]
+    pub connection_id: Option<String>,
 }
 
 pub async fn acp_env_diagnostics(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpEnvDiagnosticsParams>,
 ) -> Result<Json<AgentDiagnosticsReport>, AppCommandError> {
-    let db = &state.db;
-    let result = acp_commands::acp_env_diagnostics_core(db, params.agent_type)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    let result = acp_commands::acp_env_diagnostics_core(
+        &state.db,
+        &state.connection_manager,
+        params.agent_type,
+        params.connection_id.as_deref(),
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(result))
 }
 
@@ -235,6 +241,10 @@ pub struct AcpPromptParams {
     /// §7.3); `blocks` is then ignored (see the Tauri command).
     #[serde(default)]
     pub prompt_handle: Option<crate::acp::types::PromptHandle>,
+    /// An ordinary message that continues the turn codeg went away in the
+    /// middle of (see the Tauri command).
+    #[serde(default)]
+    pub continues_cut_off: Option<bool>,
 }
 
 pub async fn acp_prompt(
@@ -265,6 +275,18 @@ pub async fn acp_prompt(
                     &state.db,
                     &params.connection_id,
                     handle,
+                    params.folder_id,
+                    params.conversation_id,
+                    params.client_message_id,
+                )
+                .await
+        }
+        (None, None) if params.continues_cut_off.unwrap_or(false) => {
+            manager
+                .send_prompt_continuing(
+                    &state.db,
+                    &params.connection_id,
+                    params.blocks,
                     params.folder_id,
                     params.conversation_id,
                     params.client_message_id,
@@ -1815,6 +1837,15 @@ mod tests {
         assert_eq!(params.connection_id, "conn-1");
         assert_eq!(params.folder_id, Some(7));
         assert_eq!(params.client_message_id.as_deref(), Some("optimistic-1"));
+        assert_eq!(params.continues_cut_off, None);
+
+        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+            "connectionId": "conn-1",
+            "blocks": [{"type": "text", "text": "go on"}],
+            "continuesCutOff": true
+        }))
+        .unwrap();
+        assert_eq!(params.continues_cut_off, Some(true));
     }
 
     #[test]

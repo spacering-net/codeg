@@ -71,6 +71,24 @@ fn a_download_is_logged_at_every_tenth() {
         }),
         "Downloading..."
     );
+    assert_eq!(
+        phase_line(InstallPhase::Retrying {
+            done: 5,
+            total: None
+        }),
+        "Connection lost, trying again..."
+    );
+}
+
+/// The settings page waits on the install command: an install the user
+/// stopped is told apart from one that failed.
+#[test]
+fn a_cancelled_install_is_told_apart() {
+    let cancelled = AcpError::protocol(crate::readiness::ReadinessError::Cancelled.to_string());
+    assert!(was_cancelled(&cancelled));
+    // What `isInstallCancelled` in `src/lib/agent-install-error.ts` reads.
+    assert!(cancelled.to_string().ends_with("the install was cancelled"));
+    assert!(!was_cancelled(&AcpError::protocol("download failed".to_owned())));
 }
 
 #[tokio::test]

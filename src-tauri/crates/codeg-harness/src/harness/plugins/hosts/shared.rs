@@ -14,6 +14,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use codeg_acp::readiness;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -392,19 +394,27 @@ pub enum Locate {
     /// installed once per agent: a Codex account in the shared home has it
     /// from there.
     Session(AgentType),
-    /// Here, or nowhere: for tests.
+    /// Here, or nowhere, at the version detection would know: for tests.
     #[cfg(all(test, unix))]
-    Fixed(Option<PathBuf>),
+    Fixed(Option<PathBuf>, Option<Version>),
 }
 
 impl Locate {
-    pub async fn cli(&self) -> Option<HostCli> {
-        let program = match self {
-            Locate::Session(agent) => native_cli::default_program(*agent).await,
+    /// The CLI, and its version when detection has read it already.
+    pub async fn find(&self) -> Option<(HostCli, Option<Version>)> {
+        let (program, version) = match self {
+            Locate::Session(agent) => match readiness::default_copy(*agent).await {
+                Some(copy) => {
+                    let version = copy.version.as_deref();
+                    let version = version.and_then(|version| Version::parse(version).ok());
+                    (copy.program, version)
+                }
+                None => (native_cli::default_program(*agent).await?, None),
+            },
             #[cfg(all(test, unix))]
-            Locate::Fixed(program) => program.clone(),
+            Locate::Fixed(program, version) => (program.clone()?, version.clone()),
         };
-        program.map(|program| HostCli { program })
+        Some((HostCli { program }, version))
     }
 }
 

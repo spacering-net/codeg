@@ -14,6 +14,7 @@ import {
 } from "@/lib/agent-contract"
 import {
   applyReadinessFix,
+  cancelAgentInstall,
   listAgentReadiness,
   refreshAgentReadiness,
   subscribeAgentReadiness,
@@ -46,6 +47,8 @@ export interface AgentReadinessState {
   refresh: (instance?: AgentInstanceId) => Promise<void>
   /** Runs a fix the backend carries out itself. */
   apply: (instance: AgentInstanceId, fix: ReadinessFix) => Promise<void>
+  /** Stops the running install of the instance's agent. */
+  cancelInstall: (instance: AgentInstanceId) => void
   /** Takes a snapshot another request returned (an install started in its
    *  dialog, a binary chosen in its own). */
   receive: (snapshot: ReadinessSnapshot) => void
@@ -162,6 +165,17 @@ export function useAgentReadiness(): AgentReadinessState {
     [setInstanceError]
   )
 
+  // The events say how it ends; the answer may be older than the last one.
+  const cancelInstall = useCallback(
+    (instance: AgentInstanceId) => {
+      setInstanceError(instance, null)
+      cancelAgentInstall(instance).catch((err: unknown) => {
+        setInstanceError(instance, toErrorMessage(err))
+      })
+    },
+    [setInstanceError]
+  )
+
   const receive = useCallback((snapshot: ReadinessSnapshot) => {
     setSnapshots((prev) => upsertSnapshot(prev, snapshot))
   }, [])
@@ -174,6 +188,7 @@ export function useAgentReadiness(): AgentReadinessState {
     errors,
     refresh,
     apply,
+    cancelInstall,
     receive,
   }
 }

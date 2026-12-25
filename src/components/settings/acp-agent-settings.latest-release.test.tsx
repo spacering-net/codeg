@@ -361,6 +361,26 @@ describe("AcpAgentSettings — unreviewed latest release", () => {
     )
   })
 
+  it("shows no failure for an install the user stopped", async () => {
+    vi.mocked(acpFetchAgentLatestRelease).mockResolvedValue({
+      version: "0.61.0",
+    })
+    vi.mocked(acpPrepareNpxAgent).mockRejectedValue(
+      new Error("ACP protocol error: the install was cancelled")
+    )
+    await renderPanel([GEMINI])
+
+    const user = userEvent.setup()
+    const offer = { name: "Upgrade to unreviewed latest 0.61.0" }
+    await user.click(await screen.findByRole("button", offer))
+    const dialog = await screen.findByRole("alertdialog")
+    await user.click(within(dialog).getByRole("button", { name: "Upgrade" }))
+    await waitFor(() => expect(acpPrepareNpxAgent).toHaveBeenCalled())
+    // Over: the page takes the next action again.
+    await waitFor(() => expect(screen.getByRole("button", offer)).toBeEnabled())
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it("downloads the offered version of a binary agent into a cleared cache", async () => {
     vi.mocked(acpFetchAgentLatestRelease).mockResolvedValue({
       version: "1.19.0",

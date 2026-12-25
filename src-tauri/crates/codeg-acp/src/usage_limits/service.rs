@@ -1470,6 +1470,18 @@ pub fn note_account(binding: &CredentialBinding, account: Option<AccountIdentity
     }
 }
 
+/// The last account [`note_account`] heard `binding` is signed into; gone once
+/// a usage read finds another login there ([`fold_into`]).
+pub fn noted_account(binding: &CredentialBinding) -> Option<AccountIdentity> {
+    lock().evidence.last_account(binding).cloned()
+}
+
+/// As a usage read that finds another login where `binding` points.
+#[cfg(test)]
+pub fn forget_login(binding: &CredentialBinding) {
+    lock().evidence.forget(binding.as_str());
+}
+
 /// [`note_account`] on `state`; returns whether the binding changed hands.
 /// Then nothing of the old login holds for the new one: its evidence goes,
 /// the figures on show go (as when a read finds another login there), and
@@ -1686,8 +1698,8 @@ fn hit_into(
 /// Keep a rejection unless it is one already kept — the same window and
 /// reset reported again within a minute (a session's own report and the
 /// turn's classified failure; another conversation's report of the same
-/// moment lacking its id) — filling in the conversation a first report
-/// lacked. Returns whether anything changed.
+/// moment lacking its id) — filling in the conversation or the reset a first
+/// report lacked. Returns whether anything changed.
 fn keep_rejection(rejections: &mut Vec<LimitHit>, hit: LimitHit) -> bool {
     let near = |a: DateTime<Utc>, b: DateTime<Utc>| {
         (a - b).num_seconds().abs() <= SAME_REJECTION_SECS
@@ -1695,8 +1707,8 @@ fn keep_rejection(rejections: &mut Vec<LimitHit>, hit: LimitHit) -> bool {
     let same = rejections.iter_mut().rev().find(|known| {
         let same_reset = match (known.resets_at, hit.resets_at) {
             (Some(a), Some(b)) => near(a, b),
-            (None, None) => true,
-            _ => false,
+            (None, _) => true,
+            (Some(_), None) => false,
         };
         known.window_id == hit.window_id
             && same_reset
@@ -1706,11 +1718,10 @@ fn keep_rejection(rejections: &mut Vec<LimitHit>, hit: LimitHit) -> bool {
                 || known.conversation_id == hit.conversation_id)
     });
     if let Some(known) = same {
-        if known.conversation_id.is_none() && hit.conversation_id.is_some() {
-            known.conversation_id = hit.conversation_id;
-            return true;
-        }
-        return false;
+        let before = (known.conversation_id, known.resets_at);
+        known.conversation_id = known.conversation_id.or(hit.conversation_id);
+        known.resets_at = known.resets_at.or(hit.resets_at);
+        return (known.conversation_id, known.resets_at) != before;
     }
     rejections.push(hit);
     let over = rejections.len().saturating_sub(REJECTIONS_KEPT);
@@ -2943,6 +2954,30 @@ mod tests {
         assert_eq!(
             exhaustion_in(&state, &ours, ANTHROPIC, Some(OPUS), at(3_601)),
             Exhaustion::Available
+        );
+    }
+
+    /// Codex names no reset; a usage read does a moment later.
+    #[test]
+    fn a_reset_learned_later_joins_its_rejection() {
+        let mut state = State {
+            settings: Some(UsageLimitsSettings::default()),
+            ..State::default()
+        };
+        let ours = CredentialBinding::new("claude:1");
+        state.entries.insert("claude:1".into(), claude_entry());
+        let mut report = |reset, now| {
+            let hit = limit(&ours, "five_hour");
+            hit_into(&mut state, &ours, ANTHROPIC, hit, reset, Some(7), now)
+        };
+        assert!(report(None, at(0)));
+        assert!(report(Some(at(3_600)), at(5)));
+        let rejections = &state.entries["claude:1"].report.rejections;
+        assert_eq!(rejections.len(), 1);
+        assert_eq!(rejections[0].resets_at, Some(at(3_600)));
+        assert_eq!(
+            exhaustion_in(&state, &ours, ANTHROPIC, Some(OPUS), at(3_601)),
+            Exhaustion::Unknown
         );
     }
 

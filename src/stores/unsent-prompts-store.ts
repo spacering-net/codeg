@@ -1,133 +1,300 @@
 import { create } from "zustand"
 
+import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { TurnId } from "@/lib/agent-contract"
 import { extractAppCommandError } from "@/lib/app-error"
 import type { PromptDraft } from "@/lib/types"
+import {
+  forgetWaitingPrompts,
+  saveWaitingPrompts,
+  takeLeftPrompts,
+  type PromptOwner,
+  type UnsentDelivery,
+  type UnsentPrompt,
+} from "@/lib/waiting-prompts"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime-store"
 
-// The messages that didn't reach the agent, by conversation: what the
-// composer lists as "Not sent" until the user sends them again or drops them.
-// Nothing here sends anything. Kept for this window only.
+export type { UnsentDelivery, UnsentPrompt } from "@/lib/waiting-prompts"
 
-/** `not_sent`: it certainly never reached the agent. `unconfirmed`: nothing
- *  says it did, nor that it didn't. */
-export type UnsentDelivery = "not_sent" | "unconfirmed"
-
-export interface UnsentPrompt {
-  /** The id it was sent under (`clientMessageId`). */
-  opId: string
-  draft: PromptDraft
-  modeId: string | null
-  delivery: UnsentDelivery
-  /** Why, when something said so. */
-  reason: string | null
-}
+// The messages waiting to reach the agent, by conversation (or by draft tab,
+// for a chat that has none yet): the ones queued to go when it is free, and
+// the ones that didn't go through, which the composer lists as "Not sent"
+// until the user sends them again or drops them. Nothing here sends anything.
+//
+// Both are stored as they change (`waiting-prompts.ts`). What a page that is
+// gone left there comes back as "Not sent", never into the queue: by now the
+// message may no longer fit.
 
 /** A message handed to the backend, watched until the transcript holds it. */
 export interface SentPrompt {
   opId: string
   draft: PromptDraft
   modeId: string | null
+  /** See `UnsentPrompt.held`. */
+  held?: boolean
   /** The conversation's latest turn when it went: only a later one can be
    *  the turn it started. */
   afterTurn: TurnId | null
 }
 
+type ByOwner<V> = Readonly<Record<PromptOwner, V>>
+
 interface UnsentPromptsStore {
-  unsent: Readonly<Record<number, readonly UnsentPrompt[]>>
-  sent: Readonly<Record<number, readonly SentPrompt[]>>
+  unsent: ByOwner<readonly UnsentPrompt[]>
+  sent: ByOwner<readonly SentPrompt[]>
+  /** The queue, live (`useMessageQueue`). */
+  queued: ByOwner<QueuedMessage[]>
+  /** The queued row being edited, as it was: it may go out before the edit is
+   *  saved. */
+  editing: ByOwner<QueuedMessage>
 }
 
 export const useUnsentPromptsStore = create<UnsentPromptsStore>(() => ({
   unsent: {},
   sent: {},
+  queued: {},
+  editing: {},
 }))
 
 const NO_UNSENT: readonly UnsentPrompt[] = []
 const NO_SENT: readonly SentPrompt[] = []
+const NO_QUEUED: QueuedMessage[] = []
 
 export function selectUnsent(
   state: UnsentPromptsStore,
-  conversationId: number | null
+  owner: PromptOwner | null
 ): readonly UnsentPrompt[] {
-  if (conversationId === null) return NO_UNSENT
-  return state.unsent[conversationId] ?? NO_UNSENT
+  if (owner === null) return NO_UNSENT
+  return state.unsent[owner] ?? NO_UNSENT
 }
 
 export function selectSent(
   state: UnsentPromptsStore,
-  conversationId: number | null
+  owner: PromptOwner | null
 ): readonly SentPrompt[] {
-  if (conversationId === null) return NO_SENT
-  return state.sent[conversationId] ?? NO_SENT
+  if (owner === null) return NO_SENT
+  return state.sent[owner] ?? NO_SENT
 }
 
-function withList<T>(
-  all: Readonly<Record<number, readonly T[]>>,
-  conversationId: number,
-  list: readonly T[]
-): Readonly<Record<number, readonly T[]>> {
+export function selectQueued(
+  state: UnsentPromptsStore,
+  owner: PromptOwner
+): QueuedMessage[] {
+  return state.queued[owner] ?? NO_QUEUED
+}
+
+/** Whether `owner` has messages waiting, queued or not sent. */
+export function hasWaitingPrompts(owner: PromptOwner): boolean {
+  const state = useUnsentPromptsStore.getState()
+  return (
+    selectQueued(state, owner).length > 0 ||
+    selectUnsent(state, owner).length > 0
+  )
+}
+
+function withValue<V>(
+  all: ByOwner<V>,
+  owner: PromptOwner,
+  value: V | null
+): ByOwner<V> {
   const next = { ...all }
-  if (list.length > 0) next[conversationId] = list
-  else delete next[conversationId]
+  if (value !== null) next[owner] = value
+  else delete next[owner]
   return next
 }
 
+function withList<L extends readonly unknown[]>(
+  all: ByOwner<L>,
+  owner: PromptOwner,
+  list: L
+): ByOwner<L> {
+  return withValue(all, owner, list.length > 0 ? list : null)
+}
+
+/** Conversations whose last tab closed: what still comes back for them, a
+ *  message the agent turned out to be busy for, joins the "Not sent" ones. */
+const setAside = new Set<PromptOwner>()
+
+/** A queued message as the "not sent" list shows it. */
+function asUnsent(item: QueuedMessage): UnsentPrompt {
+  return {
+    opId: item.id,
+    draft: item.draft,
+    modeId: item.modeId,
+    delivery: item.steering ? "unconfirmed" : "not_sent",
+    reason: null,
+    ...(item.promptHandle ? { held: true } : {}),
+  }
+}
+
+/** Stores what waits for `owner`. False when it didn't all fit. */
+function keep(owner: PromptOwner): boolean {
+  const state = useUnsentPromptsStore.getState()
+  return saveWaitingPrompts(owner, [
+    ...selectUnsent(state, owner),
+    ...selectQueued(state, owner).map(asUnsent),
+  ])
+}
+
 /** `prompt` is on its way to the backend. */
-export function noteSentPrompt(
-  conversationId: number,
-  prompt: SentPrompt
-): void {
+export function noteSentPrompt(owner: PromptOwner, prompt: SentPrompt): void {
   useUnsentPromptsStore.setState((state) => ({
-    sent: withList(state.sent, conversationId, [
-      ...selectSent(state, conversationId).filter(
-        (other) => other.opId !== prompt.opId
-      ),
+    sent: withList(state.sent, owner, [
+      ...selectSent(state, owner).filter((other) => other.opId !== prompt.opId),
       prompt,
     ]),
   }))
 }
 
 /** Stops watching a sent message: it arrived, or its sender settled it. */
-export function settleSentPrompt(conversationId: number, opId: string): void {
+export function settleSentPrompt(owner: PromptOwner, opId: string): void {
   useUnsentPromptsStore.setState((state) => {
-    const sent = selectSent(state, conversationId)
+    const sent = selectSent(state, owner)
     const left = sent.filter((prompt) => prompt.opId !== opId)
     if (left.length === sent.length) return state
-    return { sent: withList(state.sent, conversationId, left) }
+    return { sent: withList(state.sent, owner, left) }
   })
 }
 
 /** Lists `prompt` as not sent, and stops watching it. */
 export function addUnsentPrompt(
-  conversationId: number,
+  owner: PromptOwner,
   prompt: UnsentPrompt
 ): void {
-  settleSentPrompt(conversationId, prompt.opId)
+  settleSentPrompt(owner, prompt.opId)
   useUnsentPromptsStore.setState((state) => ({
-    unsent: withList(state.unsent, conversationId, [
-      ...selectUnsent(state, conversationId).filter(
+    unsent: withList(state.unsent, owner, [
+      ...selectUnsent(state, owner).filter(
         (other) => other.opId !== prompt.opId
       ),
       prompt,
     ]),
   }))
+  keep(owner)
 }
 
 /** Takes a message off the list: dropped, sent again, or it arrived. */
-export function removeUnsentPrompt(conversationId: number, opId: string): void {
+export function removeUnsentPrompt(owner: PromptOwner, opId: string): void {
   useUnsentPromptsStore.setState((state) => {
-    const unsent = selectUnsent(state, conversationId)
+    const unsent = selectUnsent(state, owner)
     const left = unsent.filter((prompt) => prompt.opId !== opId)
     if (left.length === unsent.length) return state
-    return { unsent: withList(state.unsent, conversationId, left) }
+    return { unsent: withList(state.unsent, owner, left) }
+  })
+  keep(owner)
+}
+
+export function setQueuedPrompts(
+  owner: PromptOwner,
+  queued: QueuedMessage[]
+): void {
+  useUnsentPromptsStore.setState((state) =>
+    setAside.has(owner)
+      ? {
+          unsent: withList(state.unsent, owner, [
+            ...selectUnsent(state, owner),
+            ...queued.map(asUnsent),
+          ]),
+          queued: withList(state.queued, owner, []),
+        }
+      : { queued: withList(state.queued, owner, queued) }
+  )
+  keep(owner)
+}
+
+/** A tab shows `owner`: it has a queue (again, after `setQueueAside`). */
+export function openQueue(owner: PromptOwner): void {
+  setAside.delete(owner)
+}
+
+export function setEditedPrompt(
+  owner: PromptOwner,
+  item: QueuedMessage | null
+): void {
+  useUnsentPromptsStore.setState((state) => ({
+    editing: withValue(state.editing, owner, item),
+  }))
+}
+
+/** `owner`'s last tab closed. Its queue doesn't start again by itself when
+ *  the conversation is next opened: the messages wait as "Not sent". */
+export function setQueueAside(owner: PromptOwner): void {
+  setAside.add(owner)
+  setEditedPrompt(owner, null)
+  const queued = selectQueued(useUnsentPromptsStore.getState(), owner)
+  if (queued.length > 0) setQueuedPrompts(owner, queued)
+}
+
+/** The draft got its conversation: what waited there waits here now. */
+export function moveWaitingPrompts(
+  draft: PromptOwner,
+  conversationId: number
+): void {
+  const state = useUnsentPromptsStore.getState()
+  const unsent = selectUnsent(state, draft)
+  const queued = selectQueued(state, draft)
+  const edited = state.editing[draft] ?? null
+  if (unsent.length === 0 && queued.length === 0 && edited === null) return
+  useUnsentPromptsStore.setState({
+    unsent: withList(withList(state.unsent, draft, []), conversationId, [
+      ...unsent,
+      ...selectUnsent(state, conversationId),
+    ]),
+    queued: withList(withList(state.queued, draft, []), conversationId, [
+      ...queued,
+      ...selectQueued(state, conversationId),
+    ]),
+    editing: withValue(
+      withValue(state.editing, draft, null),
+      conversationId,
+      edited ?? state.editing[conversationId] ?? null
+    ),
+  })
+  keep(conversationId)
+  keep(draft)
+}
+
+/** Lists what pages that are gone left for `owner` (`useUnsentPrompts`, when
+ *  a view of it opens). */
+export function adoptLeftPrompts(owner: PromptOwner): Promise<void> {
+  return takeLeftPrompts(owner, (left) => {
+    useUnsentPromptsStore.setState((state) => {
+      const listed = selectUnsent(state, owner)
+      const added = left.filter(
+        (prompt) => !listed.some((other) => other.opId === prompt.opId)
+      )
+      if (added.length === 0) return state
+      return { unsent: withList(state.unsent, owner, [...added, ...listed]) }
+    })
+    return keep(owner)
   })
 }
 
-/** Conversation ids are one backend's. */
+/** `owner` is gone for good — a deleted conversation, a closed draft — and
+ *  takes its messages along. */
+export function forgetPrompts(owner: PromptOwner): void {
+  useUnsentPromptsStore.setState((state) => ({
+    unsent: withList(state.unsent, owner, []),
+    sent: withList(state.sent, owner, []),
+    queued: withList(state.queued, owner, []),
+    editing: withValue(state.editing, owner, null),
+  }))
+  // A draft is one page's, even where two browser tabs restored the same.
+  if (typeof owner === "number") forgetWaitingPrompts(owner)
+  else keep(owner)
+}
+
+/** Conversation ids are one backend's. What is stored stays: it is kept by
+ *  backend. */
 export function resetUnsentPrompts(): void {
-  useUnsentPromptsStore.setState({ unsent: {}, sent: {} })
+  setAside.clear()
+  useUnsentPromptsStore.setState({
+    unsent: {},
+    sent: {},
+    queued: {},
+    editing: {},
+  })
 }
 registerBackendScopedStoreReset(resetUnsentPrompts)
 

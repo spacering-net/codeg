@@ -9,15 +9,22 @@
 //!   store and detection; for every other agent, the existing ACP status,
 //!   preflight and install pipeline. The floor and tested versions come from
 //!   the catalog and the compatibility manifest.
-//! - **Launch state, in order:** disabled → not installed → needs a runtime
-//!   → too old → broken → needs sign-in (only when a probe answered
-//!   `signed_out`, never for `unknown`) → ready; `checking` while a detection
-//!   runs. Each blocked state carries one [`ReadinessFix`].
+//! - **Launch state, in order:** disabled (only what is installed, or not
+//!   looked at yet) → not installed → needs a runtime → too old → broken →
+//!   needs sign-in (only when a probe answered `signed_out`, never for
+//!   `unknown`) → ready; `checking` while a detection runs. Each blocked
+//!   state carries one [`ReadinessFix`].
+//! - **Installing turns an agent on** that wasn't there before, in the
+//!   install job itself: a page closed meanwhile doesn't leave it installed
+//!   and off.
 //! - **Sign-in probes** run on demand only: an instance's first check, a
 //!   refresh, after an install. An ACP agent with `auth/status` tells its
 //!   sign-in whenever it is connected ([`report_auth`]); a probe can't ask it
 //!   without starting it. Never on a timer, never on a manifest change:
 //!   a manifest change classifies every instance again from what is known.
+//! - **Order.** A check somebody waits for has slots of its own and doesn't
+//!   queue behind the pass over all agents. Checks are numbered: what a newer
+//!   one found stands when an older one takes longer.
 //! - **Upgrades.** Codeg's own copies of the native CLIs follow their
 //!   vendors' releases ([`ReadinessService::spawn_upgrade_loop`], DESIGN §4),
 //!   while an agent that is on runs one.
@@ -56,10 +63,10 @@ pub use seams::{
     CompatView, Detected, InstallFailure, LaunchResolver, MissingRuntime, NativeRuntime,
     NoSharedFolders, SharedFolders, UpdateRun, UpdateTerminal, UsedCopy,
 };
-pub(crate) use service::{report_auth, settings_changed};
+pub(crate) use service::{agent_installed, agent_replacing, report_auth, settings_changed};
 pub use service::{
-    InstanceDiagnostics, InstanceInstallPlan, ReadinessDeps, ReadinessService,
-    MAX_CONCURRENT_EVALUATIONS, READINESS_CHANGED_EVENT,
+    default_copy, InstanceDiagnostics, InstanceInstallPlan, ReadinessDeps, ReadinessService,
+    MAX_ASKED_EVALUATIONS, MAX_CONCURRENT_EVALUATIONS, READINESS_CHANGED_EVENT,
 };
 pub use settings::{load as load_binary_settings, BinarySettings, BINARY_SETTINGS_KEY};
 pub use update_run::{update_terminal_id, PtyUpdateTerminal};
@@ -77,6 +84,10 @@ pub const MANAGED_UPGRADE_FIRST_CHECK: Duration = Duration::from_secs(2 * 60);
 /// How often they are checked after that.
 pub const MANAGED_UPGRADE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// What an install the user stopped answers. The settings page knows it by
+/// this text (`isInstallCancelled`) and shows no failure.
+pub const INSTALL_CANCELLED: &str = "the install was cancelled";
+
 /// What a readiness call can fail with. Local paths stay in the messages.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadinessError {
@@ -91,6 +102,9 @@ pub enum ReadinessError {
     NotExecutable(PathBuf),
     #[error("{0}")]
     Failed(String),
+    /// The user stopped the install.
+    #[error("{}", INSTALL_CANCELLED)]
+    Cancelled,
     #[error(transparent)]
     Db(#[from] DbError),
 }

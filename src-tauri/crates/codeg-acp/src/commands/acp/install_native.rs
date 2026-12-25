@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use codeg_protocol::agent::BinaryOrigin;
 
 use super::*;
-use crate::readiness::{ReadinessService, UsedCopy};
+use crate::readiness::{ReadinessService, UsedCopy, INSTALL_CANCELLED};
 use crate::runtime_store::{Cli, InstallPhase, Platform};
 
 /// The process's readiness service, and the CLI `agent_type` runs.
@@ -106,6 +106,11 @@ pub(super) async fn install_native_cli(
     Ok(installed)
 }
 
+/// Whether an install ended because the user stopped it.
+pub(super) fn was_cancelled(error: &AcpError) -> bool {
+    matches!(error, AcpError::Protocol(message) if message == INSTALL_CANCELLED)
+}
+
 /// Remove Codeg's copies of `cli`. Refused when there is none and launches
 /// run the user's own. Answers the version launches run now, if any.
 pub(super) async fn uninstall_native_cli(
@@ -165,6 +170,7 @@ pub(super) fn phase_line(phase: InstallPhase) -> String {
             total: Some(total),
         } if total > 0 => format!("Downloading... {}%", done.min(total) * 10 / total * 10),
         InstallPhase::Downloading { .. } => "Downloading...".to_string(),
+        InstallPhase::Retrying { .. } => "Connection lost, trying again...".to_string(),
         InstallPhase::Verifying => "Verifying the download...".to_string(),
         InstallPhase::Unpacking => "Unpacking...".to_string(),
         InstallPhase::Validating => "Checking that it runs...".to_string(),

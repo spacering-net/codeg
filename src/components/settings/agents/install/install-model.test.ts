@@ -66,7 +66,7 @@ describe("installView", () => {
     })
     expect(installView({ ...idle, snapshot: installing(30) })).toEqual({
       phase: "installing",
-      progress: 30,
+      install: { type: "installing", progress: 30 },
     })
   })
 
@@ -91,6 +91,19 @@ describe("installView", () => {
     expect(
       installView({ ...idle, pending: true, snapshot: ready("codex") })
     ).toEqual({ phase: "installing" })
+  })
+})
+
+describe("a cancelled install", () => {
+  it("goes back to the plan", () => {
+    expect(
+      installView({
+        started: true,
+        pending: false,
+        snapshot: notInstalled("codex"),
+        error: null,
+      })
+    ).toEqual({ phase: "plan" })
   })
 })
 

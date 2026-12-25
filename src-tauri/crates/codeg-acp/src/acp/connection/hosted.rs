@@ -311,7 +311,9 @@ impl Hosted {
         } else {
             None
         };
-        let ended_at = self.shell.turn_status().last_terminal.map(|last| last.at);
+        let turns = self.shell.turn_status();
+        let waits_on_limit = turns.waiting_on_limit();
+        let ended_at = turns.last_terminal.map(|last| last.at);
         let (events, running, output_at) = self.shell.read_transcript(|transcript| {
             let tasks = running_tasks(transcript);
             let output_at = tasks.iter().filter_map(|(_, output)| *output).max();
@@ -324,6 +326,7 @@ impl Hosted {
             events,
             last_background_reply: None,
             last_turn: ended_at.map(|at| (at, self.last_reply().map(|(_, text)| text))),
+            waits_on_limit,
             running,
         }
     }

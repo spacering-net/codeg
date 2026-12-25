@@ -38,7 +38,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::acp::stderr_tail::sanitize_diagnostic;
+use crate::acp::stderr_tail::{sanitize_diagnostic, StderrTail};
 use crate::driver::framing::{JsonlReader, JsonlWriter};
 use crate::driver::process::{self, ChildProcess, LaunchSpec, LineHook, ShutdownPolicy};
 
@@ -237,6 +237,8 @@ pub struct Transport {
     /// The process's end, for whoever waits for it.
     ended: Option<Shared<ExitFuture>>,
     pid: Option<u32>,
+    /// The last lines of its stderr, redacted.
+    stderr: Arc<StderrTail>,
 }
 
 impl std::fmt::Debug for Transport {
@@ -319,7 +321,12 @@ impl Transport {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         let (out_tx, out_rx) = mpsc::unbounded_channel::<Outgoing>();
         let writer_task = tokio::spawn(write_loop(JsonlWriter::new(stdin), out_rx));
-        let notices = tokio::spawn(group_stderr(stderr_lines, inbound_tx.clone()));
+        let stderr = Arc::new(StderrTail::new());
+        let notices = tokio::spawn(group_stderr(
+            stderr_lines,
+            inbound_tx.clone(),
+            Arc::clone(&stderr),
+        ));
         tokio::spawn(read_loop(
             JsonlReader::new(stdout),
             pending.clone(),
@@ -337,6 +344,7 @@ impl Transport {
             child: Mutex::new(child),
             ended,
             pid,
+            stderr,
         };
         (transport, inbound_rx)
     }
@@ -344,6 +352,11 @@ impl Transport {
     /// The process id, when there is a process.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// The last lines of the process's stderr, redacted.
+    pub fn stderr(&self) -> &Arc<StderrTail> {
+        &self.stderr
     }
 
     /// A fresh command id (`codeg-<n>`), for a caller that must know it
@@ -636,10 +649,12 @@ struct Group {
     detail: Vec<String>,
 }
 
-/// Groups stderr lines into notices (module docs).
+/// Groups stderr lines into notices (module docs), and keeps the last ones in
+/// `tail`.
 async fn group_stderr(
     mut lines: mpsc::UnboundedReceiver<String>,
     inbound: mpsc::UnboundedSender<Inbound>,
+    tail: Arc<StderrTail>,
 ) {
     let mut group: Option<Group> = None;
     loop {
@@ -657,6 +672,7 @@ async fn group_stderr(
         let Some(line) = line else {
             break;
         };
+        tail.push(&line);
         let line = sanitize_diagnostic(&line);
         tracing::debug!(
             target: "codeg_lib::drivers::pi::transport",

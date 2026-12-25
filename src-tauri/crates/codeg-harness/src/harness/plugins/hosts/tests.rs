@@ -9,14 +9,16 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::Output;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use super::claude::{ClaudeAdapter, MARKETPLACE};
+use super::codex::CodexAdapter;
 use super::{
-    codes, trimmed, Detect, HostAdapter, HostCx, HostEnv, HostId, HostPlugin, HostRunner,
+    codes, trimmed, Detect, Exchange, HostAdapter, HostCx, HostEnv, HostId, HostPlugin, HostRunner,
     ProcessRunner, RunError, SandboxRunner,
 };
 use crate::acp::opencode_config;
@@ -583,6 +585,77 @@ async fn a_failing_or_slow_command_is_a_reason() {
         assert_eq!(reason.params["command"], "plugin marketplace add");
         assert!(started.elapsed() < Duration::from_secs(4));
     });
+}
+
+/// A runner whose every command hangs, and the time each was given.
+#[derive(Default)]
+struct Hangs {
+    given: Mutex<Vec<Duration>>,
+}
+
+#[async_trait::async_trait]
+impl HostRunner for Hangs {
+    async fn run(
+        &self,
+        _program: &Path,
+        _args: &[OsString],
+        _env: &HostEnv,
+        _cwd: &Path,
+        timeout: Duration,
+    ) -> Result<Output, RunError> {
+        self.given.lock().unwrap().push(timeout);
+        Err(RunError::TimedOut)
+    }
+
+    async fn converse(
+        &self,
+        _program: &Path,
+        _args: &[OsString],
+        _env: &HostEnv,
+        _cwd: &Path,
+        _timeout: Duration,
+        _exchange: Exchange<'_>,
+    ) -> Result<Vec<u8>, RunError> {
+        panic!("detection only runs --version")
+    }
+}
+
+/// The plugin page shows the version detection read: the program isn't
+/// started for it. One detection has none for is asked, for ten seconds.
+#[tokio::test]
+async fn plugin_detect_uses_the_known_version() {
+    let s = sandbox();
+    let switches = AdapterSwitches::from_config(&json!({
+        "plugins": { "adapters": {
+            "claude": { "enabled": true, "minVersion": null, "maxVersion": null },
+            "codex": { "enabled": true, "minVersion": null, "maxVersion": null },
+        } }
+    }));
+    let env = s.env(&[]);
+    let hangs = Arc::new(Hangs::default());
+    let program = Some(s.claude.clone());
+    let claude = || ClaudeAdapter::sandboxed(hangs.clone(), program.clone(), s.mcp_lock.clone());
+    let codex = || CodexAdapter::sandboxed(hangs.clone(), program.clone());
+
+    let found = claude().knowing("2.1.326").detect(&env, &switches).await;
+    assert!(found.supported);
+    assert_eq!(found.version.unwrap().to_string(), "2.1.326");
+    let found = codex().knowing("0.166.0").detect(&env, &switches).await;
+    assert!(found.supported);
+    assert_eq!(found.version.unwrap().to_string(), "0.166.0");
+    assert!(hangs.given.lock().unwrap().is_empty());
+
+    for found in [
+        claude().detect(&env, &switches).await,
+        codex().detect(&env, &switches).await,
+    ] {
+        assert!(found.cli.is_some());
+        assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNKNOWN);
+    }
+    assert_eq!(
+        *hangs.given.lock().unwrap(),
+        [Duration::from_secs(10), Duration::from_secs(10)]
+    );
 }
 
 #[tokio::test]

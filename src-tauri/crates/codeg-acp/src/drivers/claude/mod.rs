@@ -90,6 +90,8 @@ use crate::driver::{
     Initialized, McpServer, OneShot, OpenSession, OptionProbe, ResumeSession, Rewinding,
     SessionOpened, Steering, StopVerdict, TaskControl,
 };
+use crate::drivers::error_output;
+use crate::drivers::unknown::Unknowns;
 use crate::trust::claude::ClaudeTrustStore;
 
 /// The id of the permission-mode option, as an initial option
@@ -291,6 +293,7 @@ struct SessionRouter {
     options: Arc<Options>,
     turn: Arc<TurnState>,
     startup: Mutex<Option<ResultMessage>>,
+    unknown: Arc<Unknowns>,
 }
 
 impl SessionRouter {
@@ -304,6 +307,9 @@ impl FrameRouter for SessionRouter {
         let Some(message) = self.control.route(frame) else {
             return;
         };
+        if let Some(name) = message.news() {
+            self.unknown.frame(&name);
+        }
         if let MessageKind::Result(result) = &message.kind {
             if result.startup_failure_reason.is_some() {
                 *lock(&self.startup) = Some((**result).clone());
@@ -550,6 +556,7 @@ pub struct ClaudeDriver {
     swaps: watch::Sender<u64>,
     /// `expect_saved`: a session without a transcript is not started anew.
     expect_saved: AtomicBool,
+    unknown: Arc<Unknowns>,
 }
 
 /// The runtime the calling future runs on.
@@ -571,6 +578,7 @@ impl ClaudeDriver {
     ) -> Self {
         Self {
             fence,
+            unknown: Arc::new(Unknowns::new(&launch.instance)),
             launch: launch::with_started_home(launch),
             ctx,
             host,
@@ -830,7 +838,12 @@ impl ClaudeDriver {
                     .collect(),
             },
         ));
-        let requests = Arc::new(Requests::new(self.fence, self.ctx.clone(), Arc::clone(&turn)));
+        let requests = Arc::new(Requests::new(
+            self.fence,
+            self.ctx.clone(),
+            Arc::clone(&turn),
+            Arc::clone(&self.unknown),
+        ));
         let options = Arc::new(Options::new(self.fence, self.ctx.clone(), &launch));
         requests.bind(&open.segment, &session_id, Some(Arc::clone(&options)));
         let (outbox, pipe) = Outbox::new();
@@ -840,8 +853,10 @@ impl ClaudeDriver {
             options: Arc::clone(&options),
             turn: Arc::clone(&turn),
             startup: Mutex::default(),
+            unknown: Arc::clone(&self.unknown),
         });
         let transport = Transport::start(io, pipe, router.clone());
+        error_output::share(&self.ctx.events, transport.stderr());
         let session = Arc::new(ClaudeSession {
             session_id,
             segment: open.segment.clone(),
@@ -1297,6 +1312,7 @@ mod tests {
     use super::*;
     use crate::driver::fake::FakeHost;
     use crate::driver::TrustDecision;
+    use crate::drivers::unknown::testing::Heard;
 
     const FENCE: Fence = Fence(1);
 
@@ -1444,6 +1460,31 @@ mod tests {
             sent["message"]["content"][0]["text"],
             "/db:query (MCP) all rows"
         );
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// What a newer Claude Code sends is named once in the log; what Codeg
+    /// knows and has nothing to show for isn't.
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_frame_is_logged_once() {
+        let heard = Heard::start();
+        let (rig, peer) = open_rig().await;
+        for _ in 0..2 {
+            peer.send(json!({ "type": "hologram", "text": "private" }));
+            peer.send(json!({ "type": "system", "subtype": "hologram" }));
+            peer.send(json!({ "type": "system", "subtype": "vcs_state_changed" }));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(heard.names(), ["hologram", "system hologram"]);
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn its_error_output_can_be_read_while_it_runs() {
+        let (rig, peer) = open_rig().await;
+        peer.stderr_line("Warning: slow disk");
+        let output = error_output::of(&rig.host.context().events).expect("it is shared");
+        assert_eq!(output.tail_since(0, 20, 1024).lines, ["Warning: slow disk"]);
         rig.driver.close(FENCE).await.unwrap();
     }
 

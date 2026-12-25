@@ -25,6 +25,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, ConfigChoice, CredentialBinding, DispatchOutcome, Failure,
     MoveError, MoveOutcome, MovePlan,
@@ -65,6 +66,11 @@ pub struct AccountView {
 /// The live side of a relay.
 #[async_trait]
 pub trait RelayRuntime: Send + Sync {
+    /// The clock a wait for a reset goes by.
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
     /// The conversation the connection hosts; `None` while it has none.
     async fn conversation_on(&self, connection_id: &str) -> Option<LiveConversation>;
 
@@ -98,8 +104,10 @@ pub trait RelayRuntime: Send + Sync {
         op_id: &str,
     ) -> AttemptFacts;
 
-    /// One usage read for an ambiguous failure (`usage_limits::confirm`). The
-    /// relay waits `usage_limits::evidence::CONFIRM_TIMEOUT` for it.
+    /// One usage read (`usage_limits::confirm`): for an ambiguous failure, for a
+    /// limit whose reset the agent didn't name, and once the reset a turn
+    /// waited for has passed. The relay waits
+    /// `usage_limits::evidence::CONFIRM_TIMEOUT` for it.
     async fn confirm_limit(
         &self,
         binding: &CredentialBinding,

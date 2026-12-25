@@ -24,6 +24,12 @@ const OwnConnectionContext = createContext<OwnConnection | null>(null)
 
 export const OwnConnectionProvider = OwnConnectionContext.Provider
 
+/** The surface's own connection: null for a viewer, and wherever there is
+ *  none to act on. */
+export function useOwnConnection(): OwnConnection | null {
+  return useContext(OwnConnectionContext)
+}
+
 /** The surface's own connection while the turn `itemId` belongs to is still
  *  open; null once it ended, and wherever there is no such connection. */
 export function useConnectionOfOpenTurn(

@@ -174,6 +174,29 @@ describe("NoticePart", () => {
   })
 })
 
+describe("a request Codeg declined", () => {
+  const declined = notice({
+    severity: "warning",
+    text: "declined",
+    code: "request_declined",
+    params: { instance: "codex@work", name: "item/newThing/request" },
+  })
+
+  it("says who asked, for what, and what may help", () => {
+    renderEn(<NoticePart part={declined} />)
+    expect(screen.getByRole("note").textContent).toBe(
+      "Codex (work) asked for something this version of Codeg doesn't support (item/newThing/request), so it was declined. Updating Codeg may help."
+    )
+  })
+
+  it("keeps the backend's words when it isn't told what", () => {
+    renderEn(
+      <NoticePart part={{ ...declined, params: { instance: "codex@work" } }} />
+    )
+    expect(screen.getByRole("note").textContent).toBe("declined")
+  })
+})
+
 describe("a stop the agent didn't answer", () => {
   const copy = enMessages.Folder.statusBar.connection
   const waiting = notice({

@@ -18,8 +18,9 @@ use codeg_history::parsers::AgentParser;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ContextUsage, CredentialBinding,
     DispatchOutcome, Failure, FailureClass, GoalAction, Item, ItemBody, ItemId, ItemStatus,
-    OptionKind, OptionValue, QuestionReply, Request, RequestAnswer, ResolvedLaunch, SessionPatch,
-    SetterOutcome, SteerOutcome, StopReason, ToolCall, ToolCanonical, TurnId,
+    LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply, Request, RequestAnswer,
+    ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason, ToolCall, ToolCanonical,
+    TurnId,
 };
 use codeg_protocol::cli_run::CLI_CALLER_ENV;
 use codeg_protocol::models::agent::AgentType;
@@ -27,10 +28,12 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use super::items::{ItemCx, Items};
+use super::limits::OPENAI;
 use super::pool::{CodexPool, PoolConfig};
 use super::session::{mcp_name, split_launch};
 use super::testing::{FakeCodex, ScriptedSpawner};
 use super::transport::TransportConfig;
+use super::turn::IDLE_GRACE;
 use super::types::ThreadItem;
 use super::{
     lock, CodexFactory, LIST_BACKGROUND, LOOK_UP_AGAIN, QUERY_WAIT, TERMINATE_BACKGROUND,
@@ -42,6 +45,10 @@ use crate::driver::{
     create_driver, AgentDriver, Dispatch, DriverError, Fence, McpServer, OneShot, OpenSession,
     ResumeSession, StopVerdict, TrustDecision, TurnEnd, TurnRef,
 };
+use crate::drivers::error_output;
+use crate::drivers::unknown::testing::Heard;
+use crate::usage_limits::{self, evidence::codex_limit_hit};
+use crate::web::event_bridge::EventEmitter;
 
 const FENCE: Fence = Fence(1);
 const THREAD: &str = "thread-1";
@@ -146,7 +153,10 @@ async fn start_rig(spawner: Arc<ScriptedSpawner>, launch: ResolvedLaunch) -> Rig
 /// A rig with a thread open (`initialize` + `new_session`) and its commands
 /// told, which happens beside the open: what a test sees next is its own.
 async fn session(script: impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static) -> Rig {
-    let rig = rig(script).await;
+    opened(rig(script).await).await
+}
+
+async fn opened(rig: Rig) -> Rig {
     rig.driver.initialize(FENCE).await.expect("initialize");
     rig.driver
         .new_session(FENCE, open_session())
@@ -2932,6 +2942,158 @@ async fn a_system_error_ends_the_turn_without_a_completion() {
     assert!(closes(&log, &tool).contains(&ItemStatus::Failed), "{:#?}", log.events);
 }
 
+fn idle(fake: &FakeCodex) {
+    fake.notify(
+        "thread/status/changed",
+        json!({ "threadId": THREAD, "status": { "type": "idle" } }),
+    );
+}
+
+/// `thread/turns/list` answered with `turns`.
+fn turns_listed(turns: Value) -> impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static {
+    move |fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/turns/list" {
+            return false;
+        }
+        fake.respond(frame, json!({ "data": turns, "nextCursor": null }));
+        true
+    }
+}
+
+/// The end comes in a form Codeg can't read, and the thread goes idle: what
+/// Codex has of the turn ends it.
+#[tokio::test(start_paused = true)]
+async fn idle_with_an_open_turn_resyncs() {
+    let rig = session(turns_listed(json!([turn(&native_of("op-1"), "completed")]))).await;
+    let native = running(&rig).await;
+    item(&rig.fake, "item/started", &native, command("call-1", "inProgress"));
+    rig.fake.notify(
+        "turn/completed",
+        json!({ "threadId": THREAD, "turn": { "status": "completed" } }),
+    );
+    idle(&rig.fake);
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    let log = rig.host.log();
+    let ends = ends(&log);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].turn, turn_ref("t1"));
+    assert_eq!(ends[0].stop_reason, StopReason::EndTurn);
+    // What it left open closed with it.
+    assert!(!closes(&log, &item_id(&native, "call-1")).is_empty(), "{:#?}", log.events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_before_completed_changes_nothing() {
+    let rig = session(turns_listed(json!([turn(&native_of("op-1"), "interrupted")]))).await;
+    let native = running(&rig).await;
+    idle(&rig.fake);
+    caught_up().await;
+    tokio::time::sleep(IDLE_GRACE / 2).await;
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    tokio::time::sleep(IDLE_GRACE * 2).await;
+    caught_up().await;
+    let ends = ends(&rig.host.log());
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].stop_reason, StopReason::EndTurn);
+    assert!(rig.fake.requests("thread/turns/list").is_empty(), "nothing to ask");
+}
+
+/// Neither a read that fails nor one that doesn't name the turn says it is
+/// over, nor does Codex saying it runs.
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_leaves_the_turn_open() {
+    let asked = AtomicUsize::new(0);
+    let rig = session(move |fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/turns/list" {
+            return false;
+        }
+        match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => fake.respond_error(frame, -32_603, "the rollout can't be read"),
+            1 => fake.respond(frame, json!({ "data": [], "nextCursor": null })),
+            _ => {
+                let running = turn(&native_of("op-1"), "inProgress");
+                fake.respond(frame, json!({ "data": [running], "nextCursor": null }));
+            }
+        }
+        true
+    })
+    .await;
+    let native = running(&rig).await;
+    for count in 1..=3 {
+        idle(&rig.fake);
+        sent(&rig.fake, "thread/turns/list", count).await;
+        caught_up().await;
+        assert!(ends(&rig.host.log()).is_empty(), "look-up {count} ended the turn");
+    }
+    // Its own end still does.
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    assert_eq!(ends(&rig.host.log())[0].stop_reason, StopReason::EndTurn);
+}
+
+/// The goal goes on with a turn of its own right after the idle one: only the
+/// turn that was open then is looked up, and ended.
+#[tokio::test(start_paused = true)]
+async fn a_newer_turn_is_never_closed() {
+    let listed = json!([turn("goal-1", "completed"), turn(&native_of("op-1"), "completed")]);
+    let rig = session(turns_listed(listed)).await;
+    running(&rig).await;
+    idle(&rig.fake);
+    rig.fake.notify(
+        "turn/started",
+        json!({ "threadId": THREAD, "turn": turn("goal-1", "inProgress") }),
+    );
+    until(&rig.host, "the first turn's end", |log| !ends(log).is_empty()).await;
+    tokio::time::sleep(IDLE_GRACE * 2).await;
+    caught_up().await;
+    let ended = ends(&rig.host.log());
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].turn, turn_ref("t1"));
+    complete(&rig.fake, "goal-1", "completed");
+    until(&rig.host, "the newer turn's end", |log| ends(log).len() == 2).await;
+}
+
+/// Codex goes idle right before the end of the turn it ran last: that one ends
+/// by itself, and the one before it, whose end got lost, is still found.
+#[tokio::test(start_paused = true)]
+async fn an_end_lost_before_a_newer_turn_is_looked_up_too() {
+    let listed = json!([turn("goal-1", "completed"), turn(&native_of("op-1"), "completed")]);
+    let rig = session(turns_listed(listed)).await;
+    running(&rig).await;
+    rig.fake.notify(
+        "turn/started",
+        json!({ "threadId": THREAD, "turn": turn("goal-1", "inProgress") }),
+    );
+    idle(&rig.fake);
+    complete(&rig.fake, "goal-1", "completed");
+    until(&rig.host, "both ends", |log| ends(log).len() == 2).await;
+    tokio::time::sleep(IDLE_GRACE * 2).await;
+    caught_up().await;
+    let ended = ends(&rig.host.log());
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(ended[1].turn, turn_ref("t1"));
+}
+
+/// A stop Codex hasn't answered is the host's to judge.
+#[tokio::test(start_paused = true)]
+async fn a_turn_being_stopped_is_not_looked_up() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        let completed = json!([turn(&native_of("op-1"), "completed")]);
+        frame["method"] == "turn/interrupt" || turns_listed(completed)(fake, frame)
+    })
+    .await;
+    running(&rig).await;
+    idle(&rig.fake);
+    caught_up().await;
+    rig.driver.cancel(FENCE).await.expect("cancel");
+    sent(&rig.fake, "turn/interrupt", 1).await;
+    tokio::time::sleep(IDLE_GRACE * 2).await;
+    caught_up().await;
+    assert!(ends(&rig.host.log()).is_empty());
+    assert!(rig.fake.requests("thread/turns/list").is_empty());
+}
+
 /// A reply the output token limit cut off fails the turn: the transcript says why
 /// once, under the id history gives it.
 #[tokio::test(start_paused = true)]
@@ -2978,6 +3140,71 @@ async fn a_failed_turn_says_why_in_the_transcript() {
     let ends = ends(&log);
     assert_eq!(ends.len(), 1);
     assert_eq!(ends[0].stop_reason, StopReason::Error);
+}
+
+/// What Codex tells of the rate limit `bucket`, `model`'s own if there is one.
+fn rate_limits(fake: &FakeCodex, bucket: &str, model: Option<&str>, primary: Value) {
+    fake.notify(
+        "account/rateLimits/updated",
+        json!({ "rateLimits": {
+            "limitId": bucket,
+            "limitName": null,
+            "normalModelSlug": model,
+            "primary": primary,
+            "secondary": null,
+            "credits": null,
+            "rateLimitReachedType": null,
+        } }),
+    );
+}
+
+/// A window used up until `resets_at` (Unix seconds).
+fn used_up(resets_at: i64) -> Value {
+    json!({ "usedPercent": 100.0, "windowDurationMins": 300, "resetsAt": resets_at })
+}
+
+/// `native` fails on a usage limit: the failure its turn ends with.
+async fn limited(host: &FakeHost, fake: &FakeCodex, thread: &str, native: &str) -> Failure {
+    let mut failed = turn(native, "failed");
+    failed["error"] = json!({
+        "message": "You've hit your usage limit. Try again later.",
+        "codexErrorInfo": "usageLimitExceeded",
+    });
+    fake.notify(
+        "turn/completed",
+        json!({ "threadId": thread, "turn": failed }),
+    );
+    until(host, "the turn's end", |log| !ends(log).is_empty()).await;
+    let failure = ends(&host.log()).remove(0).failure.expect("it failed");
+    assert_eq!(failure.class, FailureClass::UsageLimit);
+    failure
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_usage_limit_says_when_it_resets() {
+    let now = chrono::Utc::now().timestamp();
+    let ahead = now + 3_600;
+    let own = LimitScope::Model {
+        model_id: MODEL.to_owned(),
+    };
+    let account = LimitScope::Account;
+    for (bucket, model, primary, reset, scope) in [
+        ("codex", None, used_up(ahead), Some(ahead), &account),
+        ("codex_fixture", Some(MODEL), used_up(ahead), Some(ahead), &own),
+        // One that has reset since proves nothing, and with an API key there
+        // are no windows.
+        ("codex", None, used_up(now - 60), None, &account),
+        ("codex", None, Value::Null, None, &account),
+    ] {
+        let rig = session(plain).await;
+        let native = running(&rig).await;
+        rate_limits(&rig.fake, bucket, model, primary.clone());
+        let failure = limited(&rig.host, &rig.fake, THREAD, &native).await;
+        let told = failure.reset_at.map(|at| at.timestamp());
+        assert_eq!(told, reset, "{bucket}: {primary}");
+        let hit = failure.limit.expect("a limit");
+        assert_eq!(&hit.scope, scope, "{bucket}: {primary}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -3403,6 +3630,61 @@ async fn a_request_codeg_does_not_show_is_declined_at_once() {
     assert!(rig.host.log().opened.is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_declined_request_leaves_a_notice() {
+    let rig = session(plain).await;
+    running(&rig).await;
+    for id in [9, 10] {
+        rig.fake.request(id, "item/unknownThing/request", json!({ "threadId": THREAD }));
+        reply_to(&rig.fake, id).await;
+    }
+    caught_up().await;
+    let log = rig.host.log();
+    let told: Vec<&Item> = log
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ItemUpsert { item } if matches!(item.body, ItemBody::Notice { .. }) => {
+                Some(item)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert_eq!(told[0].turn_id, Some(TurnId::new("t1")));
+    let ItemBody::Notice { code, params, .. } = &told[0].body else {
+        unreachable!("filtered");
+    };
+    assert_eq!(*code, Some(NoticeCode::RequestDeclined));
+    assert_eq!(params["instance"], "codex");
+    assert_eq!(params["name"], "item/unknownThing/request");
+}
+
+/// What a newer Codex sends is named once in the log; what Codeg knows and
+/// has nothing to show for isn't.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_frame_is_logged_once() {
+    let heard = Heard::start();
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    for _ in 0..2 {
+        rig.fake
+            .notify("thread/brandNew", json!({ "threadId": THREAD, "text": "private" }));
+        // Of no thread: the app-server's own.
+        rig.fake.notify("server/brandNew", json!({}));
+        let hologram = json!({ "type": "hologram", "id": "h1" });
+        item(&rig.fake, "item/started", &native, hologram);
+        rig.fake
+            .notify("thread/readState/changed", json!({ "threadId": THREAD }));
+        rig.fake.notify("remoteControl/status/changed", json!({}));
+    }
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    let mut names = heard.names();
+    names.sort();
+    assert_eq!(names, ["item hologram", "server/brandNew", "thread/brandNew"]);
+}
+
 /// A script that unsubscribes as Codex does: `unsubscribed`, then
 /// `thread/closed`.
 fn unsubscribes(fake: &FakeCodex, frame: &Value) -> bool {
@@ -3617,6 +3899,38 @@ async fn every_session_on_an_exited_pooled_process_hears_it() {
     for (_, driver) in &sessions {
         let failure = exited_within(driver).await.expect("exited resolves");
         assert_eq!(failure.class, FailureClass::Transport);
+    }
+}
+
+/// The one app-server of their account writes it.
+#[tokio::test(start_paused = true)]
+async fn the_conversations_of_one_account_read_the_same_error_output() {
+    let servers = Servers::new(plain);
+    let sessions = [servers.session().await, servers.session().await];
+    assert_eq!(servers.spawner.spawned().len(), 1, "one shared app-server");
+    let output = sessions
+        .each_ref()
+        .map(|(host, _)| error_output::of(&host.context().events).expect("it is shared"));
+    output[0].push("stuck");
+    assert_eq!(output[1].tail_since(0, 20, 1024).lines, ["stuck"]);
+}
+
+/// An update names no thread.
+#[tokio::test(start_paused = true)]
+async fn every_session_on_a_server_learns_of_a_rate_limit() {
+    let servers = Servers::new(plain);
+    let sessions = [servers.session().await, servers.session().await];
+    let spawned = servers.spawner.spawned();
+    assert_eq!(spawned.len(), 1, "one shared app-server");
+    let ahead = chrono::Utc::now().timestamp() + 3_600;
+    rate_limits(&spawned[0], "codex", None, used_up(ahead));
+    let turns = [("op-1", "thread-1"), ("op-2", "thread-2")];
+    for ((host, driver), (op_id, thread)) in sessions.iter().zip(turns) {
+        let outcome = driver.prompt(FENCE, dispatch(op_id, "t1")).await;
+        assert_eq!(outcome, DispatchOutcome::Accepted);
+        let failure = limited(host, &spawned[0], thread, &native_of(op_id)).await;
+        let told = failure.reset_at.map(|at| at.timestamp());
+        assert_eq!(told, Some(ahead), "{thread}");
     }
 }
 
@@ -4123,4 +4437,25 @@ async fn live_item_ids_are_the_history_ids() {
         .collect();
     let missing: Vec<&ItemId> = live.iter().filter(|id| !history.contains(id)).collect();
     assert!(missing.is_empty(), "live ids history doesn't give: {missing:?}\nhistory: {history:?}");
+}
+
+/// What is known of a usage limit is over with the first turn that goes
+/// through.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_goes_through_ends_the_limit() {
+    let binding = CredentialBinding::new("codex:limit-over");
+    let launch = ResolvedLaunch {
+        credential_binding: binding.clone(),
+        ..launch()
+    };
+    let rig = opened(rig_with(TransportConfig::default(), launch, Arc::new(plain)).await).await;
+    let hit = codex_limit_hit(&binding, OPENAI, &json!("usageLimitExceeded")).expect("a limit");
+    usage_limits::record_hit(&binding, OPENAI, hit, None, None, &EventEmitter::Noop);
+    let exhausted = || usage_limits::is_exhausted(&binding, OPENAI, None).is_exhausted();
+
+    let native = running(&rig).await;
+    assert!(exhausted());
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    assert!(!exhausted());
 }

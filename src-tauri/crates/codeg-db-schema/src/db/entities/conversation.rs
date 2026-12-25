@@ -145,6 +145,11 @@ pub struct Model {
     pub agent_instance: Option<String>,
     /// "Stay on this account": a usage limit never moves it on its own.
     pub instance_pinned: bool,
+    /// When codeg went away in the middle of this conversation's turn (a quit
+    /// or a crash). Set means "offer to continue": the next message to the
+    /// conversation clears it. Never bumps `updated_at`. See
+    /// `m20261225_000001_conversation_cut_off`.
+    pub cut_off_at: Option<DateTimeUtc>,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

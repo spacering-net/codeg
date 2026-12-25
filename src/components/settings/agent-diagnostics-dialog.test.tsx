@@ -175,7 +175,43 @@ describe("AgentDiagnosticsDialog", () => {
     expect(screen.getByText("codex-acp (resolve_npx_command)")).toBeTruthy()
     expect(screen.getByText("NOT RESOLVED")).toBeTruthy()
     // Probe was invoked with the target agent.
-    expect(vi.mocked(acpEnvDiagnostics)).toHaveBeenCalledWith("codex")
+    expect(vi.mocked(acpEnvDiagnostics)).toHaveBeenCalledWith(
+      "codex",
+      undefined
+    )
+  })
+
+  it("asks about the conversation it is opened from", async () => {
+    vi.mocked(acpEnvDiagnostics).mockResolvedValue({
+      ...REPORT,
+      sections: [
+        {
+          title: "This conversation",
+          checks: [
+            {
+              label: "CLI error output, last lines",
+              value: "retrying\nout of memory",
+              status: "info",
+              hint: null,
+            },
+          ],
+        },
+        ...REPORT.sections,
+      ],
+    })
+    render(
+      <AgentDiagnosticsDialog
+        open
+        onOpenChange={() => {}}
+        agentType={"codex" as AgentType}
+        connectionId="conn-1"
+      />
+    )
+
+    expect(await screen.findByText("This conversation")).toBeTruthy()
+    expect(vi.mocked(acpEnvDiagnostics)).toHaveBeenCalledWith("codex", "conn-1")
+    // Each line of the output stands on its own.
+    expect(screen.getByText(/out of memory/)).toHaveClass("whitespace-pre-wrap")
   })
 
   it("copies the backend plain_text blob and toasts", async () => {
@@ -248,7 +284,10 @@ describe("AgentDiagnosticsDialog binaries", () => {
     await screen.findByRole("list", { name: "diagnostics.listLabel" })
     expect(vi.mocked(getAgentDiagnostics)).toHaveBeenCalledWith("codex@work")
     // The environment report is about the instance's agent.
-    expect(vi.mocked(acpEnvDiagnostics)).toHaveBeenCalledWith("codex")
+    expect(vi.mocked(acpEnvDiagnostics)).toHaveBeenCalledWith(
+      "codex",
+      undefined
+    )
   })
 
   it("says when no binary was found", async () => {

@@ -30,17 +30,20 @@ type ApplyFix = (
   instance: AgentInstanceId,
   fix: ReadinessFix
 ) => Promise<ReadinessSnapshot>
+type Cancel = (instance: AgentInstanceId) => Promise<ReadinessSnapshot>
 type Subscribe = (cb: (snapshot: ReadinessSnapshot) => void) => () => void
 
 const api = vi.hoisted(() => ({
   getAgentInstallPlan: vi.fn<GetPlan>(),
   applyReadinessFix: vi.fn<ApplyFix>(),
+  cancelAgentInstall: vi.fn<Cancel>(),
   subscribeAgentReadiness: vi.fn<Subscribe>(),
 }))
 
 vi.mock("@/lib/api/agent-readiness", () => ({
   getAgentInstallPlan: api.getAgentInstallPlan,
   applyReadinessFix: api.applyReadinessFix,
+  cancelAgentInstall: api.cancelAgentInstall,
   subscribeAgentReadiness: api.subscribeAgentReadiness,
 }))
 
@@ -308,6 +311,36 @@ describe("AgentInstallDialog install", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     // Nothing was asked to stop it.
     expect(api.applyReadinessFix).toHaveBeenCalledTimes(1)
+  })
+
+  it("cancels, then offers the install again", async () => {
+    const running: ReadinessSnapshot = {
+      ...notInstalled("codex"),
+      install: {
+        type: "installing",
+        progress: 10,
+        done: 20 * 1024 * 1024,
+        total: 200 * 1024 * 1024,
+        cancellable: true,
+      },
+    }
+    api.applyReadinessFix.mockResolvedValue(running)
+    api.cancelAgentInstall.mockResolvedValue(running)
+    renderDialog()
+    const dialog = await openedDialog()
+    await userEvent.click(button(dialog, "Install"))
+    expect(
+      await within(dialog).findByText("Downloading… 20 / 200 MB")
+    ).toBeInTheDocument()
+
+    await userEvent.click(button(dialog, "Cancel install"))
+    expect(api.cancelAgentInstall).toHaveBeenCalledWith("codex")
+    // It cleans up first; the event says when it is over.
+    emit(notInstalled("codex"))
+    expect(await within(dialog).findByText("Method")).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent("Codex is installed.")
+    expect(within(dialog).queryByRole("alert")).toBeNull()
+    expect(button(dialog, "Install")).toBeEnabled()
   })
 
   it("shows a failure's reason, its log and the way out", async () => {

@@ -7,20 +7,25 @@ import { parseItem, type Item, type UserBlock } from "@/lib/agent-contract"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
 import { adaptTimelineTurn, type AdaptContext } from "./ai-elements-adapter"
-import { CONTINUATION_MESSAGE, ownContentOf } from "./relay-messages"
+import {
+  CONTINUATION_MESSAGE,
+  ownContentOf,
+  RESET_MESSAGE,
+} from "./relay-messages"
 import { userTurnsOfTimeline } from "./timeline-turns"
 
 /** The texts as the Rust side writes them: its tests check them against the
  *  same file. */
-const FIXTURE = resolve(
+const FIXTURES = resolve(
   process.cwd(),
-  "src-tauri/crates/codeg-protocol/tests/fixtures/agent-contract/item.user_message_continuation.json"
+  "src-tauri/crates/codeg-protocol/tests/fixtures/agent-contract"
 )
 
 type UserMessage = Extract<Item, { type: "user_message" }>
 
-function fixture(): UserMessage {
-  const item = parseItem(JSON.parse(readFileSync(FIXTURE, "utf8")))
+function fixture(name = "continuation"): UserMessage {
+  const path = resolve(FIXTURES, `item.user_message_${name}.json`)
+  const item = parseItem(JSON.parse(readFileSync(path, "utf8")))
   if (item?.type !== "user_message") throw new Error("not a user message")
   return item
 }
@@ -66,6 +71,12 @@ describe("ownContentOf", () => {
     expect(ownContentOf(content)).toEqual({ content: [], continued: true })
   })
 
+  it("knows the message sent once a usage limit has reset", () => {
+    const { content } = fixture("reset")
+    expect(content).toEqual([text(RESET_MESSAGE)])
+    expect(ownContentOf(content)).toEqual({ content: [], continued: true })
+  })
+
   it("keeps the user's message after a handoff, in one text or two", () => {
     for (const content of [
       [text(HANDOFF), text("and now the tests")],
@@ -97,13 +108,15 @@ describe("ownContentOf", () => {
   })
 })
 
-describe("a message Codeg sent to go on under another account", () => {
+describe("a message Codeg sent to go on after a usage limit", () => {
   it("is a divider, and not one of the user's messages", () => {
-    const messages = adapt([text(CONTINUATION_MESSAGE)])
-    expect(messages.map((m) => [m.role, m.content])).toEqual([
-      ["system", [{ type: "continuation" }]],
-    ])
-    expect(turns([text(CONTINUATION_MESSAGE)])).toEqual([])
+    for (const message of [CONTINUATION_MESSAGE, RESET_MESSAGE]) {
+      const messages = adapt([text(message)])
+      expect(messages.map((m) => [m.role, m.content])).toEqual([
+        ["system", [{ type: "continuation" }]],
+      ])
+      expect(turns([text(message)])).toEqual([])
+    }
   })
 
   it("is the user's message again when there is one behind the handoff", () => {

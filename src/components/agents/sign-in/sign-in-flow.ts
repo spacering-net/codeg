@@ -43,24 +43,39 @@ export function acceptFlow(
   )
 }
 
+/** The agent that signs in inside Codeg only, never in a terminal. */
+export const CODEX_KIND = "codex"
+
+/** Another way to sign in, offered beside the one shown. */
+export type OtherMethod = "code" | "terminal"
+
 /**
- * The method "Use a terminal instead" asks for. The backend reads its `type`
- * and fills in the command itself.
+ * What asking for another method sends. The backend reads its `type` and
+ * fills in the rest itself.
  */
-export const TERMINAL_FALLBACK: SignInInteraction = {
-  type: "terminal",
-  command: "",
+export const OTHER_METHODS: Record<OtherMethod, SignInInteraction> = {
+  code: { type: "device_code", url: "", user_code: "" },
+  terminal: { type: "terminal", command: "" },
 }
 
-/** Whether a flow showing `interaction` offers "Use a terminal instead". */
-export function offersTerminalFallback(
+/**
+ * The other method a sign-in of `kind` showing `interaction` offers. Codex
+ * has a code to enter for a browser that can't reach this computer, and no
+ * terminal: `codex login` signs the account out before it asks anything.
+ */
+export function otherMethod(
+  kind: string,
   interaction: SignInInteraction | undefined
-): boolean {
-  return (
-    interaction?.type === "browser" ||
-    interaction?.type === "device_code" ||
-    interaction?.type === "paste_code"
-  )
+): OtherMethod | null {
+  switch (interaction?.type) {
+    case "browser":
+      return kind === CODEX_KIND ? "code" : "terminal"
+    case "device_code":
+    case "paste_code":
+      return kind === CODEX_KIND ? null : "terminal"
+    default:
+      return null
+  }
 }
 
 export type TerminalInteraction = Extract<

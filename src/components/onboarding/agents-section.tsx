@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronRight, Loader2, Plus, RefreshCw, Sparkles } from "lucide-react"
 
-import type { AgentSetup } from "@/components/agents/agent-guide"
+import {
+  SET_UP_ALL_AGENTS,
+  type AgentSetup,
+} from "@/components/agents/agent-guide"
 import {
   ReadinessRow,
   groupReadiness,
@@ -57,6 +60,7 @@ function RowList({
             error={setup.errors[snapshot.instance]}
             highlighted={snapshot.instance === focusInstance}
             onFix={(fix) => setup.fix(snapshot.instance, fix)}
+            onCancelInstall={() => setup.cancelInstall(snapshot.instance)}
           />
         </li>
       ))}
@@ -79,9 +83,10 @@ export function AgentsSection({
   const snapshots = setup.snapshots
   const groups = useMemo(() => groupReadiness(snapshots ?? []), [snapshots])
   const readyCount = (snapshots ?? []).filter(isReady).length
-  const featuredToFix = groups.featured.filter(
-    (s) => !isReady(s) && s.fix !== undefined
+  const toSetUp = groups.featured.filter((s) =>
+    SET_UP_ALL_AGENTS.includes(s.instance)
   )
+  const needsSetUp = toSetUp.some((s) => !isReady(s) && s.fix !== undefined)
   const focusInMore = groups.more.some((s) => s.instance === focusInstance)
   const [moreChoice, setMoreChoice] = useState<boolean | null>(null)
   const moreOpen = moreChoice ?? focusInMore
@@ -126,8 +131,8 @@ export function AgentsSection({
       <Button
         type="button"
         size="sm"
-        disabled={featuredToFix.length === 0}
-        onClick={() => setup.setUpAll(groups.featured.map((s) => s.instance))}
+        disabled={!needsSetUp}
+        onClick={() => setup.setUpAll(toSetUp.map((s) => s.instance))}
       >
         <Sparkles aria-hidden />
         {t("setUpAll")}

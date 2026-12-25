@@ -5,6 +5,7 @@ import type { FeedbackItem } from "@/lib/types"
 
 import {
   admittedOrThrow,
+  AlreadyContinuedError,
   deniedDraftBlocks,
   draftFromDisplayCopy,
   feedbackItemOrThrow,
@@ -48,6 +49,12 @@ describe("prompt outcome", () => {
     expect(readPromptOutcome(rerouted)).toEqual(rerouted)
     const denied = { kind: "denied", reason: "no", extension: "acme.guard" }
     expect(readPromptOutcome(denied)).toEqual(denied)
+  })
+
+  it("tells a continue that came second from a busy turn and a refusal", () => {
+    const second = readPromptOutcome({ kind: "alreadyContinued" })
+    expect(second).toEqual({ kind: "alreadyContinued" })
+    expect(() => admittedOrThrow(second)).toThrow(AlreadyContinuedError)
   })
 
   it("resolves an admitted send exactly as before", () => {

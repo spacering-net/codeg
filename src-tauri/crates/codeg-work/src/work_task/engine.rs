@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use codeg_acp::driver::shell::shell_of;
 use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use tokio::sync::broadcast::error::RecvError;
@@ -63,8 +64,8 @@ use crate::forge::{
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 use crate::models::{
     AgentType, FollowUpIntent, WorkTaskConfig, WorkTaskExtSource, WorkTaskFolderSettings,
-    WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge,
-    DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
+    WorkTaskInfo, WorkTaskLimitWait, WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight,
+    WorkTaskQueuedMerge, DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
 };
 use crate::web::event_bridge::{
     emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
@@ -391,6 +392,9 @@ pub struct TaskEngine {
     /// Each slot is tagged with the generation (`run_seq`) it belongs to.
     #[allow(clippy::type_complexity)]
     guides: Arc<Mutex<HashMap<String, (i32, Arc<Mutex<guide::GuideSlot>>)>>>,
+    /// The waits for a usage limit the board was last told of, by task (see
+    /// [`TaskEngine::announce_limit_waits`]).
+    limit_waits: Arc<Mutex<HashMap<i32, WorkTaskLimitWait>>>,
     /// The clock those holds run on; `None` turns holding off (see
     /// `turn_end_hold::HoldTiming::from_env`). Tests shorten it.
     hold_timing: Option<turn_end_hold::HoldTiming>,
@@ -469,6 +473,7 @@ pub fn build_task_engine(
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
         guides: Arc::new(Mutex::new(HashMap::new())),
+        limit_waits: Arc::new(Mutex::new(HashMap::new())),
         hold_timing: turn_end_hold::HoldTiming::from_env(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -534,6 +539,7 @@ fn test_engine_full(
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
         guides: Arc::new(Mutex::new(HashMap::new())),
+        limit_waits: Arc::new(Mutex::new(HashMap::new())),
         // Fast enough that a test sees a hold end in milliseconds of real
         // time; the database's own timers rule out pausing the clock instead.
         hold_timing: Some(turn_end_hold::HoldTiming {
@@ -7913,6 +7919,44 @@ impl TaskEngine {
         // was switched on). The pump re-checks per folder, so this is a cheap
         // scan for folders with neither.
         self.sweep_merge_backlog(None).await;
+
+        self.announce_limit_waits().await;
+    }
+
+    /// The live runs whose open turn waits for a usage limit to reset, by
+    /// task: what their sessions say now.
+    async fn limit_waits_now(&self) -> HashMap<i32, WorkTaskLimitWait> {
+        let runs = self.index.lock().await.clone();
+        runs.into_iter()
+            .filter_map(|(conn_id, (task_id, _))| {
+                let retry = shell_of(&conn_id)?
+                    .read_transcript(|transcript| transcript.session().retry.clone())?;
+                retry.limit?;
+                let until = retry.next_at;
+                Some((task_id, WorkTaskLimitWait { until }))
+            })
+            .collect()
+    }
+
+    /// Has the board read again the tasks whose wait for a usage limit began,
+    /// moved or ended since the last sweep: no event on the bus says so.
+    async fn announce_limit_waits(&self) {
+        let now = self.limit_waits_now().await;
+        let before = std::mem::replace(&mut *self.limit_waits.lock().await, now.clone());
+        let tasks: HashSet<i32> = before.keys().chain(now.keys()).copied().collect();
+        for task_id in tasks {
+            if before.get(&task_id) != now.get(&task_id) {
+                self.emit_upsert(task_id);
+            }
+        }
+    }
+
+    /// Says on the listed tasks which of them wait for a usage limit.
+    pub async fn stamp_limit_waits(&self, infos: &mut [WorkTaskInfo]) {
+        let waits = self.limit_waits_now().await;
+        for info in infos {
+            info.limit_wait = waits.get(&info.id).cloned();
+        }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
@@ -12709,6 +12753,98 @@ mod tests {
                 task.last_error
             );
         }
+    }
+
+    /// A turn that waits for a usage limit says until when on its card, and
+    /// the board is told once when the wait begins and once when it is over.
+    #[tokio::test]
+    async fn a_run_waiting_for_a_usage_limit_says_until_when() {
+        use codeg_acp::driver::shell::ConnectionShell;
+        use codeg_protocol::agent::{
+            AgentEvent, CredentialBinding, LimitHit, LimitKind, LimitScope, RetryStatus,
+            SessionPatch,
+        };
+
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        async fn wait_of(engine: &TaskEngine) -> Option<WorkTaskLimitWait> {
+            let mut infos = work_task_service::list(&engine.db.conn, None)
+                .await
+                .expect("list");
+            engine.stamp_limit_waits(&mut infos).await;
+            infos.remove(0).limit_wait
+        }
+
+        // Its own name: a shell is found by its connection id process-wide.
+        const CONN: &str = "conn-limit-wait";
+        let (mut engine, task_id) = running_task().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut told = broadcaster.subscribe();
+        Arc::get_mut(&mut engine).expect("not shared yet").emitter =
+            EventEmitter::test_web_only(broadcaster);
+        // The sweep fails a running row whose connection is gone.
+        let _live = engine
+            .manager
+            .insert_test_connection_live(
+                PARENT_CONN,
+                AgentType::ClaudeCode,
+                None,
+                EventEmitter::Noop,
+            )
+            .await;
+        let run = engine.index.lock().await.remove(PARENT_CONN).expect("run");
+        engine.index.lock().await.insert(CONN.into(), run);
+        let (_commands, receiver) = tokio::sync::mpsc::channel(1);
+        let shell: Arc<ConnectionShell> = Arc::new(ConnectionShell::new(CONN, receiver));
+        shell.register();
+        let show = |retry: RetryStatus| {
+            let patch = SessionPatch {
+                retry: Some(Some(retry)),
+                ..Default::default()
+            };
+            shell.event_sink(&EventEmitter::Noop).emit(
+                shell.current(),
+                AgentEvent::SessionPatch {
+                    patch: Box::new(patch),
+                },
+            );
+        };
+
+        engine.reconcile_once().await;
+        assert!(told.try_recv().is_err(), "nothing waits yet");
+
+        let reset = chrono::Utc::now() + chrono::Duration::hours(2);
+        let parked = RetryStatus {
+            attempt: None,
+            max_attempts: None,
+            next_at: Some(reset),
+            message: None,
+            limit: Some(LimitHit {
+                kind: LimitKind::Window,
+                scope: LimitScope::Account,
+                window_id: Some("five_hour".into()),
+                credential_binding: CredentialBinding::new("claude:test"),
+                provider: "anthropic".into(),
+            }),
+        };
+        show(parked.clone());
+        engine.reconcile_once().await;
+        engine.reconcile_once().await;
+        let change = told.try_recv().expect("the board is told");
+        assert_eq!(change.channel, WORK_TASK_CHANGED_EVENT);
+        assert_eq!(change.payload["id"], task_id);
+        assert!(told.try_recv().is_err(), "once");
+        let until = Some(reset);
+        assert_eq!(wait_of(&engine).await, Some(WorkTaskLimitWait { until }));
+
+        // It went on, and its agent now retries for another reason.
+        show(RetryStatus {
+            limit: None,
+            ..parked
+        });
+        engine.reconcile_once().await;
+        assert!(told.try_recv().is_ok(), "the board is told that it goes on");
+        assert_eq!(wait_of(&engine).await, None);
     }
 
     // -- runs held open for their agent's background work -------------------

@@ -343,7 +343,8 @@ export function TaskDetailSheet({
   const taskStatus = task?.status ?? null
   // Total token usage of the task's conversation — parsed from the agent's own
   // transcript on open and re-read when the task settles (status flip), not on
-  // every progress nudge (the parse is the expensive part).
+  // every progress nudge (the parse is the expensive part). The totals cover
+  // the whole conversation however few of its turns come along.
   const [tokenTotal, setTokenTotal] = useState<number | null>(null)
   // The conversation's own agent — drives the header glyph. Read from the same
   // detail fetch as the token total (a task row carries an agent only when it
@@ -357,7 +358,7 @@ export function TaskDetailSheet({
       return
     }
     let cancelled = false
-    getFolderConversation(conversationId)
+    getFolderConversation(conversationId, { tailTurns: 1 })
       .then((detail) => {
         if (cancelled) return
         setConvAgentType(detail.summary.agent_type ?? null)

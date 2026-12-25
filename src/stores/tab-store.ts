@@ -9,6 +9,13 @@ import { useShallow } from "zustand/react/shallow"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import {
+  forgetPrompts,
+  hasWaitingPrompts,
+  moveWaitingPrompts,
+  openQueue,
+  setQueueAside,
+} from "@/stores/unsent-prompts-store"
+import {
   getFolderConversation,
   listOpenedTabs,
   saveOpenedTabs,
@@ -53,6 +60,7 @@ import {
   pushClosedTab,
   snapshotConversationTab,
 } from "@/lib/closed-tab-stack"
+import { draftOwner } from "@/lib/waiting-prompts"
 import type {
   AgentType,
   ConversationChange,
@@ -1403,10 +1411,12 @@ function focusTab(tabId: string) {
   applyGroupInvariants()
 }
 
-/** A draft holding nothing to lose: no saved text, and its composer reports
- *  no unsaved typing or image attachment either. */
+/** A draft holding nothing to lose: no saved text, no message waiting to be
+ *  sent, and its composer reports no unsaved typing or image attachment
+ *  either. */
 function isBlankDraft(tab: TabItemInternal): boolean {
   if (tab.conversationId != null) return false
+  if (hasWaitingPrompts(draftOwner(tab.id))) return false
   const key = buildNewConversationDraftStorageKey(tab.id)
   return loadMessageInputDraftV2(key) == null && !hasLiveComposerContent(key)
 }
@@ -3565,6 +3575,29 @@ useAppWorkspaceStore.subscribe((next, previous) => {
     // A refetch just settled. Its rows landed while it still read as loading,
     // when `alignConversationTabFolders` holds off; run it now.
     recomputeTabs()
+  }
+})
+
+// What waits to be sent follows its tab, whichever of the many ways changed
+// the set: a closed conversation's queue is set aside, a closed draft takes
+// its messages along, and a draft that became a conversation hands them over.
+useTabStore.subscribe((next, previous) => {
+  if (next.rawTabs === previous.rawTabs) return
+  const tabs = new Map(next.rawTabs.map((tab) => [tab.id, tab]))
+  const shown = new Set(next.rawTabs.map((tab) => tab.conversationId))
+  for (const conversationId of shown) {
+    if (conversationId != null) openQueue(conversationId)
+  }
+  for (const { id, conversationId } of previous.rawTabs) {
+    if (conversationId != null) {
+      if (!shown.has(conversationId)) setQueueAside(conversationId)
+      continue
+    }
+    const tab = tabs.get(id)
+    if (!tab) forgetPrompts(draftOwner(id))
+    else if (tab.conversationId != null) {
+      moveWaitingPrompts(draftOwner(id), tab.conversationId)
+    }
   }
 })
 

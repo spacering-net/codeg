@@ -913,21 +913,37 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // with no later one to reveal the gap. Collected so that the surfaces of
   // one connection reattaching together load its snapshot once; a load
   // already under way (the connection's first) is joined, and followed by
-  // another only when it ends before the attach did (`requireSeq`).
-  const reattachReloadsRef = useRef<Set<string> | null>(null)
+  // another only when it ends before the attach did (`requireSeq`). Kept with
+  // the `seq` those attaches were answered at (the furthest; none when one of
+  // them named none): a transcript that already reaches it has lost nothing,
+  // and stays as it is, with the older turns the user paged in.
+  const reattachReloadsRef = useRef<Map<string, number | undefined> | null>(
+    null
+  )
   const reloadAfterReattach = useCallback(
-    (connectionId: string) => {
+    (connectionId: string, answeredSeq: number | undefined) => {
       let pending = reattachReloadsRef.current
       if (pending === null) {
-        const batch = new Set<string>()
+        const batch = new Map<string, number | undefined>()
         pending = batch
         reattachReloadsRef.current = batch
         queueMicrotask(() => {
           reattachReloadsRef.current = null
-          for (const id of batch) void agentIntake.bind(id)
+          for (const [id, seq] of batch) {
+            if (seq !== undefined && agentIntake.isCurrent(id, seq)) continue
+            void agentIntake.bind(id)
+          }
         })
       }
-      pending.add(connectionId)
+      const other = pending.has(connectionId)
+        ? pending.get(connectionId)
+        : answeredSeq
+      pending.set(
+        connectionId,
+        other === undefined || answeredSeq === undefined
+          ? undefined
+          : Math.max(other, answeredSeq)
+      )
     },
     [agentIntake]
   )
@@ -2912,9 +2928,21 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       if (!stream) return null
 
       let activeSub: EventStreamSubscription | null = null
+      // Where the transcript stood when this attach was answered. Taken by
+      // the answer it came with: one that names none says nothing.
+      let answeredSeq: number | undefined
+      const takeAnsweredSeq = () => {
+        const seq = answeredSeq
+        answeredSeq = undefined
+        return seq
+      }
       const handlers: AttachHandlers = {
-        onTranscriptSeq: (seq) => agentIntake.requireSeq(connectionId, seq),
+        onTranscriptSeq: (seq) => {
+          answeredSeq = seq
+          agentIntake.requireSeq(connectionId, seq)
+        },
         onSnapshot: (snapshot) => {
+          const seq = takeAnsweredSeq()
           // The session snapshot carries connection state only; the
           // transcript reloads through the intake (`agent://event`). Land
           // what the intake is coalescing first, so the state the snapshot
@@ -2925,7 +2953,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             denormalizeSnapshot(snapshot)
           )
           dispatch({ type: "HYDRATE_FROM_SNAPSHOT", contextKey, patch })
-          reloadAfterReattach(patch.connectionId)
+          reloadAfterReattach(patch.connectionId, seq)
           lastActivityRef.current.set(contextKey, Date.now())
           // Recover delegation bindings the snapshot carries but the transient
           // events don't (the load-bearing fix for the web-only "running shows
@@ -2940,7 +2968,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         onReplay: (events) => {
           // A gap caught up after the transport dropped: the transcript may
           // have lost envelopes too.
-          reloadAfterReattach(connectionId)
+          reloadAfterReattach(connectionId, takeAnsweredSeq())
           // Catching up on a gap (reconnect / lagged detach) re-delivers events
           // that already happened. They belong in the UI, but replaying them
           // must not fire a burst of cues for turns that finished minutes ago.
@@ -4665,6 +4693,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         clientMessageId?: string | null
         rewind?: PromptRewindTarget | null
         promptHandle?: PromptHandle | null
+        /** Goes out only if nobody has continued the cut-off turn yet. */
+        continuesCutOff?: boolean
         onDispatch?: () => void
       }
     ) => {

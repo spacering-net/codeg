@@ -244,9 +244,9 @@ def usage_limit(r, conv, c):
 def trouble(r):
     r.setup()
     scenes = {
-        "claude_code": [frozen, background_command, background_agent, refused_resume, killed_app],
-        "codex": [frozen, frozen_shared_server, background_command, refused_resume, killed_app],
-        "pi": [frozen, refused_resume, killed_app],
+        "claude_code": [frozen, background_command, background_agent, refused_resume, quit_app, killed_app],
+        "codex": [frozen, frozen_shared_server, background_command, limit_resets, refused_resume, quit_app, killed_app],
+        "pi": [frozen, refused_resume, quit_app, killed_app],
     }
     for scene in scenes[r.agent]:
         # Each has its own conversations: one that breaks off says nothing
@@ -375,6 +375,30 @@ def background_agent(r):
     r.must("acp_disconnect", {"connectionId": c})
 
 
+def limit_resets(r):
+    """The only account is used up for a moment: the turn waits, then goes on."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY before the limit", "a conversation before the limit")
+    waits = lambda: (r.snap(c).get("session") or {}).get("retry")
+    n = len(r.snap(c)["turns"]) + 1
+    r.prompt(c, conv, "RESETS 20")
+    limit = until(lambda: (waits() or {}).get("limit") and waits(), 30)
+    r.check(limit and limit.get("next_at"), "a turn at a usage limit waits for the reset", r.snap(c)["turns"][-1:])
+    # The reset, half a minute on top, and the clock is looked at every 30 s.
+    end = r.settled(c, n, 150)
+    said = json.dumps(r.items(c, "assistant_text"))
+    r.check(end and end["stop_reason"] == "end_turn" and "carried on" in said, "and goes on by itself after it", end)
+    r.check(not waits(), "without a trace of waiting", waits())
+    n = len(r.snap(c)["turns"]) + 1
+    r.prompt(c, conv, "RESETS 600")
+    r.check(until(waits, 30), "the next one waits as well", r.snap(c)["turns"][-1:])
+    r.must("acp_cancel", {"connectionId": c})
+    end = r.settled(c, n, 15)
+    r.check(end and end["stop_reason"] == "cancelled" and not waits(), "stop ends the wait", [end, waits()])
+    r.must("acp_disconnect", {"connectionId": c})
+
+
 def refused_resume(r):
     """A session the CLI doesn't have: the caller learns why."""
     conv = r.new()
@@ -401,6 +425,46 @@ def refused_resume(r):
         r.check("not found" not in text.lower() or session in text, "a session that is gone is refused, and says why", text)
 
 
+def offers_to_continue(r, conv, how):
+    """After a start: the turn that was cut off can be continued, once."""
+    r.check(until(lambda: r.row(conv).get("cut_off_at"), 10), f"{how}: the row offers to continue", r.row(conv))
+    r.wait_ready(r.agent)
+    c = r.reopen(conv)
+    n = len(r.snap(c)["turns"])
+    first = r.prompt(c, conv, "SAY continued", continuesCutOff=True)
+    again = r.prompt(c, conv, "SAY continued twice", continuesCutOff=True)
+    r.check("already" in json.dumps(again).lower(), f"{how}: a second Continue is told so", [first, again])
+    end = until(lambda: "continued" in json.dumps(r.items(c, "assistant_text")), 60)
+    r.check(end, f"{how}: the turn goes on", r.snap(c)["turns"][n - 1:])
+    r.settled(c, len(r.snap(c)["turns"]), 30)
+    r.check(not r.llm_log("continued twice"), f"{how}: and only once")
+    r.check(not r.row(conv).get("cut_off_at"), f"{how}: the offer is gone", r.row(conv))
+    return c
+
+
+def quit_app(r):
+    """Codeg quits in the middle of a turn, and starts again."""
+    conv, stopped = r.new(), r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY before quitting", "a conversation starts")
+    d, _ = r.connect(stopped)
+    n = r.streaming(d, stopped)
+    r.must("acp_cancel", {"connectionId": d})
+    r.settled(d, n, 15)
+    r.streaming(c, conv)
+    r.server.send_signal(signal.SIGTERM)
+    try:
+        r.server.wait(30)
+    except subprocess.TimeoutExpired:
+        r.check(False, "the server stops")
+        r.server.kill()
+        r.server.wait(10)
+    r.start_server()
+    c = offers_to_continue(r, conv, "after quitting")
+    r.check(not r.row(stopped).get("cut_off_at"), "a turn the user stopped offers nothing", r.row(stopped))
+    r.must("acp_disconnect", {"connectionId": c})
+
+
 def killed_app(r):
     """kill -9 on Codeg in the middle of a turn."""
     conv = r.new()
@@ -419,8 +483,7 @@ def killed_app(r):
     r.signal(alive(left), signal.SIGKILL)
     r.start_server()
     r.check(until(lambda: r.row(conv)["status"] != "in_progress", 10), "the row is repaired at the next start", r.row(conv))
-    r.wait_ready(r.agent)
-    c = r.reopen(conv)
+    c = offers_to_continue(r, conv, "after a crash")
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"the conversation still has its turns ({n})")
     r.turn(c, conv, "SAY after the kill", "and goes on")

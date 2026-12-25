@@ -123,6 +123,7 @@ fn to_info(m: work_task::Model) -> WorkTaskInfo {
         latest_progress: None,
         compacting: false,
         background_wait: None,
+        limit_wait: None,
         conversation_selection: None,
         created_at: m.created_at,
         updated_at: m.updated_at,

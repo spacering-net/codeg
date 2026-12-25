@@ -3814,7 +3814,9 @@
         "maybeNotArrived": "이 메시지가 전달되지 않았을 수 있습니다. 다시 보내기 전에 대화를 확인하세요.",
         "sendAgain": "다시 보내기",
         "sendAgainLater": "에이전트가 준비되면 사용할 수 있습니다",
-        "dismiss": "닫기"
+        "dismiss": "닫기",
+        "putBack": "입력창으로 되돌리기",
+        "attachmentLost": "첨부 파일이 너무 커서 보관하지 못했습니다. 메시지에 필요하면 다시 첨부하세요."
       },
       "messageQueue": {
         "addToQueue": "대기열에 추가",
@@ -4539,6 +4541,11 @@
       "blockingCard": {
         "expand": "펼치기",
         "collapse": "접기"
+      },
+      "cutOffTurn": {
+        "text": "이 턴이 끝나기 전에 Codeg가 종료되었습니다.",
+        "continue": "계속",
+        "message": "Codeg가 다시 시작되어 이전 턴이 중단되었습니다. 어떤 작업이든 다시 하기 전에 이미 적용된 것을 확인한 다음 나머지를 마무리해 주세요. 답변이나 승인을 기다리고 있었다면 다시 물어봐 주세요."
       }
     },
     "diffPreview": {
@@ -7312,7 +7319,9 @@
     "conversationSelectionReplaced": "이 작업의 에이전트가 대화의 에이전트와 다릅니다. 다음 실행은 아래 설정으로 새 대화를 시작합니다.",
     "settingsAgentFrozenHint": "작업은 생성 시의 에이전트와 옵션을 유지합니다 — 여기서 바꾸면 이후에 만드는 작업에 적용됩니다.",
     "actionEditTaskConfig": "작업 설정 편집",
-    "selectorOnlyHint": "검토 중에는 에이전트 옵션만 바꿀 수 있으며 설명과 제목은 그대로입니다."
+    "selectorOnlyHint": "검토 중에는 에이전트 옵션만 바꿀 수 있으며 설명과 제목은 그대로입니다.",
+    "limitWaitNote": "사용 한도 초기화 대기 중, {time}에 계속",
+    "limitWaitNoteUntimed": "사용 한도 초기화를 기다리는 중"
   },
   "CustomSkillsSettings": {
     "loading": "사용자 지정 스킬 불러오는 중…",
@@ -15403,7 +15412,10 @@
       "notInstalled": "설치되지 않음",
       "disabled": "꺼짐",
       "broken": "작동하지 않는 것으로 확인된 버전입니다",
-      "unknown": "시작할 수 없음"
+      "unknown": "시작할 수 없음",
+      "downloading": "다운로드 중… {done} / {total} MB",
+      "downloadingSoFar": "다운로드 중… {done} MB",
+      "retrying": "연결이 끊겼습니다. 다시 시도하는 중…"
     },
     "auth": {
       "signedIn": "로그인됨",
@@ -15448,7 +15460,8 @@
       "text": "확인이 필요한 에이전트가 있습니다",
       "view": "보기",
       "dismiss": "닫기"
-    }
+    },
+    "cancelInstall": "설치 취소"
   },
   "AgentAuth": {
     "title": "{agent}에 로그인",
@@ -15465,7 +15478,8 @@
       "title": "이 코드를 입력하세요",
       "body": "아무 기기에서나 아래 페이지를 열고 로그인한 뒤, 요청이 나오면 이 코드를 입력하세요.",
       "copy": "코드 복사",
-      "copied": "코드를 복사했습니다"
+      "copied": "코드를 복사했습니다",
+      "codexHint": "처음 사용할 때는 먼저 ChatGPT 보안 설정에서 기기 코드 로그인을 켜세요."
     },
     "pasteCode": {
       "title": "코드를 붙여넣으세요",
@@ -15503,7 +15517,8 @@
     "done": "완료",
     "close": "닫기",
     "cancel": "취소",
-    "tryAgain": "다시 시도"
+    "tryAgain": "다시 시도",
+    "useCode": "대신 코드 사용"
   },
   "WorkspaceTrust": {
     "card": {
@@ -15667,7 +15682,8 @@
       "starting": "새 세션을 시작하는 중…",
       "ready": "여기에 새 세션을 준비했습니다. 다음 메시지와 이 대화의 요약으로 시작됩니다.",
       "gone": "그 뒤로 대화가 더 진행되어, 여기서 새 세션을 시작할 수 없습니다."
-    }
+    },
+    "dontWait": "기다리지 않기"
   },
   "AgentRequests": {
     "decline": "거부",
@@ -15740,8 +15756,6 @@
       "command": "또는 직접 실행하세요:",
       "cancel": "취소",
       "start": "설치",
-      "installing": "설치 중…",
-      "installingProgress": "설치 중… {progress}%",
       "continuesInBackground": "이 창을 닫아도 설치는 계속되며, 에이전트 행에 진행 상황이 표시됩니다.",
       "close": "닫기",
       "succeeded": "{agent}을(를) 설치했습니다.",
@@ -15826,7 +15840,8 @@
       "stop_waiting": "{agent}이(가) 이번 턴을 마무리하는 중입니다. 끝나면 다음 메시지가 전송됩니다.",
       "background_work_stopped": "백그라운드 작업을 중지했습니다: {tasks}",
       "folder_config_skipped": "{path}의 폴더 구성을 건너뛰었습니다",
-      "shared_folder_repaired": "공유 폴더를 복구했습니다: {moved}"
+      "shared_folder_repaired": "공유 폴더를 복구했습니다: {moved}",
+      "request_declined": "{agent}이(가) 이 버전의 Codeg에서 지원하지 않는 요청({name})을 보내 거부했습니다. Codeg를 업데이트하면 해결될 수 있습니다."
     }
   },
   "Voice": {

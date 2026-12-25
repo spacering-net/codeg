@@ -1,3 +1,4 @@
+import type { Installing } from "@/components/agents/readiness-row"
 import type { ReadinessFix, ReadinessSnapshot } from "@/lib/agent-contract"
 
 /** Where a snapshot came from: a pushed event, or the answer to a request. */
@@ -23,7 +24,8 @@ export function acceptInstallSnapshot(
 /** What the install dialog shows once Install was pressed in it. */
 export type InstallView =
   | { phase: "plan" }
-  | { phase: "installing"; progress?: number }
+  /** Without `install` nothing has answered yet. */
+  | { phase: "installing"; install?: Installing }
   | { phase: "succeeded" }
   | { phase: "failed"; log: string | null; error: string | null }
 
@@ -40,8 +42,9 @@ export interface InstallRun {
 
 /**
  * The install's state, read from the readiness snapshot: running while it
- * says `installing` (or nothing has answered yet), failed with its log,
- * otherwise done.
+ * says `installing` (or nothing has answered yet), failed with its log, back
+ * to the plan when it was cancelled (it is over and the agent still isn't
+ * there), otherwise done.
  */
 export function installView(run: InstallRun): InstallView {
   if (!run.started) return { phase: "plan" }
@@ -50,13 +53,16 @@ export function installView(run: InstallRun): InstallView {
   }
   const install = run.snapshot?.install
   if (install?.type === "installing") {
-    return { phase: "installing", progress: install.progress }
+    return { phase: "installing", install }
   }
   if (install?.type === "failed") {
     return { phase: "failed", log: install.log, error: null }
   }
   if (run.pending || !run.snapshot) return { phase: "installing" }
-  return { phase: "succeeded" }
+  const launch = run.snapshot.launch
+  return launch.type === "blocked" && launch.reason === "not_installed"
+    ? { phase: "plan" }
+    : { phase: "succeeded" }
 }
 
 /**

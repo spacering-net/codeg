@@ -7741,6 +7741,77 @@ describe("the transcript intake's wiring", () => {
     expect(fetchesOf("spawned-conn")).toBe(before + 1)
   })
 
+  describe("a reattach whose answer names the transcript's seq", () => {
+    const shownTranscript = () =>
+      useConversationRuntimeStore.getState().byConversationId.get(42)
+        ?.transcript
+
+    /** The owner with its transcript shown up to seq 1. */
+    async function shownUpToOne() {
+      const handlers = await connectOwner()
+      feed({
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "item.upsert",
+        item: {
+          id: "reply",
+          status: "completed",
+          type: "assistant_text",
+          text: "done",
+        },
+      })
+      expect(shownTranscript()?.items).toHaveLength(1)
+      return { handlers, before: fetchesOf("spawned-conn") }
+    }
+
+    it("reattach_with_an_equal_seq_keeps_the_transcript", async () => {
+      const { handlers, before } = await shownUpToOne()
+      const shown = shownTranscript()
+      h.denormalizeSnapshot.mockReturnValue({ ...snapshotBase(), eventSeq: 5 })
+      act(() => {
+        handlers.onTranscriptSeq?.(1)
+        handlers.onReplay([], 5)
+        handlers.onTranscriptSeq?.(1)
+        handlers.onSnapshot(
+          { event_seq: 5 } as unknown as LiveSessionSnapshot,
+          5
+        )
+      })
+      await act(async () => {})
+      expect(fetchesOf("spawned-conn")).toBe(before)
+      expect(shownTranscript()).toBe(shown)
+    })
+
+    it("reattach_behind_reloads", async () => {
+      const { handlers, before } = await shownUpToOne()
+      act(() => {
+        handlers.onTranscriptSeq?.(1)
+        handlers.onReplay([], 5)
+        // Another surface of the connection, answered further on.
+        handlers.onTranscriptSeq?.(2)
+        handlers.onReplay([], 6)
+      })
+      agentFeed.snapshot = async () => ({ seq: 2, session: {} })
+      await act(async () => {})
+      expect(fetchesOf("spawned-conn")).toBe(before + 1)
+    })
+
+    it("reattach_without_a_seq_reloads", async () => {
+      const { handlers, before } = await shownUpToOne()
+      act(() => {
+        handlers.onTranscriptSeq?.(1)
+        handlers.onReplay([], 5)
+      })
+      await act(async () => {})
+      expect(fetchesOf("spawned-conn")).toBe(before)
+      agentFeed.snapshot = async () => ({ seq: 1, session: {} })
+      // The next answer names none: the one before it says nothing about it.
+      act(() => handlers.onReplay([], 6))
+      await act(async () => {})
+      expect(fetchesOf("spawned-conn")).toBe(before + 1)
+    })
+  })
+
   it("loads a delegated child's transcript under the conversation its delegation names", async () => {
     const handlers = await connectOwner()
     // Attached with nothing known of it: no conversation to load it into.

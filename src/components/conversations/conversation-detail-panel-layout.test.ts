@@ -565,7 +565,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // A turn-end fallback must use the existing mode/readiness/busy handling,
     // without a second prompt or optimistic-message path in this callback.
     expect(steerHandler).toContain("() => mqMoveToFront(id)")
-    expect(steerHandler).toContain("if (delivered) mqRemove(id)")
+    expect(steerHandler).toContain("if (delivered) mqRemove(id, item.draft)")
     // …and still tells the user the row became the next turn, not an insert.
     expect(steerHandler).toContain(
       'else toast.info(tCmp("steerQueuedInstead"))'

@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::connection_report::connection_section;
 use crate::acp::preflight::{self, PreflightResult};
 
 // ============================================================================
@@ -692,14 +693,16 @@ pub(super) fn compute_verdict(inp: &DiagInputs) -> DiagnosticsVerdict {
 }
 
 /// Pure: turn gathered inputs into the structured sections + a copyable text
-/// blob. `generated_at` is injected so the output is deterministic in tests.
+/// blob, after the section on the conversation it is asked from. `generated_at`
+/// is injected so the output is deterministic in tests.
 pub(super) fn build_report(
     inp: &DiagInputs,
     generated_at: String,
     agent_type: Option<AgentType>,
+    conversation: Option<DiagSection>,
 ) -> AgentDiagnosticsReport {
     let verdict = compute_verdict(inp);
-    let mut sections: Vec<DiagSection> = Vec::new();
+    let mut sections: Vec<DiagSection> = conversation.into_iter().collect();
 
     // 1. Runtime
     let mut runtime = vec![
@@ -983,7 +986,8 @@ pub(super) fn render_plain_text(
     for sec in sections {
         out.push_str(&format!("\n## {}\n", sec.title));
         for c in &sec.checks {
-            out.push_str(&format!("  [{}] {}: {}\n", glyph(c.status), c.label, c.value));
+            let value = c.value.replace('\n', "\n        ");
+            out.push_str(&format!("  [{}] {}: {value}\n", glyph(c.status), c.label));
             if let Some(h) = &c.hint {
                 out.push_str(&format!("        ↳ {h}\n"));
             }
@@ -1011,24 +1015,34 @@ pub(super) fn render_plain_text(
 }
 
 /// Gather environment-diagnostics for the given agent (or a base env report when
-/// `agent_type` is `None`). Read-only; safe to call from the session page.
+/// `agent_type` is `None`), and what is known of the connection of the
+/// conversation it is asked from. Read-only; safe to call from the session page.
 #[codeg_macros::boxed_async]
 pub async fn acp_env_diagnostics_core(
     db: &AppDatabase,
+    manager: &ConnectionManager,
     agent_type: Option<AgentType>,
+    connection_id: Option<&str>,
 ) -> Result<AgentDiagnosticsReport, AcpError> {
+    // First: the probes below take their time.
+    let conversation = match connection_id {
+        Some(connection_id) => Some(connection_section(manager, connection_id).await),
+        None => None,
+    };
     let inputs = collect_diag_inputs(db, agent_type).await;
     let generated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string();
-    Ok(build_report(&inputs, generated_at, agent_type))
+    Ok(build_report(&inputs, generated_at, agent_type, conversation))
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_env_diagnostics(
     agent_type: Option<AgentType>,
+    connection_id: Option<String>,
     db: State<'_, AppDatabase>,
+    manager: State<'_, ConnectionManager>,
 ) -> Result<AgentDiagnosticsReport, AcpError> {
-    acp_env_diagnostics_core(&db, agent_type).await
+    acp_env_diagnostics_core(&db, &manager, agent_type, connection_id.as_deref()).await
 }
 
 #[codeg_macros::boxed_async]
