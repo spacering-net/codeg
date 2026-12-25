@@ -83,6 +83,8 @@ pub use codeg_harness::skills;
 /// Signing in to SpaceRing (SRN): the account API client (both runtimes)
 /// and the desktop's account (desktop only).
 pub mod srn;
+#[cfg(feature = "tauri-runtime")]
+mod startup_error;
 pub mod supervise;
 pub use codeg_acp::text_generation;
 pub use codeg_acp::terminal;
@@ -926,22 +928,35 @@ mod tauri_app {
                     )),
                 };
                 if let Some(message) = refused {
-                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-                    let handle = app.handle().clone();
-                    app.dialog()
-                        .message(message)
-                        .title("Codeg")
-                        .kind(MessageDialogKind::Error)
-                        .show(move |_| handle.exit(1));
+                    crate::startup_error::show_and_quit(app.handle(), message);
                     return Ok(());
                 }
 
                 let app_version = env!("CARGO_PKG_VERSION");
-                let database = tauri::async_runtime::block_on(db::init_database(
+                let database = match tauri::async_runtime::block_on(db::init_database(
                     &effective_data_dir,
                     app_version,
-                ))
-                .map_err(|e| e.to_string())?;
+                )) {
+                    Ok(database) => database,
+                    // Said, not returned: an error out of setup ends the
+                    // process with nothing on screen.
+                    Err(e) => {
+                        let db_path = effective_data_dir.join(db::database_file_name());
+                        tracing::error!(
+                            "[startup] cannot open the database {}: {e}",
+                            db_path.display()
+                        );
+                        crate::startup_error::show_and_quit(
+                            app.handle(),
+                            crate::startup_error::database_message(
+                                &e,
+                                &db_path,
+                                crate::logging::panic_hook::log_file_dir(),
+                            ),
+                        );
+                        return Ok(());
+                    }
+                };
                 app.manage(database);
 
                 // Broadcast every turn's end, so each client sees the
